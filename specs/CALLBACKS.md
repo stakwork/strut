@@ -129,7 +129,7 @@ pull request, a pod. Each entry names one:
 | Field     | Meaning |
 | --------- | ------- |
 | `id`      | stable across runs: the same `id` from a later run is a newer version of the same thing (turn 12's `plan` replaces turn 3's). Optional: left out, it is the entry's `path`, `url`, `app` or `title` |
-| `kind`    | how to show it — the host's renderer names (`markdown`, `html`, `image`, `video`, `audio`, `pdf`, `url`, `diff`, `pull_request`, `code`, `log`, `json`), the work-product kinds (`sheet`, `table`, `timeline`, `docx`, `redline`, below), or `app` (below). Read off the file's extension when omitted (`url` when that says nothing; `.docx` → `docx`, `.csv` / `.tsv` / `.xlsx` → `table`) — or a manifest's name: `walkthrough.json` → `walkthrough`, `captcha-<round>.json` → `captcha`; a `path` with no extension that holds an `app.yaml` → `app` |
+| `kind`    | how to show it — the host's renderer names (`markdown`, `html`, `image`, `video`, `audio`, `pdf`, `url`, `diff`, `pull_request`, `code`, `log`, `json`), the work-product kinds (`sheet`, `table`, `timeline`, `docx`, `redline`, `prd`, below), or `app` (below). Read off the file's extension when omitted (`url` when that says nothing; `.docx` → `docx`, `.csv` / `.tsv` / `.xlsx` → `table`) — or a manifest's name: `walkthrough.json` → `walkthrough`, `captcha-<round>.json` → `captcha`; a `path` with no extension that holds an `app.yaml` → `app` |
 | `title`   | shown on the card |
 | `label`, `summary` | optional: what it is to the reader ("Plan", "Screenshot"), and a sentence about it |
 | `path`    | a file, relative to the run's directory — the **job's** for a run launched with `job` (see below), else the run's own artifact directory |
@@ -137,7 +137,7 @@ pull request, a pod. Each entry names one:
 | `content` | inline, up to 50 KB: a diff, a JSON value, short markdown |
 | `render`  | a file a page can draw in the thing's place — a .docx's HTML, a sheet's CSV: relative like `path`, or a link. Resolved like `path`; left out when the file is not there |
 | `from`    | the graph `ref_id`s it was made from (Concepts, document excerpts), kept as declared; the graph holds one `StrutArtifact -[:DERIVED_FROM]->` edge per ref it has |
-| `app`     | an APP published in this workspace, by name (`kind: "app"`): its active version, or the one `version` names (below) |
+| `app`     | an APP published in this workspace, by name (`kind: "app"`): its active version, or the one `version` names; `input`, what it opens on (below) |
 
 At least one of `path`, `url`, `app`, `content`; they are not exclusive (a pull
 request may carry its link and its fields — both are delivered). `output`
@@ -148,7 +148,7 @@ behind the key like every read — see `API.md` §5 — and takes the place of a
 `url` given beside it) and/or its `content`, or an `error` (`not found`,
 `bad url`, `too large`) when nothing could be resolved — show those as
 unavailable. An entry with no `id` takes its `path`, else its `url`, its
-`app` or its `title` as one; an entry with no `title` is dropped. The same
+`app` (with its `input`, keys sorted: `canvas?at=ref-1`) or its `title` as one; an entry with no `title` is dropped. The same
 list is at `GET /workflows/:name/runs/:runId/artifacts` for a callback you
 missed.
 
@@ -163,12 +163,15 @@ shape:
 | `timeline` | a JSON file of the content's shape | | | `{ entries: [{ date, title, detail?, sources? }] }` or the bare array |
 | `docx` | the .docx | | its HTML | |
 | `redline` | the tracked-changes .docx | | its HTML, changes as `<ins>` / `<del>` | `{ sources }` |
+| `prd` | a Requirements card, `prd.json` (`plans/requirements-card.md`) | | | |
 
 `content.sources` maps an item to the `ref_id`s it came from: a sheet's or
 table's cell by its address (`C4`, `'Deal Terms'!C4` — row 1 the header) or
 a row by its key (its first column's text, `"Non-solicit"`), a timeline's
 entry by index, a redline's change by its index among the render's `<ins>`
-/ `<del>`. A host that does not know a kind shows the link, so a product of
+/ `<del>`. `prd` is only ever declared, never read off a name: a job's
+requirements and the decisions it puts to the person, which strut's own UI
+draws as a card whose Go sends the answers as the job's next prompt. A host that does not know a kind shows the link, so a product of
 these kinds carries a `path` or a `url` beside any `content` (hive drops an
 entry of an unknown kind that has only `content`). A step may declare the
 same entries in its own output while the run goes, for a page following the
@@ -194,6 +197,10 @@ carrying the token as its identity — frame the TEXT as a sandboxed
 `srcdoc`, and relay its `tools/call` to `/mcp`. A host that does not shows
 the link: the page opens, with no host behind it, and says so. `app.hash`
 is the tree hash the version was built from — a new one is a new document.
+`input` (flat values, kept as strings: `{ "at": "ref-1" }`) is what the app
+opens on — one item in it — and rides as `app.input`; strut's UI opens it
+as `?app=<name>&input=<input as a query string>`, which the page reads as
+its tool-input (`useToolInput`). What the keys mean is the app's.
 A name no app has is an entry with `error: "no such app: …"` (`no such
 app version: …` for a pinned version).
 
@@ -366,6 +373,12 @@ after your cursor, holding up to `wait` ms while nothing is new. That is
 how an app's page, which cannot be called, follows its jobs; a restart
 empties it and the next read says `reset: true`. `API.md` has the shape;
 `plans/live-feeds.md` the design.
+
+One kind is in the feed alone and never posted: `usage`, what an agent has
+spent so far, after each of its model calls — `id` `<runId>:<step path>`,
+`detail: { inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens,
+totalTokens }`, cumulative for that agent step, so the newest says
+everything. A run's whole spend, once it ends, is its summary's `totals`.
 
 ## 6. Proposals — what the run asked the person to approve
 
@@ -576,7 +589,8 @@ false } })` (or `STRUT_HOST_CONFIG`'s `orchestrator.wake`) turns it off.
 conversation — by one of its turns or by a job it started — strut wakes it
 the same way, so the assistant goes on without being told it was decided:
 the turn's prompt is the decision's `[proposal-result]` line (the job named
-at its end when a job made the card), and its mark names the card,
+at its end when a job made the card; on an applied card the conversation
+made itself, what the apply returned, between markers), and its mark names the card,
 `wake: { proposal, runId, job? }` — `runId` the run that proposed it, `job`
 the job, if any. Several that wait go as one turn, beside any job's end
 (`also`; the jobs first). Once per card and outcome: a failed apply

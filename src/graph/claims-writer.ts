@@ -31,6 +31,7 @@ import {
   CLAIM_EDGES,
   CLAIM_TYPE,
   ClaimsReader,
+  SEALED_CLAIMS_NAMESPACE,
   newEpistemicId,
   subjectName,
   type CheckPolicy,
@@ -112,7 +113,9 @@ export class ClaimsWriter {
             ? `${describeSubject(s)} is not on file — a job exists once a run was launched under it (POST …/run { job })`
             : s.kind === "concept"
               ? `${describeSubject(s)} is not in the graph — a claim about a Concept names an existing page by its exact name`
-              : `${describeSubject(s)} is not on this server — only published workflows and custom steps can carry claims (built-in steps cannot)`,
+              : s.kind === "node"
+                ? `${describeSubject(s)} is not in the graph — a claim about a node names an existing <Type>/<name> node`
+                : `${describeSubject(s)} is not on this server — only published workflows and custom steps can carry claims (built-in steps cannot)`,
         );
       }
       if (!refs.includes(ref)) refs.push(ref);
@@ -121,7 +124,7 @@ export class ClaimsWriter {
   }
 
   private async activeClaim(id: string): Promise<ClaimRow> {
-    const claim = await this.reader.getClaim(id);
+    const claim = await this.reader.getClaim(id, { includeSealed: true });
     if (!claim) throw new ClaimsError("NOT_FOUND", `claim "${id}" not found`);
     if (claim.belief_valid_to !== undefined) {
       throw new ClaimsError("REFUSED", `claim "${id}" is retired or superseded — list_claims shows the active ones`);
@@ -130,14 +133,16 @@ export class ClaimsWriter {
   }
 
   private async activeCheck(id: string): Promise<CheckRow> {
-    const check = await this.reader.getCheck(id);
+    const check = await this.reader.getCheck(id, { includeSealed: true });
     if (!check) throw new ClaimsError("NOT_FOUND", `check "${id}" not found`);
     if (check.retired_at !== undefined) throw new ClaimsError("REFUSED", `check "${id}" is retired or superseded`);
     return check;
   }
 
-  /** One `Claim`, `ABOUT` every subject, with one `Check —TESTS→` it per spec. */
-  async addClaim(input: { subjects: readonly SubjectRef[]; text: string; speaker?: string; checks: readonly CheckData[] }): Promise<{ id: string; checks: string[] }> {
+  /** One `Claim`, `ABOUT` every subject, with one `Check —TESTS→` it per spec.
+   *  When `sealed` is true, the Claim, Checks, and their edges are stored in
+   *  `SEALED_CLAIMS_NAMESPACE` (`"sealed"`). */
+  async addClaim(input: { subjects: readonly SubjectRef[]; text: string; speaker?: string; checks: readonly CheckData[]; sealed?: boolean }): Promise<{ id: string; checks: string[] }> {
     const text = input.text.trim();
     if (!text) throw new ClaimsError("INVALID", "claim text is empty");
     if (input.checks.length === 0) {
@@ -147,43 +152,51 @@ export class ClaimsWriter {
     const at = nowSeconds();
     const id = newEpistemicId();
     const checkIds = input.checks.map(() => newEpistemicId());
+    const sealed = input.sealed === true;
+    const writeOpts = sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : undefined;
+    const edgeNs = sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : {};
     const written = await this.graph.nodes.writeMany(
       [
         { type: CLAIM_TYPE, data: { id, name: boundedName(text), claim_text: text, belief_valid_from: at, ...(input.speaker ? { speaker_name: input.speaker } : {}) } },
         ...input.checks.map((c, i) => checkNode(checkIds[i]!, c)),
       ],
       "create",
+      writeOpts,
     );
     const claimRef = written[0]!.ref_id;
     const edges: EdgeInput[] = [
-      ...written.slice(1).map((k) => ({ edge: CLAIM_EDGES.TESTS, source_ref_id: k.ref_id, target_ref_id: claimRef })),
+      ...written.slice(1).map((k) => ({ edge: CLAIM_EDGES.TESTS, source_ref_id: k.ref_id, target_ref_id: claimRef, ...edgeNs })),
       // ABOUT last: it is what makes the claim visible at all.
-      ...subjectRefs.map((s) => ({ edge: CLAIM_EDGES.ABOUT, source_ref_id: claimRef, target_ref_id: s })),
+      ...subjectRefs.map((s) => ({ edge: CLAIM_EDGES.ABOUT, source_ref_id: claimRef, target_ref_id: s, ...edgeNs })),
     ];
     await this.graph.edges.writeMany(edges);
     return { id, checks: checkIds };
   }
 
-  /** Reword a claim: a successor that `SUPERSEDES` it. Returns the
-   *  SUCCESSOR's id (the same id, `unchanged`, when the text is identical). */
+  /** Reword a claim: a successor that `SUPERSEDES` it (inheriting its namespace).
+   *  Returns the SUCCESSOR's id (the same id, `unchanged`, when the text is identical). */
   async editClaim(id: string, text: string, speaker?: string): Promise<{ id: string; superseded?: string; unchanged?: true }> {
     const old = await this.activeClaim(id);
     const next = text.trim();
     if (!next) throw new ClaimsError("INVALID", "claim text is empty");
     if (next === old.claim_text) return { id, unchanged: true };
-    const [subjects, checks, cases] = await Promise.all([this.reader.subjectsOf(id), this.reader.checksFor(id), this.reader.testCasesFor(id)]);
+    const sealed = old.sealed === true;
+    const readOpts = { includeSealed: true };
+    const [subjects, checks, cases] = await Promise.all([this.reader.subjectsOf(id, readOpts), this.reader.checksFor(id, readOpts), this.reader.testCasesFor(id, readOpts)]);
     const at = nowSeconds();
     const successor = newEpistemicId();
+    const edgeNs = sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : {};
     const node = await this.graph.nodes.write(
       { type: CLAIM_TYPE, data: { id: successor, name: boundedName(next), claim_text: next, belief_valid_from: at, ...(speaker ? { speaker_name: speaker } : {}) } },
       "create",
+      sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : undefined,
     );
     await this.graph.edges.writeMany([
-      { edge: CLAIM_EDGES.SUPERSEDES, source_ref_id: node.ref_id, target_ref_id: old.ref_id },
-      ...checks.map((k) => ({ edge: CLAIM_EDGES.TESTS, source_ref_id: k.ref_id, target_ref_id: node.ref_id })),
+      { edge: CLAIM_EDGES.SUPERSEDES, source_ref_id: node.ref_id, target_ref_id: old.ref_id, ...edgeNs },
+      ...checks.map((k) => ({ edge: CLAIM_EDGES.TESTS, source_ref_id: k.ref_id, target_ref_id: node.ref_id, ...edgeNs })),
       // Its test cases test the reworded claim too (src/trials.ts).
-      ...cases.map((t) => ({ edge: CLAIM_EDGES.TESTS, source_ref_id: t.ref_id, target_ref_id: node.ref_id })),
-      ...subjects.map((s) => ({ edge: CLAIM_EDGES.ABOUT, source_ref_id: node.ref_id, target_ref_id: s.ref_id })),
+      ...cases.map((t) => ({ edge: CLAIM_EDGES.TESTS, source_ref_id: t.ref_id, target_ref_id: node.ref_id, ...edgeNs })),
+      ...subjects.map((s) => ({ edge: CLAIM_EDGES.ABOUT, source_ref_id: node.ref_id, target_ref_id: s.ref_id, ...edgeNs })),
     ]);
     // Closed last: until then the old claim is still the active one.
     await this.graph.nodes.update(old.ref_id, { set: { belief_valid_to: at } });
@@ -203,8 +216,9 @@ export class ClaimsWriter {
   async attachClaim(id: string, subject: SubjectRef): Promise<{ id: string; attached: boolean }> {
     const claim = await this.activeClaim(id);
     const [subjectRef] = await this.subjectRefs([subject]);
-    const live = (await this.reader.subjectsOf(id)).some((a) => a.ref_id === subjectRef);
-    const written = await this.graph.edges.write({ edge: CLAIM_EDGES.ABOUT, source_ref_id: claim.ref_id, target_ref_id: subjectRef! });
+    const live = (await this.reader.subjectsOf(id, { includeSealed: true })).some((a) => a.ref_id === subjectRef);
+    const edgeNs = claim.sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : {};
+    const written = await this.graph.edges.write({ edge: CLAIM_EDGES.ABOUT, source_ref_id: claim.ref_id, target_ref_id: subjectRef!, ...edgeNs });
     return { id, attached: written.created || !live };
   }
 
@@ -212,7 +226,7 @@ export class ClaimsWriter {
    *  a claim about nothing is a retired claim; say so with `retireClaim`. */
   async detachClaim(id: string, subject: SubjectRef): Promise<{ id: string; detached: boolean }> {
     await this.activeClaim(id);
-    const attached = await this.reader.subjectsOf(id);
+    const attached = await this.reader.subjectsOf(id, { includeSealed: true });
     const hit = attached.find((a) => a.subject.kind === subject.kind && subjectName(a.subject) === subjectName(subject));
     if (!hit) return { id, detached: false };
     if (attached.length === 1) {
@@ -222,27 +236,31 @@ export class ClaimsWriter {
     return { id, detached: true };
   }
 
-  /** Add an instrument to an active claim. */
+  /** Add an instrument to an active claim (inheriting the claim's namespace). */
   async addCheck(claimId: string, data: CheckData): Promise<{ id: string }> {
     const claim = await this.activeClaim(claimId);
+    const sealed = claim.sealed === true;
     const id = newEpistemicId();
-    const node = await this.graph.nodes.write(checkNode(id, data), "create");
-    await this.graph.edges.write({ edge: CLAIM_EDGES.TESTS, source_ref_id: node.ref_id, target_ref_id: claim.ref_id });
+    const node = await this.graph.nodes.write(checkNode(id, data), "create", sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : undefined);
+    await this.graph.edges.write({ edge: CLAIM_EDGES.TESTS, source_ref_id: node.ref_id, target_ref_id: claim.ref_id, ...(sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : {}) });
     return { id };
   }
 
   /** Replace a check: a successor that `SUPERSEDES` it and takes over its
-   *  `TESTS` edge; the old node is retired. `data` is the FULL new check. */
+   *  `TESTS` edge (inheriting the parent claim/check's namespace); the old
+   *  node is retired. `data` is the FULL new check. */
   async editCheck(id: string, data: CheckData): Promise<{ id: string; superseded: string }> {
     const old = await this.activeCheck(id);
-    const claims = await this.reader.claimsTestedBy(id);
+    const claims = await this.reader.claimsTestedBy(id, { includeSealed: true });
     if (claims.length === 0) throw new ClaimsError("REFUSED", `check "${id}" tests no active claim — add a check to the claim you mean instead`);
+    const sealed = old.sealed === true || claims.some((c) => c.sealed === true);
+    const edgeNs = sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : {};
     const at = nowSeconds();
     const successor = newEpistemicId();
-    const node = await this.graph.nodes.write(checkNode(successor, data), "create");
+    const node = await this.graph.nodes.write(checkNode(successor, data), "create", sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : undefined);
     await this.graph.edges.writeMany([
-      { edge: CLAIM_EDGES.SUPERSEDES, source_ref_id: node.ref_id, target_ref_id: old.ref_id },
-      ...claims.map((c) => ({ edge: CLAIM_EDGES.TESTS, source_ref_id: node.ref_id, target_ref_id: c.ref_id })),
+      { edge: CLAIM_EDGES.SUPERSEDES, source_ref_id: node.ref_id, target_ref_id: old.ref_id, ...edgeNs },
+      ...claims.map((c) => ({ edge: CLAIM_EDGES.TESTS, source_ref_id: node.ref_id, target_ref_id: c.ref_id, ...edgeNs })),
     ]);
     await this.graph.nodes.update(old.ref_id, { set: { retired_at: at } });
     return { id: successor, superseded: id };
@@ -252,8 +270,8 @@ export class ClaimsWriter {
    *  the replacement first, or retire the claim. */
   async retireCheck(id: string): Promise<{ id: string }> {
     const check = await this.activeCheck(id);
-    for (const claim of await this.reader.claimsTestedBy(id)) {
-      const others = (await this.reader.checksFor(claim.id)).filter((k) => k.id !== id);
+    for (const claim of await this.reader.claimsTestedBy(id, { includeSealed: true })) {
+      const others = (await this.reader.checksFor(claim.id, { includeSealed: true })).filter((k) => k.id !== id);
       if (others.length === 0) {
         throw new ClaimsError("REFUSED", `check "${id}" is the last active check on claim "${claim.id}" — add its replacement first (add_check), or retire the claim`);
       }

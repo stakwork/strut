@@ -33,7 +33,7 @@ export function NodeSearch({ type, limit = 10, placeholder = "Search the graph�
         <Input className="pl-8" value={text} placeholder={placeholder} onChange={(e) => setText(e.target.value)} aria-label="Search the graph" />
         {r.isFetching && <Loader2 className="absolute right-2.5 top-2.5 size-4 animate-spin text-muted-foreground" />}
       </div>
-      {r.isError && <p className="text-destructive">{errorText(r.error)}</p>}
+      {r.isError && <p className="text-warning">{errorText(r.error)}</p>}
       {r.data && !r.data.length && q && <p className="text-muted-foreground">Nothing matches “{q}”.</p>}
       {r.data && r.data.length > 0 && (
         <ul className="flex flex-col divide-y rounded-md border">

@@ -54,12 +54,25 @@
  * (`HAS_ARTIFACT`), and gets a `DELIVERED` edge to each artifact its own
  * output declares. An artifact's `from` (plans/work-products.md §2) is a
  * `DERIVED_FROM` edge to each of those nodes the graph holds.
+ * A job's live links (plans/work-about-a-node.md) are `ABOUT` edges from
+ * its `StrutJob` to the nodes it is about (`writeJobAbout`).
+ * A job whose `plan.md` has an items block also gets its `Plan` and one
+ * `PlanStep` per item (plans/plan-nodes.md, `plans.ts`), written at the end
+ * of each of its top-level runs the way the file says them then.
  *
  * Proposals (plans/proposals.md §2): a run's gated tool calls are one
  * `StrutProposal` each, `IN_RUN` the run, with an `ACCESSED` edge to each
  * node its apply wrote. The record (`<dataDir>/proposals/`) stays the store
  * of record and what every list reads; the node is written with the run and
  * again at each change (`projectProposalOnce`: proposed, decided, applied).
+ *
+ * People: a run a person launched themself (`personOf`: their Jamie turn, a
+ * page's or an app's run) gets `Person -LAUNCHED->` from the `Person` whose
+ * `actor` launched it, made the first time with the name this strut knows
+ * them by (src/people.ts); a Jamie turn also gets `Person -SENT->` its
+ * session, and a job `Person -STARTED->` from whoever started it (its
+ * record's `createdBy`), wherever it was started. `people.db` stays the
+ * record of who someone is; the node is how the graph reaches what they did.
  *
  * Not projected: `PROMOTED_FROM` — promotions publish a new version without
  * recording the source run.
@@ -75,6 +88,7 @@
  * are written with the backend's dialect helpers (`engine.ts`).
  */
 import type { AccessedNode, RunEvent, RunSummary } from "../core.js";
+import { blankSecrets, runSecrets } from "../run-secrets.js";
 import { executedWorkflowHash } from "../journal.js";
 import { countUsage, stepTypeOfRunKey, type RunStore } from "../store.js";
 import type { ChatMeta, ChatStore, StoredMessage } from "../chat-store.js";
@@ -83,14 +97,18 @@ import { artifactEntriesOf, artifactIdOf } from "../artifact-refs.js";
 import type { JobIndex, JobView } from "../job-index.js";
 import type { ConversationRecord, Conversations } from "../conversations.js";
 import type { Proposal, ProposalsCapability } from "../proposals.js";
+import type { PeopleReader } from "../people.js";
 import type { GraphBackend } from "./backend.js";
-import type { NodeInput } from "./node-writer.js";
+import { composeNodeKey, type NodeInput } from "./node-writer.js";
 import type { EdgeInput } from "./edge-writer.js";
 import { PREVIEW_MAX_CHARS, TEXT_MAX_CHARS, WORKFLOW_USAGE_FIELDS, getStrutSchema } from "./strut-schemas.js";
+import { PERSON_TYPE } from "./seed-types.js";
+import { waited } from "../pulse.js";
+import { PLAN_FILE, holdsPlans, readPlanFile, writePlan } from "./plans.js";
 
 /** Does this backend's ontology hold nodes of `type`? Every type where
- *  Strut's own types come from code (Neo4j: jarvis's meta-graph is open, and
- *  a stand-in with no store); on a Ladybug file, what its Schema rows hold. */
+ *  Strut's own types come from code (Neo4j, and a stand-in with no store);
+ *  on a Ladybug file, what its Schema rows hold. */
 async function holds(backend: GraphBackend, type: string): Promise<boolean> {
   if (!backend.schemaSource?.holdsStrutTypes) return true;
   return (await backend.schemas.schema(type)) !== null;
@@ -107,9 +125,10 @@ async function fit(backend: GraphBackend, nodes: NodeInput[]): Promise<NodeInput
 }
 
 /** What the projector needs of the job index (plans/job-index.md §6): a
- *  job read back, to upsert its `StrutJob`. `createStrut` hands its
- *  `services.jobs`; a bare caller hands nothing and no job node is written. */
-export type JobReader = Pick<Partial<JobIndex>, "get">;
+ *  job read back, to upsert its `StrutJob`, and its `plan.md`, to write its
+ *  `Plan` (plans/plan-nodes.md). `createStrut` hands its `services.jobs`; a
+ *  bare caller hands nothing and no job node is written. */
+export type JobReader = Pick<Partial<JobIndex>, "get" | "read">;
 
 /** What the projector needs of the conversation index (plans/jamie-app.md
  *  §2): a session's record, to project its conversation as a `StrutChat`.
@@ -139,6 +158,8 @@ export interface ProjectRunsOptions {
   conversations?: ConversationReader;
   /** The proposals, for the `StrutProposal` of each gated call a run made. */
   proposals?: ProposalReader;
+  /** People's names, for the `Person` who launched a run (`personNode`). */
+  people?: PeopleReader;
 }
 
 export interface ProjectReport {
@@ -156,6 +177,8 @@ export interface ProjectReport {
   skipped: number;
   /** `StrutJob` nodes upserted (one per run of a job, from the index). */
   jobs: number;
+  /** `Plan` nodes written from a job's `plan.md` (plans/plan-nodes.md). */
+  plans: number;
   /** `StrutProposal` nodes upserted. */
   proposals: number;
   /** `StrutWorkflow` nodes whose run counts were recounted
@@ -163,7 +186,7 @@ export interface ProjectReport {
   workflowUsage: number;
 }
 
-const emptyReport = (): ProjectReport => ({ runs: 0, sessions: 0, toolCalls: 0, chats: 0, turns: 0, edges: 0, accessed: 0, unresolved: 0, skipped: 0, jobs: 0, proposals: 0, workflowUsage: 0 });
+const emptyReport = (): ProjectReport => ({ runs: 0, sessions: 0, toolCalls: 0, chats: 0, turns: 0, edges: 0, accessed: 0, unresolved: 0, skipped: 0, jobs: 0, plans: 0, proposals: 0, workflowUsage: 0 });
 
 /** A bounded text preview of any value — the shape of payload that reaches
  *  the graph, but for a conversation turn's words (`wholeText`). */
@@ -241,29 +264,30 @@ export interface RunProjection {
   stepHashes?: Record<string, string>;
   /** The job the run was launched under (`run.start.job`), if any. */
   job?: string;
-  /** WHO SENT the orchestrator turn: the hive user id taken from the run's
-   *  actor (`run.start.actor`, else the summary's) — never from a prompt.
-   *  Set only for the `orchestrator` workflow's person launches; `session`
-   *  is the ref path of the turn's `StrutAgentSession`. */
-  speaker?: { userId: string; actor: string; sessionPath: string };
+  /** WHO LAUNCHED it, when a person launched it themself (`personOf`): the
+   *  actor, whose `Person` gets `LAUNCHED` to the run. */
+  person?: string;
 }
 
 /** The workflow and agent step that is one orchestrator TURN
  *  (`src/orchestrator-seed.ts`, step `turn`). */
 export const ORCHESTRATOR_WORKFLOW_NAME = "orchestrator";
 export const ORCHESTRATOR_TURN_PATH = "orchestrator/turn";
-/** A hive user id is a cuid: `c` + 20–31 lowercase alphanumerics. */
-const USER_ID = /^c[a-z0-9]{20,31}$/;
 
-/** The hive user id in an actor of the form `<github_username>-<user_id>`
- *  (the part after the LAST hyphen), or the whole value when it is a bare id.
- *  Anything else — no actor, a non-person principal, an empty id, a bare
- *  handle — names nobody: undefined. */
-export function speakerUserId(actor: string | undefined): string | undefined {
-  const a = actor?.trim();
-  if (!a) return undefined;
-  const id = a.slice(a.lastIndexOf("-") + 1);
-  return USER_ID.test(id) ? id : undefined;
+/**
+ * The actor of a run a PERSON launched themself — their Jamie turn, a page's
+ * or an app's run, a host's turn as them, a run on their own credential from
+ * another strut — or undefined. Not a run another run started (a child, a
+ * job turn a Jamie turn started, a wake), a schedule's or a package's `on:`,
+ * a check, a trial, a stranger's public run or another strut's own: those
+ * hang off the run or the job that started them.
+ */
+export function personOf(start: RunEvent | undefined): string | undefined {
+  const actor = start?.actor?.trim();
+  if (!start || !actor) return undefined;
+  if (start.parentRunId || start.startedBy || start.wake || start.onWrite || start.automation || start.verify || start.trial) return undefined;
+  const o = start.origin;
+  return o === undefined || o === "app" || o === "host" || (o === "peer" && start.peerPerson === true) ? actor : undefined;
 }
 
 /** Pure: the nodes one run contributes (no graph access). */
@@ -431,25 +455,14 @@ export function projectRunEvents(workflow: string, runId: string, events: RunEve
     });
   }
 
-  // The speaker of an orchestrator turn: a PERSON's launch only (a peer's
-  // run without a person credential, a schedule's fire and a verify pass
-  // are not someone speaking).
-  let speaker: RunProjection["speaker"];
-  const origin = start?.origin ?? summary?.origin;
-  const actor = start?.actor ?? summary?.actor;
-  const personLaunch = origin === undefined || origin === "app" || origin === "host" || (origin === "peer" && start?.peerPerson === true);
-  const userId = speakerUserId(actor);
-  if (workflow === ORCHESTRATOR_WORKFLOW_NAME && personLaunch && userId && actor && sessionPaths.includes(ORCHESTRATOR_TURN_PATH)) {
-    speaker = { userId, actor, sessionPath: ORCHESTRATOR_TURN_PATH };
-  }
-
   const accessed = new Map<string, AccessedNode>();
   for (const e of events) {
     if (e.type !== "step.end") continue;
     for (const n of e.nodes ?? []) if (n && typeof n.ref_id === "string" && n.ref_id && !n.peer && !accessed.has(n.ref_id)) accessed.set(n.ref_id, n);
   }
 
-  return { run, sessions, toolCalls, accessed: [...accessed.values()], workflowHash: executedWorkflowHash(events), stepHashes: start?.stepHashes, job, speaker };
+  const launcher = personOf(start);
+  return { run, sessions, toolCalls, accessed: [...accessed.values()], workflowHash: executedWorkflowHash(events), stepHashes: start?.stepHashes, job, ...(launcher ? { person: launcher } : {}) };
 }
 
 /** The job's node (plans/job-index.md §6), from the index's view: the
@@ -549,8 +562,15 @@ function declaredArtifactIds(output: unknown): string[] {
 
 interface JobUpsert {
   jobRef: string;
+  /** Who started the job: the actor of its first run. */
+  createdBy?: string;
   /** The job's runs, as the index reads them. */
   runs: JobView["runs"];
+  /** The job's title and the files in its directory. */
+  title?: string;
+  files: string[];
+  /** The nodes its live links name (plans/work-about-a-node.md). */
+  about: string[];
   /** Artifact ref_ids by artifact id. */
   artifacts: Map<string, string>;
 }
@@ -567,7 +587,7 @@ async function upsertJob(backend: GraphBackend, jobs: JobReader | undefined, job
   if (!view) return null;
   const [node] = await backend.nodes.writeMany(await fit(backend, [jobNode(view)]), "upsert");
   const jobRef = node!.ref_id;
-  const out: JobUpsert = { jobRef, runs: view.runs, artifacts: new Map() };
+  const out: JobUpsert = { jobRef, runs: view.runs, files: view.files ?? [], about: [...new Set((view.about ?? []).map((l) => l.node))], artifacts: new Map(), ...(view.title ? { title: view.title } : {}), ...(view.createdBy ? { createdBy: view.createdBy } : {}) };
   const local = view.artifacts.filter((a) => !a.peer && !a.error);
   if (local.length && (await holds(backend, "StrutArtifact"))) {
     try {
@@ -584,6 +604,60 @@ async function upsertJob(backend: GraphBackend, jobs: JobReader | undefined, job
     }
   }
   return out;
+}
+
+/**
+ * A job's live links (plans/work-about-a-node.md) as `ABOUT` edges from its
+ * `StrutJob`, exactly: one to each linked node the graph holds, and an edge
+ * to a node no longer linked deleted. A node the graph does not hold gets
+ * none, and a write the graph refuses (another namespace's node, a
+ * package's private domain) is skipped with a warning.
+ */
+export async function writeJobAbout(backend: GraphBackend, jobRef: string, nodes: readonly string[]): Promise<{ written: number; removed: number }> {
+  const want = new Set(nodes);
+  const have = await backend.reader.neighbors(jobRef, { edge_types: ["ABOUT"], direction: "forward", limit: 1000 });
+  const present = new Set<string>();
+  let removed = 0;
+  for (const e of have.edges) {
+    if (e.source !== jobRef || e.edge_type !== "ABOUT") continue;
+    if (want.has(e.target)) present.add(e.target);
+    else if (await backend.edges.delete(e.ref_id)) removed++;
+  }
+  let written = 0;
+  for (const node of want) {
+    if (present.has(node) || !(await backend.reader.getNode(node).catch(() => null))) continue;
+    try {
+      await backend.edges.write({ edge: "ABOUT", source_ref_id: jobRef, target_ref_id: node });
+      written++;
+    } catch (e) {
+      console.warn(`[projector] ABOUT ${node} not written: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return { written, removed };
+}
+
+/** `writeJobAbout` for a job by its id, from about/link and about/unlink:
+ *  null when the graph has no node for the job yet (its first run's end
+ *  writes the node, links and all). */
+export async function writeJobAboutOf(backend: GraphBackend, job: string, nodes: readonly string[]): Promise<{ written: number; removed: number } | null> {
+  const node = await backend.reader.getNodeByKey("StrutJob", composeNodeKey(getStrutSchema("StrutJob")!, { job_id: job })).catch(() => null);
+  return node ? writeJobAbout(backend, node.ref_id, nodes) : null;
+}
+
+/** The job's `plan.md`, when it has an items block, as its `Plan` and
+ *  `PlanStep`s (plans.ts). An item's job is found by its key, and written
+ *  from the index when the graph has none yet. False when nothing was
+ *  written: no file, no block, or a graph whose `Plan` is not strut's. */
+async function projectPlan(backend: GraphBackend, jobs: JobReader | undefined, job: string, up: JobUpsert): Promise<boolean> {
+  if (!jobs?.read) return false;
+  const file = await jobs.read(job, PLAN_FILE);
+  const plan = file?.text ? readPlanFile(file.text) : null;
+  if (!plan || !(await holdsPlans(backend))) return false;
+  const jobSchema = getStrutSchema("StrutJob")!;
+  const jobRefOf = async (id: string): Promise<string | null> =>
+    (await backend.reader.getNodeByKey("StrutJob", composeNodeKey(jobSchema, { job_id: id })).catch(() => null))?.ref_id ?? (await ensureJobNode(backend, jobs, id));
+  await writePlan(backend, plan, { job, jobRef: up.jobRef, ...(up.title ? { title: up.title } : {}), jobRefOf });
+  return true;
 }
 
 /** `DERIVED_FROM`: each artifact → every node its `from` names that this
@@ -664,10 +738,13 @@ function oneAtATime<T>(all: WeakMap<GraphBackend, Slots<T>>, backend: GraphBacke
   const inFlight = slots;
   const slot = inFlight.get(key);
   if (slot?.queued) return slot.queued;
+  const queued = performance.now();
   const next: Promise<T> = (slot?.tail ?? Promise.resolve())
     .catch(() => undefined)
     .then(() => {
       if (entry.queued === next) delete entry.queued;
+      // How long it waited behind the one before it (src/pulse.ts).
+      waited("projector", performance.now() - queued);
       return fn();
     });
   const entry: { tail: Promise<T>; queued?: Promise<T> } = { tail: next, queued: next };
@@ -830,7 +907,7 @@ export async function projectRuns(backend: GraphBackend, store: RunStore, opts: 
         report.skipped++;
         continue;
       }
-      await projectRun(backend, store, workflow, runId, report, opts.jobs, opts.conversations, opts.proposals);
+      await projectRun(backend, store, workflow, runId, report, opts.jobs, opts.conversations, opts.proposals, opts.people);
     }
     // Once per workflow, settled runs or not: a graph projected before the
     // counts were written gets them here.
@@ -857,9 +934,14 @@ export async function projectRun(
   jobs?: JobReader,
   conversations?: ConversationReader,
   proposals?: ProposalReader,
+  people?: PeopleReader,
 ): Promise<string | null> {
   const { namespace: ns, dialect: d } = backend;
-  const [events, summary] = await Promise.all([store.getRunEvents(workflow, runId), store.getRunSummary(workflow, runId)]);
+  const [raw, rawSummary] = await Promise.all([store.getRunEvents(workflow, runId), store.getRunSummary(workflow, runId)]);
+  // Whoever reads the graph reads the run as anyone but its launcher does:
+  // a secret a step made for the launcher blanked (src/run-secrets.ts).
+  const secrets = runSecrets(raw);
+  const [events, summary] = [blankSecrets(raw, secrets), blankSecrets(rawSummary, secrets)];
   const p = projectRunEvents(workflow, runId, events, summary);
   if (!p) return null;
 
@@ -930,10 +1012,12 @@ export async function projectRun(
   // the index on every run of it — as fresh as the job's last finished run
   // — and `IN_JOB` from this run. No index, or no record (the job was
   // deleted): nothing written, and the node the graph holds stays.
+  let jobStarter: { actor: string; ref: string } | undefined;
   if (p.job) {
     const up = await upsertJob(backend, jobs, p.job);
     if (up) {
       edges.push({ edge: "IN_JOB", source_ref_id: runRef, target_ref_id: up.jobRef });
+      if (up.createdBy) jobStarter = { actor: up.createdBy, ref: up.jobRef };
       report.jobs++;
       // DELIVERED from this run to each artifact its output declares, read
       // as the fold reads a turn (a top-level, successful run), so
@@ -943,6 +1027,27 @@ export async function projectRun(
         for (const id of declaredArtifactIds(summary.output)) {
           const ref = up.artifacts.get(id);
           if (ref) edges.push({ edge: "DELIVERED", source_ref_id: runRef, target_ref_id: ref });
+        }
+      }
+      // What the job is about: its live links as ABOUT edges, set again at
+      // the end of each of its turns (a link made or removed on a finished
+      // job is written by about/link and about/unlink themselves).
+      if (line && !line.parentRunId) {
+        try {
+          await writeJobAbout(backend, up.jobRef, up.about);
+        } catch (e) {
+          console.warn(`[projector] job ${p.job}: ABOUT edges not written: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      // The job's plan (plans/plan-nodes.md): its `plan.md`'s items block as
+      // a `Plan` and its `PlanStep`s, read again at the end of each of the
+      // job's turns, whatever the turn's status. Best effort, like its
+      // artifacts: a failure never costs the run's projection.
+      if (line && !line.parentRunId && up.files.includes(PLAN_FILE)) {
+        try {
+          if (await projectPlan(backend, jobs, p.job, up)) report.plans++;
+        } catch (e) {
+          console.warn(`[projector] job ${p.job}: plan not written: ${e instanceof Error ? e.message : String(e)}`);
         }
       }
     }
@@ -991,43 +1096,194 @@ export async function projectRun(
       console.warn(`[projector] run ${workflow}/${runId}: proposals not written: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
-  // WHO SENT the turn — optional, and never allowed to fail the projection.
-  if (p.speaker && sessionRef.has(p.speaker.sessionPath)) {
+  // PEOPLE: who launched it (`personOf`) -LAUNCHED-> the run and -SENT-> a
+  // Jamie turn's session; who started its job -STARTED-> the job. Each
+  // optional, and never allowed to fail the projection.
+  const links: Array<{ actor: string; edge: string; target: string }> = [];
+  if (p.person) {
+    links.push({ actor: p.person, edge: "LAUNCHED", target: runRef });
+    const turn = workflow === ORCHESTRATOR_WORKFLOW_NAME ? sessionRef.get(ORCHESTRATOR_TURN_PATH) : undefined;
+    if (turn) links.push({ actor: p.person, edge: "SENT", target: turn });
+  }
+  if (jobStarter) links.push({ actor: jobStarter.actor, edge: "STARTED", target: jobStarter.ref });
+  for (const l of links) {
     try {
-      report.edges += await writeSpeakerEdges(backend, p.speaker.userId, sessionRef.get(p.speaker.sessionPath)!);
-    } catch {
-      // The graph has no member type / no SENT edge schema yet: nothing written.
+      const person = await personNode(backend, l.actor, people);
+      if (!person) continue;
+      await backend.edges.writeMany([{ edge: l.edge, source_ref_id: person, target_ref_id: l.target }]);
+      report.edges++;
+    } catch (e) {
+      // A graph with no `Person -SENT-> StrutAgentSession` rule refuses that one.
+      if (l.edge !== "SENT") console.warn(`[projector] run ${workflow}/${runId}: ${l.edge} not written: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
   return runRef;
 }
 
+const personWrites = new WeakMap<GraphBackend, Map<string, Promise<string | null>>>();
+
 /**
- * `SENT`: the speaker's EXISTING `HiveWorkspaceMember` (matched on `user_id`;
- * one per workspace they belong to, each its own node) → the turn's
- * `StrutAgentSession`. Nothing is ever created: no member, no edge. The edge
- * writer keeps one edge per (source, type, target), so projecting a run again
- * adds none.
- *
- * ONTOLOGY LIMIT: `SENT` is jarvis's (Person→Message/Email). Strut declares
- * and seeds `HiveWorkspaceMember/Person -SENT-> StrutAgentSession`
- * (`STRUT_EDGES`) wherever the source type exists; against a jarvis graph
- * whose ontology lacks that edge schema (and that strut did not seed) the
- * write is refused and swallowed — the schema then has to come from
- * jarvis-backend or a graph proposal. No `Person` fallback: `Person` has no
- * github-handle or user-id field to match on exactly.
+ * The ref_id of the `Person` whose `actor` this is, made when there is none,
+ * or null where strut keeps no actor on a Person (a `Person` a box declared
+ * keyed by its name, with no `actor`). A new Person is named as
+ * this strut names them (`people`), else by the actor; a name that is still
+ * the bare actor takes their name once one is known, and a name the graph
+ * gave them since (memory learned it) stays. One at a time per actor, so
+ * runs ending together make one Person; across processes the identifier
+ * rule refuses a second, and the one made first is used.
  */
-async function writeSpeakerEdges(backend: GraphBackend, userId: string, sessionRef: string): Promise<number> {
-  if (!(await holds(backend, "HiveWorkspaceMember"))) return 0;
+export function personNode(backend: GraphBackend, actor: string, people?: PeopleReader): Promise<string | null> {
+  let byActor = personWrites.get(backend);
+  if (!byActor) personWrites.set(backend, (byActor = new Map()));
+  const inFlight = byActor;
+  const running = inFlight.get(actor);
+  if (running) return running;
+  const p = ensurePerson(backend, actor, people).finally(() => inFlight.delete(actor));
+  inFlight.set(actor, p);
+  return p;
+}
+
+async function ensurePerson(backend: GraphBackend, actor: string, people?: PeopleReader): Promise<string | null> {
+  const schema = await backend.schemas.schema(PERSON_TYPE);
+  if (!schema || schema.key_spec !== "ref_id" || !schema.attributes["actor"]) return null;
   const { namespace: ns, dialect: d } = backend;
-  const rows = await backend.query(
-    `MATCH ${d.node("m", "HiveWorkspaceMember", { namespace: "$ns", user_id: "$uid" })} WHERE ${d.live("m")} RETURN DISTINCT m.ref_id AS ref_id`,
-    { ns, uid: userId },
-  );
-  const refs = [...new Set(rows.map((r) => r["ref_id"]).filter((r): r is string => typeof r === "string" && r !== ""))];
-  if (!refs.length) return 0;
-  await backend.edges.writeMany(refs.map((ref) => ({ edge: "SENT", source_ref_id: ref, target_ref_id: sessionRef })));
-  return refs.length;
+  const find = async () => {
+    const [row] = await backend.query(
+      `MATCH ${d.node("p", PERSON_TYPE, { namespace: "$ns", actor: "$actor" })} WHERE ${d.live("p")} RETURN p.ref_id AS ref_id, p.name AS name LIMIT 1`,
+      { ns, actor },
+    );
+    return typeof row?.["ref_id"] === "string" ? { ref: row["ref_id"], name: row["name"] } : undefined;
+  };
+  const name = (await people?.names([actor]).catch(() => undefined))?.[actor]?.name;
+  const held = await find();
+  if (held) {
+    if (name && held.name === actor) await backend.nodes.update(held.ref, { set: { name } });
+    return held.ref;
+  }
+  try {
+    return (await backend.nodes.write({ type: PERSON_TYPE, data: { name: name ?? actor, actor } }, "create")).ref_id;
+  } catch (e) {
+    const again = await find();
+    if (again) return again.ref;
+    throw e;
+  }
+}
+
+/** The ledger stamp of the one-time people backfill (`backfillPeople`). */
+export const PEOPLE_BACKFILL_MIGRATION_ID = "strut_people_backfill_v1";
+/** Nodes read per page by the backfill. */
+const BACKFILL_PAGE = 500;
+
+export interface PeopleBackfillReport {
+  /** `already_done`: the ledger holds the stamp, nothing read. `stopped`:
+   *  `stopped()` said so between pages, no stamp (the next boot starts over). */
+  status: "done" | "already_done" | "stopped" | "no_person_type";
+  /** Runs read whose `Person` got `LAUNCHED` (written or already there). */
+  runs: number;
+  /** Jobs whose `Person` got `STARTED`. */
+  jobs: number;
+  edges: number;
+}
+
+/**
+ * ONCE PER GRAPH, the people links the projector writes at each run's end,
+ * for what the graph already held before it did: `Person -LAUNCHED->` each
+ * `StrutRun` a person launched themself (read from its log's `run.start`,
+ * `personOf`), `-SENT->` a Jamie turn's session, and `-STARTED->` each
+ * `StrutJob` from its record's `createdBy`. Only nodes the graph holds: a
+ * run never projected gets nothing. A page at a time, its edges in one
+ * write; the edge writer keeps one edge per (source, type, target), so a
+ * run the projector linked since is no second edge. Stamped in the ledger
+ * when done; `stopped()` (strut closing) ends it between pages, unstamped.
+ * A graph whose `Person` is not strut's gets nothing, stamped.
+ */
+export async function backfillPeople(
+  backend: GraphBackend,
+  store: RunStore,
+  opts: { jobs?: JobReader; people?: PeopleReader; stopped?: () => boolean } = {},
+): Promise<PeopleBackfillReport> {
+  const report: PeopleBackfillReport = { status: "done", runs: 0, jobs: 0, edges: 0 };
+  const { namespace: ns, dialect: d } = backend;
+  const [ledger] = await backend.query(`MATCH (m:Migration {migration_id: $id}) RETURN count(m) AS c`, { id: PEOPLE_BACKFILL_MIGRATION_ID });
+  if (Number(ledger?.["c"] ?? 0) > 0) return { ...report, status: "already_done" };
+  const stamp = () => backend.schemaSource?.stampMigration(PEOPLE_BACKFILL_MIGRATION_ID);
+  const schema = await backend.schemas.schema(PERSON_TYPE);
+  if (!schema || schema.key_spec !== "ref_id" || !schema.attributes["actor"]) {
+    await stamp();
+    return { ...report, status: "no_person_type" };
+  }
+  const refs = new Map<string, string | null>();
+  const personRef = async (actor: string) => {
+    if (!refs.has(actor)) refs.set(actor, await personNode(backend, actor, opts.people));
+    return refs.get(actor)!;
+  };
+  const sessions = await holds(backend, "StrutAgentSession");
+  /** Every live node of `type` with `fields`, a page at a time by ref_id. */
+  async function* pages(type: string, fields: string[], where = "") {
+    let after = "";
+    for (;;) {
+      if (opts.stopped?.()) return;
+      const rows = await backend.query(
+        `MATCH ${d.node("n", type, { namespace: "$ns" })} WHERE ${d.live("n")} AND n.ref_id > $after${where} RETURN n.ref_id AS ref_id, ${fields.map((f) => `n.${f} AS ${f}`).join(", ")} ORDER BY n.ref_id LIMIT ${BACKFILL_PAGE}`,
+        { ns, after },
+      );
+      if (!rows.length) return;
+      yield rows;
+      after = String(rows[rows.length - 1]!["ref_id"]);
+      if (rows.length < BACKFILL_PAGE) return;
+    }
+  }
+  const write = async (edges: EdgeInput[], edge: string) => {
+    if (!edges.length) return;
+    try {
+      await backend.edges.writeMany(edges);
+      report.edges += edges.length;
+    } catch (e) {
+      // A graph with no `Person -SENT-> StrutAgentSession` rule refuses those.
+      if (edge !== "SENT") throw e;
+    }
+  };
+
+  for await (const rows of pages("StrutRun", ["run_id", "workflow_name"], " AND n.actor IS NOT NULL")) {
+    const launched: EdgeInput[] = [];
+    const turns: Array<{ person: string; runId: string }> = [];
+    for (const r of rows) {
+      const workflow = String(r["workflow_name"] ?? "");
+      const runId = String(r["run_id"] ?? "");
+      if (!workflow || !runId) continue;
+      const actor = personOf((await store.getRunStart(workflow, runId).catch(() => null)) ?? undefined);
+      const person = actor ? await personRef(actor) : null;
+      if (!person) continue;
+      launched.push({ edge: "LAUNCHED", source_ref_id: person, target_ref_id: String(r["ref_id"]) });
+      if (workflow === ORCHESTRATOR_WORKFLOW_NAME) turns.push({ person, runId });
+      report.runs++;
+    }
+    await write(launched, "LAUNCHED");
+    if (sessions && turns.length) {
+      const held = await backend.query(
+        `MATCH ${d.node("s", "StrutAgentSession", { namespace: "$ns", path: "$path" })} WHERE s.run_id IN $ids RETURN s.run_id AS run_id, s.ref_id AS ref_id`,
+        { ns, path: ORCHESTRATOR_TURN_PATH, ids: turns.map((t) => t.runId) },
+      );
+      const sessionOf = new Map(held.map((h) => [String(h["run_id"]), String(h["ref_id"])]));
+      await write(turns.flatMap((t) => (sessionOf.has(t.runId) ? [{ edge: "SENT", source_ref_id: t.person, target_ref_id: sessionOf.get(t.runId)! }] : [])), "SENT");
+    }
+  }
+  if (opts.jobs?.get) {
+    for await (const rows of pages("StrutJob", ["job_id"])) {
+      const started: EdgeInput[] = [];
+      for (const r of rows) {
+        const view = await opts.jobs.get(String(r["job_id"] ?? ""), { threads: false }).catch(() => null);
+        const person = view?.createdBy ? await personRef(view.createdBy) : null;
+        if (!person) continue;
+        started.push({ edge: "STARTED", source_ref_id: person, target_ref_id: String(r["ref_id"]) });
+        report.jobs++;
+      }
+      await write(started, "STARTED");
+    }
+  }
+  if (opts.stopped?.()) return { ...report, status: "stopped" };
+  await stamp();
+  return report;
 }
 
 /** One run that read a node (`runsThatRead`). */
@@ -1084,6 +1340,7 @@ export function projectRunOnce(
   jobs?: JobReader,
   conversations?: ConversationReader,
   proposals?: ProposalReader,
+  people?: PeopleReader,
 ): Promise<string | null> {
   let runs = projecting.get(backend);
   if (!runs) projecting.set(backend, (runs = new Map()));
@@ -1092,7 +1349,7 @@ export function projectRunOnce(
   const running = inFlight.get(key);
   if (running) return running;
   // Then the workflow's run counts, which now include this run.
-  const p = projectRun(backend, store, workflow, runId, emptyReport(), jobs, conversations, proposals)
+  const p = projectRun(backend, store, workflow, runId, emptyReport(), jobs, conversations, proposals, people)
     .then(async (ref) => {
       if (ref && !stepTypeOfRunKey(workflow)) await refreshWorkflowUsageOnce(backend, workflow);
       return ref;
@@ -1290,10 +1547,10 @@ async function writeChat(backend: GraphBackend, chatStore: ChatStore, meta: Chat
 /** Runs first (so chats can link to them), then chats. */
 export async function projectAll(
   backend: GraphBackend,
-  src: { store: RunStore; chatStore?: ChatStore; workflows: string[]; jobs?: JobReader; conversations?: ConversationReader; proposals?: ProposalReader },
-  opts: Omit<ProjectRunsOptions, "workflows" | "jobs" | "conversations" | "proposals"> = {},
+  src: { store: RunStore; chatStore?: ChatStore; workflows: string[]; jobs?: JobReader; conversations?: ConversationReader; proposals?: ProposalReader; people?: PeopleReader },
+  opts: Omit<ProjectRunsOptions, "workflows" | "jobs" | "conversations" | "proposals" | "people"> = {},
 ): Promise<ProjectReport> {
-  const a = await projectRuns(backend, src.store, { ...opts, workflows: src.workflows, jobs: src.jobs, conversations: src.conversations, proposals: src.proposals });
+  const a = await projectRuns(backend, src.store, { ...opts, workflows: src.workflows, jobs: src.jobs, conversations: src.conversations, proposals: src.proposals, people: src.people });
   const b = src.chatStore ? await projectChats(backend, src.chatStore) : emptyReport();
   return {
     runs: a.runs + b.runs,
@@ -1306,6 +1563,7 @@ export async function projectAll(
     unresolved: a.unresolved + b.unresolved,
     skipped: a.skipped + b.skipped,
     jobs: a.jobs + b.jobs,
+    plans: a.plans + b.plans,
     proposals: a.proposals + b.proposals,
     workflowUsage: a.workflowUsage + b.workflowUsage,
   };

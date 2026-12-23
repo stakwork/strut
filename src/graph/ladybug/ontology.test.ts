@@ -41,8 +41,10 @@ describe("ladybug ontology: the seed", { skip: tb.skip }, () => {
   it("a new file holds Thing and the seed types as Schema rows, their parent links and edge rules, stamped", async () => {
     const types = (await b.query(`MATCH (n:Node {node_type: 'Schema'}) RETURN n.type AS t ORDER BY t`)).map((r) => String(r["t"]));
     assert.deepEqual(types, ["Thing", ...LADYBUG_SCHEMAS.map((s) => s.type)].sort());
-    const parents = await b.query(`MATCH (c:Node {node_type: 'Schema'})-[r:SCHEMA_EDGE {is_parent: true}]->(p:Node {node_type: 'Schema', type: 'Thing'}) RETURN count(c) AS n`);
-    assert.equal(Number(parents[0]!["n"]), LADYBUG_SCHEMAS.length);
+    const parents = await b.query(`MATCH (c:Node {node_type: 'Schema'})-[r:SCHEMA_EDGE {is_parent: true}]->(p:Node {node_type: 'Schema'}) RETURN c.type AS child, p.type AS parent`);
+    assert.equal(parents.length, LADYBUG_SCHEMAS.length);
+    const parentOf = Object.fromEntries(parents.map((r) => [String(r["child"]), String(r["parent"])]));
+    for (const s of LADYBUG_SCHEMAS) assert.equal(parentOf[s.type], s.parent ?? "Thing", s.type);
     const run = (await b.schemaSource.schemaRow("strutrun"))!;
     assert.equal(run.type, "StrutRun");
     assert.equal(run.props["key_spec"], "strutrun-run_id");
@@ -67,9 +69,17 @@ describe("ladybug ontology: the seed", { skip: tb.skip }, () => {
     const step = (await b.schemas.schema("StrutStep"))!;
     assert.equal(step.isStrut, true);
     assert.equal(step.exact_key, true);
+    assert.equal(step.attributes["tier"], "?string");
     assert.deepEqual(step.vector_index, []);
     assert.deepEqual(step.domainLabels, ["Domain_strut"]);
     assert.equal(step.attributes["weight"], undefined);
+    const wfStep = (await b.schemas.schema("StrutWorkflowStep"))!;
+    assert.equal(wfStep.isStrut, true);
+    assert.equal(wfStep.exact_key, true);
+    assert.equal(wfStep.embed, false);
+    assert.equal((await b.schemaSource.schemaRow("StrutWorkflowStep"))!.props["untyped_search"], false);
+    assert.equal(wfStep.attributes["step_index"], "int");
+    assert.equal(wfStep.attributes["when_gate"], "?boolean");
     assert.equal((await b.schemas.schema("StrutWorkflow"))!.attributes["name"], "string", "a Strut type keeps its required name");
     assert.equal(await b.schemas.resolveType("StrutToolCall"), null, "the types the seed leaves out stay out");
     assert.equal(await b.schemas.resolveType("Schema"), null, "Schema is not a type a node is written as");

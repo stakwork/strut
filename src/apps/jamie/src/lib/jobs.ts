@@ -4,9 +4,10 @@
 // viewer), and a captcha's manifest, taps and answer (strut's
 // src/browser/captcha.ts, the job's `[captcha-answer]` turn).
 
-import { parseWalkthrough } from "@strut/kit/folds";
+import { parseWalkthrough, type WalkthroughFrame } from "@strut/kit/folds";
 import { servedFile } from "./artifacts";
-import type { JobHold, JobView, LastVerify, LedgerClaim } from "./types";
+import { inFlight } from "./chat";
+import type { JobHold, JobView, LastVerify, LedgerClaim, TokenUsage } from "./types";
 
 export type Tone = "running" | "ok" | "attention" | "failed" | "muted" | "merged";
 
@@ -22,6 +23,8 @@ export function jobLook(status: string | undefined, ask?: unknown): Look {
     case "paused":
     case "pending":
       return { label: status === "paused" ? "Paused" : "Running", tone: "running" };
+    case "cancelling":
+      return { label: "Stopping", tone: "running" };
     case "success":
       return ask ? { label: "Needs an answer", tone: "attention" } : { label: "Done", tone: "ok" };
     case "error":
@@ -33,6 +36,18 @@ export function jobLook(status: string | undefined, ask?: unknown): Look {
     default:
       return { label: "Ended", tone: "muted" };
   }
+}
+
+/** Whether the Stop action shows on a job card: the run is in flight, its
+ *  workflow is known (for `run/cancel`), and the thread is not read-only. */
+export function canStopJob(status: string | undefined, workflow: string | undefined, readOnly: boolean): boolean {
+  return !readOnly && !!workflow && inFlight(status);
+}
+
+/** Whether a job currently holds a live turn or workdir lock (`job/get`). */
+export function isJobRunning(view: Pick<JobView, "busy" | "runs"> | null | undefined): boolean {
+  if (!view) return false;
+  return Boolean(view.busy) || !!view.runs?.some((r) => inFlight(r.status));
 }
 
 /**
@@ -84,6 +99,8 @@ export interface LiveUpdate {
 export interface LiveItem {
   text: string;
   state: "todo" | "doing" | "done";
+  /** Carried over from an earlier turn of the job (job/status.ts `planUpdate`). */
+  earlier?: boolean;
 }
 
 /** A status update's checklist, what is whole of it; none when it has none. */
@@ -91,9 +108,21 @@ function checklist(u: LiveUpdate): LiveItem[] {
   const items = u.detail?.["items"];
   if (!Array.isArray(items)) return [];
   return items.flatMap((i): LiveItem[] => {
-    const { text, state } = (i ?? {}) as { text?: unknown; state?: unknown };
-    return typeof text === "string" && text && (state === "todo" || state === "doing" || state === "done") ? [{ text, state }] : [];
+    const { text, state, earlier } = (i ?? {}) as { text?: unknown; state?: unknown; earlier?: unknown };
+    return typeof text === "string" && text && (state === "todo" || state === "doing" || state === "done") ? [{ text, state, ...(earlier === true ? { earlier } : {}) }] : [];
   });
+}
+
+/** A turn's checklist as its card shows it once the turn ended (`status`,
+ *  its run's): done, every step, when it succeeded; the step under way
+ *  stopped (to do again) when it failed or was stopped. As strut settles
+ *  it when the run ends (src/jobs.ts `settleJobChecklist`), for a turn
+ *  that ended before strut did, or whose settled list the card missed.
+ *  Unchanged while the turn runs or waits. */
+export function settledChecklist(items: readonly LiveItem[], status: string | undefined): readonly LiveItem[] {
+  if (status === "success") return items.map((i) => (i.state === "done" ? i : { ...i, state: "done" }));
+  if (status === "error" || status === "cancelled" || status === "stale") return items.map((i) => (i.state === "doing" ? { ...i, state: "todo" } : i));
+  return items;
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -104,24 +133,43 @@ const VERDICTS: Array<[state: string, word: string]> = [
   ["planned", "waiting on a look"],
 ];
 
+/** Is `u` from a run the turn `runId` started — a workflow it ran under
+ *  the job (`journeys`, `browser-explore`), or a check one of those ran (a
+ *  journey's play)? Each reports as its own run. Run ids are millisecond
+ *  timestamps: one from the turn's start until the job's next turn
+ *  (`until`) is the turn's. */
+function launchedBy(u: LiveUpdate, runId: string, until?: string): boolean {
+  const id = Number(u.runId);
+  return Number.isFinite(id) && id >= Number(runId) && (until === undefined || id < Number(until));
+}
+
 /** What the live strip says under a running job: its own line of what it
  *  is doing and its checklist (`status`, the newest, and its `items`), and
  *  how many of each other thing — recordings, shots, what it holds, the
  *  checks' verdicts — never a list of them. Only updates of the run in
- *  flight (`runId`) when it is known. `holds` (`job/get`'s) name what it
+ *  flight (`runId`) when it is known: its line and checklist its own, the
+ *  other things its own or of the runs it started (`launchedBy`, before
+ *  `until`, the job's next turn), so a journey's frames show while the
+ *  `journeys` run it started plays them. `holds` (`job/get`'s) name what it
  *  holds: "pod held: <workspace>". */
-export function liveStrip(updates: readonly LiveUpdate[], runId?: string, holds?: readonly JobHold[]): { status?: string; items: LiveItem[]; tally: string[]; shot?: LiveUpdate } {
-  const mine = runId ? updates.filter((u) => !u.runId || u.runId === runId) : updates;
+export function liveStrip(
+  updates: readonly LiveUpdate[],
+  runId?: string,
+  holds?: readonly JobHold[],
+  until?: string,
+): { status?: string; items: LiveItem[]; tally: string[]; shot?: LiveUpdate } {
+  const own = runId ? updates.filter((u) => !u.runId || u.runId === runId) : updates;
+  const mine = runId ? updates.filter((u) => !u.runId || u.runId === runId || (u.kind !== "status" && launchedBy(u, runId, until))) : updates;
   let status: string | undefined;
   let items: LiveItem[] = [];
-  for (let i = mine.length - 1; i >= 0; i--) {
-    if (mine[i]!.kind === "status" && mine[i]!.title) {
-      status = mine[i]!.title;
-      items = checklist(mine[i]!);
+  for (let i = own.length - 1; i >= 0; i--) {
+    if (own[i]!.kind === "status" && own[i]!.title) {
+      status = own[i]!.title;
+      items = checklist(own[i]!);
       break;
     }
   }
-  const things = mine.filter((u) => u.kind !== "status" && u.kind !== "graph" && u.kind !== "verify" && u.kind !== "proposal");
+  const things = mine.filter((u) => u.kind !== "status" && u.kind !== "graph" && u.kind !== "verify" && u.kind !== "proposal" && u.kind !== "usage");
   const tally: string[] = [];
   const recordings = things.filter((u) => u.kind === "walkthrough");
   if (recordings.length) {
@@ -156,14 +204,16 @@ export function liveStrip(updates: readonly LiveUpdate[], runId?: string, holds?
 /** The live strip's tile for `liveStrip`'s `shot`, from the job's own
  *  files only. A shot is its own picture. A recording's picture is its
  *  newest frame, named in its manifest (`manifest`, read again at each of
- *  its updates, since it grows frame by frame). `open` is what a click
- *  opens beside the chat: the shot, or the recording to scrub. Paths are
- *  relative to the job's directory, as `run/files` reads them. */
+ *  its updates, since it grows frame by frame), with that frame's caption,
+ *  journey step and whether it stopped there (`frame`, drawn under it as the
+ *  player draws it). `open` is what a click opens beside the chat: the shot,
+ *  or the recording to scrub. Paths are relative to the job's directory, as
+ *  `run/files` reads them. */
 export function livePicture(
   shot: LiveUpdate,
   job: string,
   manifest?: string | null,
-): { open: string; manifest?: string; picture?: string; caption?: string } | null {
+): { open: string; manifest?: string; picture?: string; frame?: Pick<WalkthroughFrame, "caption" | "step" | "failed"> } | null {
   const url = (shot.url ?? "").split(/[?#]/, 1)[0]!;
   const served = servedFile(url);
   if (!served || !("job" in served) || served.job !== job) return null;
@@ -175,24 +225,8 @@ export function livePicture(
     open: url,
     manifest: served.rel,
     ...(at && "job" in at && at.job === job ? { picture: at.rel } : {}),
-    ...(frame?.caption ? { caption: frame.caption } : {}),
+    ...(frame ? { frame: { caption: frame.caption, ...(frame.step ? { step: frame.step } : {}), ...(frame.failed ? { failed: frame.failed } : {}) } } : {}),
   };
-}
-
-/** A claim's pill: its status, or that it waits on a person's look. */
-export type ClaimPill = LedgerClaim["status"] | "needs a look";
-
-/** The evidence id an external check waits on (a person's look), if any. */
-export function openSlot(claim: Pick<LedgerClaim, "checks">): string | undefined {
-  for (const c of claim.checks) {
-    const v: LastVerify | undefined = c.lastVerify;
-    if (v && "planned" in v) return v.planned;
-  }
-  return undefined;
-}
-
-export function claimPill(claim: LedgerClaim): ClaimPill {
-  return openSlot(claim) && claim.status !== "refuted" ? "needs a look" : claim.status;
 }
 
 /** How a check did on the latest pass, in words. */
@@ -215,9 +249,9 @@ export function checkWords(v: LastVerify | undefined): string | null {
   }
 }
 
-/** Claims that need the person first: a look, then refuted, then the rest. */
+/** What is wrong first: refuted, then never verified, then the rest. */
 export function sortClaims(claims: readonly LedgerClaim[]): LedgerClaim[] {
-  const rank = (c: LedgerClaim) => ({ "needs a look": 0, refuted: 1, unknown: 2, stale: 3, supported: 4 })[claimPill(c)];
+  const rank = (c: LedgerClaim) => ({ refuted: 0, unknown: 1, stale: 2, supported: 3 })[c.status];
   return [...claims].sort((a, b) => rank(a) - rank(b));
 }
 
@@ -352,6 +386,124 @@ export function answeredSince(runs: Array<{ runId: string; parentRunId?: string 
   return !!runs?.some((r) => !r.parentRunId && r.runId !== runId && Number(r.runId) > Number(runId));
 }
 
+// ── Token counts on a job card ───────────────────────────────────────────
+
+const nonNeg = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+
+/** Extract a `TokenUsage` from a run summary's `totals.usage`, a settled
+ *  turn's `details.usage`, or a live `usage` update's `detail`. Undefined
+ *  when nothing was spent. */
+export function parseUsage(raw: unknown): TokenUsage | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const u = raw as Record<string, unknown>;
+  const inputTokens = nonNeg(u["inputTokens"]);
+  const cacheReadTokens = nonNeg(u["cacheReadTokens"]);
+  const cacheWriteTokens = nonNeg(u["cacheWriteTokens"]);
+  const outputTokens = nonNeg(u["outputTokens"]);
+  const sum = inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens;
+  const totalTokens = nonNeg(u["totalTokens"]) || sum;
+  return sum > 0 || totalTokens > 0 ? { inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens, totalTokens } : undefined;
+}
+
+/** Live token usage for a turn while it runs: sums the latest `usage` update
+ *  per agent step id for `runId` (and child runs launched by it before
+ *  `until`). Undefined until at least one model step finishes. */
+export function liveUsage(updates: readonly LiveUpdate[], runId?: string, until?: string): TokenUsage | undefined {
+  const mine = runId ? updates.filter((u) => u.kind === "usage" && (!u.runId || u.runId === runId || launchedBy(u, runId, until))) : updates.filter((u) => u.kind === "usage");
+  if (!mine.length) return undefined;
+  const latest = new Map<string, TokenUsage>();
+  for (const u of mine) {
+    const parsed = parseUsage(u.detail);
+    if (parsed) latest.set(u.id ?? u.runId ?? "", parsed);
+  }
+  if (!latest.size) return undefined;
+  let inputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let outputTokens = 0;
+  let totalTokens = 0;
+  for (const u of latest.values()) {
+    inputTokens += u.inputTokens;
+    cacheReadTokens += u.cacheReadTokens;
+    cacheWriteTokens += u.cacheWriteTokens;
+    outputTokens += u.outputTokens;
+    totalTokens += u.totalTokens;
+  }
+  return totalTokens > 0 ? { inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens, totalTokens } : undefined;
+}
+
+/** The token usage to display on a job card: settled run totals first, then
+ *  settled `details.usage`, falling back to live `usage` updates while
+ *  in flight. */
+export function jobUsage(opts: {
+  runTotals?: unknown;
+  detailsUsage?: TokenUsage;
+  updates?: readonly LiveUpdate[];
+  runId?: string;
+  until?: string;
+}): TokenUsage | undefined {
+  return parseUsage(opts.runTotals) ?? parseUsage(opts.detailsUsage) ?? (opts.updates ? liveUsage(opts.updates, opts.runId, opts.until) : undefined);
+}
+
+/** Compact human-readable token count: "450", "12.3k", "1.4M". */
+export function formatTokenCount(n: number): string {
+  const v = Math.max(0, Math.round(n));
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
+  return String(v);
+}
+
+/** Input, cache (read + write), and output strings for a job card, plus an
+ *  exact comma-formatted hover title. */
+export function tokenBreakdown(u: TokenUsage): { input: string; cache: string; output: string; title: string } {
+  const cacheTotal = u.cacheReadTokens + u.cacheWriteTokens;
+  const exact = (n: number) => Math.round(n).toLocaleString("en-US");
+  const cacheDetail =
+    cacheTotal > 0 ? `${exact(cacheTotal)} (${exact(u.cacheReadTokens)} read, ${exact(u.cacheWriteTokens)} write)` : "0";
+  return {
+    input: formatTokenCount(u.inputTokens),
+    cache: formatTokenCount(cacheTotal),
+    output: formatTokenCount(u.outputTokens),
+    title: `Input: ${exact(u.inputTokens)} · Cache: ${cacheDetail} · Output: ${exact(u.outputTokens)}`,
+  };
+}
+
+/** The turn a job's card shows: its own run, or, on the job's newest card
+ *  in the thread (`follows`), the job's newest turn once the job took one
+ *  after it — a Go on its Requirements card, an answer to its question, any
+ *  job/continue — so its pill says what the job is doing now, not what it
+ *  asked before. `runs` are `job/get`'s, newest first. */
+export function cardTurn(
+  own: { workflow?: string; runId: string },
+  runs: ReadonlyArray<{ workflow: string; runId: string; parentRunId?: string }> | undefined,
+  follows: boolean,
+): { workflow?: string; runId: string } {
+  const newest = follows ? runs?.find((r) => !r.parentRunId) : undefined;
+  return newest && Number(newest.runId) > Number(own.runId) ? { workflow: newest.workflow, runId: newest.runId } : own;
+}
+
+/** The job's next turn after `runId` (`job/get`'s `runs`), if it took one:
+ *  where what `runId` started ends (`liveStrip`'s `until`). */
+export function nextTurn(runs: ReadonlyArray<{ runId: string; parentRunId?: string }> | undefined, runId: string): string | undefined {
+  let next: string | undefined;
+  for (const r of runs ?? []) if (!r.parentRunId && Number(r.runId) > Number(runId) && (next === undefined || Number(r.runId) < Number(next))) next = r.runId;
+  return next;
+}
+
+/** Has the job taken a turn since it delivered the artifact at `url` (using
+ *  `view.artifacts`'s own `runId` when present, else `fallbackRunId`)? */
+export function artifactAnswered(
+  view: Pick<JobView, "runs" | "artifacts"> | undefined,
+  url: string | undefined,
+  fallbackRunId: string | undefined,
+): boolean {
+  const path = url?.split(/[?#]/, 1)[0];
+  const delivered =
+    (path ? view?.artifacts?.find((a) => a.url?.split(/[?#]/, 1)[0] === path && a.runId)?.runId : undefined) ??
+    fallbackRunId;
+  return !!delivered && answeredSince(view?.runs, delivered);
+}
+
 // ── What the job holds (plans/job-claims.md §3) ──────────────────────────
 // `job/get`'s `holds`: what the job keeps alive beyond a run, as the tool
 // that claimed it wrote it — a pod, with its workspace's name in `note`, its
@@ -439,7 +591,8 @@ export function holdRows(job: string, holds: readonly JobHold[] | undefined, url
 }
 
 /** Opens a Concept page in the Knowledge app, by its ref_id. */
-export const conceptLink = (refId: string) => `?app=${encodeURIComponent("strut/knowledge")}&input=${encodeURIComponent(`node=${refId}`)}`;
+export const conceptLink = (refId: string, options?: { open?: "page" | "tab" }) =>
+  `?app=${encodeURIComponent("strut/knowledge")}&input=${encodeURIComponent(`node=${refId}`)}${options?.open ? `&open=${options.open}` : ""}`;
 
 /** When a hold was taken, short: the time today, else the day and time. */
 export function sinceWords(since: string | undefined, now = new Date()): string | undefined {

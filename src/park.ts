@@ -24,6 +24,8 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { isCancelledError } from "./run-control.js";
+
 /** What a step parks on: `<prefix>:<id>`, the prefix lowercase letters. */
 export const PARK_ON_RE = /^([a-z]+):(\S[^\n]*)$/;
 const ON_MAX = 256;
@@ -57,12 +59,37 @@ export function mergeParked(errs: unknown[]): ParkedError {
   return new ParkedError(errs.flatMap((e) => (isParkedError(e) ? e.on : [])));
 }
 
+/** A cancel beside branches that parked: the cancel wins (the run ends
+ *  cancelled) and carries their targets, so the run's end still tells each
+ *  source (`RunEndInfo.waitingOn`, `ParkSource.cancelled`). Anything but a
+ *  cancel is returned as it is. */
+export function cancelWithParked(err: unknown, others: unknown[]): unknown {
+  if (!isCancelledError(err) || err === null || typeof err !== "object") return err;
+  const on = [...new Set([err, ...others].flatMap(parkTargets))];
+  if (on.length) (err as { parkedOn?: string[] }).parkedOn = on;
+  return err;
+}
+
+/** What `err` waits on: a park's targets, or those a cancel carries. */
+export function parkTargets(err: unknown): string[] {
+  if (isParkedError(err)) return err.on;
+  const carried = (err as { parkedOn?: unknown } | null | undefined)?.parkedOn;
+  return Array.isArray(carried) ? (carried as string[]) : [];
+}
+
 /** What the runner asks before a step parks (`ctx.park`): is there a source
  *  for this target here? On the services bag as `parking`, set by
  *  createStrut. Without it nothing would ever wake the run, so a park fails
  *  the step instead. */
 export interface ParkingCapability {
   accepts(on: string): boolean;
+  /** What a run waits on may have happened: look again. For a source kept
+   *  by steps (a package that answers `human`, src/human-provider.ts),
+   *  which knows the run each thing of its own was asked by. The run is
+   *  resumed, each parked step runs again and decides for itself, so a
+   *  wake that comes early changes nothing; one for a run that does not
+   *  wait is dropped. */
+  wake?(workflow: string, runId: string): void;
 }
 
 /** Whoever a step parks on: told when the run it woke is cancelled, asked
@@ -184,6 +211,7 @@ export interface ParkingDeps {
 }
 
 export interface Parking extends ParkingCapability {
+  wake(workflow: string, runId: string): void;
   /** A source's way in: its prefix and the waker it wakes runs with. On
    *  registration every run waiting on that prefix is checked against it,
    *  so a settle the server never woke for (a restart in between) wakes
@@ -285,6 +313,7 @@ export function createParking(deps: ParkingDeps): Parking {
       const prefix = parkPrefix(on);
       return prefix !== null && sources.has(prefix);
     },
+    wake: (workflow, runId) => owe(workflow, runId),
     register(prefix, source) {
       if (!/^[a-z]+$/.test(prefix)) throw new Error(`parking: a prefix is lowercase letters, not "${prefix}"`);
       if (sources.has(prefix)) throw new Error(`parking: "${prefix}" is registered already`);

@@ -291,6 +291,34 @@ Config:
 - As an agent's tool (`agentTools`), the model sees a 0.6× copy of the image (`withMedia`).
 - `image` spends like `llm` and `agent`: never a page's call, a public tool or an AI-published app's grant.
 
+#### 4.1.6b `decide`
+
+Config:
+
+```ts
+{
+  state: string | object | unknown[],   // what the questions are about; templates resolve first
+  questions: Record<string,             // at least one; answers come back under the same names
+    | { type: "boolean", instructions, criteria?: { true?, false? } }
+    | { type: "choice", instructions, criteria: Record<string, string | null> }  // option → meaning
+    | { type: "score", instructions, criteria: string[] }                        // levels, lowest first, ≥ 2
+  >,
+  attachments?: boolean | Array<string | { path: string, name?: string, mediaType?: string }>,
+                        // default true: the files the run was launched with; false: none; a list: those files of the run
+  model?: string,       // google/gemini-decision-2, jev, or any language model
+  provider?: string,
+}
+```
+
+- Answers every question independently against the same state with a decision model (the AI SDK's `experimental_decide`): no text is generated.
+- The model also SEES files, after the state, each named: by default the ones the run was launched with (a screenshot a person attached; none for a step called as an agent's tool), as the `agent` step's `attachments`. A file is shown as a file when the model takes its type — Gemini Decision directly: images, PDFs, audio, video; through a gateway: png, jpeg, webp, gif; jev: png, jpeg; a language model: images — else as its text when it is text or a Word document; anything else is left out and named in `unseen`, never failing the step. A listed file that is not the run's fails the step before anything is sent.
+- `state` that is a JSON list is one value, never message parts.
+- Output: `{ answers, model, usage, cost, unseen? }`, each answer `{ type: "boolean", probability }`, `{ type: "choice", choice, probabilities? }` or `{ type: "score", score, probabilities? }` (`score` is a number from 0 to levels − 1). A workflow branches on one with `if`: `cond: "{{ triage.answers.is_bug.probability > 0.8 }}"`.
+- The model: a decision model by name (`google/gemini-decision-2`, Gemini's Decisions API; `jev`, TypeSafe's), else a language model answering in one structured-output call (no `probabilities` for choice or score). No model: `google/gemini-decision-2` where Google can answer (a Google key, or the deployment's LLM gateway, unless the host's `STRUT_MODELS` names no Google model); else jev when `TYPESAFE_AI_API_KEY` is set; else the deployment's language model.
+- Through an `llmAuth` grant (a gateway), Gemini Decision rides the gateway's OpenAI-compatible route (`/openai/v1/decisions`, the model named `gemini/…`).
+- `cost` is the input tokens at the model's price (Gemini Decision: $0.10 per million, nothing for output), reported through `withUsage`.
+- `decide` spends like `llm` and `agent`: never a page's call, a public tool or an AI-published app's grant.
+
 #### 4.1.7 `pack`
 
 Config: any object. Output: that object, template-resolved. The workflow's
@@ -332,24 +360,24 @@ child env is scrubbed, `secretsEnv` names are injected and masked.
 
 #### 4.1.9 `human`
 
-Config: `{ task, show?, files?, withinHours?, copies? }`. Output: `{ answer, by, task, pay?, answers? }`.
+Config: `{ task, show?, files?, withinHours?, copies? }`. Output: `{ answer, by, task, pay?, answers?, attachments? }`.
 
-A person as a step of a workflow (plans/human-steps.md §3). The step makes a
-TASK of the task type `task` in the task store (`ctx.services.tasks.ensure`,
-the one call of the store a step finds on its bag; `src/tasks/`) and the run PARKS on it (`ctx.park("task:<id>")`,
-RUN_CONTROL_SPEC §5.6): it leaves memory with `status: "waiting"`. A worker
-signed in to the type's app takes the task, answers it in the shape the type
-says, and the answer settles the task; the store, registered as the `task`
-park source, wakes the run, whose journal replays and whose `human` step runs
-again from the top and returns the answer. `by` is the worker's actor, `task`
-the task's id.
+A person as a step of a workflow. Who the people are, how a task reaches
+one and what an answer earns is an installed PACKAGE's: the one whose
+`strut.yaml` names `provides.human` (`src/human-provider.ts`, specs/API.md
+"A package answers the human step"). The step hands that package's `ask`
+step its config and its place in the run, and the run PARKS on
+`human:<package>:<id>` (RUN_CONTROL_SPEC §5.6): it leaves memory with
+`status: "waiting"`. A worker answers on the package's page, the package
+wakes the run, its journal replays, and the `human` step runs again from the
+top and returns the answer. `by` is the worker's actor, `task` the task's id.
 
 ```yaml
 - id: review
   type: human
   config:
-    task: pet-match          # the task type: an admin made it, with its app and answer shape
-    show:                    # what the worker's app is handed
+    task: pet-match          # the kind of work, by name: an admin made it in the package's admin page
+    show:                    # what the worker's page is handed
       lost: "{{ input.lost }}"
       guess: "{{ match.object }}"
     files: ["found.jpg", "lost/*.jpg"]
@@ -361,82 +389,41 @@ the task's id.
       config: { answer: "{{ match.object }}", by: model }
 ```
 
-- `task`: the task type's name. It must exist and be enabled (`unknown_type:`,
-  `type_disabled:` otherwise). The answer's shape, the app, the lease and the
-  pay are the type's, an admin's: the workflow cannot set them.
+- `task`: the kind of work's name. The package must hold it
+  (`unknown_type:` otherwise). The answer's shape, the page, the time a
+  worker has and the pay are the package's and its admin's: the workflow
+  cannot set them.
 - `show`: any JSON, at most 256 KB. Files are named, not inlined.
-- `files`: paths under the run's files — the job's directory on a job run,
-  else the run's artifacts, where `run/files` reads — kept with the task with
-  where they are rooted. `*` and `?` match within one folder (a name starting
-  with `.` only when the pattern's segment does), expanded when the task is
-  MADE, so its list is fixed; a file written later does not join it. A path
-  that is not a file, or a pattern that matches none, fails the step
-  (`task_file_missing:`) and makes no task. At most 200 files.
-- `withinHours`: how long the task may stay unanswered (fractions allowed);
-  the type's default otherwise. Past it the store's sweep expires the task,
-  which wakes the run, and the step fails `task_expired:`, so `onError`
-  applies. A task the run's cancel closed fails it `task_cancelled:`.
-- `copies` (plans/human-steps.md §7.6): how many workers answer, 1 by
-  default, at most the type's `copies.max` — a type with no copies rule asks
-  one (`bad_request: copies:` otherwise, and no task is made): each copy is
-  paid work, and how much a step may ask is the admin's. Each worker answers
-  on their own lease; a worker never answers one task twice. When every
-  answer asked for is in (a worker already at it is never cut off), the
-  type's rule decides: answers that match (`equal`, or a sealed step
-  comparing two) group, and a group of `agree` settles the task — `answer`
-  is the agreed one, `by` the first worker who gave it, and `answers` every
-  answer as `[{ answer, by, agrees }]` in the order given. Otherwise the
-  task asks one more worker (`onDisagree: more`, up to `max`), and then, or
-  at once with `fail`, it is DISPUTED: the step fails `task_disputed: the 3
-  answers to task <id> (<type>) did not agree`, so `onError` applies (asking
-  an expert's task type is the usual one). With `copies: 1` the output is as
-  it always was, with no `answers`. Each copy earns as any answer does, and
-  `pay` is every copy's; a disputed task's step fails, so its copies' pay is
-  not in the run's cost (an expired one's answered copies neither).
-- One task per workflow, run id and step path, whatever wakes the run: the
-  step finds the task it made. So `retry` reads the same closed task and fails
-  again; `onError` is how a workflow goes on without the answer.
-- Refused before any task is made where nothing could wake the run (a
-  single-step run, a public run, an agent's tool call: `park_refused:`) and
-  in a run that may not ask a person — a stranger's public run, a run another
-  strut launched with no person's credential, and the runs either started
-  (`refused:`).
-- A run cancelled — while it waits or while it runs — cancels the tasks it
-  left open. A run that fails keeps them, so a resume finds them.
-- `pay` (plans/human-steps.md §8.1): when the type pays, `{ msat, usd? }` —
-  what the answer earned, the type's pay when the worker took the task, and
-  its dollars at the rate (`GET /rate`) when the step returns. The step's
-  `step.end` then carries those dollars as `cost` with `modelCalls: 0`, so
-  the run's `totals.cost` counts its human work beside its model calls (a
-  journal replay counts nothing again). Never against a workflow's
-  `maxRunCostUsd` or the Mothership: they cap model calls at the gateway,
-  and a run stopped after a worker answered still owes the worker. With no
-  rate the output has `msat` alone and no cost is marked. What is OWED is
-  the ledger's record, written when the answer was accepted, held for the
-  type's `holdHours` (specs/API.md §22, "Pay"), never this output.
-- `attachments` (plans/human-steps.md §5.6): when the type takes files
-  with an answer (its `attachments` rule: a photo of a court paper), the
-  worker sends them with it, and they are saved in this run's artifacts as
-  `tasks/<task id>/<name>` before the run wakes. The output names them,
-  `[{ name, mediaType, size, path }]` (absent with none; with copies, each
-  of `answers` carries its own and these are the agreed answer's). An
-  `agent` step later in the run sees them on its prompt with `attachments:
+- `files`: paths under the run's files, at most 200. `withinHours`: how
+  long the task may stay unanswered. `copies`: how many workers answer, at
+  most 10. What each means past that (patterns, the default time, how
+  copies agree) is the package's.
+- The package finds the ask it made by workflow, run id and step path,
+  whatever wakes the run. So `retry` reads the same closed task and fails
+  again; `onError` is how a workflow goes on without the answer. A throw
+  of the package's `ask` is the step's error (`task_expired:`,
+  `task_cancelled:`, `task_disputed:`).
+- Refused before anything is asked: on a server where no package answers
+  (`no_provider:`); where nothing could wake the run (a single-step run, an
+  agent's tool call: `park_refused:`); and in a run that may not ask a
+  person — a run anyone may start, a run another strut launched with no
+  person's credential, and the runs either started (`park_refused:`).
+- A run cancelled — while it waits, or while it runs beside a parked
+  `human` step — tells the package's `cancel` step.
+- `pay`: when the answer earned, `{ msat, usd? }`. The step's `step.end`
+  then carries those dollars as `cost` with `modelCalls: 0`, so the run's
+  `totals.cost` counts its human work beside its model calls (a journal
+  replay counts nothing again). Never against a workflow's `maxRunCostUsd`
+  or the Mothership: they cap model calls at the gateway, and a run stopped
+  after a worker answered still owes the worker. What is OWED is the
+  ledger's record, written by the package through its pay door
+  (specs/API.md §16), never this output.
+- `attachments`: files a worker sent with the answer, saved in this run's
+  artifacts and named `[{ name, mediaType, size, path }]`. An `agent` step
+  later in the run sees them on its prompt with `attachments:
   "{{ <this step's id>.attachments }}"`: the agent's `attachments` takes a
   LIST of the run's files beside `true` (the files the run was launched
   with, the default) and `false`.
-- A worker answers in the task type's app, through the `task/*` steps
-  (`task/next`, `task/submit`, `task/skip`, `task/file`, `task/me`) on the
-  app door, as the page's signed-in viewer; an admin makes the task types
-  and grants them through the `/tasks` routes, or accepts the builder's
-  `task/set-type` proposal for a type, which grants it to nobody
-  (specs/API.md §22).
-- Tests (plans/human-steps.md §7) change nothing here. A task type with
-  `tests` mixes TESTS — tasks whose answer staff know, kept apart from every
-  run — among its tasks, to qualify and score its workers; a worker under
-  the type's threshold loses the type. A test is served as an instance with
-  no run, so answering one wakes none, and the step's task is only ever
-  answered by a worker who holds the type (specs/API.md §22, "Tests,
-  grading and standing").
 
 ### 4.2 Lib Steps
 

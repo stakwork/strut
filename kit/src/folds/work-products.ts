@@ -64,6 +64,7 @@ export interface WorkProduct {
   from: string[];
   app?: string;
   version?: string;
+  input?: Record<string, string>;
   peer?: string;
   via?: string;
   job?: string;
@@ -105,6 +106,14 @@ function declared(e: WorkProductEvent): unknown[] | undefined {
   return isRecord(obj) && Array.isArray(obj["artifacts"]) ? obj["artifacts"] : undefined;
 }
 
+/** An app's deep-link `input`: flat string/number/boolean values as strings. */
+function inputOf(v: unknown): Record<string, string> | undefined {
+  if (!isRecord(v)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, x] of Object.entries(v)) if (k && (typeof x === "string" || typeof x === "number" || typeof x === "boolean")) out[k] = String(x);
+  return Object.keys(out).length ? out : undefined;
+}
+
 function refs(v: unknown): string[] {
   return Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter(Boolean))] : [];
 }
@@ -132,9 +141,12 @@ export function foldWorkProducts(events: readonly WorkProductEvent[]): WorkProdu
       if (!isRecord(raw)) continue;
       const title = str(raw["title"]);
       if (!title) continue;
-      // Its own id, else where it is, else its title: strut's `artifactIdOf`
-      // (src/artifact-refs.ts), the same rule.
-      const id = str(raw["id"]) ?? str(raw["path"]) ?? str(raw["url"]) ?? str(raw["app"]) ?? title;
+      // Its own id, else where it is (an app with what it opens on), else its
+      // title: strut's `artifactIdOf` (src/artifact-refs.ts), the same rule.
+      const app = str(raw["app"]);
+      const input = app ? inputOf(raw["input"]) : undefined;
+      const place = input ? `${app}?${new URLSearchParams(Object.entries(input).sort(([a], [b]) => (a < b ? -1 : 1)))}` : app;
+      const id = str(raw["id"]) ?? str(raw["path"]) ?? str(raw["url"]) ?? place ?? title;
       const prev = byId.get(id);
       // Nothing after the run's own output changes what it said.
       if (prev?.final && !final) continue;
@@ -161,6 +173,7 @@ export function foldWorkProducts(events: readonly WorkProductEvent[]): WorkProdu
         const v = str(raw[k]);
         if (v) p[k] = v;
       }
+      if (input) p.input = input;
       if (raw["content"] !== undefined && raw["content"] !== null) p.content = raw["content"];
       byId.set(id, p); // a key already there keeps its place
     }

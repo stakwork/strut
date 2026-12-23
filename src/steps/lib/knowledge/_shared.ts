@@ -1,5 +1,7 @@
 import { isFirstParty, workflowOf, type StepContext } from "../../../core.js";
+import { jobRoot, readJobRecord, type JobBudget, type JobsCapability } from "../../../jobs.js";
 import { pageCall } from "../../../run-step.js";
+import { isAdminPage, sealedCaller } from "../../../sealed.js";
 import type { TrialsCapability } from "../../../trials.js";
 import type { GraphBackend } from "../../../graph/backend.js";
 import type { Proposal } from "../../../proposals.js";
@@ -46,19 +48,78 @@ export function requireTrials(ctx: StepContext | undefined, step: string): Trial
   return services.trials;
 }
 
+export { isAdminPage, sealedCaller };
+
 /**
  * Refused unless the call is strut's own page's, shown to an ADMIN of this
  * server, made by the page itself (as `knowledge/cycles` and
- * `proposal/decide` ask): what runs a page's checks, tests a change to it
- * and puts a wording on it. Never a workflow, an agent's tool, a member's
- * page or a model-written one: a trial spends, and a page's words are an
- * agent's rules.
+ * `proposal/decide` ask): what puts a wording on a Concept. Never a
+ * workflow, an agent's tool, a member's page or a model-written one: a
+ * Concept's words are an agent's rules.
  */
-export function requireAdminPage(ctx: StepContext | undefined, step: string): void {
-  const app = ctx?.app;
-  if (!app || !isFirstParty(app) || app.admin !== true || !pageCall(ctx!)) {
-    throw new Error(`${step} is an admin's: only strut's own page, shown to an admin of this server, runs a page's checks or changes what it is held to`);
+export function requireAdminPage(
+  ctx: StepContext | undefined,
+  step: string,
+  what = "runs a Concept's checks or changes what it is held to",
+): void {
+  if (!isAdminPage(ctx)) {
+    throw new Error(`${step} is an admin's: only strut's own page, shown to an admin of this server, ${what}`);
   }
+}
+
+/** The budget of the job the run spends (src/jobs.ts `budgetUsd`), READ:
+ *  undefined for a run with no job, a job with no budget, or one whose
+ *  budget cannot be read. A job is budgeted only when this answers. */
+export async function budgetOf(ctx: StepContext | undefined): Promise<JobBudget | undefined> {
+  const id = ctx?.budgetJob;
+  const jobs = (ctx?.services as { jobs?: Pick<JobsCapability, "budget"> } | undefined)?.jobs;
+  if (!id || !jobs?.budget) return undefined;
+  return jobs.budget(id).catch(() => undefined);
+}
+
+/**
+ * What starts spending — cases, trials, tests, a sample's read — is an
+ * admin's page's, or a run's whose job has a budget that was read (never
+ * just a job: `ctx.budgetJob` names every job's run), or a proposal the
+ * person accepted. Never a trial's own run. Separate from who reads sealed claims (`sealedCaller`).
+ */
+export async function requireAdminOrBudget(ctx: StepContext | undefined, step: string): Promise<{ budgeted: boolean }> {
+  if (ctx?.trial) throw new Error(`${step} is refused inside a trial`);
+  if (isAdminPage(ctx)) return { budgeted: !!(await budgetOf(ctx)) };
+  // A proposal the person accepted (a new check a job asked for on a card)
+  // is their own yes, which a budget only stands in for.
+  if (ctx?.proposal) {
+    await noteEvalJob(ctx);
+    return { budgeted: !!(await budgetOf(ctx)) };
+  }
+  if (await budgetOf(ctx)) {
+    await noteEvalJob(ctx);
+    return { budgeted: true };
+  }
+  throw new Error(`${step} is an admin's, or a budgeted job's: only strut's own page shown to an admin, or a run whose job has a budget (budgetUsd), may call it`);
+}
+
+/**
+ * Who may keep a past job as a test (knowledge/keep-job): it adds a case and
+ * runs nothing, so besides those who may give cases at all (an admin's
+ * page, a budgeted job, an accepted proposal), the job's OWN person may, on
+ * strut's own page (Jamie: a page's own call, never a run inside it).
+ */
+export async function requireKeeper(ctx: StepContext | undefined, step: string, job: string): Promise<void> {
+  if (ctx?.trial) throw new Error(`${step} is refused inside a trial`);
+  if (isAdminPage(ctx) || ctx?.proposal || (await budgetOf(ctx))) return;
+  if (ctx?.app && isFirstParty(ctx.app) && pageCall(ctx) && ctx.actor) {
+    const rec = await readJobRecord(jobRoot(dataDirOf(ctx), job)).catch(() => null);
+    if (rec && (rec.createdBy === ctx.actor || rec.actors?.includes(ctx.actor))) return;
+  }
+  throw new Error(`${step} is the job's own person's, on strut's own page, or an admin's`);
+}
+
+/** The server's data folder, as a step reads it. */
+function dataDirOf(ctx: StepContext | undefined): string {
+  const dir = (ctx?.services as { dataDir?: string } | undefined)?.dataDir;
+  if (!dir) throw new Error("this step needs the server's data folder (ctx.services.dataDir)");
+  return dir;
 }
 
 /** Who a proposal a step makes is by: the run (or, applying an accepted
@@ -74,4 +135,19 @@ export function proposerOf(ctx: StepContext): Proposal["by"] {
     ...(ctx.actor ? { actor: ctx.actor } : {}),
     ...(ctx.principal ? { principal: ctx.principal } : {}),
   };
+}
+
+/**
+ * A job that touches a Concept's checks — reads them, gives a claim cases,
+ * runs a trial or a test — works on evals from then on: its runs read the
+ * graph with raw queries off (src/runner.ts `bindTrial`), so the rubric an
+ * eval's sealed claims hold is never read around the typed reads, from its
+ * first touch rather than its first graded trial. Strut's admin page and a
+ * sealed harness are no job that optimizes.
+ */
+export async function noteEvalJob(ctx: StepContext | undefined): Promise<void> {
+  if (!ctx || isAdminPage(ctx) || sealedCaller(ctx)) return;
+  const trials = (ctx.services as { trials?: Partial<Pick<TrialsCapability, "markEval">> } | undefined)?.trials;
+  if (!trials?.markEval) return;
+  for (const job of new Set([ctx.job, ctx.budgetJob])) if (job) await trials.markEval(job);
 }

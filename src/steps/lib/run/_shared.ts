@@ -15,9 +15,10 @@ import type { RunCaller } from "../../../runs.js";
 export { requireRuns, type RunsCapability } from "../../../runs.js";
 
 /** Who asks (`RunCaller`): the step's actor and, for a page's call, its app
- *  — what opens a sealed workflow a person granted that app. */
-export function callerOf(ctx: { actor?: string; app?: RunCaller["app"] }): RunCaller {
-  return { ...(ctx.actor ? { actor: ctx.actor } : {}), ...(ctx.app ? { app: ctx.app } : {}) };
+ *  — what opens a sealed workflow a person granted that app — and, for a
+ *  host's call, the host (a paired device reaches only its own runs). */
+export function callerOf(ctx: { actor?: string; app?: RunCaller["app"]; host?: { name: string } }): RunCaller {
+  return { ...(ctx.actor ? { actor: ctx.actor } : {}), ...(ctx.app ? { app: ctx.app } : {}), ...(ctx.host ? { host: ctx.host.name } : {}) };
 }
 
 /** A step's `workflow` as its frame means it: inside a package, the

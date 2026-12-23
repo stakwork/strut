@@ -16,7 +16,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { decodeBolt11, encodeBolt11 } from "./bolt11.js";
 import { LightningError, checkPaymentHash, type Invoice, type InvoiceLookup, type LightningProvider, type ReceivedPayment } from "./lightning.js";
-import { lspFeeFloorMsat, NO_KEYSEND, NO_KEYSEND_CANCEL, type KeysendRequest, type KeysendResult, type PayRequest, type PayResult, type Payer } from "./payer.js";
+import { lspFeeFloorMsat, NO_KEYSEND, NO_KEYSEND_CANCEL, sphinxAddressLsp, type KeysendRequest, type KeysendResult, type PayRequest, type PayResult, type Payer } from "./payer.js";
 
 /** One invoice as the fake keeps it. Times are epoch ms. */
 export interface FakeInvoice {
@@ -216,8 +216,16 @@ export class FakePayer implements Payer {
   wallet?: FakeWallet;
   readonly #keysends = new Map<string, KeysendResult & { msat: number; address: string }>();
 
+  /** The LSP the fake daemon's own account is on, as its `GET /balance`
+   *  address says; undefined models a daemon that gives no address. */
+  lspPubkey?: string;
+
   minFeeMsat(msat: number): number {
     return lspFeeFloorMsat(msat);
+  }
+
+  async lsp(): Promise<string | undefined> {
+    return this.lspPubkey;
   }
 
   async pay(req: PayRequest): Promise<PayResult> {
@@ -252,7 +260,9 @@ export class FakePayer implements Payer {
     if (had) return this.#keysendAnswer(had);
     const outcome = this.outcomes.shift() ?? "settled";
     if (outcome instanceof LightningError) throw outcome;
-    if (req.maxFeeMsat < this.minFeeMsat(req.msat)) {
+    // An address on its own LSP is paid inside the mixer: any cap holds.
+    const ownLsp = !!this.lspPubkey && sphinxAddressLsp(req.address) === this.lspPubkey;
+    if (!ownLsp && req.maxFeeMsat < this.minFeeMsat(req.msat)) {
       throw new LightningError("wallet_refused", `max_fee_msat ${req.maxFeeMsat} is below the LSP's own fee limit for ${req.msat} msat, ${this.minFeeMsat(req.msat)}`, "max_fee_too_low");
     }
     const k: KeysendResult & { msat: number; address: string; maxFeeMsat?: number } = { id: req.id, msat: req.msat, address: req.address, state: outcome, feeMsat: 0, maxFeeMsat: req.maxFeeMsat };

@@ -75,10 +75,11 @@ import { loadYaml } from "../yaml.js";
 import { fileRefPath, resolvePackage, type CachedPackage } from "./cache.js";
 import { gitHostOfRef } from "./git-source.js";
 import { FORGE_STEPS, gitHostProblems, STRUT_GIT_HOSTS, type GitSecretOf } from "../git-hosts.js";
+import { humanProviderProblems } from "../human-provider.js";
 import { MANIFEST_FILE, readableSecrets, strutGrants, type DeclaredImage, type PackageItem } from "./format.js";
 import { strutGrantProblem } from "../job-seed.js";
 import type { InstallProgress } from "./progress.js";
-import { checkPackageTypes, registerPackageTypes, type CheckedTypes } from "./graph-types.js";
+import { checkPackageTypes, checkPrivateDomains, packageTypeStamps, registerPackageTypes, stampPackageTypes, type CheckedTypes } from "./graph-types.js";
 import {
   conceptHash,
   conceptPrefix,
@@ -105,6 +106,11 @@ export interface PackageDeps extends InstalledDeps {
    *  (core, lib, custom): which are strut's own, for a `job:` that names
    *  strut's steps. Without it the install grants none of strut's. */
   stepSources?(): StepSources;
+  /** The registry `getRegistry` returns already holds the steps of every
+   *  package installed here (a journey's copy, which runs the server's own
+   *  steps, src/journeys/copy.ts): a package's step found in it is that
+   *  package's, never one strut ships. */
+  registryHoldsPackages?: boolean;
   /** The claims layer; without one a package's claims are skipped, said. */
   claims?: ClaimsAuthoring | null;
   /** Fires `run_when: publish` checks, as any publish does. */
@@ -356,24 +362,38 @@ async function installSet(
 
   /** When this release went in: on every version it writes or stamps. */
   const at = new Date().toISOString();
-  const upstreamOf = (m: Member, item: Pick<PackageItem, "kind" | "name">): Upstream => ({
-    ...(m.key ? { key: m.key } : {}),
-    ...(m.commit ? { commit: m.commit } : {}),
-    package: m.info.manifest.package,
-    version: m.info.manifest.version,
-    digest: m.info.digest,
-    source: m.source,
-    secrets: readableSecrets(m.info.manifest),
-    ...(m.info.manifest.requires?.optional?.length ? { optional: m.info.manifest.requires.optional } : {}),
-    ...(m.info.manifest.requires?.git ? { git: true as const } : {}),
-    // What it provides, its forge steps by their full types (format.ts `gitHosts`).
-    ...(m.info.manifest.provides ? { provides: { ...m.info.manifest.provides, ...(m.info.gitHosts ? { git: m.info.gitHosts } : {}) } } : {}),
-    // What a group call records onto, its app by its full name (format.ts `calls`).
-    ...(m.info.calls ? { calls: m.info.calls } : {}),
-    // A workflow's run cap (`maxRunCostUsd:`), on its own version.
-    ...(item.kind === "workflow" && m.info.maxRunCostUsd?.[item.name] !== undefined ? { maxRunCostUsd: m.info.maxRunCostUsd[item.name] } : {}),
-    at,
-  });
+  const upstreamOf = (m: Member, item: Pick<PackageItem, "kind" | "name">): Upstream => {
+    const graphTypes = m.info.items
+      .filter((i) => i.kind === "type")
+      .map((i) => i.name)
+      .sort();
+    return {
+      ...(m.key ? { key: m.key } : {}),
+      ...(m.commit ? { commit: m.commit } : {}),
+      package: m.info.manifest.package,
+      version: m.info.manifest.version,
+      digest: m.info.digest,
+      source: m.source,
+      secrets: readableSecrets(m.info.manifest),
+      ...(m.info.manifest.requires?.optional?.length ? { optional: m.info.manifest.requires.optional } : {}),
+      ...(m.info.manifest.requires?.git ? { git: true as const } : {}),
+      ...(m.info.manifest.requires?.pay ? { pay: true as const } : {}),
+      ...(m.info.manifest.requires?.invites ? { invites: true as const } : {}),
+      ...(m.info.manifest.requires?.sphinx ? { sphinx: true as const } : {}),
+      // What it provides, its forge steps by their full types (format.ts `gitHosts`).
+      // And the steps that answer `human`, the same way (format.ts `human`).
+      ...(m.info.manifest.provides ? { provides: { ...m.info.manifest.provides, ...(m.info.gitHosts ? { git: m.info.gitHosts } : {}), ...(m.info.human ? { human: m.info.human } : {}), ...(m.info.workerSteps ? { worker: m.info.workerSteps } : {}), ...(m.info.journey ? { journey: m.info.journey } : {}), ...(m.info.cleanup ? { cleanup: m.info.cleanup } : {}) } } : {}),
+      // The graph domains it keeps to itself (format.ts `private.domains`).
+      ...(m.info.manifest.private ? { privateDomains: m.info.manifest.private.domains } : {}),
+      // What a group call records onto, its app by its full name (format.ts `calls`).
+      ...(m.info.calls ? { calls: m.info.calls } : {}),
+      // A workflow's run cap (`maxRunCostUsd:`), on its own version.
+      ...(item.kind === "workflow" && m.info.maxRunCostUsd?.[item.name] !== undefined ? { maxRunCostUsd: m.info.maxRunCostUsd[item.name] } : {}),
+      // The package's declared `graph/*.yaml` types (node/add-claim & node/verify fence).
+      ...(graphTypes.length ? { graphTypes } : {}),
+      at,
+    };
+  };
   const publish = { source: opts.door, ...(opts.actor ? { actor: opts.actor } : {}) };
   const reports = new Map(members.map((m) => [m.info.manifest.package, [] as PackageInstallReport["items"]]));
   const wrote: Wrote[] = [];
@@ -578,6 +598,22 @@ async function installSet(
     throw err;
   }
 
+  // Each release's types carry its stamp, so a package of graph types alone
+  // is listed as installed (installed.ts); a type its earlier release
+  // declared and this one does not loses it. Once everything else is in, as
+  // the versions' stamps: a failed install leaves its package unlisted (its
+  // types stay, as types always do).
+  if (deps.graph) {
+    await stampPackageTypes(
+      deps.graph,
+      members.map((m) => ({
+        package: m.info.manifest.package,
+        stamp: { package: m.info.manifest.package, version: m.info.manifest.version, digest: m.info.digest, source: m.source, ...(m.commit ? { commit: m.commit } : {}), door: opts.door, at },
+        types: m.info.items.filter((i) => i.kind === "type").map((i) => i.name),
+      })),
+    );
+  }
+
   // The repo's door: the versions whose content is the commit's, stamped
   // with it in place (`PublishOptions.stamp`) — the package wrote them now.
   for (const { m, item } of stamps) {
@@ -635,19 +671,30 @@ async function installSet(
     if (retiring.some((r) => r.go && r.item.kind === "step")) await deps.getRegistry();
   }
 
-  // The contract, once everything it names is here. A claim that will not
-  // write is said, never a reason to take the install back: the code is in.
+  // The contract, once everything it names is here: each member's claims
+  // about its steps and workflows, as the release has them, whether or not
+  // the install wrote the item — so a release that changes only a check
+  // reaches every box that follows it (`applyPackageClaims`: what the
+  // package wrote follows its files, a claim or check they drop retired;
+  // what anyone else wrote stays). A claim
+  // that will not write is said, never a reason to take the install back:
+  // the code is in.
   const published = new Set(wrote.map((w) => `${w.kind}:${w.name}`));
-  if (checked.members.some((m) => m.claims.some((c) => published.has(`${c.subject.kind}:${c.subject.name}`)))) tell({ phase: "claims" });
+  if (checked.members.some((m) => m.claims.some((c) => c.claims.length))) tell({ phase: "claims" });
   for (const m of checked.members) {
-    for (const c of m.claims) {
-      if (!published.has(`${c.subject.kind}:${c.subject.name}`)) continue;
-      if (!deps.claims) {
-        warnings.push(`the claims of ${c.subject.name} were not recorded: this server keeps no claims (they need a graph)`);
-        continue;
+    if (!m.claims.length) continue;
+    if (!deps.claims) {
+      for (const c of m.claims) {
+        if (c.claims.length && published.has(`${c.subject.kind}:${c.subject.name}`)) warnings.push(`the claims of ${c.subject.name} were not recorded: this server keeps no claims (they need a graph)`);
       }
-      const r = await deps.claims.applyClaimsArg(c.subject, c.claims, { publisher: m.info.manifest.package, scoped: false });
-      if (r.error) warnings.push(`${c.subject.name}: ${r.error}`);
+      continue;
+    }
+    const outcomes = await deps.claims.applyPackageClaims(m.claims, m.info.manifest.package);
+    for (const [i, c] of m.claims.entries()) {
+      const o = outcomes[i]!;
+      if (o.error) warnings.push(`${c.subject.name}: its claims were not all recorded: ${o.error}`);
+      // `run_when: publish` checks, over a version written now or a contract that changed.
+      if (!published.has(`${c.subject.kind}:${c.subject.name}`) && !o.added && !o.checks) continue;
       const ref: SubjectRef = c.subject.kind === "step" ? { kind: "step", type: c.subject.name } : { kind: "workflow", name: c.subject.name };
       await deps.verifyPublish?.(ref).catch(() => undefined);
     }
@@ -792,6 +839,8 @@ interface Checked {
   types: CheckedTypes;
 }
 
+/** A step or workflow a member ships, with its claims: none when its file
+ *  carries none, and what the package said about it is then retired. */
 interface MemberClaims {
   subject: { kind: "workflow" | "step"; name: string };
   claims: NonNullable<ReturnType<typeof readClaimsBlock>>;
@@ -884,7 +933,7 @@ async function checkSet(
         // the package reads as the repo's and the fork as its pending edit.
         out.plan.set(keyOf(item), at ? (take.takeOver && at.modified ? { action: "diverge" } : await planItem(deps, m, item, at, door, team)) : { action: "new" });
         if (item.kind === "step" && isSealedStep(item.name, undefined, sealed)) problems.push(`${item.name} is in a sealed namespace (${sealed.join(", ")}): those are strut's`);
-        if (item.kind === "step" && !at && registry[item.name] && !workspaceSteps.includes(item.name)) problems.push(`${item.name} is a step strut ships`);
+        if (item.kind === "step" && !at && registry[item.name] && !workspaceSteps.includes(item.name) && !deps.registryHoldsPackages) problems.push(`${item.name} is a step strut ships`);
         if (item.kind === "app" && isFirstPartyName(item.name)) problems.push(`the app ${item.name} is under ${FIRST_PARTY_PREFIX}: those are strut's`);
       }
       if (item.kind === "concept") {
@@ -902,6 +951,13 @@ async function checkSet(
       { by: "strut", git: STRUT_GIT_HOSTS },
       ...[...installed.values()].filter((p) => !inSet.has(p.package) && holdsItsOwn(p)).map((p) => ({ by: p.package, ...(p.provides?.git ? { git: p.provides.git } : {}) })),
       ...members.map((m) => ({ by: m.info.manifest.package, ...(m.info.gitHosts ? { git: m.info.gitHosts } : {}) })),
+    ]),
+  );
+  // One package answers the `human` step on the box (src/human-provider.ts).
+  problems.push(
+    ...humanProviderProblems([
+      ...[...installed.values()].filter((p) => !inSet.has(p.package) && holdsItsOwn(p)),
+      ...members.map((m) => ({ package: m.info.manifest.package, ...(m.info.human ? { provides: { human: m.info.human } } : {}) })),
     ]),
   );
   if (problems.length) throw conflict(problems.join("; "));
@@ -952,19 +1008,20 @@ async function checkSet(
         }
         bad.push(...namesIn(parsed.steps as Step[], stepHere, workflowHere).map((p) => `${item.path} ${p}`));
         const block = readClaimsBlock(parsed);
-        if (block) {
-          bad.push(...checkTypes(block, stepHere).map((p) => `${item.path} claims: ${p}`));
-          claims.push({ subject: { kind: "workflow", name: item.name }, claims: own(block) });
-        }
+        if (block) bad.push(...checkTypes(block, stepHere).map((p) => `${item.path} claims: ${p}`));
+        claims.push({ subject: { kind: "workflow", name: item.name }, claims: block ? own(block) : [] });
       } else if (item.kind === "step" && !isHelper(item)) {
         const findings = lintStepSource(await readFile(join(m.info.dir, item.path), "utf-8"));
         if (findings.length) out.warnings.push(`${item.name} reaches past ctx.services:\n${formatStepLint(findings)}`);
-        if (!item.claims) continue;
+        const subject = { kind: "step" as const, name: item.name };
+        if (!item.claims) {
+          claims.push({ subject, claims: [] });
+          continue;
+        }
         try {
           const block = readClaimsBlock({ claims: loadYaml(await readFile(join(m.info.dir, item.claims), "utf-8")) });
-          if (!block) continue;
-          bad.push(...checkTypes(block, stepHere).map((p) => `${item.claims}: ${p}`));
-          claims.push({ subject: { kind: "step", name: item.name }, claims: own(block) });
+          if (block) bad.push(...checkTypes(block, stepHere).map((p) => `${item.claims}: ${p}`));
+          claims.push({ subject, claims: block ? own(block) : [] });
         } catch (err) {
           bad.push(`${item.claims}: ${(err instanceof Error ? err.message : String(err)).replace("Workflow YAML has an invalid `claims:` block", "not a list of claims")}`);
         }
@@ -1075,9 +1132,19 @@ async function checkSet(
   const typeProblems: string[] = [];
   out.types = await checkPackageTypes(
     deps.graph,
-    members.map((m) => ({ pkg: m.info.manifest.package, dir: m.info.dir, items: m.info.items, read: (path: string) => readFile(join(m.info.dir, path), "utf-8") })),
+    // An update's own types: what its installed release declared.
+    members.map((m) => ({ pkg: m.info.manifest.package, dir: m.info.dir, items: m.info.items, read: (path: string) => readFile(join(m.info.dir, path), "utf-8"), own: installed.get(m.info.manifest.package)?.graphTypes })),
     typeProblems,
     out.warnings,
+  );
+  if (typeProblems.length) throw conflict(typeProblems.join("; "));
+  // The domains a package keeps to itself: one package's, its own types alone.
+  await checkPrivateDomains(
+    deps.graph,
+    members.map((m) => ({ pkg: m.info.manifest.package, domains: m.info.manifest.private?.domains ?? [], kept: installed.get(m.info.manifest.package)?.privateDomains })),
+    out.types,
+    [...installed.values()].filter((p) => !inSet.has(p.package) && holdsItsOwn(p)),
+    typeProblems,
   );
   if (typeProblems.length) throw conflict(typeProblems.join("; "));
   return { ...out, members: withClaims };
@@ -1389,6 +1456,13 @@ export async function uninstallPackage(
     retire.splice(0, retire.length, ...retire.filter((r) => !held.has(r.name)));
     const retired = schema ? new Set(await retireConcepts(deps.graph, schema, { dir: "", prefix: conceptPrefix(pkg) }, retire)) : new Set<string>();
     for (const name of pages.map((i) => i.name).filter((n) => retired.has(n))) result.removed.push({ kind: "concept", name });
+  }
+  // Its graph types stay (a type is never removed: nodes may be of it); they
+  // stop carrying its stamp, so it is no longer listed for them.
+  if (deps.graph) {
+    const types = (await packageTypeStamps(deps.graph)).filter((t) => t.stamps.some((s) => s.package === pkg)).map((t) => t.type);
+    for (const name of types) result.kept.push({ kind: "type", name, reason: "a graph type stays: nodes may be of it" });
+    if (types.length) await stampPackageTypes(deps.graph, [{ package: pkg, types: [] }]);
   }
   return result;
 }

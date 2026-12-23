@@ -1,0 +1,44 @@
+# fixtures/job.yaml's job, whose first turn also stops on a question (`ask`)
+# beside its Requirements card, and whose later turn — Go's — takes a few
+# seconds, so a journey sees the job's card while that turn runs.
+name: job
+steps:
+  - id: dir
+    type: job/dir
+  - id: card
+    type: exec
+    config:
+      cmd: sh
+      args: ["-c", 'cp "$STRUT_DATA_ROOT/journey/prd.json" prd.json']
+      cwd: "{{ dir.path }}"
+  - id: first
+    type: if
+    depends: card
+    config: { cond: "{{ input.prompt == '[plan] Custom cake orders' }}" }
+  - id: hand
+    type: pack
+    depends: first
+    when: true
+    config:
+      text: Here is what I understood.
+      ask: Is this what you meant? Press Go on the card.
+      artifacts:
+        - { id: prd, kind: prd, title: Custom cake orders, label: Requirements, path: prd.json }
+  - id: work
+    type: exec
+    depends: first
+    when: false
+    config: { cmd: sleep, args: ["8"] }
+  - id: answer
+    type: pack
+    depends: work
+    config:
+      text: Got it.
+      artifacts: []
+  - id: result
+    type: pack
+    depends: [hand, answer]
+    config:
+      text: "{{ hand ? hand.text : answer.text }}"
+      ask: "{{ hand ? hand.ask : '' }}"
+      artifacts: "{{ hand ? hand.artifacts : answer.artifacts }}"

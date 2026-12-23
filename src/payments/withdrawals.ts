@@ -179,12 +179,13 @@ export type WithdrawErrorCode =
   | "other_wallet"
   | "not_pending"
   | "reading"
+  | "test_person"
   | LightningError["code"];
 
 /** A refusal: the route answers `status` with `{ error, code, walletCode? }`. */
 export class WithdrawError extends Error {
   constructor(
-    readonly status: 400 | 404 | 409 | 502 | 503,
+    readonly status: 400 | 403 | 404 | 409 | 502 | 503,
     readonly code: WithdrawErrorCode,
     message: string,
     readonly walletCode?: string,
@@ -219,7 +220,13 @@ export interface WithdrawalsDeps {
    *  (plans/support-chat.md §6). Called once it is in the books; never
    *  waited on. */
   paid?: (payout: { key: string; worker: string; msat: number }) => void;
+  /** A load test's person (src/tests.ts): never paid. Each send refuses one
+   *  before the payer is asked (plans/scale-tests.md ruling 6). */
+  testPerson?: (actor: string) => boolean;
 }
+
+/** What a test person is answered at every door that sends sats. */
+export const TEST_PERSON_REFUSAL = "a load test's person is never paid: their earnings are counted, nothing is sent";
 
 export interface Withdrawals {
   /** Pay an invoice out (a person's withdrawal; item 9's purchase). */
@@ -472,9 +479,11 @@ export function createWithdrawals(deps: WithdrawalsDeps): Withdrawals {
   const otherWallet = (p: PendingWithdrawal, payer: Payer) =>
     new WithdrawError(409, "other_wallet", `this payment went out through another wallet (${p.payer || "an earlier one"}), not ${payer.id}: set that wallet back to read it, or record it as paid or drop it`);
 
+  const testPerson = (actor: string | undefined) => !!actor && !!deps.testPerson?.(actor);
   const api: Withdrawals = {
     async withdraw(o) {
-      if (o.purpose === "worker") throw new WithdrawError(400, "worker_send", "a worker's payout is their own withdrawal (task/withdraw, POST /visitors/withdraw), never an admin's send");
+      if (testPerson(o.actor)) throw new WithdrawError(403, "test_person", TEST_PERSON_REFUSAL);
+      if (o.purpose === "worker") throw new WithdrawError(400, "worker_send", "a worker's payout is their own withdrawal (their page's Withdraw, POST /visitors/withdraw), never an admin's send");
       let inv;
       try {
         inv = decodeBolt11(o.invoice);
@@ -562,6 +571,10 @@ export function createWithdrawals(deps: WithdrawalsDeps): Withdrawals {
         expiresAt: Math.floor((now() + KEYSEND_STALE_MS) / 1000),
         answered: false,
       };
+      if (testPerson(o.actor)) {
+        await fail(p, TEST_PERSON_REFUSAL);
+        throw new WithdrawError(403, "test_person", TEST_PERSON_REFUSAL);
+      }
       const payer = await deps.payer();
       if (!payer || !payer.keysend) {
         // Refused before it was on file: nothing went, the reserve goes back.
@@ -607,10 +620,11 @@ export function createWithdrawals(deps: WithdrawalsDeps): Withdrawals {
       };
       /** Refused before it was on file: nothing went, the reserve goes back
        *  — through the ledger alone, so another send's record is never dropped. */
-      const refuse = async (status: 400 | 409, code: WithdrawErrorCode, why: string): Promise<never> => {
+      const refuse = async (status: 400 | 403 | 409, code: WithdrawErrorCode, why: string): Promise<never> => {
         await (await deps.ledger()).payoutFailed({ key: hash, why, at: now() });
         throw new WithdrawError(status, code, why);
       };
+      if (testPerson(o.actor)) return refuse(403, "test_person", TEST_PERSON_REFUSAL);
       // Another send of this invoice is out (an admin's withdrawal, a
       // purchase): never two, and its record stays as it is.
       if (await find(hash)) return refuse(409, "reading", "this invoice is already being paid here: make a new one");

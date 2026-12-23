@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { appendFile, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { APP_CALL_LOG, APP_MONITOR_LIMITS as L, USAGE_DIR, createAppMonitor, type AppCall, type AppMonitorOptions } from "./monitor.js";
 
 /**
@@ -108,17 +110,17 @@ describe("app monitor", () => {
   });
 
   it("volume for a worker's steps: per viewer, not per version (plans/human-steps.md §5.2)", () => {
-    const perViewer = (type: string) => type.startsWith("task/");
+    const perViewer = (type: string) => type.startsWith("acme/work/");
     const { monitor, call } = setup({ perViewer });
     // Six hundred workers each asking once: a busy app, no warning.
-    for (let i = 0; i < L.volume.minute; i++) call({ type: "task/next", viewer: `w${i}`, config: { wait: 25 } });
+    for (let i = 0; i < L.volume.minute; i++) call({ type: "acme/work/next", viewer: `w${i}`, config: { wait: 25 } });
     assert.deepEqual(monitor.report("dash").warnings, []);
-    assert.equal(monitor.report("dash").types.find((t) => t.type === "task/next")?.calls, L.volume.minute, "still counted");
+    assert.equal(monitor.report("dash").types.find((t) => t.type === "acme/work/next")?.calls, L.volume.minute, "still counted");
     // One worker in a loop: a warning, on the worker steps per viewer.
-    for (let i = 0; i < L.volume.minute; i++) call({ type: i % 2 ? "task/me" : "task/file", viewer: "loop", config: { i: i % 3 } });
+    for (let i = 0; i < L.volume.minute; i++) call({ type: i % 2 ? "acme/work/me" : "acme/work/file", viewer: "loop", config: { i: i % 3 } });
     const vol = monitor.report("dash").warnings.filter((w) => w.kind === "volume");
     assert.deepEqual(vol.map((w) => [w.window, w.perViewer, w.peak]), [["1m", true, L.volume.minute]]);
-    assert.match(vol[0]!.message, /one viewer made 600 worker calls \(task\/\*\) in a minute/);
+    assert.match(vol[0]!.message, /one viewer made 600 worker calls in a minute/);
     assert.match(vol[0]!.fix, /useTask/);
     // The version's own count holds the other steps alone.
     for (let i = 0; i < L.volume.minute - 1; i++) call({ viewer: `v${i % 50}`, config: { i: i % 7 } });
@@ -176,6 +178,45 @@ describe("app monitor — the call log (plans/app-calls.md)", () => {
     assert.deepEqual(monitor.calls("dash", "bob").calls.map((c) => [c.type, c.config]), [["app/report-error", '{"message":"boom"}']], "the page's errors are in it, in place");
     assert.deepEqual(monitor.calls("dash", undefined).calls.map((c) => c.config), [undefined], "no viewer: the calls made with none; an empty config left out");
     assert.deepEqual(monitor.calls("other", "ann").calls, []);
+  });
+
+  it("a file in a config is its size, in the log and in a warning's example; the same call still tells two photos apart", () => {
+    const { monitor, call } = setup();
+    const photo = (fill: number, bytes: number) => Buffer.alloc(bytes, fill).toString("base64");
+    const save = (data: string) => call({ type: "acme/work/save", config: { lease: "l1", add: [{ name: "page.jpg", data }], answer: { note: "n".repeat(300) } } });
+    save(photo(1, 450_000));
+    const shown = `{"lease":"l1","add":[{"name":"page.jpg","data":"[586 KB]"}],"answer":{"note":"${"n".repeat(300)}"}}`;
+    assert.equal(monitor.calls("dash", "ann").calls[0]!.config, `${shown.slice(0, APP_CALL_LOG.configChars)}…`, "a photo as its size; a short text as it is");
+    // 120 different photos of one size: no repeat. 120 of one: a repeat.
+    for (let i = 0; i < L.repeat.calls; i++) save(photo(i, 15_000));
+    let r = monitor.report("dash");
+    assert.equal(r.warnings.find((w) => w.kind === "repeat"), undefined);
+    assert.match(r.warnings.find((w) => w.kind === "fanout")!.example!, /"data":"\[20 KB\]"/);
+    for (let i = 0; i < L.repeat.calls; i++) save(photo(200, 15_000));
+    r = monitor.report("dash");
+    assert.equal(r.warnings.find((w) => w.kind === "repeat")?.peak, L.repeat.calls);
+  });
+
+  it("holds the excerpt it shows, never the call behind it: a hundred camera pages are not 60 MB (2026-12-12)", () => {
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+    const { monitor, call } = setup();
+    // MB still held after a hundred calls, ten each from ten workers (so no
+    // rule fires), each config made here and dropped at once.
+    const held = (config: (i: number) => unknown) => {
+      gc();
+      const before = process.memoryUsage().heapUsed;
+      for (let i = 0; i < 100; i++) call({ viewer: `w${i % 10}`, type: "acme/work/save", config: config(i) });
+      gc();
+      return (process.memoryUsage().heapUsed - before) / 1024 / 1024;
+    };
+    // A camera page, as the kit sends it: 600 KB of base64.
+    const photos = held((i) => ({ lease: `l${i}`, add: [{ name: "page.jpg", data: Buffer.alloc(450_000, i % 251).toString("base64") }] }));
+    assert.ok(photos < 5, `a hundred photos held ${photos.toFixed(1)} MB`);
+    // 200 KB of text with no file in it: in the text whole, and still not kept.
+    const lists = held((i) => ({ lease: `l${i}`, ids: Array.from({ length: 20_000 }, (_, j) => `${i}-${j}`) }));
+    assert.ok(lists < 5, `a hundred long configs held ${lists.toFixed(1)} MB`);
+    assert.equal(monitor.calls("dash", "w0").calls.length, 20, "and every call is in the log");
   });
 
   it("since and limit; an hour, 1000 calls a viewer and 50 viewers an app; an anonymous visitor's never; a deleted app's gone; the counts as before", () => {
@@ -286,9 +327,9 @@ describe("app monitor — kept on disk", () => {
 
   it("a worker's steps read back from the files never count toward the version's volume", async () => {
     const root = await fresh();
-    const perViewer = (type: string) => type.startsWith("task/");
+    const perViewer = (type: string) => type.startsWith("acme/work/");
     const a = setup({ root, perViewer });
-    for (let i = 0; i < L.volume.minute - 1; i++) a.call({ type: "task/next", viewer: `w${i}` });
+    for (let i = 0; i < L.volume.minute - 1; i++) a.call({ type: "acme/work/next", viewer: `w${i}` });
     a.call({ viewer: "v1" });
     await a.monitor.close();
     const b = createAppMonitor({ root, now: a.at, flushEveryMs: 0, perViewer });

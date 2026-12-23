@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { takeTicket } from "./ticket";
+import { takeParam, takeTicket } from "./ticket";
 
 describe("takeTicket", () => {
   it("takes the ticket and keeps every other param as written", () => {
@@ -25,5 +25,12 @@ describe("takeTicket", () => {
 
   it("null without one", () => {
     assert.equal(takeTicket("http://h/?wf=a&tickets=b"), null);
+  });
+});
+
+describe("takeParam", () => {
+  it("takes any one param as takeTicket takes the ticket", () => {
+    assert.deepEqual(takeParam("https://s.example/?app=a%2Fb&invite_code=xyz&public=1", "invite_code"), { value: "xyz", url: "/?app=a%2Fb&public=1" });
+    assert.equal(takeParam("https://s.example/?app=a", "invite_code"), null);
   });
 });

@@ -8,7 +8,10 @@ import { fileURLToPath } from "node:url";
 import { createStrut } from "./createStrut.js";
 import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
-import { BRAND_FILE, brandProblem, brandStyles, brandStylesFor, contrast, normalizeBrand, readBrand, textOn, textOnColor, writeBrand } from "./brand.js";
+import { BRAND_FILE, DEFAULT_FONT, brandProblem, brandStyles, brandStylesFor, contrast, normalizeBrand, readBrand, textOn, textOnColor, writeBrand } from "./brand.js";
+
+/** What a brand that sets no look sends: the default font alone. */
+const DEFAULT_LOOK = { light: { variables: { "--font-sans": DEFAULT_FONT } }, dark: { variables: { "--font-sans": DEFAULT_FONT } } };
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -38,15 +41,16 @@ describe("the brand record", () => {
     assert.match(brandProblem({ name: "two\nlines" })!, /name is plain text/);
     assert.match(brandProblem({ name: 7 })!, /name is a string/);
     assert.deepEqual(normalizeBrand({ name: "  Acme  ", color: "#ABC" }), { name: "Acme", color: "#aabbcc" });
-    assert.equal(brandStyles({ name: "Acme" }), null, "a name alone sets no look");
+    assert.deepEqual(brandStyles({ name: "Acme" }), DEFAULT_LOOK, "a name alone sets no look");
   });
 
   it("keeps a color as lowercase #rrggbb and drops empty fields", () => {
     assert.deepEqual(normalizeBrand({ color: "#ABC", colorDark: "", radius: " 4px ", font: null }), { color: "#aabbcc", radius: "4px" });
   });
 
-  it("sets nothing for an empty brand", () => {
-    assert.equal(brandStyles({}), null);
+  it("sets only the default font, the humanist sans, for an empty brand", () => {
+    assert.deepEqual(brandStyles({}), DEFAULT_LOOK);
+    assert.equal(DEFAULT_FONT, `"Avenir Next", Avenir, "Segoe UI", system-ui, sans-serif`);
   });
 
   it("maps the color, its text, the ring, the radius and the font onto standard names, per theme", () => {
@@ -63,7 +67,7 @@ describe("the brand record", () => {
     // One color serves both themes when only one is set.
     assert.equal(brandStyles({ colorDark: "#5eead4" })!.light.variables["--color-background-inverse"], "#5eead4");
     // A radius alone leaves the colors to the kit.
-    assert.deepEqual(brandStyles({ radius: "0" })!.dark.variables, { "--border-radius-md": "0" });
+    assert.deepEqual(brandStyles({ radius: "0" })!.dark.variables, { "--border-radius-md": "0", "--font-sans": DEFAULT_FONT });
   });
 
   it("checks, keeps and sends a palette per theme", () => {
@@ -95,8 +99,9 @@ describe("the brand record", () => {
       "--color-text-success": "#2f6b4f",
       "--color-text-warning": "#8a5a12",
       "--color-text-danger": "#9b3b2a",
+      "--font-sans": DEFAULT_FONT,
     });
-    assert.deepEqual(s.dark.variables, { "--color-background-primary": "#161513" });
+    assert.deepEqual(s.dark.variables, { "--color-background-primary": "#161513", "--font-sans": DEFAULT_FONT });
   });
 
   it("sends a card of its own as the tertiary background", () => {
@@ -130,7 +135,7 @@ describe("the brand record", () => {
       unbranded: ["book-scanner", "strut/jamie"],
     });
     assert.deepEqual(normalizeBrand({ unbranded: [] }), {});
-    assert.equal(brandStyles({ unbranded: ["strut/jamie"] }), null, "unbranded alone sets no look");
+    assert.deepEqual(brandStyles({ unbranded: ["strut/jamie"] }), DEFAULT_LOOK, "unbranded alone sets no look");
 
     const brand = { color: "#0f766e", scheme: "dark" as const, unbranded: ["book-scanner", "strut/jamie"] };
     assert.equal(brandStylesFor(brand, "book-scanner"), null);
@@ -236,7 +241,7 @@ describe("the /brand routes", () => {
   it("a person sets the brand; every credential reads it; nothing else writes it", async () => {
     const strut = await boot();
     const get = async (headers: Record<string, string> = auth) => strut.app.request("/brand", { headers });
-    assert.deepEqual(await (await get()).json(), { brand: {}, styles: null });
+    assert.deepEqual(await (await get()).json(), { brand: {}, styles: DEFAULT_LOOK });
 
     const put = await strut.app.request("/brand", { method: "PUT", headers: auth, body: JSON.stringify({ color: "#0F766E", radius: "4px" }) });
     assert.equal(put.status, 200);
@@ -260,14 +265,14 @@ describe("the /brand routes", () => {
     await strut.app.request("/brand", { method: "PUT", headers: auth, body: JSON.stringify({ font: "Georgia, serif" }) });
     assert.deepEqual(((await (await get()).json()) as { brand: unknown }).brand, { font: "Georgia, serif" });
     await strut.app.request("/brand", { method: "PUT", headers: auth, body: "{}" });
-    assert.deepEqual(await (await get()).json(), { brand: {}, styles: null });
+    assert.deepEqual(await (await get()).json(), { brand: {}, styles: DEFAULT_LOOK });
     await strut.close();
   });
 
   it("the look on GET /public/brand, which answers a visitor's page without a key; never the name or unbranded list", async () => {
     const strut = await boot();
     const pub = async (q = "") => (await strut.app.request(`/public/brand${q}`)).json();
-    assert.deepEqual(await pub(), { styles: null });
+    assert.deepEqual(await pub(), { styles: DEFAULT_LOOK });
     const put = await strut.app.request("/brand", {
       method: "PUT",
       headers: auth,
@@ -308,7 +313,7 @@ describe("the /brand routes", () => {
     assert.match(await join(), /<h1>You're invited<\/h1>/);
     const put = await strut.app.request("/brand", { method: "PUT", headers: auth, body: JSON.stringify({ name: "Acme & <Co>" }) });
     assert.equal(put.status, 200);
-    assert.deepEqual(((await put.json()) as { brand: unknown; styles: unknown }), { brand: { name: "Acme & <Co>" }, styles: null });
+    assert.deepEqual(((await put.json()) as { brand: unknown; styles: unknown }), { brand: { name: "Acme & <Co>" }, styles: DEFAULT_LOOK });
     const page = await join();
     assert.match(page, /<title>Acme &amp; &lt;Co&gt; invites you<\/title>/);
     assert.match(page, /<h1>Acme &amp; &lt;Co&gt; invites you<\/h1>/);

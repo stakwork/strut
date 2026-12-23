@@ -58,6 +58,14 @@ container in the compose (strut and any service that registers steps).
   gate (mcp's `/lab`) hand such reads through. A served page can read its
   own URL, so the key itself must never be in one; the token is worth the
   files the page already shows.
+  A person's page shows ONE run file — a worker's own page photo — by a
+  **file link** (`fileLink` / `fileLinkOf`, `auth.ts`; docs/public.md
+  "src/file-links.ts"): `/public/files/<runId>/<path>?u=<until>&t=…`, an
+  HMAC over that one file and its end under the run token's secret, handed
+  out by a step after its own check (`ctx.services.fileLinks`). Anyone who
+  holds it opens that file, and nothing else, for 48 to 96 hours (ruled
+  2026-12-12: a page's frame carries no sign-in, so the link is the
+  credential); no other route takes it.
   An outside coding agent's TURN (`acp/prompt`, plans/agent-containers.md
   §8) carries a **turn token** instead (`turnToken`, `auth.ts`): an HMAC
   over `mcp-turn:<id>` under the run token's secret (the API key, else
@@ -145,7 +153,16 @@ container in the compose (strut and any service that registers steps).
   says so, an app's own calls included (`/mcp`, web/src/api.ts
   `watchedFetch`); only for a session that was live when the page loaded
   (web/src/main.tsx), since one whose cookie the browser never kept
-  would be refused again and asking would loop. **Same site only:** `SameSite=Lax` (kept)
+  would be refused again and asking would loop. **Opened directly**
+  (web/src/host-signin.ts): a host names its sign-in page in
+  `STRUT_SIGN_IN_URL`, which the page carries as `<meta
+  name="strut-sign-in">`. The shell, opened top-level with no session (or a
+  kept key that no longer works), goes there at its first 401 with its own
+  address as `?next=`, and the host sends the person back with a ticket.
+  Never from a frame, from a page whose session ran out while it was open
+  (it may hold unsaved work: it says to refresh, and the refresh goes), or
+  from one that just traded a ticket (a loop). Unset: the key prompt.
+  **Same site only:** `SameSite=Lax` (kept)
   sends the cookie to a framed page only when strut and its framer are
   same-site — `strut.acme.com` in `acme.com`; framed by another site, no
   cookie is stored and the next request is a 401.
@@ -219,6 +236,22 @@ container in the compose (strut and any service that registers steps).
   "Is this session the key's equal" is an ALLOWLIST (`fullSession`: the
   key login's, no role, or an admin's) — never "not a member" — so a role
   strut adds later opens nothing by default.
+- **A step asks whether its person is an admin** (`isAdmin(ctx)`, exported
+  from `"strut"`: src/proposals.ts `adminStanding`;
+  plans/admin-asks-assistant.md; `src/admin-asks-assistant.test.ts`). The
+  answer a proposal only an admin accepts already uses. A page's call says
+  (`ctx.app.admin`, the app door's stamp, which a run the page launches and
+  a step it runs by name carry too); any other run asks its records
+  (createStrut's `personIsAdmin`, over the root's `run.start`): true for a
+  job an admin's page turn started and a wake of it, false for a peer's
+  launch (a person token's launch says nothing of a role, even Peel's on an
+  admin's link), a host's and a
+  public visitor's, and undefined when nothing says (a launch with the key,
+  an automation), which is never a yes. A package's admin-only READ asks
+  it, so it answers an admin who asks the assistant from a job, whose run
+  carries no page. A WRITE never rests on it: it runs on its page's own
+  call, or as the apply of a card an admin accepted (`approver: "admin"`,
+  `ctx.proposal` checked against the record).
 - **Visitors — a public app's players** (plans/app-repos.md §5;
   specs/API.md §13.2; src/visitors.ts). A public app's visitor may sign in
   by SIGNING strut's challenge with a key and is then that key's actor
@@ -278,7 +311,24 @@ container in the compose (strut and any service that registers steps).
   shown, never checked: nothing authorizes by it, and no other answer
   carries one (runs, tasks and conversations keep the actor). With no name
   of their own, a person's name is the one on an account linked to them
-  (the newest link's; "Host keys" below).
+  (the newest link's; "Host keys" below). The graph gets a COPY of two
+  things: one `Person` node per actor, with its `actor` and its name, made
+  by the run projector so the graph can reach what someone did
+  (`LAUNCHED`, `STARTED`; docs/server.md). A package links its own nodes
+  to someone through the `people/person` step (`src/steps/lib/people/`):
+  the Person for an actor, made the first time and named as above, the
+  projector's own (`personNode`); `ref_id` null where the graph's `Person`
+  is not strut's. It also takes an `account` (`sphinx:<key>`): the Person
+  of whoever linked it, so a package links a message a chat hands over to
+  its sender (stakwork/strut-messages: `Message -SAID_BY-> Person`). The
+  step's reader answers that (`PeopleReader.linkedActor`): the linker's
+  actor, or nothing for an account nobody linked (never a Sphinx key's own
+  actor, so a stranger in a tribe gets no Person), and a visitor's reader
+  does not have it. Linked accounts (their addresses, when they were
+  made), places and the person tokens' checks never leave `people.db`, and
+  nothing is ever allowed by what the graph says about a person: agents,
+  memory, the janitor and accepted proposals all write the graph, and a
+  strut may have none.
 - **Host keys and linked accounts** (plans/jamie-in-tribes.md §5.1, §5.2;
   plans/people-and-hosts.md §2; specs/API.md §13.4). A HOST is a program
   that brings people to strut — the Sphinx daemon on a box — and should not
@@ -327,6 +377,55 @@ container in the compose (strut and any service that registers steps).
   host's launch still refuses it); else nobody. A host links nothing: a
   person links their Sphinx account through Peel ("Peel links to a box"
   below).
+- **Workflow keys — one workflow's launch and its runs**
+  (`src/workflow-keys.ts`; specs/API.md §13.8). A program that only ever
+  calls one workflow here should not hold the deployment key, which opens
+  everything to whoever takes it from that program's machine: the Sphinx
+  mixer sends phone pushes through `push-send`. A WORKFLOW KEY starts that one workflow
+  and reads back the runs it started, nothing else. A host key does not
+  fit: its launch needs a linked person, runs only conversation turns, and
+  reads no run.
+  - **Minted, not configured.** The deployment key's equal mints one
+    (`POST /workflows/:name/keys`), lists them (`GET`, never the key) and
+    revokes one (`DELETE …/keys/:id`); anyone else gets `403` there, a
+    peer's read included. Minted rather than an env var because a Stadeum
+    box hands strut named variables only (stadeum `stack/stadeum.yml`), so
+    a new variable would wait on a stadeum release; and because a key in
+    the environment is revoked only by a restart. The key,
+    `strut-workflow.<id>.<secret>`, is in the mint's answer once. The box
+    keeps `{ id, workflow, createdAt }` and the secret's SHA-256 in an
+    encrypted file of its own, `workflow-keys.json` (`WORKFLOW_KEYS_FILE`,
+    the peers' and payments' pattern), never the key. A revoked key is
+    `401` from the next request on. No expiry: a server holds it, and
+    revoking is the way to end it.
+  - **The gate** reads it as `Authorization: Bearer` only (never `?key=`),
+    before a host key, dev mode too, and passes two routes of the workflow
+    it names (`KEYED_ROUTES`, the path's segment decoded): `POST
+    /workflows/:name/run` and `GET /workflows/:name/runs/:runId`. Every
+    other route is `403`, reads included; `createStrut.test.ts` "a workflow
+    key" sweeps them. Its scope is `workflow` (`keyedCalls`, read by
+    `resolveScope` before a host's hook).
+  - **The launch** takes `input` and `params` alone (any other field is
+    `403`): the active version as published, no callback, run id, job, MCP
+    servers or settings. **Who it runs as: nobody.** `resolveActor` answers
+    undefined whatever `x-strut-actor` says, so the run is what a
+    deployment key's launch with no actor is: the principal rule makes the
+    workflow's owner its principal, and its secrets resolve as that one's
+    do (the owner's own, then the box's, then env). So `push-send` reads the
+    same APNs and FCM credentials it read when the mixer held the full
+    key. **Never an admin's:** `personIsAdmin` answers false for it, as for
+    a host's or a peer's run, where a key's launch with no actor says
+    nothing. `run.start` says `workflowKey: <id>`.
+  - **Reading back.** The run route answers a key only for a run whose
+    `run.start` names that key, and for any other run (the deployment
+    key's, another key's) the `404` of a run that does not exist. A run
+    started a moment ago is `404` until its `run.start` is written; the
+    mixer polls on past it.
+  - **What a leaked key is worth:** launches of that one workflow with the
+    caller's input and params, and the runs that key started. For
+    `push-send` that is a push to any device token the caller knows, as
+    the box. Revoke it (`DELETE`), and mint a key only for a workflow whose
+    input is safe in a caller's hands.
 - **Peel links to a box** (plans/people-and-hosts.md §2.1, ruling 9;
   specs/API.md §13.6). The person, signed in here, opens Connect in the
   Jamie app — or their host's own settings (Stadeum's Your settings), whose
@@ -349,7 +448,18 @@ container in the compose (strut and any service that registers steps).
   (`PersonToken.account`), for `LINKED_TOKEN_DAYS` (7). **The gate checks
   it on every request:** a person token that names an account holds only
   while that account is linked to its actor (`people.linkOf`), so
-  `account/unlink` ends it at once (401). Peel renews by signing again:
+  `account/unlink` ends it at once (401). **The link carries the role**
+  (plans/member-rights.md, "An admin in Peel"): the host names it when it
+  asks for the challenge (`POST /people/accounts/challenge { role }`, the
+  sign-in ticket's word; Jamie's Connect from `AppRef.admin`), the challenge
+  carries `role: "admin"`, and `/people/link` keeps it on the account
+  (`AccountLink.role`). The gate, reading the link anyway, marks the request
+  of a token on an admin's link (`linkedAdmins`), and that request alone
+  accepts a proposal only an admin accepts (`POST /proposals/:id/decide`
+  passes `admin`) and reads `viewer: { admin: true }` on the proposal reads.
+  The token itself names no role, so a renewal keeps the link's; a link
+  made again with no role is a member's, and a host whose person's role
+  changes unlinks them. Peel renews by signing again:
   `GET /people/challenge` (`{ host, nonce }`, a minute) then `POST
   /people/token { challenge, key, sig }` — a linked key gets a new token,
   an unlinked one `403 not_linked:`. **These three routes are open** (the
@@ -436,13 +546,71 @@ container in the compose (strut and any service that registers steps).
   nothing that pays or sends — the payer is on no bag, and the `sphinx`
   capability (plans/people-and-hosts.md §4) is not on the shared one. So a stolen host key can
   put false records into what an app keeps; it cannot send, read a secret
-  or reach the task store. The same paid-or-shell and sealed refusals as a
+  or reach what a package keeps. The same paid-or-shell and sealed refusals as a
   page's hold. **`x-strut-account-name`** (percent-encoded, beside
   `x-strut-account`, on any host route): the name the speaker goes by
   there, as they wrote it — kept on the account when it is linked (read
   beneath the person's own name), else as the key's own actor's name, by
   `self`, never over a host's (`people.setAccountName`). Malformed, or with
   no account, it is a 400.
+- **Paired devices — a robot of an app** (src/devices.ts; specs/API.md
+  §13.7). A device that is not a page (a robot on someone's lawn) should
+  never hold the deployment key, and copying any key onto it by hand is
+  the step people get wrong. It PAIRS with one app as a TV pairs: `POST
+  /devices/pair` (open) answers `{ code, poll, expiresAt, interval }` — a
+  code of eight from `A–Z 2–9` with no `I`, `O`, `0`, `1` (`KQ7M-2PXD`),
+  which it shows on its own screen, and a POLL HANDLE (`strut-pair.<claims>.<hmac>`,
+  `{ device, nonce, exp }`, ten minutes). An ADMIN types the code into the
+  app: `device/pair { code, name }`, the app's own page call alone
+  (`pageCall`, `isAdmin`, never a preview build's: `isPreviewLabel`, a page
+  no person published, which an agent opens with `app/look`), refused for
+  an app whose `hosts:` names no `device`. Not `adminClick`: it also needs
+  the admin signed in by name, and an admin of a strut on someone's own
+  network may sign in with the key alone. A code nobody asked for — a typo, or one from before a restart
+  — is refused by name: the codes wait in memory, and a restart forgets
+  them (the device asks again). The pairing IS a linked account:
+  `device:<id>` linked to the actor `device:<id>` in people.db's
+  `accounts`, named, the app as the one that vouched (`host`), so the
+  device's name is the actor's name wherever strut shows one
+  (`people.names`). The device's poll (`POST /devices/pair/token { poll }`,
+  open; `202 { pending }`, `404 gone:` when no code waits, `401` for a handle
+  strut did not sign or one already answered) then answers its PAIRED TOKEN
+  once (auth.ts `pairedToken`: `strut-paired.<claims>.<hmac>`, `{ device,
+  app, exp }`, signed like a device token, unsigned with no secret, Bearer
+  only). The gate holds it to its link on EVERY request, as it holds Peel's
+  (`people.linkOf`: the link, its actor and the app it names), so
+  `device/remove` ends it at once (401) and closes its sockets in the app's
+  channels (`channels.revokeDevice`); it lives for years
+  (`PAIRED_TOKEN_DAYS`), since the link, not the clock, ends it. Rotating
+  the token secret (`STRUT_API_KEY`, else `STRUT_SECRET_KEY`) ends every
+  one, as it ends every person token: each device pairs again. Past the
+  link it opens `POST /mcp` alone (anything else is 403), and there it is a
+  HOST's call (scope `host`, `hostCalls`), host `device` (`DEVICE_HOST`,
+  which no `STRUT_HOST_KEYS` entry may take), its account the device's,
+  its person linked: the app it paired with, and no other (a call naming
+  another app is refused), the steps that app's `hosts.device` lists
+  (docs/apps.md "A host calls an app's tools"), on the shared bag, as the
+  device's actor, with `ctx.host.account` saying which device. Its
+  `run/*` reach only the runs it launched (`openFlow` scopes a caller whose
+  `RunCaller.host` (runs.ts) is `device` on every workflow, sealed or not; `ownRun`):
+  another device's run, or a person's, is "not found" to it, so one
+  robot's stolen token never reads or cancels another robot's session.
+  And a robot's run, one whose launcher is a `device:` actor, is cancelled
+  only by that robot, an admin (`run/cancel` passes `isAdmin` as
+  `RunCaller.admin`) or the server itself (a caller with no actor, app or
+  host: the key, an automation), `robotRunRefusal` in the runs capability:
+  the app's members read it and drive the robot, and never end its
+  session. The REST control routes were already the key's, or a peer's
+  for a peer's run. It reaches that app's device steps until an admin removes it. `device/list` lists an
+  app's devices. The door (`ctx.services.devices`) is on the shared bag for
+  those steps; a package's step never holds it (the fence takes it off, as
+  it takes the admin doors), so no package's code pairs or removes a device.
+  Both routes are budgeted per address as the visitors' are,
+  bodies capped; at most a thousand codes wait at once, and at most five
+  from one address (`PENDING_PER_ADDRESS`, 429), so one client cannot hold
+  every code and keep the box's devices from pairing. An attacker with many
+  addresses still can, as with every per-address budget here.
+  `src/devices.test.ts` runs the whole flow.
 - **Scope — what another strut may do** (plans/federation.md §3). Past the
   credential, the gate asks `createStrut({ resolveScope(c) })` — the twin of
   `resolveActor`, the host's call (mcp maps its JWT's scope) — whether the
@@ -516,6 +684,32 @@ container in the compose (strut and any service that registers steps).
   admin's review under `review`, onto `main` under `on`. Merging or
   declining a held push is full scope alone; the plain peer key pushes
   nothing.
+  **A person token for the apps alone** (`POST /peers/tokens { apps: true
+  }`, the token's `apps` claim, `PersonToken`): the gate holds it to
+  `appsTokenMay`, a member's routes (`MEMBER_ROUTES`) less a run's or a
+  job's files by their id, right after what is open to anyone; the rest is
+  403.
+  Past the gate it is a person token like any other (`peer:person`, its
+  actor its own, `step_run` alone on `/mcp`). A member's session reads
+  `/artifacts/<runId>` by a run's id, and run ids follow the clock, so a
+  token for another box's account is never given that: it opens a file
+  with the file token the file's link carries, which the gate lets through
+  for anyone. For a box that uses another's apps and must not read its
+  runs, peers, secrets or steps (a customer's box and the box that does
+  its work). The claim is signed, so it can't be taken off; a token minted
+  without it is a plain person token, as before.
+  **A person token for some apps alone** (`POST /peers/tokens { apps:
+  [<names>] }`, the claim a list, `namedAppsOf`): `apps: true`'s gate, and
+  then every route under `/apps/<name>/` (versions, files and document,
+  channel ticket) is 403 for an app it does not name (`appNamedBy`, the
+  segment decoded); `GET /apps` lists the named apps alone; and the app
+  door (`AppToolDeps.onlyApps`) refuses a `step_run` whose identity is
+  another app's. Another app's file token still opens that app's files for
+  whoever holds it, as for anyone, but this token never mints one: it lists
+  no other app's files. An admin's app is refused at the mint. For a box
+  that should reach one app of another's: a customer's box holds one for
+  the door app of the box that does its work, not for its Jamie, Knowledge
+  or the rest.
   **Going the other way: a person's own token for a peer**
   (plans/peer-person-links.md). A peer record here holds the BOX's token
   for everyone, or none, and beside it each person's own (`PUT
@@ -575,7 +769,9 @@ instead of baked into env at deploy time.
 
 - **Store:** `SecretStore` interface (parallel to `RunStore`/`ChatStore`).
   Default `FileSecretStore` persists `<workspace>/secrets.json`, **encrypted at
-  rest** (AES-256-GCM, key derived from `STRUT_SECRET_KEY`). `MemorySecretStore`
+  rest** (AES-256-GCM, key derived from `STRUT_SECRET_KEY` with scrypt, once
+  per file salt per process: scrypt is synchronous and slow on purpose, and
+  deriving it on every read stalled the server, 2026-12-09). `MemorySecretStore`
   for tests / in-memory deployments. The default `secrets` capability reads the
   store first, then falls back to `process.env` (so existing env-provided keys
   keep working). Injectable via `createStrut({ secretStore })`.
@@ -680,13 +876,41 @@ instead of baked into env at deploy time.
   connection's scope (`AppRef.admin`) and the app version's `upstream` — and
   binds that ONE call's `secrets` (`adminSecrets`); a run the page launches
   takes the shared bag, so it has none. The same call is marked
-  `AppRef.packageAdmin` and its bag carries strut's staff door and
-  Support's `sphinx` (`packageAdminServices`): the `staff/*`,
-  `support/*` and `earnings/read` steps its page grants answer it as they
-  answer strut's own admin pages (a package's Workers app,
-  src/apps/workers-app.ts). Never the earnings door, which pays out of the
-  wallet, and never to the package's own steps: the fence takes
-  `staffAdmin`, `earningsAdmin` and `sphinx` off their bag. And an
+  `AppRef.packageAdmin` and its bag carries strut's staff door and, on a
+  Workers app's call (`workers: true`, `supportOnWorkers`), Support's
+  `sphinx` (`packageAdminServices`): the `staff/*`, `support/*` and
+  `earnings/read` steps its page grants answer it as they answer strut's
+  own admin pages (a package's Workers app, src/apps/workers-app.ts).
+  Never the earnings door, which pays out of the wallet, and never the
+  staff door to the package's own steps: the fence takes `staffAdmin` and
+  `earningsAdmin` off their bag, and `sphinx` too unless the package says
+  `requires.sphinx: true` (below). The one money
+  door a package's step may hold is `pay` (src/payments/package-pay.ts,
+  docs/payments.md "The pay door"): only when its `strut.yaml` says
+  `requires.pay: true`, which the install card shows as **Pays people:
+  yes**, bound by the fence from the server's door on the run's own bag
+  (`payDoor`, which no package or workspace step holds), never the
+  registry, so a journey's copy books on itself;
+  it records what a person is owed as the package's own rows and sends
+  nothing; it may charge it to a customer's account (`payer`, `hold`), which
+  the card says. The invite door (src/payments/package-invites.ts, docs/payments.md
+  "The invite door") is granted the same way, by `requires.invites: true`
+  (**Invites people: yes**): a Sphinx invite spends the wallet's starting
+  sats, so it is made only on an admin's call from one of the package's own
+  pages (`ctx.app.admin`, the app under the package's name), or a
+  customer's there, whose account pays its sats; never an agent's tool, and
+  a package lists, cancels and takes only its own (a customer only theirs).
+  The one door that starts a run as someone other than the step's person is
+  `humanStart` (src/human-provider.ts, docs/tasks.md "Work a person
+  starts"): only the package that answers `human` here holds it, only in a
+  call with a person, and it starts only a workflow whose first step asks
+  for that work and runs nothing before it, as the workflow's owner. That
+  package alone also reads a linked box's pages copied here, one peer's at a
+  time, each with its last failed copy (`peerPages`, src/apps/peer-pages.ts),
+  so it can tell the customer whose page it is, and puts a page of a linked
+  box in the public view as `<peer>/<app>` (`peerPages.show`) when the
+  customer's app declares its work: refused for a box with no link here and
+  for a name that is an app of this box no copy made. And an
   admin's app (`admin: true`, strut's or a package's) answers an admin
   alone: a page's call of one without `AppRef.admin` — a member holding
   its token — is refused before its grants (`is an admin's app`,
@@ -705,6 +929,21 @@ instead of baked into env at deploy time.
   Uninstalling the package leaves the values. Not isolation — a step has
   `shell` — but the door it is given says what it may do.
 
+- **A token a step makes for whoever started the run** (`StepDef.secretOutput`,
+  src/run-secrets.ts). A robot reads the tokens it joins its
+  channel and its camera room with off the run it started, so the log keeps
+  them; but an app's pages read every run of a workflow that is not sealed,
+  so any member could have read a robot's tokens and posed as it. A step's
+  type names the fields that are such a secret (`channel/device-token`'s
+  `token`), and only the run's launcher (its `run.start` actor, from the
+  same app) and the deployment key read them: anyone else — another
+  person's page, a peer, a person token, a visitor on the public view, and
+  whoever reads the graph's projection of the run — reads `"[secret]"`
+  wherever one appears, where a later step copied it too (a bundle, an
+  environment, a task's payload). The runner names the fields on the
+  step's `step.end`, never their values, so every reader of a log can
+  blank them. `src/run-secrets.test.ts`.
+
 - **Work nobody launched runs as a person** (stadeum plans/software.md §5,
   item 15; the owner's rule of 2026-11-20: there is no box token, every
   token is a person's). `runsAs` (src/workspace.ts) names that person for
@@ -719,6 +958,30 @@ instead of baked into env at deploy time.
   their OWN value of the secret that serves its host alone — a deployment value of the same name is
   never sent for a person (src/packages/subscriptions.ts `own`). One nobody
   made reads the deployment's value, as before, and its work has no owner.
+  A package's WORKER step runs for a visitor with its package's reach
+  (`provides.worker` in strut.yaml; src/apps/tools.ts `packageWorker`,
+  src/packages/worker-steps.test.ts). A signed-in visitor's call on
+  `POST /public/mcp` carries a visitor's few services (`VISITOR_SERVICES`,
+  src/step-lint.ts), so a step a public app grants reads nothing private
+  and wakes no run. A `worker: true` step that its package LISTS is the
+  exception: it runs on the server's own services, which its fence then
+  holds to its package (its private graph domains, a run's files, the wake
+  of a parked run, the pay and invite doors when granted), with the person's own doors
+  beside them (their payouts, the address their session carries). The
+  step is the gate: it decides from `ctx.actor`.
+  Unchanged around it: only a signed-in visitor reaches one (an anonymous
+  call is `… is a worker's: sign in first`), only through an app in the
+  public view that grants it, and a worker's step the manifest does not
+  list keeps a visitor's few. The install shows the list
+  (`provides.worker` on `GET /packages`). A member's page already runs a
+  step on the server's services.
+  A package's step holds the GRAPH as its package (`ownedBy`,
+  src/graph/scope.ts): the graph domains its package keeps to itself
+  (`private.domains`) are its to read and write through strut's graph
+  steps, and every other package's are hidden from it and refuse its
+  writes, as they do everyone's (docs/graph.md "Private domains"). Its own
+  Cypher writes name their types, as a member's step's do (`checkedGraph`,
+  docs/graph.md "Raw writes name their types").
   A package's STEP starts work only as its own run's person
   (`heldToItsRun`, src/packages/fence.ts): `runs.launch` takes the run's own
   caller, `authoring.runWorkflow` / `resumeRun` / `controlRun`,
@@ -727,7 +990,14 @@ instead of baked into env at deploy time.
   as `x-strut-actor` (or none) and its person's own token for the peer, never
   another's (its `peers` has no `forPrincipal`), and in a run for nobody a launch is
   refused (`run_as_fenced:`), since it would run as the launched
-  workflow's owner. Its bag has no `proposals.decide` (a person decides,
+  workflow's owner.
+  An APP PAGE may manage schedules only as its viewer (src/apps/automations.ts,
+  docs/automations.md "From an app's page"): the app's `grants.automations`
+  names the workflows, a person (never the model-written surface) publishes
+  it, the viewer must be an admin (the routes' `requireApiKey`) and, to make
+  or re-time one, the owner of the workflow, since a fire runs as its owner;
+  a host's or a visitor's call, `run-now` and a `callback` are refused. The
+  fence is unchanged: a package STEP gets none of this. Its bag has no `proposals.decide` (a person decides,
   and the apply runs as the proposer), no `automations` (the scheduler's
   API: `fire` would run any workflow as its owner) and no `trials`. Each
   capability it holds is a FRESH object (`held`): the methods it does not hold
@@ -786,9 +1056,22 @@ instead of baked into env at deploy time.
   prompts, a keychain dialog on a Mac, and the step waits for its person
   until its timeout, as `git` in a terminal would; with nothing saved it
   fails at once. With a token the token wins there too, for its host
-  alone, and nothing of the machine's goes beside it. Never inferred
-  from the operating system or a hostname: a server never uses its
-  machine's credentials unless someone turned this on. `git/push` asks GitHub who the token is (`GET /user`, the
+  alone, and nothing of the machine's goes beside it. A forge's API
+  needs the token itself, where git reads its own setup, so there a
+  secret that serves a git host and has no value (the person's own nor
+  the deployment's) reads the MACHINE'S OWN GIT LOGIN for that host
+  (src/git-login.ts, 2026-12-10): what `git credential fill` answers
+  from the helpers its person set up — the keychain, `gh auth
+  setup-git`, glab, a credential manager — never a prompt, read again at
+  most once a minute a host. By name (`get`: strut's `github/*` steps
+  read `GITHUB_TOKEN`, a package's step its own secret) or by URL
+  (`git`); a secret that serves two hosts names no one host by name. Git
+  itself is not handed that login (`gitAccess`, `fetchGitRef`): it keeps
+  the machine's whole setup, ~/.netrc and ssh included. Before it, Jamie's
+  PR card read GitHub with no token on a person's own machine and spent
+  GitHub's 60-an-hour limit for an address in about ten minutes. Never
+  inferred from the operating system or a hostname: a server never uses
+  its machine's credentials unless someone turned this on. `git/push` asks GitHub who the token is (`GET /user`, the
   commit's author) only with GitHub's own token — the one
   `https://github.com` gets — and a token for another host is never sent
   there. A PACKAGE's step holds `secrets.git` only when its package says
@@ -802,6 +1085,25 @@ instead of baked into env at deploy time.
   the token to its host alone, through those alone — a shell or http the
   step puts in the ctx it calls them with never carries it.
 
+- **A package's steps sending as Support** (`requires.sphinx: true`,
+  2026-12-10; src/packages/fence.ts `keepsSphinx`). The `sphinx`
+  capability (src/payments/sphinx-dm.ts: DMs from the treasury daemon's
+  account over its message token) is on a bag in three places only: an
+  admin's call from a package's own Workers app (`workers: true`), a run
+  the box's Workers app launched (createStrut `sendsAsSupport`), and a
+  `payout.paid` run launched for that app (docs/packages.md). Never the
+  shared bag, a host's push (the Sphinx daemon's call), a member's call (an
+  admin's app answers admins alone) or another app's run. Strut's own
+  `support/*` steps use it there. A PACKAGE's step keeps it only when its
+  package says `requires.sphinx: true` — shown on the store page ("Sends
+  messages as Support") and `GET /packages` (`sphinx: true`), recorded on
+  each version as `upstream.sphinx` — the call or run is for one of that
+  package's OWN apps (`ctx.app` under its name), and the step is not
+  running as an agent's tool (`ctx.agentTool`): a model never decides what
+  Support says. Otherwise the fence takes it off, as before. So another
+  package's step in the Workers app's run, a package's step in a job, and
+  a package that did not ask never hold it.
+
 - **A package's grant of strut's steps** (stadeum plans/software.md §5,
   item 16). A package's `strut.yaml` `job:` may name strut's own steps for
   the `job` workflow's agent, one by one (`job: { tools: [repositories,
@@ -810,8 +1112,7 @@ instead of baked into env at deploy time.
   { tools } })`, `STRUT_HOST_CONFIG`) is held to nothing: any type or
   glob, an unknown one skipped at run time. Strut keeps a step from an
   agent at the CALL: one that is a page's alone (`ctx.app`: the admin
-  doors, `proposal/decide`), one that refuses `ctx.agentTool`
-  (`task/reply`) and one that parks (`human`) refuse an agent's call
+  doors, `proposal/decide`), and one that parks (`human`) refuse an agent's call
   whoever granted it. A package's grant is narrower, held to
   `strutGrantProblem` (src/job-seed.ts) at the install (`bad_package:
   strut.yaml: job.tools: <why>`) and again at every seed against the
@@ -962,6 +1263,109 @@ instead of baked into env at deploy time.
   (mcp) should own the OAuth dance and deposit/refresh tokens *into* this store;
   strut's `secrets` capability stays generic and provider-agnostic.
 
+## Load tests
+
+A box is load-tested before it goes live (plans/scale-tests.md, rulings 5
+to 7): a **test** is a record on the box (`src/tests.ts`, `POST /tests`,
+specs/API.md §8.4), started by an ADMIN alone — the key, an admin's
+session, or an admin's own peer link (the gate lets a person token through
+to `/tests`; the route asks `linkedAdmins` or full scope). Its token is
+told once and kept only as a hash.
+
+**Who becomes a test person.** A sign-up (`POST /visitors/session`, or a
+visitor's ticket at `POST /auth/session`) carrying a live token in
+`x-strut-test` adds that person only when this box has NEVER SEEN them:
+no sign-in recorded (people.db's `seen`, written at every visitor sign-in
+from this release on), no name, no linked account, and no earnings on the
+books. Indexed lookups alone, never the graph: a test token only signs up
+fresh keys, and a sign-up under load must not scan. Cleanup deletes what a
+test person did, so a real person's data must never be in its reach:
+someone already known who signs in with the token is not added. An
+expired token adds no one, and the sign-in itself never fails over a test.
+Test people are visitors and are never made members.
+
+**No queue at the sign-up.** `known` is asked first; then the test's
+people are checked and the person added in one synchronous step, so many
+sign-ups at once never add anyone twice and none waits on another.
+`tests.json` is written whole, at most one write in flight and one more
+behind it with the latest state, and a sign-up never waits on it: a burst
+of sign-ups is a write or two, never one each.
+
+**Never paid** (docs/payments.md "Test people"). Every door that sends sats
+refuses a test person before the payer is called. A test past `until`
+adds no one, and its people stay never-paid until it is deleted.
+
+**Cleared after.** `DELETE /tests/:id` (admin only) clears, for the
+test's people alone (`src/test-cleanup.ts`; each store's count comes back
+in `cleared`):
+
+| Store | Where | How |
+|---|---|---|
+| Sessions | signed tokens, kept nowhere | each person is `cleared` in `tests.json` for 30 days (a visitor session's life); the gate refuses a session of theirs started before the delete (401), on every route but the sign-in |
+| Runs they launched, and their files | the run store (every workflow, `__run_step__`, each `step:<type>`): `RunSummary.actor` / `run.start.actor`; `artifacts/<runId>/`, `artifacts-index/<runId>.jsonl`, `worktrees/<runId>/`, `works/<runId>.jsonl`, the parking index | `RunStore.deleteRun`; a run still going is cancelled and the DELETE answers 409 until it ended |
+| Agent sessions | `sessions/`: `<actor>`, `<actor>/…`, `app/<app>/<actor>/…`, or `createdBy` them | `SessionStore.delete` |
+| Graph nodes and edges they created | recorded AS THEY ARE WRITTEN: the node and edge writers tell a listener of each node or edge a write creates for a caller (`src/graph/written.ts`), and the test APPENDS a test person's, one JSON line each, to `<dataDir>/tests-wrote.jsonl` (never `tests.json`, which is rewritten whole: a test's graph writes would be a growing rewrite each), read only at DELETE, which then drops that test's people's lines; on both engines whatever the type — Neo4j keeps `created_by` only on `OWN_CREATED_BY` types; also any node with `created_by` them, their `Person` node, `StrutRun.actor` | nodes erased with their edges (`NodeEngine.erase`) and the files kept on each (`nodes/<ref_id>/`); recorded edges deleted, and on LadybugDB (whose delete hides) erased with their search row. A node they only found or updated (an upsert onto someone else's) is never recorded |
+| Ledger and earnings | `payments/ledger.db`: `pay`, `pay_restores`, `adjustments`, `payees`, and their part of `pay_daily` | `LedgerStore.forgetWorkers`: the one delete the books take — the `*_kept` triggers stand down inside its transaction and are put back before it commits |
+| App state keyed by them | `apps/<app>/.state/<sha256(actor)>.json`, every app | removed |
+| The app monitor's call log | in memory, per app per viewer | `AppMonitor.forgetViewers` |
+| Daily visitor counts | in memory, `writes` / `launches` per actor | `VisitorBudget.forget` |
+| People | `people.db`: `seen`, `people` (names), `accounts` and their `places` | `People.forget` |
+| A package's own data | its SQLite, its files | the package's `provides.cleanup` step, called with `{ people }`; a package that names none is listed in `kept` |
+
+Stores keyed by a person that the delete leaves. A visitor's session
+opens the public apps and nothing else, so a test person reaches none of
+Jamie's conversations and wakes, builder chats, actor secrets, invites,
+remote identities or app grants. Proposals and jobs a run of theirs made
+(only a workflow an admin made runnable that proposes, or starts a job,
+makes one) are left too: the run is gone, the record names it. Pending
+withdrawals and payouts (refused before anything is on file); deposits
+(an admin's); an owner account's charges for a test person's answers
+(the owner's books); and an app's own SQLite (a visitor's page cannot
+call `sqlite/*`). The admin's own apps, workflows and pages are never
+touched: every store above is cleared by person.
+
+**The test pass** (item 5). While a test is live, a request carrying its
+token FROM THE TEST'S ADDRESS skips the per-address budgets, so a load test
+from one Mac is not stopped by limits meant for one person:
+
+- the `/public` and sign-in requests a minute (`address.requests`: the
+  `/public` prefix, `/visitors/challenge`, `/visitors/session`,
+  `/visitors/withdraw`, `/visitors/lnurl`, Peel's link routes
+  (`/people/link`, its challenge, `/people/token`), `/devices/pair*`,
+  `llms.txt`), launches a minute (`address.launches`), tool calls a minute
+  (`address.calls`), and tool calls in flight from one address
+  (`public-tools.address`);
+- and its people skip the per-person daily caps (`person.day`: writes and
+  launches) while the test is live (`inLiveTest`); past `until` the caps
+  hold again, though its people stay never-paid until it is deleted.
+
+The address is the one `POST /tests` names (as `plainAddress` reads it),
+else the address the POST came from, read as every budget reads a
+visitor's (`visitorAddress`: the socket, or `x-forwarded-for` through a
+trusted proxy). From any other address the token lifts nothing, so a
+leaked token is worth nothing elsewhere. `tests.passes(token, address)`
+reads the live state on every request, never cached: at `until`, or once
+DELETE forgets the test, the budgets hold again for the next request. A
+test with no address (made before item 5) passes nobody.
+
+NEVER lifted, whatever the token: the box's own limits, which are its real
+capacity and the wall a load test is looking for. `STRUT_PUBLIC_RUNS_MAX`
+(`public-runs.full`), the tool calls in flight on the whole server
+(`public-tools.full`), an item's daily cap (`item.day`), a file link's own
+budget (`file-link.requests`, which counts by run, not by address), and
+every other route's budget (the index's, the reports').
+
+An owner account's charges for a test person's answers are not changed by
+the pass: a runnable item a test launches is charged as any launch is.
+
+**Limits.** The writers record what a write names as its `created_by`:
+the graph steps stamp the caller's actor, but an agent's tool call stamps
+its workflow's name (agent-tools.ts `writerOf`), so a node an agent in a
+test person's run wrote is not theirs to erase. A write the box made before
+this release is found only by `created_by` (Neo4j: `OWN_CREATED_BY` types).
+The burst and volume counters in the app monitor (a minute's, an hour's)
+are left to expire.
+
 ## Links
 
 In container mode, code in a run's sandbox writes into the run's folder
@@ -1013,8 +1417,7 @@ so the check and the open are two calls.
   preview's files (`appFilePath`), the migrations, `app/look`'s `saveAs`.
 - Files strut writes into a job's folder: images (src/media.ts), browser
   shots, walkthroughs and captcha rounds.
-- A `human` step's files (src/tasks/files.ts), and a work's files
-  (src/work.ts).
+- A work's files (src/work.ts).
 - `git/checkout`'s cache in container mode, `<root>/.git-cache/…`, without
   `pathInside`: strut opens no path in it. git, in the sandbox, makes it
   (`fetchCache`), and strut removes only the working copy and `.git-cache`,
@@ -1031,7 +1434,7 @@ THE LINK RULE ("Links" above): `pathInside(root, path)`, the real path of a path
 
 ### `src/auth.ts`
 
-the pieces of createStrut's one gate in front of EVERY route, reads included — carriesApiKey (Bearer or `?key=`) + requireApiKey (the per-route twin) + warnIfUnconfigured (STRUT_API_KEY shared secret) + the PEER KEY (STRUT_PEER_KEY: carriesPeerKey, scopeFromKey — the default `resolveScope`; a `peer` request reads, launches a `peer: true` workflow, controls a run a peer launched, and the gate 403s the rest) + the PERSON TOKEN (personToken / verifyPersonToken / personOf: the peer key attenuated to one actor, `strut-person.<claims>.<hmac>` signed like a session, Bearer only, minted by `POST /peers/tokens` — scope `peer:person`, `isPeerScope`: a peer whose actor is its credential's own, which alone launches a `peer: person` workflow, opens its actor's own sessions and gets an app's `step_run` alone on `POST /mcp`; plans/chained-orchestrators.md §2, plans/apps.md §7.4) + actorFromHeader, the default `resolveActor` (x-strut-actor, honored only with the key; a person token's actor wins) + the FILE TOKEN (fileToken / fileScopeOf / carriesFileToken): the key attenuated to one run's or job's files, an HMAC the listing mints, what an artifact link carries as `?t=` so the key is never in a URL a served page can read. The TURN TOKEN (`turnToken` / `isTurnToken`, plans/agent-containers.md §8): an HMAC over `mcp-turn:<id>` under the run token's secret, what an ACP agent's turn sends as a bearer to its own door, `/mcp/turns/<id>` (src/turn-doors.ts), opened only while the turn lasts. The app IDENTITY a served document carries: `appIdentity` (`app:<name>@<vN>.<token>`), read back by `appOfIdentity` → `ctx.app`. The INVITE TOKEN (`inviteToken` / `inviteOf`, plans/human-steps.md §5.8): `strut-invite.<claims>.<hmac>` naming a Sphinx invite's code and the worker app, what an invite link opens that app with — it gives the one worker who comes with it the app's invite-only task types, while the daemon still has the invite. The CHANNEL TICKET (`channelTicket` / `channelTicketOf`, plans/app-channels.md §2): `strut-channel.<claims>.<hmac>` naming the viewer, the app and its version for a minute, the one credential that opens `GET /channels` — a browser host's upgrade, which carries no header (unsigned, and taken at its word, with no secret to sign under) + the VISITOR's session (plans/app-repos.md §5): role `visitor`, scope `visitor`, in a cookie of its own (`strut_visitor`, so a visitor's sign-in never replaces the operator's console session on one origin) and accepted as `Authorization: Bearer <token>` or `x-strut-visitor` (a page framed by another site keeps the token, ruled 4) — `visitorOf`, `startVisitorSession`; and the visitor's CHALLENGE (`strut-visitor.<claims>.<hmac>`, `{ host, visitorKey, nonce, exp }`, a minute, good once: `visitorChallenge` / `redeemVisitorChallenge`). The LINK CHALLENGE (`linkChallenge` / `readLinkChallenge` / `redeemLinkChallenge`, plans/people-and-hosts.md §2.1): `strut-link.<claims>.<hmac>`, `{ host, actor?, name?, nonce, exp }`, what Peel signs to link its key (ten minutes, naming a person) or renew its token (a minute, naming nobody); the token it buys is a person token whose `account` claim the gate checks against the link on every request. `fullSession` — "is this session the key's equal" — is an ALLOWLIST (no role, or `admin`), so a member's, a visitor's or a role strut does not know opens nothing. The HOST KEYS (`hostKeys` / `hostOf`, `STRUT_HOST_KEYS`, plans/jamie-in-tribes.md §5.1): a program that brings people to strut, scope `host`
+the pieces of createStrut's one gate in front of EVERY route, reads included — carriesApiKey (Bearer or `?key=`) + requireApiKey (the per-route twin) + warnIfUnconfigured (STRUT_API_KEY shared secret) + the PEER KEY (STRUT_PEER_KEY: carriesPeerKey, scopeFromKey — the default `resolveScope`; a `peer` request reads, launches a `peer: true` workflow, controls a run a peer launched, and the gate 403s the rest) + the PERSON TOKEN (personToken / verifyPersonToken / personOf: the peer key attenuated to one actor, `strut-person.<claims>.<hmac>` signed like a session, Bearer only, minted by `POST /peers/tokens` — scope `peer:person`, `isPeerScope`: a peer whose actor is its credential's own, which alone launches a `peer: person` workflow, opens its actor's own sessions and gets an app's `step_run` alone on `POST /mcp`; plans/chained-orchestrators.md §2, plans/apps.md §7.4; minted with `apps: true`, the gate holds it to the apps, `appsTokenMay`; with a list of names, to those apps alone, `appNamedBy` and `onlyApps`) + actorFromHeader, the default `resolveActor` (x-strut-actor, honored only with the key; a person token's actor wins) + the FILE TOKEN (fileToken / fileScopeOf / carriesFileToken): the key attenuated to one run's or job's files, an HMAC the listing mints, what an artifact link carries as `?t=` so the key is never in a URL a served page can read. The TURN TOKEN (`turnToken` / `isTurnToken`, plans/agent-containers.md §8): an HMAC over `mcp-turn:<id>` under the run token's secret, what an ACP agent's turn sends as a bearer to its own door, `/mcp/turns/<id>` (src/turn-doors.ts), opened only while the turn lasts. The app IDENTITY a served document carries: `appIdentity` (`app:<name>@<vN>.<token>`), read back by `appOfIdentity` → `ctx.app`. The INVITE TOKEN (`inviteToken` / `inviteOf`, plans/human-steps.md §5.8): `strut-invite.<claims>.<hmac>` naming a Sphinx invite's code and the worker app, what an invite link opens that app with — it gives the one worker who comes with it the app's invite-only task types, while the daemon still has the invite. The CHANNEL TICKET (`channelTicket` / `channelTicketOf`, plans/app-channels.md §2): `strut-channel.<claims>.<hmac>` naming the viewer, the app and its version for a minute, the one credential that opens `GET /channels` — a browser host's upgrade, which carries no header (unsigned, and taken at its word, with no secret to sign under) + the VISITOR's session (plans/app-repos.md §5): role `visitor`, scope `visitor`, in a cookie of its own (`strut_visitor`, so a visitor's sign-in never replaces the operator's console session on one origin) and accepted as `Authorization: Bearer <token>` or `x-strut-visitor` (a page framed by another site keeps the token, ruled 4) — `visitorOf`, `startVisitorSession`; and the visitor's CHALLENGE (`strut-visitor.<claims>.<hmac>`, `{ host, visitorKey, nonce, exp }`, a minute, good once: `visitorChallenge` / `redeemVisitorChallenge`). The LINK CHALLENGE (`linkChallenge` / `readLinkChallenge` / `redeemLinkChallenge`, plans/people-and-hosts.md §2.1): `strut-link.<claims>.<hmac>`, `{ host, actor?, name?, nonce, exp }`, what Peel signs to link its key (ten minutes, naming a person) or renew its token (a minute, naming nobody); the token it buys is a person token whose `account` claim the gate checks against the link on every request. `fullSession` — "is this session the key's equal" — is an ALLOWLIST (no role, or `admin`), so a member's, a visitor's or a role strut does not know opens nothing. The PAIRED TOKEN (`pairedToken` / `verifyPairedToken` / `pairedOf`, src/devices.ts): `strut-paired.<claims>.<hmac>`, `{ device, app, exp }`, a paired device's Bearer, held by the gate to its link and to `POST /mcp` as host `device` (`DEVICE_HOST`); and its POLL HANDLE (`pairPoll` / `readPairPoll` / `spendPairPoll`), `strut-pair.<claims>.<hmac>`, ten minutes, answered with a token once. The HOST KEYS (`hostKeys` / `hostOf`, `STRUT_HOST_KEYS`, plans/jamie-in-tribes.md §5.1): a program that brings people to strut, scope `host`
 
 ### `src/secret-store.ts`
 
@@ -1039,11 +1442,19 @@ SecretStore iface + FileSecretStore (AES-256-GCM, STRUT_SECRET_KEY; optional fil
 
 ### `src/git-hosts.ts`
 
-GIT CREDENTIALS BY HOST (stadeum plans/software.md §5, item 9): `STRUT_GIT_HOSTS` (strut's own `github.com` → `GITHUB_TOKEN`), `tokenHost(url)` (the host a URL's token would serve: https, or http to this machine; else none), `gitSecretOf(hosts)` (the lookup, URL → secret NAME), `boxGitHosts(packages)` (strut's own entry, then each package's `provides.git`), `gitHostProblems` (a host two holders serve with different secrets, or name different forge steps for: what an install refuses). The map reaches steps as `secrets.git(url)` (src/capabilities.ts `hideSecrets`); "Git credentials by host" above. An entry also names its host's FORGE STEPS (plans/package-seams.md §4): `repositories` and `pull_request`, full step types — strut's own entry `github.com` → `pull_request: github/create-pr` — read through `forgeStepsOf(hosts, host)` (the first holder's per field) by `git/repositories` and `git/pull-request` (docs/steps.md); the box's map itself is on the bag as `gitHosts.hosts()`, made again with the secrets' map after every package write
+GIT CREDENTIALS BY HOST (stadeum plans/software.md §5, item 9): `STRUT_GIT_HOSTS` (strut's own `github.com` → `GITHUB_TOKEN`), `tokenHost(url)` (the host a URL's token would serve: https, or http to this machine; else none), `gitSecretOf(hosts)` (the lookup, URL → secret NAME; its `hostOf(secret)`, the one host a secret serves, else undefined), `boxGitHosts(packages)` (strut's own entry, then each package's `provides.git`), `gitHostProblems` (a host two holders serve with different secrets, or name different forge steps for: what an install refuses). The map reaches steps as `secrets.git(url)` (src/capabilities.ts `hideSecrets`); "Git credentials by host" above. An entry also names its host's FORGE STEPS (plans/package-seams.md §4): `repositories`, `pull_request`, `pull_request_status` and `merge_pull_request`, full step types — strut's own entry `github.com` → `github/create-pr`, `github/pr-status`, `github/merge-pr` — read through `forgeStepsOf(hosts, host)` (the first holder's per field) by `git/repositories`, `git/pull-request`, `git/pull-request-status` and `git/merge-pull-request` (docs/steps.md); `pullRequestAt(url)` reads a pull request's page on any forge (Jamie's card, `pr-checks`, the conversation list's `prs`); the box's map itself is on the bag as `gitHosts.hosts()`, made again with the secrets' map after every package write
+
+### `src/git-login.ts`
+
+THE MACHINE'S OWN GIT LOGIN (`STRUT_GIT_LOCAL`, 2026-12-10): `machineLogin(run?)` reads a host's login as `git credential fill` answers it (`protocol=https`, no terminal prompt, `GIT_ASKPASS=""`, `credential.interactive=false`, 15 s), kept a minute a host, one read at a time; `machineGitLogin`, this machine's; `GitLocal` (`true`, or a test's read) and `loginOf`. `hideSecrets` reads it for a secret that serves a git host with no value (`machineLoginOf(cap)`); `gitAccess` and `fetchGitRef` keep git on the machine's own setup when the token is that login. "Git credentials by host" above
 
 ### `src/actor-secrets.ts`
 
 per-ACTOR secrets (plans/code-change.md §3.2): ActorSecretStore over any SecretStore (`A_<hex(actor)>_<NAME>` keys; a third encrypted file, actor-secrets.json), behind PUT/DELETE /actors/:actor/secrets/:name + GET /actors/:actor/secrets. The runner binds a run's `secrets` to its principal (`SecretsCapability.forPrincipal`), so `secrets.get(NAME)` resolves the actor's value first — never in /secrets or list_secrets. A value pushed with `expires_in`, `refresh_token` and `provider` refreshes itself: `get` renews it through the connect seam (`connectRefresher`, `CONNECT_URL` + `CONNECT_TOKEN`) when it is within five minutes of its end, one refresh at a time per (actor, name); the refresh is kept under `AR_<hex(actor)>_<NAME>`, never listed or read
+
+### `src/workflow-keys.ts`
+
+WORKFLOW KEYS ("Workflow keys — one workflow's launch and its runs" above): `workflowKeys(store)` over any SecretStore (`K_<id>` entries; its own encrypted file, `WORKFLOW_KEYS_FILE` = workflow-keys.json) — `mint(workflow)` (the key, `strut-workflow.<id>.<secret>`, returned once; the entry holds `{ id, workflow, createdAt }` and the secret's SHA-256), `list(workflow)`, `revoke(workflow, id)`, `check(token)` (the key's record, or undefined: not one, forged, or revoked). createStrut's gate holds a request that carries one to `KEYED_ROUTES`; the launch takes `input` and `params` alone and stamps `run.start.workflowKey`; the run read answers it for those runs alone.
 
 ### `src/env.ts`
 
@@ -1051,12 +1462,28 @@ the ENV BOUNDARY: `bootEnv()` is the one way strut's own code reads the environm
 
 ### `src/step-lint.ts`
 
-the static check on a custom step's SOURCE — imports of child_process / fs / net / http (RISKY_MODULES), a `process.env` read, the global `fetch`, opening the graph itself (`openGraphBackend` and its siblings — the deployment's shared connection; a step that closed it took swarm38's graph down, 2026-10-28) — each with what to use instead. The builder's create_step / edit_step (+ meta/* twins) REFUSE on a finding (authoring.ts); `POST /steps` publishes and answers with `warnings`; the registry WARNS when it loads a workspace step from disk, whoever put it there (registry.ts `warnPastServices`, once per file version; static, so it holds under tsx, which loads a workspace `.ts` as CommonJS past any ESM resolve hook) — the place a later strut refuses to load it. `servicesPastVisitor`: the `ctx.services.<name>` a source reaches (dotted, `?.`, `["…"]`, destructured) that a VISITOR's call never carries — `VISITOR_SERVICES`, the keys of createStrut's `visitorBag` / `signedInBag` on `/public/mcp`, kept in step by hand — for an app build's warning on a granted custom step (docs/apps.md, apps.ts `pastVisitor`)
+the static check on a custom step's SOURCE — imports of child_process / fs / net / http (RISKY_MODULES), a `process.env` read, the global `fetch`, opening the graph itself (`openGraphBackend` and its siblings — the deployment's shared connection; a step that closed it took swarm38's graph down, 2026-10-28) — each with what to use instead. The builder's create_step / edit_step (+ meta/* twins) REFUSE on a finding (authoring.ts); `POST /steps` publishes and answers with `warnings`; the registry WARNS when it loads a workspace step from disk, whoever put it there (registry.ts `warnPastServices`, once per file version; static, so it holds under tsx, which loads a workspace `.ts` as CommonJS past any ESM resolve hook) — the place a later strut refuses to load it. `servicesPastVisitor`: the `ctx.services.<name>` a source reaches (dotted, `?.`, `["…"]`, destructured) that a VISITOR's call never carries — `VISITOR_SERVICES`, the keys of createStrut's `visitorBag` / `signedInBag` on `/public/mcp`, kept in step by hand — for an app build's warning on a granted custom step (docs/apps.md, apps.ts `pastVisitor`). `servicesPastWorker`: the same for a package's WORKER step, which a signed-in visitor's call runs on the server's own services behind its fence: only what even that call lacks — `PAST_WORKER` (what the fence takes off every package step, `fencedServices`, and the admin doors), and `pay` / `invites` its package does not ask for — kept in step with the fence by hand
 
 ### `src/steps/lib/account/`
 
-`account/link`, `account/links`, `account/unlink` (plans/people-and-hosts.md §2.1): the viewer's linked accounts and the link challenge that links one (`{ challenge, exp, link, qr }`: Peel's `peel://strut/link?url=&challenge=` link, and it as a QR), over `ctx.services.accounts` (src/people.ts `accountsCapability`). `account/links` also answers `jamieConnect`: false when `STRUT_HOST_CONFIG` says `"jamieConnect": false` (`StrutOptions.jamieConnect`), the host linking Peel in its own settings, or when `STRUT_JAMIE_CONNECT=0` (the desktop's default: Peel cannot reach a strut on loopback), and Jamie then draws no Connect icon. A host reaches the same capability for its signed-in person through `GET /people/accounts`, `POST /people/accounts/challenge` and `DELETE /people/accounts/:account` (createStrut's People block, `requestAccounts`, the app door's bag too): `full` scope only (`403`), the request's actor (`resolveActor`: `x-strut-actor` beside the key, or an admin's own session; none `400`), a challenge bound to `STRUT_PUBLIC_URL`, else the request's origin; `503` when nothing signs it (the capability's `no_secret:`). `_shared.ts`'s `requireAccounts`: only a FIRST-PARTY page's own call for its viewer (`RUN_STEP_FLOW`), never an agent's tool or another app's — the Jamie app's Connect panel
+`account/link`, `account/links`, `account/unlink` (plans/people-and-hosts.md §2.1): the viewer's linked accounts and the link challenge that links one (`{ challenge, exp, link, qr }`: Peel's `peel://strut/link?url=&challenge=` link, and it as a QR), over `ctx.services.accounts` (src/people.ts `accountsCapability`). `account/links` also answers `jamieConnect`: false when `STRUT_HOST_CONFIG` says `"jamieConnect": false` (`StrutOptions.jamieConnect`), the host linking Peel in its own settings, or when `STRUT_JAMIE_CONNECT=0` (the desktop's default: Peel cannot reach a strut on loopback), and Jamie then draws no Connect icon. A host reaches the same capability for its signed-in person through `GET /people/accounts`, `GET /people/accounts/lookup`, `POST /people/accounts`, `POST /people/accounts/challenge` and `DELETE /people/accounts/:account` (createStrut's People block, `requestAccounts`, the app door's bag too): `full` scope only (`403`), the request's actor (`resolveActor`: `x-strut-actor` beside the key, or an admin's own session; none `400`; `lookup` needs no actor), a challenge bound to `STRUT_PUBLIC_URL`, else the request's origin; `503` when nothing signs it (the capability's `no_secret:`). `GET /people/accounts/lookup?account=<kind>:<key>` resolves a linked account to its actor and metadata (`{ linked: true, actor, role?, name?, address?, at }` or `{ linked: false }`), and `POST /people/accounts` idempotently links or updates `{ account, role?, name?, address? }` for the request's actor (`409 linked_elsewhere:` if linked to another actor). `_shared.ts`'s `requireAccounts`: only a FIRST-PARTY page's own call for its viewer (`RUN_STEP_FLOW`), never an agent's tool or another app's — the Jamie app's Connect panel
+
+### `src/devices.ts`
+
+PAIRED DEVICES ("Paired devices" above): `createDevices(people)` — `start()` (a code and its poll handle; the codes that wait, in memory, at most `PENDING_MAX`), `poll(handle)` (pending, gone, or the paired token once the code's device is linked), and `capability(channels)`, the `device/*` steps' door on `ctx.services.devices` (`pair`, `list`, `remove`); `deviceAccount` / `deviceActor` (`device:<id>`), `normalCode` (a code as typed).
+
+### `src/steps/lib/device/`
+
+`device/pair { code, name }`, `device/list`, `device/remove { device }`: an app's paired devices over `ctx.services.devices`, only as an admin's own page call of that app (`deviceDoor`).
 
 ### `src/steps/lib/secret/`
 
 secret/add { name, value } (plans/member-rights.md "Adding a secret"): a secret a PERSON types into strut's own app — a job's or the assistant's reply names it in `ask.secret` (`replyOf`, src/wake.ts, puts the name on the conversation's turn), Jamie's SecretBox stores it — FILLING A BLANK through `ctx.services.secretBlanks` (src/secret-store.ts `secretBlanks`, set by createStrut when strut owns the store): refused (`secret_set:`) when the name has a value in the store or the environment, so a member never replaces the team's model or GitHub key; never lists, reads, changes or deletes one. `fill(name, value, actor)` fills that ACTOR's blank instead (refused only when the actor has a value of their own; `secret_actor:` on a server with no actor store) — `ssh/keygen`'s door, never `secret/add`'s. Answers `{ name }` alone. Runs only as a first-party page's own call (a one-step run, for its viewer), never an agent's tool or a model-written page's; its `value` is `redact`ed from the run's events (`StepDef.redact`, runner.ts), so no log, sink or kept run holds it
+
+### `src/tests.ts`
+
+LOAD TESTS (plans/scale-tests.md items 4 and 5; "Load tests" above): the record `{ id, by, address?, until, createdAt, people }` in `<dataDir>/tests.json` (memory where the run store is), its token's hash alone; `signUp` (a live token adds a person `known` says this box never saw, once: `known` first, then one synchronous check-and-add, no queue), the file written at most one in flight and one behind (`saved` answers when the state is on disk), `wrote` (one line appended to `tests-wrote.jsonl` for each node or edge a test person creates, from the writers' listeners) / `wroteBy` (read at DELETE alone; `remove` drops the deleted test's people's lines, the file's one rewrite), `isTestPerson` (what every sats door asks), `inLiveTest` (a LIVE test's people: the per-person caps skip them, item 5), `passes(token, address)` (item 5: a live test's token from its own address, read synchronously on each request; createStrut's `testPass` asks it), `remove` (the test forgotten after its cleanup, its people `cleared`), `clearedSession` (a session started before the clearing). `TEST_HEADER` is `x-strut-test`.
+
+### `src/test-cleanup.ts`
+
+`clearTestPeople(people, deps)`: every store strut keeps by person, one after another, then each installed package's `provides.cleanup` step with `{ people }`; answers `cleared` (counts by store), `kept` (packages that name none) and `failed`. And the stores' clearers createStrut hands it: `runsOf` (a run still going is `StillRunning`, the DELETE's 409), `sessionOfPeople`, `appStateOf`, `graphOf` (what was recorded as written, and `created_by`).

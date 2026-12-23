@@ -17,7 +17,9 @@ import { createStrut, type Strut } from "../createStrut.js";
 import { WorkspaceManager, type WorkspaceStore } from "../workspace.js";
 import { MemoryRunStore } from "../store.js";
 import { kitForTests } from "../test-util/app-kit.js";
-import { inProcessRequest } from "../auth.js";
+import { installWorkersPackage, PACKAGE_WORKERS_APP } from "../test-util/workers-package.js";
+import { appIdentity, inProcessRequest } from "../auth.js";
+import { STEP_RUN_TOOL } from "../apps/tools.js";
 import { openCopy, type JourneySource } from "./copy.js";
 import { parseJourney } from "./journey.js";
 import { Recorder } from "./recorded.js";
@@ -33,18 +35,6 @@ steps:
     config:
       prompt: "Read the title page"
 `;
-
-const TYPE = {
-  app: "scan-app",
-  answer: { type: "object", properties: {} },
-  attachments: { max: 2000, min: 1, types: ["image/*"] },
-  paySats: 50,
-  payOn: "ok",
-  payUnit: "page",
-  payPer: "file",
-  keep: true,
-  standing: { workflow: "scan" },
-};
 
 /** The workspace as the box's reads it: a built-in step's text names a
  *  folder that exists on the machine, as `agent`'s names `/run` on Linux. */
@@ -109,7 +99,6 @@ describe("a journey's copy of a server that bills every run", () => {
     }
     const r = await strut.apps.publish(dir, "scan-app", { surface: "person" });
     assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
-    await call("PUT", "/tasks/types/scan", TYPE);
     // A journey's own workflow, standing in for one the server has.
     await mkdir(join(root, "fixtures"), { recursive: true });
     await writeFile(join(root, "fixtures", "read.yaml"), 'name: read-title\nsteps:\n  - id: read\n    type: agent\n    config:\n      prompt: "Read the title page"\n');
@@ -119,7 +108,7 @@ describe("a journey's copy of a server that bills every run", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it("opens with the server's kept type as it is, its workflow startable, and strut's own steps not read by the live-data guard", async () => {
+  it("opens with its workflows published by the copy's admin, and strut's own steps not read by the live-data guard; kinds of work with no package to take them are refused", async () => {
     const source: JourneySource = {
       workspace: builtInsNameAFolder(strut.workspace, root),
       apps: strut.apps,
@@ -130,21 +119,12 @@ describe("a journey's copy of a server that bills every run", () => {
     process.env["STRUT_MOTHERSHIP_REQUIRED"] = "1";
     try {
       const copy = await openCopy(source, {
-        journey: parseJourney("claim: A scan is kept\nseed:\n  workflows: { read-title: read.yaml }\n  task_types: [scan]\nsteps:\n  - open: scan-app\n", "kept"),
+        journey: parseJourney("claim: A scan is kept\nseed:\n  workflows: { read-title: read.yaml }\nsteps:\n  - open: scan-app\n", "kept"),
         apps: [{ name: "scan-app" }],
         fixtures: join(root, "fixtures"),
         recorder: await Recorder.open(join(root, "rec", "kept.json"), "free"),
       });
       try {
-        const types = (await (await copy.request("/tasks/types")).json()) as { types: Array<Record<string, unknown>> };
-        const scan = types.types.find((t) => t["name"] === "scan");
-        assert.ok(scan, JSON.stringify(types));
-        assert.equal(scan["keep"], true);
-        assert.equal(scan["payPer"], "file");
-        assert.equal(scan["payUnit"], "page");
-        assert.equal(scan["paySats"], 50);
-        assert.deepEqual(scan["standing"], { workflow: "scan" });
-        assert.equal(scan["open"], false, "only the personas it grants");
         const flow = (await (await copy.request("/workflows/scan")).json()) as { active: string; versions: Record<string, { actor?: string }> };
         assert.equal(flow.versions[flow.active]?.actor, "journey-admin", "published by the copy's admin, who it bills");
         const own = (await (await copy.request("/workflows/read-title")).json()) as { active: string; versions: Record<string, { actor?: string }> };
@@ -152,8 +132,177 @@ describe("a journey's copy of a server that bills every run", () => {
       } finally {
         await copy.close();
       }
+      // Kinds of work are a package's: with none that answers `human` in reach, the journey does not open.
+      await assert.rejects(
+        async () =>
+          openCopy(source, {
+            journey: parseJourney("claim: A scan is kept\nseed:\n  task_types: [scan]\nsteps:\n  - open: scan-app\n", "no-package"),
+            apps: [{ name: "scan-app" }],
+            fixtures: join(root, "fixtures"),
+            recorder: await Recorder.open(join(root, "rec", "no-package.json"), "free"),
+          }),
+        /seed\.task_types names kinds of work, and nothing this journey opens reaches a package that answers the human step/,
+      );
     } finally {
       delete process.env["STRUT_MOTHERSHIP_REQUIRED"];
+    }
+  });
+
+  it("preserves a package admin app's upstream provenance so admin calls reach the staff door while non-admins are denied", async () => {
+    await installWorkersPackage((path, init) => strut.app.fetch(inProcessRequest(new Request(`http://localhost${path}`, init), "admin")));
+    const source: JourneySource = {
+      workspace: strut.workspace,
+      apps: strut.apps,
+      registry: () => strut.getRegistry(),
+      request: async (path, init = {}) => strut.app.fetch(inProcessRequest(new Request(`http://localhost${path}`, init), "admin")),
+      kit,
+    };
+    const copy = await openCopy(source, {
+      journey: parseJourney(
+        `claim: An admin reads the payouts in the Workers app\nas: admin\nsteps:\n  - open: ${PACKAGE_WORKERS_APP}\n`,
+        "staff-admin",
+      ),
+      apps: [{ name: PACKAGE_WORKERS_APP }],
+      fixtures: join(root, "fixtures"),
+      recorder: await Recorder.open(join(root, "rec", "staff-admin.json"), "free"),
+    });
+    try {
+      // Provenance survives into the throwaway copy: upstream.package is kept and GET /apps marks it as the Workers app.
+      const detail = (await (await copy.request(`/apps/${encodeURIComponent(PACKAGE_WORKERS_APP)}`)).json()) as {
+        upstream?: { package?: string };
+      };
+      assert.equal(detail.upstream?.package, "acme/staff");
+      const listed = (await (await copy.request("/apps")).json()) as { apps: Array<{ name: string; workers?: true }> };
+      assert.ok(listed.apps.some((a) => a.name === PACKAGE_WORKERS_APP && a.workers === true), JSON.stringify(listed));
+
+      const callStep = async (actor: string, type: string, config: Record<string, unknown> = {}) => {
+        const req = new Request("http://journey.local/mcp", {
+          method: "POST",
+          headers: { "x-strut-ui": "1", "content-type": "application/json", accept: "application/json, text/event-stream" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: STEP_RUN_TOOL, arguments: { type, config, app: appIdentity(PACKAGE_WORKERS_APP, "v1") } },
+          }),
+        });
+        const res = await copy.fetch(req, actor);
+        const text = await res.text();
+        assert.equal(res.status, 200, text);
+        const line = text.split("\n").find((l) => l.startsWith("data: "));
+        const msg = JSON.parse(line ? line.slice(6) : text) as { result?: { isError?: boolean; content: Array<{ text: string }> } };
+        assert.ok(msg.result, text);
+        const value = JSON.parse(msg.result.content[0]!.text) as Record<string, unknown>;
+        return { isError: !!msg.result.isError, value };
+      };
+
+      // As admin: packageAdminOf attaches packageAdminServices, so staff/payouts succeeds.
+      const asAdmin = await callStep(copy.persona("admin")!.actor, "staff/payouts");
+      assert.equal(asAdmin.isError, false, JSON.stringify(asAdmin.value));
+      assert.deepEqual(asAdmin.value["payouts"], [], JSON.stringify(asAdmin.value));
+
+      // As a non-admin persona: denied both the app's files and staff/* via step_run.
+      const worker = copy.persona("worker")!.actor;
+      const filesRes = await copy.fetch(new Request(`http://journey.local/apps/${encodeURIComponent(PACKAGE_WORKERS_APP)}/v1/files`, { headers: { "x-strut-ui": "1" } }), worker);
+      assert.equal(filesRes.status, 403);
+      const asWorker = await callStep(worker, "staff/payouts");
+      assert.equal(asWorker.isError, true, JSON.stringify(asWorker.value));
+      assert.match(JSON.stringify(asWorker.value), /admin's app/);
+    } finally {
+      await copy.close();
+    }
+  });
+
+  it("copies imported custom kit apps transitively in dependency order before building the target app", async () => {
+    const writeAndPublish = async (name: string, files: Record<string, string>) => {
+      const dir = join(root, "src", name);
+      for (const [rel, body] of Object.entries(files)) {
+        await mkdir(join(dir, dirname(rel)), { recursive: true });
+        await writeFile(join(dir, rel), body);
+      }
+      const r = await strut.apps.publish(dir, name, { surface: "person" });
+      assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+    };
+
+    await writeAndPublish("base-kit", {
+      "app.yaml": "title: Base Kit\n",
+      "src/index.ts": 'export const BADGE = "from-base-kit";\n',
+      "src/App.tsx": 'import { BADGE } from "./index";\nexport default function App() { return <main>{BADGE}</main>; }\n',
+    });
+    await writeAndPublish("scan-tutorial", {
+      "app.yaml": "title: Scan Tutorial\n",
+      "src/index.tsx": 'import { BADGE } from "base-kit";\nexport function ScanTutorial() { return <div>Tutorial: {BADGE}</div>; }\n',
+      "src/App.tsx": 'import { ScanTutorial } from "./index";\nexport default function App() { return <main><ScanTutorial /></main>; }\n',
+    });
+    await writeAndPublish("scanner-consumer", {
+      "app.yaml": "title: Scanner Consumer\n",
+      "src/App.tsx": 'import { ScanTutorial } from "scan-tutorial";\nexport default function App() { return <main><ScanTutorial /></main>; }\n',
+    });
+
+    const source: JourneySource = {
+      workspace: strut.workspace,
+      apps: strut.apps,
+      registry: () => strut.getRegistry(),
+      request: async (path, init = {}) => strut.app.fetch(inProcessRequest(new Request(`http://localhost${path}`, init), "admin")),
+      kit,
+    };
+
+    // 1. Published app importing a kit chain, without listing any kit in the journey's `apps:`.
+    const implicitCopy = await openCopy(source, {
+      journey: parseJourney("claim: Consumer renders tutorial\nsteps:\n  - open: scanner-consumer\n", "implicit-kit"),
+      apps: [{ name: "scanner-consumer" }],
+      fixtures: join(root, "fixtures"),
+      recorder: await Recorder.open(join(root, "rec", "implicit-kit.json"), "free"),
+    });
+    try {
+      const listed = (await (await implicitCopy.request("/apps")).json()) as { apps: Array<{ name: string }> };
+      const names = listed.apps.map((a) => a.name);
+      assert.ok(names.includes("base-kit"), JSON.stringify(names));
+      assert.ok(names.includes("scan-tutorial"), JSON.stringify(names));
+      assert.ok(names.includes("scanner-consumer"), JSON.stringify(names));
+    } finally {
+      await implicitCopy.close();
+    }
+
+    // 2. Journey explicitly declares `apps: [scan-tutorial]`, with consumer listed first (as `runJourneys` does).
+    const explicitCopy = await openCopy(source, {
+      journey: parseJourney("claim: Tutorial journey runs\napps: [scan-tutorial]\nsteps:\n  - open: scanner-consumer\n", "explicit-kit"),
+      apps: [{ name: "scanner-consumer" }, { name: "scan-tutorial" }],
+      fixtures: join(root, "fixtures"),
+      recorder: await Recorder.open(join(root, "rec", "explicit-kit.json"), "free"),
+    });
+    try {
+      const listed = (await (await explicitCopy.request("/apps")).json()) as { apps: Array<{ name: string }> };
+      const names = listed.apps.map((a) => a.name);
+      assert.ok(names.includes("base-kit"), JSON.stringify(names));
+      assert.ok(names.includes("scan-tutorial"), JSON.stringify(names));
+      assert.ok(names.includes("scanner-consumer"), JSON.stringify(names));
+    } finally {
+      await explicitCopy.close();
+    }
+
+    // 3. Unbuilt local app directory importing `scan-tutorial` (no dist/build.json yet).
+    const localDir = join(root, "src", "unbuilt-consumer");
+    await mkdir(join(localDir, "src"), { recursive: true });
+    await writeFile(join(localDir, "app.yaml"), "title: Unbuilt Consumer\n");
+    await writeFile(
+      join(localDir, "src", "App.tsx"),
+      'import { ScanTutorial } from "scan-tutorial";\nexport default function App() { return <main><ScanTutorial /></main>; }\n',
+    );
+    const localCopy = await openCopy(source, {
+      journey: parseJourney("claim: Unbuilt consumer builds in copy\nsteps:\n  - open: unbuilt-consumer\n", "unbuilt-kit"),
+      apps: [{ name: "unbuilt-consumer", dir: localDir }],
+      fixtures: join(root, "fixtures"),
+      recorder: await Recorder.open(join(root, "rec", "unbuilt-kit.json"), "free"),
+    });
+    try {
+      const listed = (await (await localCopy.request("/apps")).json()) as { apps: Array<{ name: string }> };
+      const names = listed.apps.map((a) => a.name);
+      assert.ok(names.includes("base-kit"), JSON.stringify(names));
+      assert.ok(names.includes("scan-tutorial"), JSON.stringify(names));
+      assert.ok(names.includes("unbuilt-consumer"), JSON.stringify(names));
+    } finally {
+      await localCopy.close();
     }
   });
 });

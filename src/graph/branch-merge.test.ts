@@ -25,6 +25,7 @@ import { testBackends } from "./test-util.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
 import { parseConceptFile, PERSONAL_CONCEPTS, STRUT_CONCEPTS } from "../concept-seed.js";
 import { createStrut, type Strut } from "../createStrut.js";
+import type { PackageHome } from "../packages/installed.js";
 import { MemoryRunStore, type RunStore } from "../store.js";
 
 const GIT_ID = ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"];
@@ -269,6 +270,11 @@ for (const tb of testBackends()) describe(`merging a Concept branch, on ${tb.nam
     assert.equal(git(repo, "status", "--porcelain"), "");
     const rec = await json(strut, `/proposals/${one.proposal}`);
     assert.deepEqual([rec["step"], rec["status"], rec["approver"]], ["knowledge/write-pages", "pending", "admin"]);
+    assert.equal(rec["card"]?.title, "Write 2 Concepts into strut's checkout");
+    assert.ok(rec["card"]?.fields?.some((f: any) => f.label === "Concepts"));
+    const appDiff = rec["card"]?.fields?.find((f: any) => f.label === "App");
+    assert.equal(appDiff?.kind, "diff");
+    assert.match(appDiff?.value ?? "", /^@@ -/);
 
     const done = await post(strut, `/proposals/${one.proposal}/decide`, { action: "accept" });
     assert.equal(done["status"], "applied", JSON.stringify(done["result"]));
@@ -333,8 +339,9 @@ for (const tb of testBackends()) describe(`merging a Concept branch, on ${tb.nam
     const app = await pageOf("App");
     const skipped = await step(strut, "knowledge/edit-page", { ref_id: app!.ref_id, edits: [{ old: app!.docs!.split("\n")[0]!, new: "DREAM app docs." }] });
     assert.equal(skipped.status, "skipped");
-    assert.match(skipped.note, /comes from git \(strut\/concepts\/App\.md\)/);
-    assert.match(skipped.note, /A change meant for this server goes on a NEW Concept under App, made here, with a description that says when to open it\./, "and says where the change goes");
+    assert.match(skipped.note, /comes from git \(strut\/concepts\/App\.md, in github\.com\/stakwork\/strut\)/);
+    assert.equal(skipped.repository, "github.com/stakwork/strut");
+    assert.match(skipped.note, /When the person can change github\.com\/stakwork\/strut \(git\/repositories lists it\), the change is a code change there\. Otherwise it goes on a NEW Concept under App, made here, with a description that says when to open it\./, "and says where the change goes");
     assert.equal((await pageOf("App"))?.docs, app!.docs);
     assert.deepEqual((await json(strut, "/proposals"))["proposals"], []);
     const guide = await pageOf("Guide");
@@ -400,5 +407,32 @@ for (const tb of testBackends()) describe(`merging a Concept branch, on ${tb.nam
     const ctx = { services: { graph: backend } } as never;
     assert.match(String(await editNode.answerGated!({ ref_id: style.ref_id, edits: [{ old: "nope", new: "x" }] }, ctx)), /is not in docs/);
     assert.equal(await editNode.answerGated!({ ref_id: style.ref_id, edits: [{ old: "Notes are casual.", new: "Notes are casual!" }] }, ctx), undefined);
+  });
+
+  it("(vi) a package's page by its home: from a repository it is skipped and names the repository; kept on a strut (here or the team's) it is an ordinary page", async () => {
+    await backend.nodes.writeMany([{ type: "Concept", data: { name: "Notes", description: "How we take notes", docs: "NOTES from the package.", unique_source_id: "pkg/acme/notes/concept-notes.md@abc" } }]);
+    const { createConceptSources } = await import("../concept-sources.js");
+    const { fromGit } = await import("../steps/lib/graph/_concept-page.js");
+    const sourcesWith = (home?: PackageHome) => createConceptSources({ graph: backend, dataDir: dir, ...(home ? { home: async (pkg: string) => (pkg === "acme/notes" ? home : undefined) } : {}) });
+    // No home known (a host that wires none): from git, as before homes, naming no repository.
+    const unknown = (await sourcesWith().fromGit(["Notes"])).get("Notes");
+    assert.match(String(unknown?.why), /not opened here as a repo/);
+    assert.equal(unknown?.repository, undefined);
+    // Followed or installed from a repository: skipped, and the answer names it.
+    const followed = sourcesWith({ repository: "github.com/acme/notes" });
+    assert.equal((await followed.fromGit(["Notes"])).get("Notes")?.repository, "github.com/acme/notes");
+    const notes = (await pageOf("Notes"))!;
+    const answer = (await fromGit({ ref_id: notes.ref_id, edits: [{ old: "NOTES from the package.", new: "NOTES changed." }] }, { services: { conceptSources: followed }, runId: "r1", path: "test/edit" } as never)) as Record<string, string>;
+    assert.equal(answer.status, "skipped", JSON.stringify(answer));
+    assert.equal(answer.repository, "github.com/acme/notes");
+    assert.match(answer.note, /comes from git \(pkg\/acme\/notes\/concept-notes\.md, in github\.com\/acme\/notes\)/);
+    assert.match(answer.note, /When the person can change github\.com\/acme\/notes \(git\/repositories lists it\), the change is a code change there\. Otherwise it goes on a NEW Concept under Notes/);
+    assert.doesNotMatch(answer.note, /another way/);
+    assert.equal((await pageOf("Notes"))?.docs, "NOTES from the package.");
+    // Installed from the store (its publisher is its home): skipped, no repository to name.
+    assert.equal((await sourcesWith({ publisher: "acme" }).fromGit(["Notes"])).get("Notes")?.repository, undefined);
+    // Kept here, or the team's on another strut: an ordinary page, changed here; its Commit… sends it home.
+    assert.equal((await sourcesWith({ here: true }).fromGit(["Notes"])).size, 0);
+    assert.equal(await sourcesWith({ peer: "team" }).fromGitByRef(notes.ref_id), null);
   });
 });

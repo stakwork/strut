@@ -157,13 +157,16 @@ const appFile = z.object({
   as: text.default("worker"),
   viewport: viewport.default("phone"),
   seed: z.object({
-    /** A task type: by name, copied from the server; or written here, `{ name, app, … }` as `PUT /tasks/types/:name` takes it. */
+    /** A kind of work: by name, as the server has it; or written here, `{ name, app, … }`. Handed to the package that answers `human` on the copy (its `provides.journey`). */
     task_types: z.array(z.union([text, z.object({ name: text }).passthrough()])).optional(),
     /** Workflows the copy holds besides the apps' own: `{ <name>: fixtures/<file>.yaml }`. */
     workflows: z.record(z.string(), text).optional(),
     files: z.record(z.string(), text).optional(),
     app_state: record.optional(),
     graph: z.array(record).optional(),
+    /** What each package the journey reaches sets up for it, `{ <publisher/name>: { … } }`: handed to
+     *  the package's own steps as `ask` (`provides.journey`, ./package-seed.ts), and only it reads it. */
+    packages: z.record(z.string().regex(/^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*$/, "a package is named publisher/name"), z.record(z.string(), z.unknown())).optional(),
   }).strict().optional(),
   fakes: z.object({
     camera: z.union([z.literal("deny"), z.array(text)]).optional(),

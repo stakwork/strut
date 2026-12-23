@@ -16,7 +16,7 @@ import { testBackends } from "../graph/test-util.js";
 import type { GraphBackend } from "../graph/backend.js";
 import type { KitLocation } from "./kit.js";
 import { buildTools } from "../ai/tools.js";
-import { APP_TOOL_META, STEP_RUN_TOOL, appJobId, buildAppTools, grantRefusal, keptFromApp, scopeAppJobs } from "./tools.js";
+import { APP_TOOL_META, STEP_RUN_TOOL, appJobId, buildAppTools, grantRefusal, keptFromApp, knowledgeAdminPage, scopeAppJobs } from "./tools.js";
 import { jobRoot, saveJobUpload } from "../jobs.js";
 import { runStep } from "../run-step.js";
 import { parseManifest } from "./manifest.js";
@@ -142,6 +142,7 @@ const MANIFESTS: Record<string, string> = {
   ].join("\n"),
   strict: "title: Strict\ngrants:\n  workflows: [score-wf]\n",
   nodes: "title: Nodes\ngrants:\n  steps: [graph/*]\n",
+  autos: "title: Autos\ngrants:\n  automations: [score-wf]\n",
   paid: "title: Paid\ngrants:\n  steps: [llm, exec, agent, acp/prompt, meta/*, sqlite/*, automation/*, job/start, app/publish, app/pin]\n",
 };
 const APP_TSX = 'export default function App() { return <p className="p-2">hi</p>; }\n';
@@ -253,6 +254,39 @@ describe("step_run — the app door", () => {
     await refused({ type: "run/list", config: { workflow: "score-wf" }, app: appIdentity("ghost", "v1") }, /no app ghost@v1/);
   });
 
+  it("automation/*: an admin viewer manages the granted workflow's schedules; run-now and a workflow outside the grant stay refused", async () => {
+    const autos = appIdentity("autos", "v1");
+    // An admin's connection (createStrut's appDoor), on the workspace it wires.
+    const admin = buildAppTools({ apps: strut.apps, registry, services: strut.services, actor: "viewer", admin: true, workspace: strut.workspace, runStepDeps: { store, workspace: strut.workspace } });
+    const asAdmin = async (args: Record<string, unknown>) => (await (admin[STEP_RUN_TOOL] as any).execute(args, { toolCallId: "t", messages: [] })) as { error?: string; result?: any };
+    const ok = async (args: Record<string, unknown>) => {
+      const r = await asAdmin(args);
+      assert.equal(r.error, undefined, r.error);
+      return r.result;
+    };
+    const refused = async (args: Record<string, unknown>, re: RegExp) => {
+      const r = await asAdmin(args);
+      assert.ok(r.error);
+      assert.match(r.error, re);
+    };
+    // The viewer is not an admin here: a member's connection changes nothing.
+    const member = buildAppTools({ apps: strut.apps, registry, services: strut.services, actor: "viewer", workspace: strut.workspace, runStepDeps: { store, workspace: strut.workspace } });
+    const asMember = (await (member[STEP_RUN_TOOL] as any).execute({ type: "automation/create", config: { workflow: "score-wf", name: "x", trigger: { every: "day", at: ["09:00"], tz: "UTC" } }, app: autos }, { toolCallId: "t", messages: [] })) as { error?: string };
+    assert.match(asMember.error ?? "", /an admin's/);
+    const daily = { every: "day", at: ["09:00"], tz: "UTC" };
+    const made = (await ok({ type: "automation/create", config: { workflow: "score-wf", name: "Morning", trigger: daily }, app: autos })) as { automation: { id: string; runsAs?: string } };
+    assert.equal(made.automation.runsAs, "viewer", "a fire runs as the viewer who made it: the workflow's owner");
+    const id = made.automation.id;
+    const paused = (await ok({ type: "automation/update", config: { workflow: "score-wf", id, enabled: false }, app: autos })) as { automation: { enabled: boolean } };
+    assert.equal(paused.automation.enabled, false);
+    assert.equal(((await ok({ type: "automation/list", config: {}, app: autos })) as { automations: unknown[] }).automations.length, 1);
+    await refused({ type: "automation/list", config: { workflow: "slow-wf" }, app: autos }, /not in this app's grants\.automations: score-wf/);
+    await refused({ type: "automation/run-now", config: { workflow: "score-wf", id }, app: autos }, /off-schedule/);
+    await ok({ type: "automation/delete", config: { workflow: "score-wf", id }, app: autos });
+    // No grants.automations: nothing, whatever grants.steps says.
+    await refused({ type: "automation/list", config: {}, app: appIdentity("paid", "v1") }, /needs grants\.automations/);
+  });
+
   it("refuses: a step outside grants.steps, run/* on an ungranted workflow, a sealed workflow, llm whatever the manifest says, a family not here yet, a params widening", async () => {
     const strict = appIdentity("strict", "v1");
     await refused({ type: "run/list", config: { workflow: "slow-wf" }, app: strict }, /workflow "slow-wf" is not granted .* grants\.workflows: score-wf/);
@@ -268,7 +302,7 @@ describe("step_run — the app door", () => {
     await refused({ type: "meta/run-workflow", config: {}, app: paid }, /sealed/);
     // `sqlite/*` in grants.steps grants nothing: grants.sqlite does (plans/apps.md §4.4).
     await refused({ type: "sqlite/query", config: { sql: "select 1" }, app: paid }, /runs on the app's own database, and this app does not grant it/);
-    await refused({ type: "automation/list", config: {}, app: paid }, /not available in this strut server yet: .*work item 7/);
+    await refused({ type: "automation/list", config: {}, app: paid }, /needs grants\.automations in app\.yaml/);
     await refused({ type: "job/start", config: {}, app: paid }, /run\/launch \{ job \}.*an agent's door/);
     await refused({ type: "app/publish", config: {}, app: paid }, /does not author apps/);
     await refused({ type: "app/pin", config: { name: "paid" }, app: paid }, /the person's call/);
@@ -287,15 +321,11 @@ describe("step_run — the app door", () => {
     assert.match(grantRefusal("app/get", {}, m.manifest, registry)!, /not granted/);
     assert.equal(grantRefusal("app/report-error", {}, m.manifest, registry), null, "always granted");
     assert.equal(grantRefusal("app/state", {}, m.manifest, registry), null, "always granted");
-    // task/me implies task/withdraw (the account widget's Withdraw); neither: refused; task/withdraw alone: granted.
-    const worker = parseManifest("title: T\ngrants: { steps: [task/next, task/me] }\n");
-    const neither = parseManifest("title: T\ngrants: { steps: [task/next] }\n");
-    const alone = parseManifest("title: T\ngrants: { steps: [task/withdraw] }\n");
-    assert.ok(worker.ok && neither.ok && alone.ok);
-    assert.equal(grantRefusal("task/withdraw", {}, worker.manifest, registry), null, "task/me grants it");
-    assert.match(grantRefusal("task/withdraw", {}, neither.manifest, registry)!, /step "task\/withdraw" is not granted to this app — its grants.steps: task\/next/);
-    assert.equal(grantRefusal("task/withdraw", {}, alone.manifest, registry), null, "granted by name");
-    assert.match(grantRefusal("task/withdraw", {}, worker.manifest, registry, ["task/me"])!, /not granted/, "a host's list is not widened");
+    // A worker's page grants each of its package's worker steps by name: one grants no other.
+    const worker = parseManifest("title: T\nworker: acme/work\ngrants: { steps: [acme/work/next, acme/work/me] }\n");
+    assert.ok(worker.ok);
+    assert.equal(grantRefusal("acme/work/me", {}, worker.manifest, registry), null);
+    assert.match(grantRefusal("acme/work/withdraw", {}, worker.manifest, registry)!, /step "acme\/work\/withdraw" is not granted to this app — its grants.steps: acme\/work\/next, acme\/work\/me/);
     assert.ok(!keptFromApp("app/state"), "never kept");
     assert.ok(keptFromApp("graph/edit-node") && keptFromApp("app/report-error") && !keptFromApp("run/list") && !keptFromApp("graph/graph-get"));
     // A worker's step is never kept (plans/human-steps.md §5.2), whatever it is.
@@ -830,5 +860,16 @@ describe("step_run — the app door", () => {
     const res = await strut.app.request("/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...auth }, body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "nope/x", params: {} }) });
     assert.ok([200, 400, 404].includes(res.status));
     await sleep(0);
+  });
+});
+
+describe("knowledgeAdminPage — the one page that writes any domain node", () => {
+  it("is strut/knowledge as a first-party page shown to an admin, and nothing else", () => {
+    const app = (name: string, firstParty: boolean, admin: boolean) => ({ name, version: "v1", ...(firstParty ? { firstParty: true as const } : {}), ...(admin ? { admin: true as const } : {}) });
+    assert.equal(knowledgeAdminPage(app("strut/knowledge", true, true)), true);
+    assert.equal(knowledgeAdminPage(app("strut/knowledge", true, false)), false, "a member's page");
+    assert.equal(knowledgeAdminPage(app("strut/knowledge", false, true)), false, "not first-party (no person on the call)");
+    assert.equal(knowledgeAdminPage(app("strut/jamie", true, true)), false, "another app");
+    assert.equal(knowledgeAdminPage(undefined), false);
   });
 });

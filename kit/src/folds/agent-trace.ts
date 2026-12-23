@@ -17,7 +17,12 @@
 //    write — `accessOf`, as the run graph classifies — what it wrote. Such a
 //    call is drawn as those nodes; the calls between them fold into pills.
 //  - Turn 0 is the prompt the step (or the caller's call) handed it; the
-//    response is its output.
+//    response is its output. Every text is kept as the log serves it, never
+//    cut here: a trace opens a prompt to read it whole (`run/events` already
+//    replaces a field over 64 KB with its size).
+//  - A tool that runs another step by name (`meta_run_step { type }`) is
+//    shown as that step: its name, and whether it read or wrote
+//    (`calledStep`); `via` keeps the tool the model called.
 //  - Reasoning is only in the agent's transcript, which strut records when
 //    the agent ends: `transcripts` (by the agent's step path, what
 //    `run/transcript` takes) puts each reasoning text before the call it
@@ -29,10 +34,8 @@
 
 import { DEFAULT_NODE_TYPE, type AccessedNode } from "./accessed-nodes.js";
 import type { TokenUsage } from "./run-overview.js";
-import { accessOf } from "./run-graph/project.js";
+import { accessOf, calledStep } from "./run-graph/project.js";
 
-/** The most of one turn's text the fold keeps. */
-export const TRACE_TEXT_MAX = 4_000;
 /** The tool name a sub-agent is called by. */
 export const SUB_AGENT_TOOL = "agent";
 
@@ -51,8 +54,40 @@ export interface TraceEvent {
   modelCalls?: number;
   usage?: Partial<TokenUsage>;
   cost?: number;
+  durationMs?: number;
   /** An agent's transcript link (the log replaces `messages` with it). */
   transcript?: string;
+}
+
+export interface TraceContext {
+  used: number;
+  limit: number;
+}
+
+export interface TraceCompaction {
+  at: number | null;
+  where: string;
+  messages: number;
+  tokens: number;
+  /** The tool calls its session had made when it started: it sits after call `afterCalls`. */
+  afterCalls?: number;
+  durationMs?: number;
+  /** What the model wrote in place of the earlier messages, once it ended. */
+  summary?: string;
+  error?: string;
+}
+
+export interface TraceHarnessStep {
+  path: string;
+  stepType: string;
+  status: TraceStatus;
+  startedAt: number | null;
+  endedAt: number | null;
+  durationMs: number | null;
+  input?: unknown;
+  output?: unknown;
+  error?: string;
+  nodes?: AccessedNode[];
 }
 
 export type TraceStatus = "running" | "success" | "error" | "aborted";
@@ -62,8 +97,11 @@ export interface TraceTurn {
   /** Its fixed slot (see the header). */
   order: number;
   kind: TraceTurnKind;
-  /** A call's or result's tool, as the model named it (`graph_graph_search`, `bash`, `agent`). */
+  /** A call's or result's tool, as the model named it (`graph_graph_search`, `bash`, `agent`) — or, for a
+   *  tool that runs another step by name (`meta_run_step`), the step it ran (`calledStep`). */
   tool?: string;
+  /** The tool the model called, when it ran another step (`meta_run_step`): `tool` is that step. */
+  via?: string;
   toolCallId?: string;
   /** A call's or result's step path; a sub-agent's call path is its session's. */
   path?: string;
@@ -89,12 +127,20 @@ export interface TraceSession {
   startedAt: number | null;
   endedAt: number | null;
   model?: string;
+  system?: string;
+  /** True when the agent resumed an existing session and kept Turn 1's saved system prompt instead of injecting a new one. */
+  keptSystem?: boolean;
+  reasoning?: string;
   prompt: string;
   response?: string;
   usage?: TokenUsage;
+  context?: TraceContext;
+  compactions?: TraceCompaction[];
   cost: number;
   modelCalls: number;
   toolCalls: number;
+  errors: number;
+  retries: number;
   /** The transcript link, once the agent ended. */
   transcript?: string;
   /** The reasoning came from its transcript. */
@@ -154,6 +200,9 @@ export interface TraceSummary {
   modelCalls: number;
   usage: TokenUsage;
   cost: number;
+  errors: number;
+  retries: number;
+  compactions: number;
   running: boolean;
   startedAt: number | null;
 }
@@ -166,6 +215,8 @@ export interface AgentTraceModel {
   sessions: TraceSession[];
   /** The agent steps, in start order, each with its tree. */
   agents: TraceAgent[];
+  /** Non-agent workflow steps (context/concept, context/recent, git/checkout, etc.), in start order. */
+  harnessSteps: TraceHarnessStep[];
   summary: TraceSummary;
 }
 
@@ -184,12 +235,10 @@ const ms = (ts: string | undefined): number | null => {
   return Number.isFinite(t) ? t : null;
 };
 
-const cap = (text: string) => (text.length > TRACE_TEXT_MAX ? `${text.slice(0, TRACE_TEXT_MAX)}…` : text);
-
 /** A value as one string: text as it is, anything else as JSON. */
 function asText(v: unknown): string {
   if (v === undefined || v === null) return "";
-  return cap(typeof v === "string" ? v : JSON.stringify(v));
+  return typeof v === "string" ? v : JSON.stringify(v);
 }
 
 /**
@@ -218,12 +267,15 @@ function errorText(error: unknown): string {
   return asText(error);
 }
 
-/** The agent's answer: its `result`, else its structured `object`, else the output. */
+/** The agent's answer: a structured reply's `text` (its `object`'s), else its `result`, else its structured `object`, else the output. */
 function responseText(output: unknown): string {
-  const result = field(output, "result");
-  if (result?.trim()) return cap(result);
   const parsed = typeof output === "string" ? safeParse(output) : output;
-  if (isRecord(parsed) && parsed.object !== undefined) return asText(parsed.object);
+  const object = isRecord(parsed) ? parsed.object : undefined;
+  const text = field(object, "text");
+  if (text?.trim()) return text;
+  const result = field(output, "result");
+  if (result?.trim()) return result;
+  if (object !== undefined) return asText(object);
   return asText(output);
 }
 
@@ -233,6 +285,52 @@ function safeParse(s: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+function numberField(v: unknown, key: string): number | undefined {
+  if (isRecord(v)) return typeof v[key] === "number" && Number.isFinite(v[key]) ? (v[key] as number) : undefined;
+  if (typeof v !== "string") return undefined;
+  const parsed = safeParse(v);
+  if (parsed !== undefined) return numberField(parsed, key);
+  const m = new RegExp(`"${key}"\\s*:\\s*(-?\\d+(?:\\.\\d+)?)`).exec(v);
+  if (!m) return undefined;
+  const n = Number(m[1]);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function contextOf(output: unknown): TraceContext | undefined {
+  if (isRecord(output)) {
+    const c = output.context;
+    if (isRecord(c) && typeof c.used === "number" && typeof c.limit === "number" && c.limit > 0) {
+      return { used: c.used, limit: c.limit };
+    }
+    return undefined;
+  }
+  if (typeof output !== "string") return undefined;
+  const parsed = safeParse(output);
+  if (parsed !== undefined) return contextOf(parsed);
+  const m = /"context"\s*:\s*\{\s*"used"\s*:\s*(\d+)\s*,\s*"limit"\s*:\s*(\d+)\s*\}/.exec(output);
+  if (!m) return undefined;
+  const used = Number(m[1]);
+  const limit = Number(m[2]);
+  return Number.isFinite(used) && Number.isFinite(limit) && limit > 0 ? { used, limit } : undefined;
+}
+
+function keptSystemOf(output: unknown): boolean {
+  if (isRecord(output)) {
+    const s = output.session;
+    if (isRecord(s)) {
+      if (s.keptSystem === true) return true;
+      if (typeof s.turn === "number" && Number.isFinite(s.turn) && s.turn > 0) return true;
+    }
+    return false;
+  }
+  if (typeof output !== "string") return false;
+  const parsed = safeParse(output);
+  if (parsed !== undefined) return keptSystemOf(parsed);
+  if (/"keptSystem"\s*:\s*true\b/.test(output)) return true;
+  const m = /"session"\s*:\s*\{[^}]*"turn"\s*:\s*(\d+)/.exec(output);
+  return !!m && Number(m[1]) > 0;
 }
 
 function usageOf(u: Partial<TokenUsage> | undefined): TokenUsage | undefined {
@@ -277,7 +375,7 @@ export function reasoningByCall(messages: unknown): Map<string, string> {
       if ((part.type === "reasoning" || part.type === "text") && typeof part.text === "string" && part.text.trim()) {
         buffer.push(part.text.trim());
       } else if (part.type === "tool-call" && typeof part.toolCallId === "string") {
-        if (buffer.length) out.set(part.toolCallId, cap(buffer.join("\n\n")));
+        if (buffer.length) out.set(part.toolCallId, buffer.join("\n\n"));
         buffer = [];
       }
     }
@@ -297,7 +395,17 @@ interface Building {
   start: TraceEvent;
   prompt: string;
   model?: string;
+  system?: string;
+  reasoning?: string;
   calls: Call[];
+  compactions: TraceCompaction[];
+  end: TraceEvent | null;
+}
+
+interface BuildingHarness {
+  path: string;
+  stepType: string;
+  start: TraceEvent;
   end: TraceEvent | null;
 }
 
@@ -306,14 +414,17 @@ function transcriptOf(transcripts: TraceTranscripts | undefined, path: string): 
   return transcripts instanceof Map ? transcripts.get(path) : (transcripts as Record<string, unknown>)[path];
 }
 
-function sessionOf(b: Building, root: string, finished: boolean, reasoning: Map<string, string> | undefined): TraceSession {
+function sessionOf(b: Building, root: string, finished: boolean, reasoning: Map<string, string> | undefined, retries: number): TraceSession {
   const turns: TraceTurn[] = [{ order: 0, kind: "prompt", text: b.prompt, at: ms(b.start.ts) }];
   const children: string[] = [];
+  let errors = 0;
   b.calls.forEach(({ start, end }, k) => {
-    const tool = (start.stepType ?? "tool:unknown").slice("tool:".length);
+    const called = (start.stepType ?? "tool:unknown").slice("tool:".length);
+    const tool = calledStep(called, start.input);
+    const via = tool !== called ? { via: called } : {};
     const access = accessOf(tool);
     const id = start.toolCallId;
-    if (tool === SUB_AGENT_TOOL && start.path) children.push(start.path);
+    if (called === SUB_AGENT_TOOL && start.path) children.push(start.path);
     const lead = id ? reasoning?.get(id) : undefined;
     if (lead) turns.push({ order: 3 * k + 1, kind: "reasoning", text: lead, at: ms(start.ts) });
     const nodes = end?.type === "step.end" && end.nodes?.length ? end.nodes : undefined;
@@ -321,6 +432,7 @@ function sessionOf(b: Building, root: string, finished: boolean, reasoning: Map<
       order: 3 * k + 2,
       kind: "call",
       tool,
+      ...via,
       ...(id ? { toolCallId: id } : {}),
       ...(start.path ? { path: start.path } : {}),
       text: asText(start.input),
@@ -330,10 +442,12 @@ function sessionOf(b: Building, root: string, finished: boolean, reasoning: Map<
     });
     if (!end) return;
     const failed = end.type === "step.error";
+    if (failed) errors++;
     turns.push({
       order: 3 * k + 3,
       kind: "result",
       tool,
+      ...via,
       ...(id ? { toolCallId: id } : {}),
       ...(start.path ? { path: start.path } : {}),
       text: failed ? `Error: ${errorText(end.error)}` : asText(end.output),
@@ -344,6 +458,7 @@ function sessionOf(b: Building, root: string, finished: boolean, reasoning: Map<
   const end = b.end;
   if (end) {
     const failed = end.type === "step.error";
+    if (failed) errors++;
     turns.push({
       order: 3 * b.calls.length + 1,
       kind: "response",
@@ -354,6 +469,8 @@ function sessionOf(b: Building, root: string, finished: boolean, reasoning: Map<
   }
   const status: TraceStatus = end ? (end.type === "step.error" ? "error" : "success") : finished ? "aborted" : "running";
   const usage = usageOf(end?.usage);
+  const context = end && end.type !== "step.error" ? contextOf(end.output) : undefined;
+  const keptSystem = end && end.type !== "step.error" ? keptSystemOf(end.output) : false;
   const label = b.path.startsWith(`${root}/`) ? b.path.slice(root.length + 1) : b.path;
   return {
     path: b.path,
@@ -363,16 +480,49 @@ function sessionOf(b: Building, root: string, finished: boolean, reasoning: Map<
     startedAt: ms(b.start.ts),
     endedAt: end ? ms(end.ts) : null,
     ...(b.model ? { model: b.model } : {}),
+    ...(b.system ? { system: b.system } : {}),
+    ...(keptSystem ? { keptSystem: true as const } : {}),
+    ...(b.reasoning ? { reasoning: b.reasoning } : {}),
     prompt: b.prompt,
     ...(end && end.type !== "step.error" ? { response: responseText(end.output) } : {}),
     ...(usage ? { usage } : {}),
+    ...(context ? { context } : {}),
+    ...(b.compactions.length ? { compactions: b.compactions } : {}),
     cost: typeof end?.cost === "number" ? end.cost : 0,
     modelCalls: typeof end?.modelCalls === "number" ? end.modelCalls : 0,
     toolCalls: b.calls.length,
+    errors,
+    retries,
     ...(typeof end?.transcript === "string" ? { transcript: end.transcript } : {}),
     reasoned: !!reasoning,
     turns,
     children,
+  };
+}
+
+function harnessStepOf(h: BuildingHarness, finished: boolean): TraceHarnessStep {
+  const end = h.end;
+  const startedAt = ms(h.start.ts);
+  const endedAt = end ? ms(end.ts) : null;
+  const status: TraceStatus = end ? (end.type === "step.error" ? "error" : "success") : finished ? "aborted" : "running";
+  const durationMs =
+    typeof end?.durationMs === "number"
+      ? end.durationMs
+      : startedAt !== null && endedAt !== null
+        ? Math.max(0, endedAt - startedAt)
+        : null;
+  const nodes = end?.type === "step.end" && end.nodes?.length ? end.nodes : undefined;
+  return {
+    path: h.path,
+    stepType: h.stepType,
+    status,
+    startedAt,
+    endedAt,
+    durationMs,
+    ...(h.start.input !== undefined ? { input: h.start.input } : {}),
+    ...(end && (end.type === "step.end" || end.type === "step.replayed") && end.output !== undefined ? { output: end.output } : {}),
+    ...(end?.type === "step.error" ? { error: errorText(end.error) } : {}),
+    ...(nodes ? { nodes } : {}),
   };
 }
 
@@ -471,6 +621,9 @@ export function foldAgentTrace(events: readonly TraceEvent[], transcripts?: Trac
   let finished = false;
   const building = new Map<string, Building>();
   const calls = new Map<string, Call>();
+  const compactionsByPath = new Map<string, TraceCompaction>();
+  const harnessMap = new Map<string, BuildingHarness>();
+  const retriesByPath = new Map<string, number>();
 
   for (const e of events) {
     switch (e.type) {
@@ -485,6 +638,9 @@ export function foldAgentTrace(events: readonly TraceEvent[], transcripts?: Trac
       case "run.resumed":
         finished = false;
         continue;
+      case "step.retry":
+        if (e.path) retriesByPath.set(e.path, (retriesByPath.get(e.path) ?? 0) + 1);
+        continue;
     }
     if (!e.path || !e.stepType) continue;
     const parent = e.path.includes("/") ? e.path.slice(0, e.path.lastIndexOf("/")) : "";
@@ -493,9 +649,21 @@ export function foldAgentTrace(events: readonly TraceEvent[], transcripts?: Trac
       if (e.type === "step.start" || e.type === "step.replayed") {
         // A new attempt starts its session afresh, sub-agents and all.
         for (const p of building.keys()) if (p.startsWith(`${e.path}/`)) building.delete(p);
-        const b: Building = { path: e.path, parent: null, start: e, prompt: asText(field(e.input, "prompt")), calls: [], end: e.type === "step.replayed" ? e : null };
+        const b: Building = {
+          path: e.path,
+          parent: null,
+          start: e,
+          prompt: asText(field(e.input, "prompt")),
+          calls: [],
+          compactions: [],
+          end: e.type === "step.replayed" ? e : null,
+        };
         const model = field(e.input, "model");
         if (model) b.model = model;
+        const system = field(e.input, "system");
+        if (system) b.system = system;
+        const reasoning = field(e.input, "reasoning");
+        if (reasoning) b.reasoning = reasoning;
         building.set(e.path, b);
       } else if (e.type === "step.end" || e.type === "step.error") {
         const b = building.get(e.path);
@@ -504,35 +672,85 @@ export function foldAgentTrace(events: readonly TraceEvent[], transcripts?: Trac
       continue;
     }
 
-    if (!e.stepType.startsWith("tool:")) continue;
-    const owner = building.get(parent);
-    if (!owner) continue;
-    if (e.type === "step.start") {
-      const call: Call = { start: e, end: null };
-      owner.calls.push(call);
-      calls.set(e.path, call);
-      if (e.stepType === `tool:${SUB_AGENT_TOOL}`) {
-        for (const p of building.keys()) if (p.startsWith(`${e.path}/`)) building.delete(p);
-        const b: Building = { path: e.path, parent: owner.path, start: e, prompt: asText(field(e.input, "prompt")), calls: [], end: null };
-        const model = field(e.input, "model") ?? owner.model;
-        if (model) b.model = model;
-        building.set(e.path, b);
+    if (e.stepType === "compaction") {
+      const owner = building.get(parent);
+      if (owner) {
+        if (e.type === "step.start") {
+          const entry: TraceCompaction = {
+            at: ms(e.ts),
+            where: field(e.input, "at") ?? "step",
+            messages: numberField(e.input, "messages") ?? 0,
+            tokens: numberField(e.input, "tokens") ?? 0,
+            afterCalls: owner.calls.length,
+          };
+          owner.compactions.push(entry);
+          compactionsByPath.set(e.path, entry);
+        } else if (e.type === "step.end" || e.type === "step.error") {
+          const entry = compactionsByPath.get(e.path);
+          if (entry) {
+            const endAt = ms(e.ts);
+            const dur = typeof e.durationMs === "number" ? e.durationMs : endAt !== null && entry.at !== null ? Math.max(0, endAt - entry.at) : undefined;
+            if (dur !== undefined) entry.durationMs = dur;
+            if (e.type === "step.end") {
+              const summary = asText(e.output).trim();
+              if (summary) entry.summary = summary;
+            } else {
+              entry.error = errorText(e.error);
+            }
+          }
+        }
+        continue;
       }
+    }
+
+    if (e.stepType.startsWith("tool:")) {
+      const owner = building.get(parent);
+      if (!owner) continue;
+      if (e.type === "step.start") {
+        const call: Call = { start: e, end: null };
+        owner.calls.push(call);
+        calls.set(e.path, call);
+        if (e.stepType === `tool:${SUB_AGENT_TOOL}`) {
+          for (const p of building.keys()) if (p.startsWith(`${e.path}/`)) building.delete(p);
+          const b: Building = { path: e.path, parent: owner.path, start: e, prompt: asText(field(e.input, "prompt")), calls: [], compactions: [], end: null };
+          const model = field(e.input, "model") ?? owner.model;
+          if (model) b.model = model;
+          const system = field(e.input, "system");
+          if (system) b.system = system;
+          const reasoning = field(e.input, "reasoning");
+          if (reasoning) b.reasoning = reasoning;
+          building.set(e.path, b);
+        }
+      } else if (e.type === "step.end" || e.type === "step.error") {
+        const call = calls.get(e.path);
+        if (call) call.end = e;
+        const sub = e.stepType === `tool:${SUB_AGENT_TOOL}` ? building.get(e.path) : undefined;
+        if (sub) sub.end = e;
+      }
+      continue;
+    }
+
+    // Non-agent workflow (harness) steps: context/concept, context/recent, git/checkout, etc.
+    if (e.type === "step.start" || e.type === "step.replayed") {
+      harnessMap.set(e.path, { path: e.path, stepType: e.stepType, start: e, end: e.type === "step.replayed" ? e : null });
     } else if (e.type === "step.end" || e.type === "step.error") {
-      const call = calls.get(e.path);
-      if (call) call.end = e;
-      const sub = e.stepType === `tool:${SUB_AGENT_TOOL}` ? building.get(e.path) : undefined;
-      if (sub) sub.end = e;
+      const h = harnessMap.get(e.path);
+      if (h) h.end = e;
+      else harnessMap.set(e.path, { path: e.path, stepType: e.stepType, start: e, end: e });
     }
   }
 
   const sessions: TraceSession[] = [];
   for (const b of building.values()) {
     const t = transcriptOf(transcripts, b.path);
-    sessions.push(sessionOf(b, root, finished, t === undefined ? undefined : reasoningByCall(t)));
+    sessions.push(sessionOf(b, root, finished, t === undefined ? undefined : reasoningByCall(t), retriesByPath.get(b.path) ?? 0));
   }
   sessions.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0) || a.path.localeCompare(b.path));
   const byPath = new Map(sessions.map((s) => [s.path, s]));
+
+  const harnessSteps: TraceHarnessStep[] = [...harnessMap.values()]
+    .map((h) => harnessStepOf(h, finished))
+    .sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0) || a.path.localeCompare(b.path));
 
   const types = opts.readTypes === undefined ? [DEFAULT_NODE_TYPE] : opts.readTypes;
   const readable = (n: AccessedNode) => types === null || (!!n.node_type && types.includes(n.node_type));
@@ -560,20 +778,30 @@ export function foldAgentTrace(events: readonly TraceEvent[], transcripts?: Trac
   let cost = 0;
   let modelCalls = 0;
   let toolCalls = 0;
+  let errors = 0;
+  let retries = 0;
+  let compactions = 0;
   let startedAt: number | null = null;
   for (const s of sessions) {
     for (const k of Object.keys(usage) as (keyof TokenUsage)[]) usage[k] += s.usage?.[k] ?? 0;
     cost += s.cost;
     modelCalls += s.modelCalls;
     toolCalls += s.toolCalls;
+    errors += s.errors;
+    compactions += s.compactions?.length ?? 0;
     if (s.startedAt !== null) startedAt = startedAt === null ? s.startedAt : Math.min(startedAt, s.startedAt);
   }
+  for (const h of harnessSteps) {
+    if (h.status === "error") errors++;
+  }
+  for (const n of retriesByPath.values()) retries += n;
 
   return {
     workflow: root,
     finished,
     sessions,
     agents,
+    harnessSteps,
     summary: {
       agents: agents.length,
       subAgents: sessions.length - agents.length,
@@ -582,6 +810,9 @@ export function foldAgentTrace(events: readonly TraceEvent[], transcripts?: Trac
       modelCalls,
       usage,
       cost,
+      errors,
+      retries,
+      compactions,
       running: agents.some((a) => a.live),
       startedAt,
     },

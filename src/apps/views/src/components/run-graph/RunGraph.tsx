@@ -8,7 +8,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
-  BookOpen,
   ChevronRight,
   Crosshair,
   Eye,
@@ -19,6 +18,8 @@ import {
   PenLine,
   X,
 } from "lucide-react";
+import { ConceptNodeIcon } from "../ConceptNodeIcon";
+import { SeededConceptIcon } from "../SeededConceptIcon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -216,7 +217,7 @@ function TreeBranch({
           title={state?.state === "failed" ? state.error : `Open the ${call.child.workflow} run${where}`}
           data-testid="run-graph-open-child"
           className={`mr-1 shrink-0 rounded p-0.5 hover:text-foreground ${
-            state?.state === "failed" ? "text-destructive" : "text-muted-foreground"
+            state?.state === "failed" ? "text-warning" : "text-muted-foreground"
           }`}
         >
           {state?.state === "loading" ? <Loader2 className="h-3 w-3 animate-spin" /> : <ListTree className="h-3 w-3" />}
@@ -332,7 +333,7 @@ function NodeTextSection({
         onClick={onOpen}
         data-testid="run-graph-node-read"
       >
-        <BookOpen className="h-3 w-3" />
+        <ConceptNodeIcon className="h-3 w-3" />
         Read
       </Button>
     </div>
@@ -398,7 +399,12 @@ function NodeDetail({
       <div className="flex items-start gap-2">
         <span className="mt-1 inline-block size-2.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
         <div className="min-w-0 flex-1">
-          <p className="break-words text-sm font-semibold">{node.name}</p>
+          <p className="flex items-center gap-1.5 break-words text-sm font-semibold">
+            <span className="min-w-0">{node.name}</span>
+            {node.node_type === "Concept" && (
+              <SeededConceptIcon seeded={node.seeded} repository={node.seededRepo} size={12} />
+            )}
+          </p>
           <p className="text-muted-foreground">{node.node_type}</p>
           {node.peer && (
             <Badge variant="outline" className="mt-1 font-normal" data-testid="run-graph-node-peer">
@@ -999,7 +1005,7 @@ export function RunGraph({
 
   if (error && !trace) {
     return (
-      <p className="p-4 text-sm text-destructive" data-testid="run-graph-error">
+      <p className="p-4 text-sm text-warning" data-testid="run-graph-error">
         {error}
       </p>
     );

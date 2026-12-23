@@ -26,10 +26,10 @@ describe("the host's camera contract", () => {
   });
 
   it("checks a page's params: facing, maxSide, title, review and nothing else", () => {
-    assert.deepEqual(parseCaptureParams(undefined), { ok: true, params: { facing: "environment", maxSide: CAMERA_DEFAULT_SIDE, review: true, pile: true, haptics: true } });
-    assert.deepEqual(parseCaptureParams({ facing: "user", maxSide: 800, title: "Smile" }), { ok: true, params: { facing: "user", maxSide: 800, review: true, pile: true, haptics: true, title: "Smile" } });
+    assert.deepEqual(parseCaptureParams(undefined), { ok: true, params: { facing: "environment", maxSide: CAMERA_DEFAULT_SIDE, review: true, pile: true, haptics: true, frame: "full" } });
+    assert.deepEqual(parseCaptureParams({ facing: "user", maxSide: 800, title: "Smile" }), { ok: true, params: { facing: "user", maxSide: 800, review: true, pile: true, haptics: true, frame: "full", title: "Smile" } });
     // One tap a photo: the shutter hands it over, no Retake / Use photo.
-    assert.deepEqual(parseCaptureParams({ title: "Page 12", review: false }), { ok: true, params: { facing: "environment", maxSide: CAMERA_DEFAULT_SIDE, review: false, pile: true, haptics: true, title: "Page 12" } });
+    assert.deepEqual(parseCaptureParams({ title: "Page 12", review: false }), { ok: true, params: { facing: "environment", maxSide: CAMERA_DEFAULT_SIDE, review: false, pile: true, haptics: true, frame: "full", title: "Page 12" } });
     assert.match((parseCaptureParams({ review: "no" }) as { error: string }).error, /review is true or false/);
     assert.match((parseCaptureParams({ zoom: 2 }) as { error: string }).error, /unknown field "zoom"/);
     assert.match((parseCaptureParams({ facing: "back" }) as { error: string }).error, /facing/);
@@ -137,5 +137,85 @@ describe("the host's camera contract", () => {
     await older.captureOrAction({ title: "t", scan: true });
     assert.deepEqual(asked[0]!.params, { title: "t" });
     assert.equal(NO_CAMERA.scanAvailable(), false);
+  });
+
+  it("checks autoShutter: defaults to [2, 3, 4] starting Off, validates bounds, and drops when review !== false", () => {
+    assert.equal("autoShutter" in (parseCaptureParams({ review: false }) as { params: object }).params, false);
+    assert.equal("autoShutter" in (parseCaptureParams({ review: false, autoShutter: false }) as { params: object }).params, false);
+    assert.deepEqual((parseCaptureParams({ review: false, autoShutter: true }) as { params: { autoShutter: unknown } }).params.autoShutter, { paces: [2, 3, 4], defaultSec: 0 });
+    assert.deepEqual((parseCaptureParams({ review: false, autoShutter: {} }) as { params: { autoShutter: unknown } }).params.autoShutter, { paces: [2, 3, 4], defaultSec: 0 });
+    assert.deepEqual((parseCaptureParams({ review: false, autoShutter: { paces: [2, 3, 3, 5], defaultSec: 3 } }) as { params: { autoShutter: unknown } }).params.autoShutter, { paces: [2, 3, 5], defaultSec: 3 });
+    // Ignored when review is true (default or explicit).
+    assert.equal("autoShutter" in (parseCaptureParams({ autoShutter: true }) as { params: object }).params, false);
+    assert.equal("autoShutter" in (parseCaptureParams({ review: true, autoShutter: { paces: [2, 4] } }) as { params: object }).params, false);
+    const bad = (autoShutter: unknown) => (parseCaptureParams({ review: false, autoShutter }) as { error?: string }).error;
+    assert.match(bad("3s")!, /autoShutter is/);
+    assert.match(bad({ paces: [] })!, /autoShutter is/);
+    assert.match(bad({ paces: [1, 2, 3, 4, 5] })!, /autoShutter is/);
+    assert.match(bad({ paces: [0, 2] })!, /autoShutter is/);
+    assert.match(bad({ paces: [2, 16] })!, /autoShutter is/);
+    assert.match(bad({ paces: [2.5] })!, /autoShutter is/);
+    assert.match(bad({ paces: [2, 3], defaultSec: 4 })!, /autoShutter is/);
+    assert.match(bad({ paces: [2, 3], unknown: 1 })!, /autoShutter is/);
+  });
+
+  it("sends autoShutter only to a host that advertises autoShutter: true", async () => {
+    const asked: Array<{ params?: Record<string, unknown> }> = [];
+    const mk = (cap: unknown) => createBridgeCamera({ getHostCapabilities: () => ({ experimental: { [CAMERA_CAPABILITY]: cap } }), request: async (r) => (asked.push(r), { cancelled: true }) });
+    await mk({ v: 1, actions: true, scan: true, feedback: true, autoShutter: true }).captureOrAction({ title: "Page 1", review: false, autoShutter: true });
+    assert.deepEqual(asked[0]!.params, { title: "Page 1", review: false, autoShutter: true });
+    asked.length = 0;
+    await mk({ v: 1, actions: true, scan: true, feedback: true, autoShutter: true }).captureOrAction({ title: "Page 1", review: false, autoShutter: { paces: [2, 4] } });
+    assert.deepEqual(asked[0]!.params, { title: "Page 1", review: false, autoShutter: { paces: [2, 4] } });
+    // Older host without autoShutter capability never sees the field.
+    asked.length = 0;
+    await mk({ v: 1, actions: true, scan: true, feedback: true }).captureOrAction({ title: "Page 1", review: false, autoShutter: true });
+    assert.deepEqual(asked[0]!.params, { title: "Page 1", review: false });
+  });
+
+  it("checks pileReview: boolean, active only when review === false and pile !== false", () => {
+    assert.equal("pileReview" in (parseCaptureParams({ review: false }) as { params: object }).params, false);
+    assert.equal("pileReview" in (parseCaptureParams({ review: false, pileReview: false }) as { params: object }).params, false);
+    assert.equal((parseCaptureParams({ review: false, pileReview: true }) as { params: { pileReview?: boolean } }).params.pileReview, true);
+    // Dropped when review is true (default or explicit) or pile is false.
+    assert.equal("pileReview" in (parseCaptureParams({ pileReview: true }) as { params: object }).params, false);
+    assert.equal("pileReview" in (parseCaptureParams({ review: true, pileReview: true }) as { params: object }).params, false);
+    assert.equal("pileReview" in (parseCaptureParams({ review: false, pile: false, pileReview: true }) as { params: object }).params, false);
+    assert.match((parseCaptureParams({ review: false, pileReview: "yes" }) as { error: string }).error, /pileReview is true or false/);
+  });
+
+  it("sends pileReview only to a host advertising pileReview: true and resolves { undoLast: true }", async () => {
+    const asked: Array<{ params?: Record<string, unknown> }> = [];
+    let answer: unknown = { undoLast: true };
+    const mk = (cap: unknown) => createBridgeCamera({ getHostCapabilities: () => ({ experimental: { [CAMERA_CAPABILITY]: cap } }), request: async (r) => (asked.push(r), answer) });
+    const supported = mk({ v: 1, actions: true, scan: true, feedback: true, autoShutter: true, pileReview: true });
+    assert.deepEqual(await supported.captureOrAction({ title: "Page 2", review: false, pileReview: true }), { undoLast: true });
+    assert.deepEqual(asked[0]!.params, { title: "Page 2", review: false, pileReview: true });
+    // capture() keeps its File | null shape: undoLast is no photo.
+    assert.equal(await supported.capture({ review: false, pileReview: true }), null);
+    // Older host without pileReview capability never sees the field.
+    asked.length = 0;
+    answer = { cancelled: true };
+    await mk({ v: 1, actions: true, scan: true, feedback: true, autoShutter: true }).captureOrAction({ title: "Page 2", review: false, pileReview: true });
+    assert.deepEqual(asked[0]!.params, { title: "Page 2", review: false });
+  });
+
+  it("checks frame: defaults to full, accepts full or portrait, and rejects other values", () => {
+    assert.equal((parseCaptureParams({}) as { ok: true; params: { frame: string } }).params.frame, "full");
+    assert.equal((parseCaptureParams({ frame: "full" }) as { ok: true; params: { frame: string } }).params.frame, "full");
+    assert.equal((parseCaptureParams({ frame: "portrait" }) as { ok: true; params: { frame: string } }).params.frame, "portrait");
+    assert.match((parseCaptureParams({ frame: "square" }) as { error: string }).error, /frame is "full" or "portrait"/);
+    assert.match((parseCaptureParams({ frame: 43 }) as { error: string }).error, /frame is "full" or "portrait"/);
+  });
+
+  it("sends frame only to a host that advertises frame: true", async () => {
+    const asked: Array<{ params?: Record<string, unknown> }> = [];
+    const mk = (cap: unknown) => createBridgeCamera({ getHostCapabilities: () => ({ experimental: { [CAMERA_CAPABILITY]: cap } }), request: async (r) => (asked.push(r), { cancelled: true }) });
+    await mk({ v: 1, frame: true }).captureOrAction({ title: "Spread", frame: "full" });
+    assert.deepEqual(asked[0]!.params, { title: "Spread", frame: "full" });
+    // Older host without frame capability never sees the field.
+    asked.length = 0;
+    await mk({ v: 1, actions: true, scan: true, feedback: true, autoShutter: true }).captureOrAction({ title: "Spread", frame: "full" });
+    assert.deepEqual(asked[0]!.params, { title: "Spread" });
   });
 });

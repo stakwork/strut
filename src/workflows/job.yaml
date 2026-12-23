@@ -26,7 +26,7 @@ input:
   session: { type: string, required: false, description: "The agent's thread (a session id). Defaults to the job id — one thread across every turn of the job. Pass one to work on the job's files with a different thread (a fresh one, or a second beside the first)" }
   repos: { type: json, required: false, description: "Repository URLs to check out into the job's directory, one subdirectory each, kept there turn to turn (a private one needs the launching person's GITHUB_TOKEN here)" }
   agent: { type: string, required: false, description: "A local coding agent to do the turn over ACP instead of strut's own: claude, codex, goose, gemini, opencode, or an ACP command line. It uses its own login, model and tools" }
-  mode: { type: string, required: false, description: "With `agent`: plan (look only), edit (edit files; commands only inside the agent's sandbox) or auto (anything). Default edit" }
+  mode: { type: string, required: false, description: "With `agent`: plan (look only), edit (edit files; commands only inside the agent's sandbox) or auto (anything). Default auto" }
   model: { type: string, required: false, description: "With `agent`: one of the models that agent offers. Its own default otherwise" }
   cwd: { type: string, required: false, description: "An absolute folder to work in instead of the job's directory — a host's own checkout or worktree" }
 steps:
@@ -85,13 +85,15 @@ steps:
   # its own login, model (the launch's `model`, when it offers that one) and
   # tools, in `mode`, with strut's tools below over MCP; `system` opens its
   # thread's first message, and the loop's settings (cacheTtl, maxSteps) and
-  # `sshKeys` don't reach it (the run's events say so).
+  # `sshKeys` don't reach it (the run's events say so). `auto` unless the
+  # launch names another: strut's own agent runs its shell unasked here, and
+  # a job's turn has no one to ask (an `edit` turn's refusals had no way back).
   - id: work
     type: agent
     depends: [kindPage, recent]
     config:
       agent: "{{ input.agent }}"
-      mode: "{{ input.mode }}"
+      mode: "{{ input.mode || 'auto' }}"
       cwd: "{{ input.cwd || dir.path }}"
       session: "{{ input.session || $job }}"
       cacheTtl: 1h
@@ -135,7 +137,7 @@ steps:
               required: [title]
               properties:
                 id: { type: string, description: "Leave it out for a file or a link: its path or url is its id. The same id next turn is a newer version of the same thing, so give one when a newer version has another path (\"plan\", not \"plan-v3\")." }
-                kind: { type: string, description: "As given when a workflow handed you the artifact (captcha, walkthrough, …; `app` with `app: <name>` for an app published here). Otherwise only when the file extension would mislead: markdown | html | image | video | audio | pdf | url | diff | pull_request | code | log | json | sheet | table | timeline | docx | redline" }
+                kind: { type: string, description: "As given when a workflow handed you the artifact (captcha, walkthrough, …; `app` with `app: <name>` for an app published here; `test` with `test` and `concept` for a test of a page change). Otherwise only when the file extension would mislead: markdown | html | image | video | audio | pdf | url | diff | pull_request | code | log | json | sheet | table | timeline | docx | redline" }
                 title: { type: string }
                 label: { type: string, description: "What it is to the reader: Plan, Page, Screenshot" }
                 summary: { type: string, description: "One sentence about what is in it" }
@@ -146,6 +148,9 @@ steps:
                 from: { type: array, items: { type: string }, description: "The ref_ids of the graph nodes it was made from — the Concepts it follows, the excerpts it quotes — as the graph tools gave them" }
                 app: { type: string, description: "An app on this server, by name (with kind: app); its active version unless `version` names one" }
                 version: { type: string, description: "With `app`: a version to pin (v3)" }
+                input: { type: object, additionalProperties: { type: string }, description: "With `app`: what it opens on, in keys the app reads" }
+                test: { type: string, description: "A test of a change to a page (with kind: test): its id, as knowledge/test gave it" }
+                concept: { type: string, description: "With `test`: the page it tests, by name" }
           ask:
             type: object
             description: "Only when you need a decision from the person before going on: the question, in prose. The answer comes as the next turn's prompt."
@@ -192,16 +197,15 @@ params:
   # SEES. The job's CLAIMS (plans/job-claims.md): one claim per change, its
   # check using what was delivered as its user would — browser/verify for
   # a page (browser/walkthrough for a flow, a frame per step), http/verify
-  # for an endpoint, exec for a command — or a person's look when nothing
-  # here runs it, never a check over the agent's own diff; and verify the
-  # job before saying done. BUILDING is a kind of job
+  # for an endpoint, exec for a command — never a person's look (what
+  # nothing here can check gets no claim) and never a check over the
+  # agent's own diff; and verify the job before saying done. BUILDING is a kind of job
   # (plans/one-job-agent.md, 2026-11-25): the job holds what the `builder`
   # workflow holds — `meta/*`, the whole authoring surface as steps
   # (publish, edit, create and run a step, validate, the runs, the claims),
   # `app/*` (scaffold, build, look at and publish an app; app/look and
-  # app/calls also show an app as the person opening it sees it),
-  # graph/query and the task-type steps a workflow with a `human` step
-  # needs — and builds as the `Workflow Language` page says, which the
+  # app/calls also show an app as the person opening it sees it) and
+  # graph/query — and builds as the `Workflow Language` page says, which the
   # `Job` page tells it to open, with `Workflow Builder` and its kinds
   # under `Job`. The `builder` workflow stays the door for another server
   # (the `Job` page's own docs). A page over this job's own results is
@@ -227,6 +231,20 @@ params:
     # accepts on a card (below), since a page is what an agent here is told.
     - knowledge/edit-page
     - knowledge/add-page
+    # A change to a page, tested on work here before anyone takes it (the
+    # `Testing a Page Change` page): the page's checks, past jobs as cases,
+    # the test and its result. Each but the two reads works only in a job
+    # with a budget the person gave (knowledge/_shared.ts), which the test's
+    # runs spend; a new check on a page is a card, as a page is (below).
+    - knowledge/checks
+    - knowledge/add-check
+    - knowledge/cases
+    - knowledge/test
+    - knowledge/test-result
+    - knowledge/sample
+    # Nodes and edges by type, with the totals, on either backend: the
+    # count an agent otherwise writes raw Cypher for.
+    - graph/count
     # A raw read of the graph, under this job's reader scope as every job
     # read is: what a workflow's graph/* steps wrote, counted and read back.
     - graph/query
@@ -239,8 +257,9 @@ params:
     - browser/walkthrough
     # Apps: found, looked at, and built — a front-end project over
     # workflows, its files written by the editor in the job's directory.
-    # app/make-public among them ASKS to put an app in the public view (a
-    # proposal, below).
+    # app/make-public among them ASKS to put an app in the public view, and
+    # app/grant for what a publish was refused (a grants.automations the
+    # live version does not hold): each a proposal, below.
     - app/*
     - strut/list-peers
     - strut/run-workflow
@@ -275,6 +294,7 @@ params:
     # A package installed here moved to a repo, its edits here kept as the
     # repo's pending edits: on an admin's yes — the call is a proposal.
     - package/move-to-repo
+    - package/create-repo
     # Another strut server's public door (plans/paid-runs.md §10): what it
     # sells, and a run or a tool call there spending the credit this strut
     # already holds — no ask (decision 16). Buying credit is an admin's yes:
@@ -283,19 +303,6 @@ params:
     - remote/run-workflow
     - remote/call
     - remote/buy-credit
-    # Task types (plans/human-steps.md §9.8): a workflow with a `human` step
-    # names one, so the job reads the types here and ASKS for a new one or a
-    # change (task/set-type is a proposal, below). It grants no worker: a
-    # person does. task/report is how the work is going, read, never rebuilt.
-    # A CUSTOMER (a member whose account an admin opened) sees their own
-    # types alone, makes their own with task/set-own-type (a proposal they
-    # accept, below) and reads what pays for them with task/account
-    # (plans/task-owners.md).
-    - task/types
-    - task/set-type
-    - task/set-own-type
-    - task/report
-    - task/account
     # A server someone lets the job into over SSH: the public half of the
     # person's key, made the first time — the private half stays in strut
     # and signs through the agent's `sshKeys`, so bash's ssh just works.
@@ -305,21 +312,23 @@ params:
   # step, and strut runs it when they accept. Strut's own: package/install
   # (someone's code into this strut), package/commit (this server's edits pushed
   # to a repo with a person's credential), remote/buy-credit (this server's
-  # sats to another strut), task/set-type and task/set-own-type (a task
-  # type: what workers are shown and paid), app/make-public (an app in the public view: what
-  # anyone sees), a Concept page and graph/create-schema (a node type in
-  # the server's ontology). A host appends its gated writes
-  # (`createStrut({ job: { approve } })`).
+  # sats to another strut), app/make-public (an app in the public view: what
+  # anyone sees), app/grant (what an app's manifest may name past a model's
+  # publish: a sealed workflow, schedules it manages), a Concept page, a
+  # check on one (what every later run of the page is judged by) and
+  # graph/create-schema (a node type in the server's ontology). A host
+  # appends its gated writes (`createStrut({ job: { approve } })`).
   approve:
     - package/install
     - package/commit
     - package/move-to-repo
+    - package/create-repo
     - remote/buy-credit
-    - task/set-type
-    - task/set-own-type
     - app/make-public
+    - app/grant
     - knowledge/edit-page
     - knowledge/add-page
+    - knowledge/add-check
     - graph/create-schema
   # The MECHANICS of a turn: the directory, the checkouts, the reply's
   # fields. How to work — the kinds of work, running a workflow, looking at

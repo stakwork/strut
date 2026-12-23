@@ -21,9 +21,16 @@ export interface GraphNode {
   ref_id: string;
   node_type: string;
   name: string;
+  created_at?: number;
+  updated_at?: number;
+  created_by?: string;
   properties: Record<string, unknown>;
   /** `{ EDGE_TYPE: count }`. */
   edges: Record<string, number>;
+  /** On a Concept whose text comes from git (strut's own or a package's). */
+  seeded?: boolean;
+  /** The repository that Concept comes from (`host/owner/name`), when known. */
+  seededRepo?: string;
 }
 
 export interface GraphNeighbor {
@@ -34,6 +41,8 @@ export interface GraphNeighbor {
   /** forward: the asked node → this one. */
   direction: "forward" | "reverse";
   edges: Record<string, number>;
+  seeded?: boolean;
+  seededRepo?: string;
 }
 
 /** What graph-edges answers: the edges, the nodes above along the lineage edge, and whether the edges were cut. */
@@ -50,6 +59,8 @@ export interface GraphHit {
   description?: string;
   edges?: Record<string, number>;
   file?: string;
+  seeded?: boolean;
+  seededRepo?: string;
 }
 
 /** A graph step answers a problem as a string (no graph wired, a bad
@@ -90,10 +101,15 @@ export async function getNodes(client: StrutClient, refIds: string[]): Promise<M
   return out;
 }
 
-export async function getNeighbors(client: StrutClient, refId: string, opts: { edgeTypes?: string[]; nodeTypes?: string[] } = {}): Promise<GraphNeighbor[]> {
+export async function getNeighbors(
+  client: StrutClient,
+  refId: string,
+  opts: { edgeTypes?: string[]; nodeTypes?: string[]; direction?: "forward" | "reverse" } = {},
+): Promise<GraphNeighbor[]> {
   const config: Record<string, unknown> = { ref_id: refId };
   if (opts.edgeTypes?.length) config["edge_type"] = opts.edgeTypes;
   if (opts.nodeTypes?.length) config["node_type"] = opts.nodeTypes;
+  if (opts.direction) config["direction"] = opts.direction;
   return answer<GraphNeighbor[]>(NEIGHBORS, await client.run(NEIGHBORS, config)) ?? [];
 }
 

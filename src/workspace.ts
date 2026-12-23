@@ -1,5 +1,6 @@
 import { withLock } from "./lock.js";
 import type { GitHost } from "./git-hosts.js";
+import type { ProvidesHuman } from "./human-provider.js";
 import { readFile, writeFile, readdir, mkdir, stat, unlink, rmdir, rm, rename } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import yaml from "js-yaml";
@@ -15,7 +16,7 @@ import type { AppGrants, AppManifest } from "./apps/manifest.js";
 import { appVersionDir, appsRoot, validateAppName } from "./apps/files.js";
 import { evaluateExpr } from "./expr.js";
 import { inputSchema, parseInputBlock, type InputBlock } from "./input-block.js";
-import { claimsArgSchema, type ClaimsBlock } from "./claims-schemas.js";
+import { claimsBlockSchema, type ClaimsBlock } from "./claims-schemas.js";
 import { bootEnv } from "./env.js";
 import { packagePrefixOf } from "./package-lookup.js";
 import { checkRetain } from "./retention.js";
@@ -91,7 +92,7 @@ export function assertValidWorkflowYaml(yamlStr: string): void {
 export function readClaimsBlock(parsed: unknown): ClaimsBlock | undefined {
   const raw = (parsed as { claims?: unknown } | null)?.claims;
   if (raw == null) return undefined;
-  const r = claimsArgSchema.safeParse(raw);
+  const r = claimsBlockSchema.safeParse(raw);
   if (!r.success) {
     const issues = r.error.issues.map((i) => `${["claims", ...i.path].join(".")}: ${i.message}`).join("; ");
     throw new Error(
@@ -271,19 +272,37 @@ export interface Upstream {
    *  token for a repository's host themselves (`secrets.git`,
    *  src/packages/fence.ts). */
   git?: true;
+  /** The manifest's `requires.pay`: the package's steps record what people
+   *  earn here (`ctx.services.pay`, src/payments/package-pay.ts). */
+  pay?: true;
+  /** The manifest's `requires.invites`: the package's steps invite people
+   *  to its own pages (`ctx.services.invites`, src/payments/package-invites.ts). */
+  invites?: true;
+  /** The manifest's `requires.sphinx`: the package's steps send as Support
+   *  on its own Workers app's calls and runs (`ctx.services.sphinx`,
+   *  src/packages/fence.ts). */
+  sphinx?: true;
   /** The manifest's `provides` (src/packages/format.ts): `secrets`, the
    *  ones the package's steps manage — their fence's second list
    *  (src/packages/fence.ts); `git`, the hosts a token it holds serves
-   *  (src/git-hosts.ts). Absent when the package provides nothing. */
-  provides?: { secrets?: string[]; git?: GitHost[] };
+   *  (src/git-hosts.ts); `human`, its steps that answer the `human` step
+   *  (src/human-provider.ts). Absent when the package provides nothing. */
+  provides?: { secrets?: string[]; git?: GitHost[]; human?: ProvidesHuman; worker?: string[] };
   /** The manifest's `calls` (src/packages/format.ts): what a group call
    *  records onto, the scribe's job kind and the app Jamie's screen shows
    *  by its full name. Absent when the package declares none. */
   calls?: { kind: string; app: string };
+  /** The manifest's `private.domains` (src/packages/format.ts): the graph
+   *  domains the package keeps to itself (src/graph/scope.ts). */
+  privateDomains?: string[];
   /** The manifest's `maxRunCostUsd` for this workflow: the most one run of
    *  it may spend, in dollars, unless an admin set a cap of their own
    *  (`workflowRunCap`, src/run-cap.ts). Workflow versions only. */
   maxRunCostUsd?: number;
+  /** The graph node types declared by the package's `graph/<Type>.yaml` files,
+   *  sorted: what `node/add-claim` and `node/verify` fence its steps and
+   *  workflows to (src/packages/fence.ts). Absent when the package declares none. */
+  graphTypes?: string[];
   /** When a package's door wrote this version or, a known one, stamped it
    *  the release's again (ISO; one time for the whole release): what the
    *  installed fold reads to tell which release is here once a fork is
@@ -677,6 +696,11 @@ export interface WorkspaceStore extends SubflowResolver {
   /** The workflow's metadata record (active version, versions, category,
    *  publisher), or null when the workflow doesn't exist. */
   getWorkflowMetadata(name: string): Promise<WorkflowMetadata | null>;
+  /** Every workflow's metadata record, by name: `getWorkflowMetadata` for
+   *  all of them in one read. A fold over every version stamp (what is
+   *  installed, src/packages/installed.ts) takes this, never one read per
+   *  workflow: on a graph each read is a round trip. */
+  listWorkflowMetadata(): Promise<Record<string, WorkflowMetadata>>;
   /** The publishes (these three and `publishStep`) refuse a NEW name under
    *  an installed package's prefix (`refuseUnderInstalledPackage`). */
   createWorkflow(
@@ -743,6 +767,9 @@ export interface WorkspaceStore extends SubflowResolver {
    *  description, `upstream`), publisher — or null when no version is on
    *  record. The twin of `getWorkflowMetadata`. */
   getStepMetadata(name: string): Promise<StepInfo | null>;
+  /** Every custom step's record (helpers included), by type:
+   *  `getStepMetadata` for all of them in one read. */
+  listStepMetadata(): Promise<Record<string, StepInfo>>;
   /** Content hash of every custom step's ACTIVE version, keyed by step
    *  type — the sibling of `getWorkflowHash`. A workflow version does not
    *  pin its steps (the registry loads whatever is active), so a launch
@@ -863,6 +890,15 @@ export class FileWorkspaceStore implements WorkspaceStore {
 
   async getWorkflowMetadata(name: string): Promise<WorkflowMetadata | null> {
     return this.readWorkflowMetadata(name);
+  }
+
+  async listWorkflowMetadata(): Promise<Record<string, WorkflowMetadata>> {
+    const out: Record<string, WorkflowMetadata> = {};
+    for (const name of await this.workflowNames()) {
+      const meta = await this.readWorkflowMetadata(name);
+      if (meta) out[name] = meta;
+    }
+    return out;
   }
 
   /** Load the active version of a workflow. */
@@ -1600,6 +1636,10 @@ export class FileWorkspaceStore implements WorkspaceStore {
   async getStepMetadata(name: string): Promise<StepInfo | null> {
     validateStepName(name);
     return (await this.readStepMetadata(this.customStepsDir()))?.steps[name] ?? null;
+  }
+
+  async listStepMetadata(): Promise<Record<string, StepInfo>> {
+    return { ...(await this.readStepMetadata(this.customStepsDir()))?.steps };
   }
 
   async getActiveStepHashes(): Promise<Record<string, string>> {

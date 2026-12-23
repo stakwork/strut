@@ -100,7 +100,7 @@ export default function App() {
       <p className="text-sm text-muted-foreground">Anyone can run these on your server and pay per run. Leave the price empty to make one free.</p>
 
       {error && (
-        <div className="flex items-start gap-2 rounded-md border border-destructive/40 p-3 text-sm text-destructive">
+        <div className="flex items-start gap-2 rounded-md border border-warning/40 p-3 text-sm text-warning">
           <AlertCircle className="mt-0.5 size-4 shrink-0" />
           <span>{error instanceof Error ? error.message : String(error)}</span>
         </div>
@@ -150,7 +150,7 @@ export default function App() {
       {dirty && (
         <div className="pointer-events-none fixed inset-x-0 bottom-5 flex justify-center px-4">
           <div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-xl bg-foreground py-2 pr-2 pl-4 text-sm text-background shadow-lg">
-            <span className={cn("min-w-0", saveError && "text-red-300")}>{saveError ?? "Unsaved changes"}</span>
+            <span className={cn("min-w-0", saveError && "text-amber-300")}>{saveError ?? "Unsaved changes"}</span>
             <Button variant="ghost" size="sm" className="text-background/80 hover:bg-background/10 hover:text-background" disabled={saving} onClick={discard}>
               Discard
             </Button>

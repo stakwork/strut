@@ -21,11 +21,24 @@ ARG PLAYWRIGHT_VERSION
 LABEL org.opencontainers.image.source="https://github.com/stakwork/strut"
 LABEL org.opencontainers.image.description="Playwright server for strut browser steps"
 
+# NODE_MIN_VERSION enforces the minimum Node.js version in the image.
+# Playwright 1.64.1 bundles Node.js 26.13.0 from NodeSource's node_26.x apt
+# repo, which is vulnerable to CVE-2026-143945 (Node.js 26.x through 26.15.0
+# JSON.parse memory corruption / RCE, fixed in 26.15.1). Upgrade nodejs from
+# the configured NodeSource repo (both amd64 and arm64) and fail the build if
+# the resulting binary is below NODE_MIN_VERSION.
+ARG NODE_MIN_VERSION=26.15.1
+
 # tini reaps the Chromium processes a closed context leaves behind, so the
 # image needs no `--init` from whoever runs it. The browsers are already in
 # the base image (/ms-playwright), at this version.
-RUN apt-get update && apt-get install -y --no-install-recommends tini \
+RUN set -eux; \
+    echo "node min: ${NODE_MIN_VERSION}"; \
+    apt-get update && apt-get install -y --no-install-recommends tini \
+    && apt-get install -y --only-upgrade --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/* \
+    && node_ver="$(node -v | tee /dev/stderr | sed 's/^v//')" \
+    && dpkg --compare-versions "$node_ver" ge "${NODE_MIN_VERSION}" \
     && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install -g playwright@${PLAYWRIGHT_VERSION} \
     && npm cache clean --force
 

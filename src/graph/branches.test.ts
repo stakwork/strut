@@ -548,19 +548,32 @@ for (const tb of testBackends()) describe(`Concept branches, on ${tb.name}`, { s
     assert.deepEqual([await statusOf(once), await statusOf(once, "same"), await statusOf(once, "try")], ["supported", "supported", "refuted"]);
 
     // The compare read: main and the branch over the same claims.
+    // With 1 verdict per side (1/1 vs 0/1), two-sided Fisher exact p = 1 >= 0.05 → outcome reads "same" with shareDelta -1.
     const compared = await json(strut, "/branches/try/compare?concept=Guide");
     const row = (compared["claims"] as Array<Record<string, any>>).find((c) => c["id"] === short)!;
     assert.deepEqual(
-      [row["changed"], row["main"].status, row["main"].supports, row["main"].refutes, row["branch"].status, row["branch"].supports, row["branch"].refutes, row["outcome"]],
-      [true, "supported", 1, 0, "refuted", 0, 1, "worse"],
+      [row["changed"], row["main"].status, row["main"].supports, row["main"].refutes, row["branch"].status, row["branch"].supports, row["branch"].refutes, row["outcome"], row["p"], row["shareDelta"]],
+      [true, "supported", 1, 0, "refuted", 0, 1, "same", 1, -1],
     );
     assert.deepEqual(row["branch"].works.map((w: { run: string; current: boolean; supports: boolean }) => [w.run, w.current, w.supports]), [[onBranch.runId, true, false]]);
     assert.deepEqual(row["main"].works.map((w: { run: string }) => w.run), [onMain.runId], "main's works are main's alone");
-    assert.deepEqual(compared["totals"], { better: 0, worse: 2, same: 0, unmeasured: 0, main: { supports: 2, refutes: 0 }, branch: { supports: 0, refutes: 2 } });
+    assert.deepEqual(compared["totals"], { better: 0, worse: 0, same: 2, unmeasured: 0, main: { supports: 2, refutes: 0 }, branch: { supports: 0, refutes: 2 } });
+    // With 4 samples per side (4/4 vs 0/4 on `short`: two-sided p = 2/70 = 0.0286 < 0.05), `short` becomes significantly "worse".
+    for (let i = 0; i < 3; i++) {
+      const m = await launch(strut, "read-page", { input: { name: "Guide" } });
+      await judged(m.runId);
+      const b = await launch(strut, "read-page", { input: { name: "Guide" }, branch: "try" });
+      await judged(b.runId);
+    }
+    const sig = await json(strut, "/branches/try/compare?concept=Guide");
+    const sigRow = (sig["claims"] as Array<Record<string, any>>).find((c) => c["id"] === short)!;
+    assert.equal(sigRow["outcome"], "worse");
+    assert.ok(Math.abs(sigRow["p"] - 2 / 70) < 1e-12);
+    assert.equal(sig["totals"].worse, 1, "short is always-policy (4 vs 4 → p=0.0286); once is on_change (1 vs 1 → same)");
     // A tree (its root and the pages under it), the step, and the refusals.
     assert.equal((await json(strut, "/branches/same/compare?tree=Guide"))["totals"].same, 2);
     assert.deepEqual((await json(strut, "/branches/try/compare?tree=Tone"))["claims"], [], "Guide is not under Tone");
-    assert.equal((await step(strut, "knowledge/compare", { branch: "try", concept: "Guide" }))["totals"].worse, 2);
+    assert.equal((await step(strut, "knowledge/compare", { branch: "try", concept: "Guide" }))["totals"].worse, 1);
     assert.equal((await res(strut, "/branches/nope/compare")).status, 404);
     assert.equal((await res(strut, "/branches/try/compare?tree=Nowhere")).status, 400);
 

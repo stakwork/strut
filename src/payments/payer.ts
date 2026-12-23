@@ -7,7 +7,7 @@
  * Never on the services bag, never handed to a step. createStrut holds ONE
  * (`strut.payments.payer()`), and exactly three doors call it:
  * `POST /earnings/withdraw` (§8, withdrawals.ts), an accepted
- * `remote/buy-credit` proposal (§10), and a worker's own `task/withdraw`
+ * `remote/buy-credit` proposal (§10), and a worker's own `<package>/withdraw`
  * inside the payout settings (plans/human-steps.md §8.2, payouts.ts). With
  * no pay credential `payer()` is null and each says so: a server can sell
  * without paying.
@@ -107,6 +107,12 @@ export interface Payer {
   readonly capsFee: boolean;
   /** The smallest cap the wallet takes for an invoice of `msat`. */
   minFeeMsat(msat: number): number;
+  /** The LSP the wallet's own Sphinx account is on (its pubkey, hex), read
+   *  off the address the daemon's `GET /balance` gives; undefined when it
+   *  gives none (an older daemon), does not answer, or this is no daemon. A
+   *  keysend to an address on it is paid inside the LSP's mixer, with no
+   *  routing fee, and the daemon takes any cap (`OWN_LSP_FEE_MSAT`). */
+  lsp?(): Promise<string | undefined>;
   /** Pay an invoice. `pending`: sent, no answer yet — read it with `status`. */
   pay(req: PayRequest): Promise<PayResult>;
   /** Where a payment stands now: one that answered `pending`, or one whose
@@ -176,6 +182,14 @@ export const NO_KEYSEND_CANCEL = "no_keysend_cancel";
 // ── the fee (fee.ts) ──────────────────────────────────────────────────────
 
 export { defaultMaxFeeMsat, lspFeeFloorMsat } from "./fee.js";
+
+const SPHINX_ADDRESS = /^(0[23][0-9a-f]{64})_(0[23][0-9a-f]{64})_(\d+)$/;
+
+/** A Sphinx address's LSP pubkey (33 bytes, hex), the middle of
+ *  `<pubkey>_<lsp_pubkey>_<scid>`, or undefined when it is not one. */
+export function sphinxAddressLsp(address: string): string | undefined {
+  return SPHINX_ADDRESS.exec(address.trim().toLowerCase())?.[2];
+}
 
 const sha256hex = (hexIn: string) => createHash("sha256").update(Buffer.from(hexIn, "hex")).digest("hex");
 
@@ -256,15 +270,36 @@ export class SphinxDaemonPayer implements Payer {
     return lspFeeFloorMsat(msat);
   }
 
-  /** The balance now, or undefined when the daemon does not say in time. */
-  async #balance(): Promise<number | undefined> {
+  /** `GET /balance`: the balance now and the account's own address, each
+   *  undefined when the daemon does not say (in time). */
+  async #balanceRead(): Promise<{ msat?: number; address?: string }> {
     try {
       const res = await this.#http(`${this.#url}/balance`, { method: "GET", headers: { authorization: `Bearer ${this.#token}`, accept: "application/json" }, timeout: 10_000 });
-      const msat = res.ok && res.body && typeof res.body === "object" ? wholeMsatOrUndefined((res.body as Record<string, unknown>)["msat"]) : undefined;
-      return msat;
+      if (!res.ok || !res.body || typeof res.body !== "object") return {};
+      const b = res.body as Record<string, unknown>;
+      const msat = wholeMsatOrUndefined(b["msat"]);
+      const address = typeof b["address"] === "string" ? b["address"] : undefined;
+      return { ...(msat !== undefined ? { msat } : {}), ...(address ? { address } : {}) };
     } catch {
-      return undefined;
+      return {};
     }
+  }
+
+  /** The balance now, or undefined when the daemon does not say in time. */
+  async #balance(): Promise<number | undefined> {
+    return (await this.#balanceRead()).msat;
+  }
+
+  #lsp?: string;
+
+  /** The account's LSP, off its address; kept once known, since a daemon's
+   *  account never moves to another. */
+  async lsp(): Promise<string | undefined> {
+    if (this.#lsp) return this.#lsp;
+    const { address } = await this.#balanceRead();
+    const lsp = address ? sphinxAddressLsp(address) : undefined;
+    if (lsp) this.#lsp = lsp;
+    return lsp;
   }
 
   async pay(req: PayRequest): Promise<PayResult> {

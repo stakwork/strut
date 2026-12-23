@@ -23,6 +23,15 @@
  * Anything else is SKIPPED, and the answer says why: strut's pages on a
  * deployed strut (its pages folder is no checkout), a package installed
  * from an index or a `git+` ref that is not opened here, a host's seeder.
+ * It also names the REPOSITORY the text comes from when there is one
+ * (strut's own, or the package's home, notes plan package-homes §1): a
+ * person who can change that repository changes the page there, as a code
+ * change; anyone else puts a page under it here.
+ *
+ * A package whose home is a STRUT, this one (kept here) or another (the
+ * team's), is not from git: its pages are changed here like its workflows,
+ * and its Commit… sends them home (src/packages/pushes.ts counts an edited
+ * page as a change). Its pages are ordinary ones.
  *
  * Accepting the proposal writes each page's file in the form its seeder or
  * install reads (the file it was stamped from; the old `<Name>.md` form kept
@@ -47,10 +56,11 @@ import {
   type ConceptFile,
   type ConceptSet,
 } from "./concept-seed.js";
-import { buildCard } from "./proposal-card.js";
+import { buildCard, formatDiff } from "./proposal-card.js";
 import { readProposal, proposalsRoot, type NewProposal, type Proposal, type ProposalsCapability } from "./proposals.js";
 import { conceptPageFile } from "./packages/build.js";
-import { conceptPrefix } from "./packages/installed.js";
+import { conceptPrefix, type PackageHome } from "./packages/installed.js";
+import { repoAddress } from "./packages/origin.js";
 import type { Repos } from "./packages/repos.js";
 import { findGit } from "./history.js";
 import { runProcess } from "./shell.js";
@@ -78,6 +88,9 @@ export interface PageSource {
   checkout?: string;
   /** Why there is no checkout, when there is none. */
   why?: string;
+  /** The repository its text comes from (`host/owner/name`), when strut
+   *  knows one: strut's own, or the package's home. */
+  repository?: string;
 }
 
 /** One page of a checkout's proposal: as it should be, or removed. */
@@ -123,12 +136,27 @@ export interface WritePagesResult {
   next: string;
 }
 
+/** Compact seeded metadata attached to Concept payloads and AccessedNodes. */
+export interface SeededMeta {
+  seeded: true;
+  seededRepo?: string;
+}
+
+/** Turn a git-backed `PageSource` into the compact `{ seeded, seededRepo? }`
+ *  marker carried by Concept payloads and run logs. */
+export function seededMeta(source: PageSource | null | undefined): SeededMeta | undefined {
+  if (!source) return undefined;
+  return { seeded: true, ...(source.repository ? { seededRepo: source.repository } : {}) };
+}
+
 /** `ctx.services.conceptSources`, which createStrut sets on a graph workspace. */
 export interface ConceptSources {
   /** Main's live pages of these names whose text comes from git, by name. */
   fromGit(names: Iterable<string>): Promise<Map<string, PageSource>>;
   /** Main's live page with this ref_id when its text comes from git. */
   fromGitByRef(ref_id: string): Promise<PageSource | null>;
+  /** Main's live pages with these ref_ids whose text comes from git, by ref_id. */
+  fromGitByRefs(ref_ids: Iterable<string>): Promise<Map<string, PageSource>>;
   /** Main's page of this name as a page file would hold it (new form), with its node. */
   pageOf(name: string): Promise<{ ref_id: string; page: ConceptFile; text: string } | null>;
   /** Changes to pages from git: one proposal of `knowledge/write-pages`
@@ -154,6 +182,11 @@ export interface ConceptSourcesDeps {
   dev?: readonly string[];
   /** The repos opened here (read lazily: they are made after the bag). */
   repos?: () => Pick<Repos, "get" | "isOpen"> | undefined;
+  /** An installed package's home (`GET /packages`' `home`). Absent: every
+   *  package not opened here is from git, as before homes. */
+  home?: (pkg: string) => Promise<PackageHome | undefined>;
+  /** Strut's own repository (`host/owner/name`): where its pages come from. */
+  repository?: string;
   /** Where the proposals go (read lazily). */
   proposals?: () => Pick<ProposalsCapability, "propose"> | undefined;
   /** Told when a reload wrote main's pages. */
@@ -247,26 +280,48 @@ export function createConceptSources(deps: ConceptSourcesDeps): ConceptSources {
   /** Strut's set a stamp prefix names (its own, or an earlier seeder's). */
   const ownSet = (prefix: string): ConceptSet | undefined => own.find((s) => s.prefix === prefix) ?? own.find((s) => s.legacyPrefixes?.includes(prefix));
 
-  const classify = async (name: string, stamp: unknown): Promise<PageSource | null> => {
+  /** `deps.home`, each package read once per call. */
+  const homes = () => {
+    const seen = new Map<string, Promise<PackageHome | undefined>>();
+    return (pkg: string) => {
+      if (!seen.has(pkg)) seen.set(pkg, deps.home?.(pkg).catch(() => undefined) ?? Promise.resolve(undefined));
+      return seen.get(pkg)!;
+    };
+  };
+
+  const classify = async (name: string, stamp: unknown, homeOf = homes()): Promise<PageSource | null> => {
     const at = parseStamp(stamp);
     if (!at) return null;
     const set = ownSet(at.prefix);
     if (set) {
       return dev.has(set.prefix)
-        ? { name, set: set.prefix, file: at.file, checkout: STRUT_CHECKOUT }
+        ? { name, set: set.prefix, file: at.file, checkout: STRUT_CHECKOUT, ...(deps.repository ? { repository: deps.repository } : {}) }
         : {
             name,
             set: set.prefix,
             file: at.file,
             why: `strut's own pages are written only into strut's checkout, in dev mode (${DEV_CONCEPTS_ENV}=1 on a strut run from a git checkout), and this strut is not in it: every start puts back the text strut ships`,
+            ...(deps.repository ? { repository: deps.repository } : {}),
           };
     }
     const pkg = /^pkg\/([^/]+\/[^/]+)\/$/.exec(at.prefix)?.[1];
     if (pkg) {
       const open = await deps.repos?.()?.isOpen(pkg).catch(() => false);
-      return open
-        ? { name, set: at.prefix, file: at.file, checkout: pkg }
-        : { name, set: at.prefix, file: at.file, why: `the package ${pkg} is not opened here as a repo (Packages → Repos), so there is no working copy to write it to` };
+      if (open) {
+        const repo = await deps.repos?.()?.get(pkg).catch(() => undefined);
+        const repository = repo?.url ? repoAddress(repo.url) : undefined;
+        return { name, set: at.prefix, file: at.file, checkout: pkg, ...(repository ? { repository } : {}) };
+      }
+      const home = await homeOf(pkg);
+      // Kept on a strut (here, or the team's): changed here, sent home by its Commit….
+      if (home && ("here" in home || "peer" in home)) return null;
+      return {
+        name,
+        set: at.prefix,
+        file: at.file,
+        why: `the package ${pkg} is not opened here as a repo (Packages → Repos), so there is no working copy to write it to`,
+        ...(home && "repository" in home ? { repository: home.repository } : {}),
+      };
     }
     return { name, set: at.prefix, file: at.file, why: `strut has no checkout for the seeder that stamped it` };
   };
@@ -301,9 +356,10 @@ export function createConceptSources(deps: ConceptSourcesDeps): ConceptSources {
       const list = [...new Set(names)];
       if (!list.length) return out;
       const found = await findConcepts(graph, await schemaOf(), list);
+      const homeOf = homes();
       for (const [name, node] of found) {
         if (node.deleted) continue;
-        const source = await classify(name, node.unique_source_id);
+        const source = await classify(name, node.unique_source_id, homeOf);
         if (source) out.set(name, source);
       }
       return out;
@@ -316,6 +372,24 @@ export function createConceptSources(deps: ConceptSourcesDeps): ConceptSources {
         { ns: graph.namespace, r: ref_id },
       );
       return row && typeof row["name"] === "string" ? classify(row["name"], row["usid"]) : null;
+    },
+
+    async fromGitByRefs(ref_ids) {
+      const out = new Map<string, PageSource>();
+      const list = [...new Set(ref_ids)].filter(Boolean);
+      if (!list.length) return out;
+      const d = graph.dialect;
+      const rows = await graph.query(
+        `MATCH ${d.node("c", "Concept", { namespace: "$ns" })} WHERE c.ref_id IN $refs AND ${d.live("c")} RETURN c.ref_id AS ref_id, c.name AS name, c.unique_source_id AS usid`,
+        { ns: graph.namespace, refs: list },
+      );
+      const homeOf = homes();
+      for (const row of rows) {
+        if (typeof row["ref_id"] !== "string" || typeof row["name"] !== "string") continue;
+        const source = await classify(row["name"], row["usid"], homeOf);
+        if (source) out.set(row["ref_id"], source);
+      }
+      return out;
     },
 
     async pageOf(name) {
@@ -354,11 +428,31 @@ export function createConceptSources(deps: ConceptSourcesDeps): ConceptSources {
           cause: o.cause,
         };
         const names = input.pages.map((p) => `${p.name}${p.text === undefined ? " (removed)" : ""}`);
-        const title = `Write ${input.pages.length === 1 ? `the Concept page ${input.pages[0]!.name}` : `${input.pages.length} Concept pages`} into ${label(checkout)}`;
+        const title = `Write ${input.pages.length === 1 ? `the Concept ${input.pages[0]!.name}` : `${input.pages.length} Concepts`} into ${label(checkout)}`;
         const summary =
           `${names.join(", ")}: ${input.pages.length === 1 ? "its text comes" : "their text comes"} from git, so ${o.cause} did not change ${input.pages.length === 1 ? "it" : "them"} in the graph. ` +
           `Accepting writes ${input.pages.length === 1 ? "the file" : "the files"} into ${label(checkout)} and reloads ${input.pages.length === 1 ? "it" : "them"} from there; ` +
           (checkout === STRUT_CHECKOUT ? "make the PR from that checkout yourself." : "the repo's Commit then makes the branch and the PR.");
+        const place = await placeOf(checkout);
+        const diffFields = await Promise.all(
+          input.pages.slice(0, 6).map(async (p) => {
+            const dir = !("refused" in place) ? place.dirs.get(p.set) : undefined;
+            const existing = dir && safeFile(p.file) ? await readFile(join(dir, p.file), "utf-8").catch(() => undefined) : undefined;
+            let diff = "";
+            if (p.text === undefined) {
+              diff = formatDiff(existing, undefined);
+            } else {
+              let after = p.text;
+              try {
+                after = fileText(p.file, parseConceptFile(p.file, p.text, p.set), existing);
+              } catch {
+                // fall back to raw text if frontmatter cannot be parsed
+              }
+              diff = formatDiff(existing, after);
+            }
+            return { label: p.name, value: diff || (p.text === undefined ? "(removed)" : "(no text change)"), kind: "diff" as const };
+          }),
+        );
         const card = buildCard({
           input,
           title,
@@ -366,9 +460,9 @@ export function createConceptSources(deps: ConceptSourcesDeps): ConceptSources {
           described: {
             fields: [
               { label: "Checkout", value: label(checkout), kind: "ref" },
-              { label: "Pages", value: names.join(", ") },
+              { label: "Concepts", value: names.join(", ") },
               { label: "Why", value: o.cause },
-              ...input.pages.filter((p) => p.text !== undefined).slice(0, 3).map((p) => ({ label: p.name, value: p.text!, kind: "markdown" as const })),
+              ...diffFields,
             ],
             actions: { accept: "Write and reload", reject: "Leave them" },
           },

@@ -88,18 +88,63 @@ describe("ladybugWorkspaceFromEnv → createStrut", { skip: ladybugSkip }, () =>
         stt: false,
         scheduler: false,
       });
-      assert.equal((strut.services as { graph?: { cfg: unknown } }).graph?.cfg, backend.cfg, "services.graph is the wired backend");
       process.env["STRUT_API_KEY"] = "k-wiring";
       try {
+        assert.equal((strut.services as { graph?: { cfg: unknown } }).graph?.cfg, backend.cfg, "services.graph is the wired backend");
         const health = (await (await strut.app.request("/health", { headers: { authorization: "Bearer k-wiring" } })).json()) as Record<string, unknown>;
         assert.deepEqual(health["workspace"], { backend: "ladybug", path: join(dir, "graph", "graph.lbug") });
         const list = (await (await strut.app.request("/workflows", { headers: { authorization: "Bearer k-wiring" } })).json()) as Array<{ name: string }>;
         assert.ok(list.some((w) => w.name === "hello"), "the workflow published into the file is listed (beside the seeded ones)");
       } finally {
         delete process.env["STRUT_API_KEY"];
+        // The server before its file: what a boot starts and leaves running
+        // (the people backfill) is still writing, and `close` waits for it.
+        // Closing the file under it ended the whole test process on CI.
+        await strut.close();
       }
     } finally {
       await backend.close();
+    }
+  });
+
+  it("seeds built-in core and lib StrutStep nodes at boot and keeps them out of listSteps", async () => {
+    const bootDir = await mkdtemp(join(tmpdir(), "strut-lbug-builtins-"));
+    try {
+      const env = { STRUT_WORKSPACE_BACKEND: "ladybug", STRUT_WORKSPACE: bootDir, STRUT_GRAPH_EMBEDDINGS: "off" };
+      const { backend, workspace } = await ladybugWorkspaceFromEnv(env);
+      try {
+        const strut = await createStrut({
+          workspace,
+          dataDir: bootDir,
+          store: new MemoryRunStore(),
+          serveUi: false,
+          enableChat: false,
+          stt: false,
+          scheduler: false,
+          job: false,
+          orchestrator: false,
+          builder: false,
+          concepts: false,
+        });
+        try {
+          const rows = await backend.query(
+            `MATCH ${backend.dialect.node("s", "StrutStep", { namespace: "$ns" })} WHERE ${backend.dialect.live("s")}
+             RETURN s.step_type AS type, s.tier AS tier`,
+            { ns: backend.namespace },
+          );
+          const byType = new Map(rows.map((r) => [String(r["type"]), r["tier"]]));
+          assert.equal(byType.get("http"), "core");
+          assert.equal(byType.get("log"), "core");
+          assert.equal(byType.get("git/checkout"), "lib");
+          assert.deepEqual(await workspace.listSteps(), [], "built-in steps never appear in custom listSteps");
+        } finally {
+          await strut.close();
+        }
+      } finally {
+        await backend.close();
+      }
+    } finally {
+      await rm(bootDir, { recursive: true, force: true });
     }
   });
 });

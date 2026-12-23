@@ -17,7 +17,10 @@
  * nothing left is removed, and so is the record unless it holds the job's
  * history (runs or holds). `DELETE /jobs/:id` (`deleteJob`) is the only
  * other thing that removes a job's files, and the only thing that removes
- * a record with runs. The read side — the index — is `job-index.ts`. Two
+ * a record with runs. With the archive bucket, an idle job's files leave
+ * this disk for the bucket and come back when something opens them
+ * (`archiveIdleJobs`, `openJobFiles`; plans/retention.md §7.3). The read
+ * side — the index — is `job-index.ts`. Two
  * small indexes beside the records (`.used`, `.sweep`) keep the sweep and
  * the listing from reading every record on the server.
  *
@@ -29,7 +32,8 @@
  * A job can tell its host what changed AS it changes (plans/live-artifacts.md):
  * a host that launched it with `jobCallback` gets a `job.update` POST when a
  * hold is taken or let go, when a check writes evidence, and when a step
- * calls `ctx.services.jobs.notify` (a screenshot, a walkthrough's frame).
+ * calls `ctx.services.jobs.notify` (a screenshot, a walkthrough's frame) —
+ * all but an agent's token counts, which only the job's feed keeps.
  * The URL is kept apart from the record (`setJobCallback`), so nothing that
  * serves the record can serve it.
  *
@@ -41,12 +45,17 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { aboutNodes, changeLinks, liveLinks, type AboutBy, type AboutChange, type AboutLink } from "./about.js";
 import { postCallback } from "./callback.js";
 import { roomsFor } from "./rooms.js";
-import type { McpServer, StartedBy, StepContext, StepRegistry } from "./core.js";
+import type { McpServer, PartState, StartedBy, StepContext, StepRegistry } from "./core.js";
 import type { ShellCapability } from "./capabilities.js";
+import { downloadFolder, uploadFolder } from "./job-archive.js";
+import { ARCHIVE_BYTES_PER_SWEEP, RESTORED_KEEP_MS } from "./retention.js";
+import { errorText, type RunArchive } from "./run-archive.js";
+import { fmtBytes } from "./output-cap.js";
 import { isAncestorRun } from "./run-control.js";
 import { encodeId, idProblem, type SessionStore } from "./session-store.js";
 import type { JobIndex } from "./job-index.js";
@@ -113,6 +122,15 @@ export interface JobRecord {
    *  so it has no entry. Kept with or without a budget, so one set later
    *  counts what was spent before. */
   spent?: Record<string, number>;
+  /** The nodes the job is ABOUT (plans/work-about-a-node.md, src/about.ts):
+   *  linked by `job/start { about }` or `about/link`, a removed one kept
+   *  marked. Each live one is marked in `jobs/.about/` (`jobsAbout`). */
+  about?: AboutLink[];
+  /** Where the job's parts are once retention has moved them
+   *  (plans/retention.md §5): `files`, the job's folder without its
+   *  working copies (`archiveIdleJobs`). Absent: on this disk, never
+   *  uploaded. */
+  parts?: { files?: PartState };
 }
 
 /** A pull request's automatic fixes (`JobRecord.prFixes`): when the last
@@ -493,6 +511,9 @@ export async function touchJob(
 const USED_DIR = ".used";
 const SWEEP_DIR = ".sweep";
 const INDEXED_FILE = ".indexed";
+/** The jobs about each node (`linkJob`): `.about/<encoded node>/<encoded job>`, empty. */
+const ABOUT_DIR = ".about";
+const aboutFile = (root: string, node: string): string => join(dirname(root), ABOUT_DIR, encodeId(node), basename(root));
 /** The jobs with a follow-up pending (`editFollowUps`): one empty file each. */
 const FOLLOW_UPS_DIR = ".follow-ups";
 const followUpFile = (root: string): string => join(dirname(root), FOLLOW_UPS_DIR, basename(root));
@@ -530,10 +551,57 @@ async function indexJob(root: string, rec: JobRecord, was?: string): Promise<voi
   }
 }
 
-/** Take a removed job out of both indexes. */
+/** Take a removed job out of the indexes. */
 async function unindexJob(root: string, rec: JobRecord | null): Promise<void> {
   if (rec) await rm(usedFile(root, rec.usedAt), { force: true });
   await rm(sweepFile(root), { force: true });
+  for (const node of aboutNodes(rec?.about)) await rm(aboutFile(root, node), { force: true });
+}
+
+/**
+ * Link a job to a node, or unlink it (src/about.ts `changeLinks`), under its
+ * record's lock: the job's live links after. Not a use (`usedAt` stays).
+ * The node's mark in `jobs/.about/` follows the link: there while it is
+ * live. Refused for a job with no record, unless it is `starting`: a job
+ * just launched (job/start) has none until its run's first write, a moment
+ * later, so the link writes it, and that write keeps the link.
+ */
+export async function linkJob(root: string, name: string, change: AboutChange, by: AboutBy, starting = false): Promise<AboutLink[]> {
+  return withLock(`${root}.json`, async () => {
+    const read = await readJobRecord(root);
+    if (!read && !starting) throw new Error(`No job "${name}"`);
+    const now = new Date().toISOString();
+    const rec: JobRecord = read ?? { name, createdAt: now, usedAt: now, repos: {} };
+    const about = changeLinks(rec.about, change, by);
+    if (!about) return liveLinks(rec.about);
+    rec.about = about;
+    const mark = aboutFile(root, change.node.trim());
+    if (change.remove) await rm(mark, { force: true });
+    else {
+      await mkdir(dirname(mark), { recursive: true });
+      await writeFile(mark, "");
+    }
+    await writeJobRecord(root, rec);
+    if (!read) await indexJob(root, rec);
+    return liveLinks(about);
+  });
+}
+
+/** The records of the jobs about `node`, newest-used first: the node's
+ *  marks alone are read. A mark whose job no longer links it is dropped. */
+export async function jobsAbout(dataDir: string, node: string): Promise<JobRecord[]> {
+  const dir = join(dataDir, "jobs", ABOUT_DIR, encodeId(node));
+  const out: JobRecord[] = [];
+  for (const file of await readdir(dir).catch(() => [] as string[])) {
+    const root = join(dataDir, "jobs", file);
+    const rec = await readJobRecord(root);
+    if (rec && aboutNodes(rec.about).includes(node)) out.push(rec);
+    // Under the lock, as `linkJob` marks before it writes the record.
+    else await withLock(`${root}.json`, async () => {
+      if (!aboutNodes((await readJobRecord(root))?.about).includes(node)) await rm(join(dir, file), { force: true });
+    });
+  }
+  return out.sort((a, b) => b.usedAt.localeCompare(a.usedAt));
 }
 
 const indexing = new Map<string, Promise<void>>();
@@ -691,6 +759,14 @@ const outboxes = new Map<string, { pending: Map<string, { url: string; update: J
  *  newer state (the outbox's coalescing, and the feed's). */
 const updateKey = (u: Pick<JobUpdate, "kind" | "url" | "id">): string => `${u.kind}\0${u.url ?? ""}\0${u.id ?? ""}`;
 
+/** Kinds a job keeps for its feed's readers alone, never posted to its
+ *  host: `usage`, what an agent has spent so far, sent after every model
+ *  call (src/steps/core/agent.ts) for Jamie's job card. A host hearing one
+ *  per call would show it as progress (the sphinx runner's DM line read
+ *  "<job>: usage" every minute) and take a POST, or a room message, per
+ *  call. */
+const FEED_ONLY_KINDS = new Set(["usage"]);
+
 /** What a job's feed keeps: the newest state of this many things. */
 export const JOB_FEED_MAX = 200;
 /** A job's feed nobody touched for this long is let go… */
@@ -751,13 +827,19 @@ export async function readJobUpdates(
  * Tell the job's host that something changed (plans/live-artifacts.md §2),
  * and keep it for a reader (plans/live-feeds.md §1). Fire and forget: never
  * throws, never waits. Kept whether or not a callback is on file; POSTed
- * only when one is. The URL is read here, at the call, so a sweep that
+ * only when one is, and never for a kind the feed keeps alone
+ * (`FEED_ONLY_KINDS`). The URL is read here, at the call, so a sweep that
  * removes the job right after still delivers what it reported on the way
  * out.
  */
 export function notifyJob(root: string, job: string, input: JobUpdateInput): void {
   const update: JobUpdate = { event: "job.update", job, at: new Date().toISOString(), ...input };
+  if (input.kind === "status" && input.runId) {
+    if (Array.isArray(input.detail?.["items"])) checklists.set(input.runId, { root, job, update: input });
+    else checklists.delete(input.runId);
+  }
   jobFeed(root).push(update);
+  if (FEED_ONLY_KINDS.has(input.kind)) return;
   const url = jobCallbackUrl(root);
   if (!url) return;
   let box = outboxes.get(root);
@@ -766,6 +848,35 @@ export function notifyJob(root: string, job: string, input: JobUpdateInput): voi
   box.pending.delete(key);
   box.pending.set(key, { url, update });
   if (!box.draining) void drainOutbox(root, box);
+}
+
+/** Per run (its id): the newest status with a checklist it sent its job,
+ *  until the run ends (`settleJobChecklist`). */
+const checklists = new Map<string, { root: string; job: string; update: JobUpdateInput }>();
+
+/** A checklist as a run that ended `status` leaves it: on success every
+ *  step is done, whether or not the agent said so before it answered; on
+ *  an error or a cancel the step under way stops (`todo` again) and what
+ *  was done stays done. */
+export function settledItems<T extends { state: string }>(items: readonly T[], status: "success" | "error" | "cancelled"): T[] {
+  return items.map((i) => (status === "success" ? (i.state === "done" ? i : { ...i, state: "done" }) : i.state === "doing" ? { ...i, state: "todo" } : i));
+}
+
+/**
+ * When a run ends (`services.onRunEnd`, not a park), its job's checklist
+ * settles (`settledItems`): the run's newest status is sent again with it,
+ * replacing the one in the feed and on the host's callback, so no card
+ * shows a step still under way, or left undone, after the turn answered.
+ * Nothing when the run sent no checklist, or its list is settled already.
+ */
+export function settleJobChecklist(runId: string, status: "success" | "error" | "cancelled"): void {
+  const open = checklists.get(runId);
+  if (!open) return;
+  const items = open.update.detail!["items"] as Array<{ state: string }>;
+  const settled = settledItems(items, status);
+  if (settled.some((s, i) => s !== items[i])) notifyJob(open.root, open.job, { ...open.update, detail: { ...open.update.detail, items: settled } });
+  // After the notify, which keeps what it sends as the run's newest.
+  checklists.delete(runId);
 }
 
 async function drainOutbox(root: string, box: { pending: Map<string, { url: string; update: JobUpdate }>; draining: boolean }): Promise<void> {
@@ -809,6 +920,10 @@ export interface JobsCapability extends Partial<JobIndex> {
    *  released the pod says so. Nothing happens when there is none. */
   release(job: string, id: string): Promise<void>;
   holds(job: string): Promise<JobHold[]>;
+  /** Bring the job's files back to this disk when the archive took them
+   *  (`openJobFiles`): the runner's call before a run under the job runs a
+   *  step. Throws `job_files:` when they cannot come back. */
+  open?(job: string): Promise<void>;
   /** One line for a run launched under the job — the runner's call at
    *  `run.start` (plans/job-index.md §1). The launch's `title` names the
    *  job (kept until a later launch carries another); its `actor` joins the
@@ -845,11 +960,6 @@ export interface JobsCapability extends Partial<JobIndex> {
    *  `job.update`s (`evidence`, then `verify` done) — else the pass and the
    *  ledger. Null for a job not on file. Set where the claims layer is on. */
   verify?(job: string, o?: { claims?: string[]; detach?: boolean }): Promise<unknown | null>;
-  /** A PERSON's verdict on a claim about the job, on one of its turns
-   *  (`POST /claims/:id/evidence { job, runId }`): `asserted`, `by:
-   *  person` — and how an open slot (an external check waiting on a look)
-   *  is answered. Set where the claims layer is on. */
-  evidence?(input: { job: string; claim: string; runId: string; supports: boolean; content: string; slot?: string }): Promise<unknown>;
   /** Launch the `job` workflow DETACHED under `job` (`job/start`,
    *  `job/continue`): returns once the run is launched, never waits for
    *  it. The run's `run.end` goes to the launching run's own `callback`
@@ -859,6 +969,10 @@ export interface JobsCapability extends Partial<JobIndex> {
    *  job-shaped workflow the turn runs: the launch's, or the record's for a
    *  continue. */
   launch?(opts: JobLaunch): Promise<{ runId: string; callback: boolean; workflow: string }>;
+  /** Cancel the job's live (or waiting) run (`job/cancel`): cooperative
+   *  unless `force` is true. Refused for a run another person launched.
+   *  Set by the server; absent on a bare bag. */
+  cancel?(opts: JobCancel): Promise<JobCancelResult>;
   /** Look at something again later and wake the job once it settles
    *  (plans/job-follow-ups.md): strut runs `look` every `everySeconds`, as
    *  the person of the run that asks, until its output says `settled:
@@ -902,6 +1016,19 @@ export interface JobLaunch {
    *  passed on by their conversation. Absent: the record's stands. */
   budgetUsd?: number;
 }
+
+/** What `JobsCapability.cancel` takes (`job/cancel`). */
+export interface JobCancel {
+  job: string;
+  /** Abandon any step still executing, for a run stuck `cancelling`. */
+  force?: boolean;
+  /** Who asks: only the person who launched the run stops it. */
+  actor?: string;
+}
+
+export type JobCancelResult =
+  | { ok: true; job: string; workflow: string; runId: string; state: string; held?: true }
+  | { ok: false; error: string };
 
 /** The record's own writer, index or not. `index` (a server's stores) adds
  *  `list` / `get` / `read` — what the `/jobs` routes and the `job/*` steps
@@ -970,6 +1097,9 @@ export function jobsCapability(
     },
     async holds(job) {
       return (await readJobRecord(rootOf(job)))?.holds ?? [];
+    },
+    open(job) {
+      return openJobFiles(rootOf(job));
     },
     notify(job, update) {
       if (idProblem(job)) return;
@@ -1212,7 +1342,7 @@ export async function sweepJobs(shell: ShellCapability, dataDir: string, ttlMs: 
         } catch {
           /* the directory is already gone */
         }
-        if (left.length === 0 && !rec.holds?.length && !rec.runs?.length) {
+        if (left.length === 0 && !rec.holds?.length && !rec.runs?.length && !rec.parts?.files?.archive) {
           await rm(root, { recursive: true, force: true });
           await rm(`${root}.json`, { force: true });
           await setJobCallback(root, null);
@@ -1269,7 +1399,295 @@ export async function deleteJob(
   await rm(`${root}.json`, { force: true });
   await setJobCallback(root, null);
   await unindexJob(root, rec);
+  // Its files in the bucket go with it (best effort: a copy left there is
+  // the bucket's lifecycle rule's).
+  const kept = rec?.parts?.files?.archive;
+  const archive = archiveOf(root);
+  if (kept && archive) await archive.objects.delete(kept.key).catch((err) => console.warn(`[archive] job "${name}": its files in ${archive.label} were not deleted: ${errorText(err)}`));
+  await rm(archivedListFile(root), { force: true });
+  await unmarkLocal(root);
+  opened.delete(resolve(root));
   return { released };
+}
+
+// ── the archive (plans/retention.md §7.3) ─────────────────────────────────
+
+/*
+ * With the archive bucket, a job's FILES leave this disk once nobody has
+ * used the job for the retention window: its folder, without its working
+ * copies (copies: `sweepJobs` removes them, nothing uploads them), goes up
+ * as one gzipped tar (src/job-archive.ts), `<prefix>/jobs/<id>/files.tar.gz`,
+ * and the record says so (`parts.files`). Whatever reads or writes the
+ * folder first calls `openJobFiles`, which brings it back: a run under the
+ * job (the runner, through `JobsCapability.open`), an upload, the file
+ * routes, `job/read`, `job/get` (it hands out the folder), and the app and
+ * journey steps that name a job. A listing does not: the paths at the upload
+ * are kept beside the record (`.archived/<id>`), and `listJobFiles` answers
+ * from them. A job opened in this process stays a day (`opened`), so a read
+ * or write that follows its open never finds the folder gone. While they
+ * are away the folder holds a note (`ARCHIVED_NOTE`) that names the tools
+ * that bring them back.
+ *
+ * Without a bucket nothing leaves (plans/retention.md §8.1).
+ */
+
+/** The bucket a data directory's jobs use, by their folder (`useJobArchive`). */
+const jobArchives = new Map<string, RunArchive>();
+
+/** Turn the archive on (or, with none, off) for the jobs under `dataDir`:
+ *  the server's call at boot, when it has a bucket. */
+export function useJobArchive(dataDir: string, archive: RunArchive | undefined): void {
+  const base = resolve(dataDir, "jobs");
+  if (archive) jobArchives.set(base, archive);
+  else jobArchives.delete(base);
+}
+
+const archiveOf = (root: string): RunArchive | undefined => jobArchives.get(resolve(dirname(root)));
+
+/** The object a job's files go to. */
+export function jobFilesKey(archive: RunArchive, root: string): string {
+  return `${archive.prefix}/jobs/${basename(root)}/files.tar.gz`;
+}
+
+/** One move of a job's files at a time: a restore, an upload, and the
+ *  reads and writes that open the folder. */
+const filesLock = (root: string): string => `${resolve(root)}#files`;
+
+/** What the folder held when it left: `.archived/<id>`, its paths. */
+const ARCHIVED_DIR = ".archived";
+
+/** The note left in a job's folder while its files are away, for an agent
+ *  that looks there with its own tools instead of strut's. Taken away
+ *  before they come back, so a job's own file of that name comes back as
+ *  it was. */
+export const ARCHIVED_NOTE = "ARCHIVED.md";
+const ARCHIVED_NOTE_TEXT = "This job's files are in the archive. job/read (one file) or job/get (the whole folder) brings them back.\n";
+const archivedListFile = (root: string): string => join(dirname(root), ARCHIVED_DIR, basename(root));
+
+async function archivedList(root: string): Promise<string[]> {
+  try {
+    return JSON.parse(await readFile(archivedListFile(root), "utf-8")) as string[];
+  } catch {
+    return [];
+  }
+}
+
+/** The jobs whose files are on this disk and may leave: `.local/<id>`,
+ *  empty. Put by `openJobFiles` and, once per data directory, for every job
+ *  on file (`localMarked`); taken away when the files leave, or when there
+ *  are none. */
+const LOCAL_DIR = ".local";
+const LOCAL_INDEXED_FILE = ".local-indexed";
+const localFile = (root: string): string => join(dirname(root), LOCAL_DIR, basename(root));
+/** Marks this process has written, so an open writes each one once. */
+const marked = new Set<string>();
+/** When this process last opened each job's files: the sweep leaves them a
+ *  day (`RESTORED_KEEP_MS`), so what an open let through reads and writes
+ *  the folder without the lock. */
+const opened = new Map<string, number>();
+
+async function markLocal(root: string): Promise<void> {
+  if (marked.has(resolve(root))) return;
+  await mkdir(dirname(localFile(root)), { recursive: true });
+  await writeFile(localFile(root), "");
+  marked.add(resolve(root));
+}
+
+async function unmarkLocal(root: string): Promise<void> {
+  marked.delete(resolve(root));
+  await rm(localFile(root), { force: true });
+}
+
+/** Mark every job on file, once: the jobs from before the archive. */
+async function localMarked(base: string): Promise<void> {
+  if (existsSync(join(base, LOCAL_INDEXED_FILE))) return;
+  const files = await readdir(base).catch(() => [] as string[]);
+  await mkdir(join(base, LOCAL_DIR), { recursive: true });
+  for (const f of files) if (f.endsWith(".json")) await writeFile(join(base, LOCAL_DIR, f.slice(0, -".json".length)), "");
+  await writeFile(join(base, LOCAL_INDEXED_FILE), `${new Date().toISOString()}\n`);
+}
+
+/**
+ * Something is about to read or write a job's files: bring them back when
+ * the archive took them, and mark the job so the sweep looks at it again.
+ * Throws `job_files:` when they are in the bucket and cannot come back: a
+ * reader must not find the folder empty, and a writer must not write where
+ * a later restore lands. Nothing to do without a bucket, for a job whose
+ * files never left.
+ */
+export async function openJobFiles(root: string): Promise<void> {
+  const archive = archiveOf(root);
+  const left = (rec: JobRecord | null): PartState | undefined => (rec?.parts?.files?.evictedAt && rec.parts.files.archive ? rec.parts.files : undefined);
+  if (!archive) {
+    const rec = await readJobRecord(root);
+    const files = left(rec);
+    if (files) throw new Error(`job_files: job "${rec!.name}"'s files are in the archive bucket (${files.archive!.key}), and this strut has none`);
+    return;
+  }
+  await withLock(filesLock(root), async () => {
+    const rec = await readJobRecord(root);
+    const files = left(rec);
+    if (files) {
+      await rm(join(root, ARCHIVED_NOTE), { force: true });
+      try {
+        await downloadFolder(archive.objects, files.archive!, root);
+      } catch (err) {
+        await writeFile(join(root, ARCHIVED_NOTE), ARCHIVED_NOTE_TEXT).catch(() => {});
+        throw new Error(`job_files: job "${rec!.name}"'s files are in ${archive.label} and could not be brought back: ${errorText(err)}`);
+      }
+      await withLock(`${root}.json`, async () => {
+        const now = await readJobRecord(root);
+        if (!now) return;
+        now.parts = { ...now.parts, files: { archive: files.archive!, restoredAt: new Date().toISOString() } };
+        await writeJobRecord(root, now);
+      });
+      console.log(`[archive] job "${rec!.name}": its files came back from ${archive.label}`);
+    }
+    await markLocal(root);
+    opened.set(resolve(root), Date.now());
+  });
+}
+
+/** Whether a job has a file at `rel` (a path in its folder): on this disk,
+ *  or, while its files are in the bucket, among those that left (a folder:
+ *  one of them is in it). */
+export async function jobFileExists(root: string, rec: JobRecord | null, rel: string): Promise<boolean> {
+  if (rec?.parts?.files?.evictedAt) {
+    const path = relative(root, resolve(root, rel));
+    return (await archivedList(root)).some((p) => p === path || p.startsWith(`${path}/`));
+  }
+  try {
+    await access(jobFilePath(root, rel));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The names at the top of a job's folder that leave: all but its working
+ *  copies (and a folder one is in) and container mode's git caches. */
+async function leavingEntries(root: string, rec: JobRecord): Promise<string[]> {
+  const repos = Object.keys(rec.repos).map((d) => resolve(d));
+  const names = await readdir(root).catch(() => [] as string[]);
+  return names
+    .filter((n) => {
+      if (n === SANDBOX_CACHE_DIR) return false;
+      const abs = resolve(root, n);
+      return !repos.some((d) => d === abs || d.startsWith(abs + sep));
+    })
+    .sort();
+}
+
+export interface JobArchiveSweep {
+  /** How long a job is unused before its files leave. */
+  windowMs: number;
+  /** Whether a run of the job is live in this process. */
+  isLive?: (job: string) => boolean;
+  /** Settles when the bucket answers: a sweep it rejects moves nothing. */
+  check?: () => Promise<void>;
+  /** How much one sweep uploads; the first job always goes. */
+  bytesPerSweep?: number;
+  now?: () => number;
+}
+
+/**
+ * The jobs' side of the retention sweep (plans/retention.md §7.3). Each job
+ * whose files are on this disk (`.local`), unused for `windowMs`, held by no
+ * run and keeping no hold: its folder, without its working copies, goes up
+ * whole, and once the bucket holds it, leaves this disk. Every upload is
+ * whole, so a job used since its last one goes up again. Files a read
+ * brought back, or this process opened, stay a day (`RESTORED_KEEP_MS`).
+ * Resolves to the jobs whose
+ * files left. Never throws: a job that fails is tried at the next sweep.
+ */
+export async function archiveIdleJobs(dataDir: string, o: JobArchiveSweep): Promise<string[]> {
+  const archive = jobArchives.get(resolve(dataDir, "jobs"));
+  if (!archive) return [];
+  if (o.check) {
+    try {
+      await o.check();
+    } catch (err) {
+      console.warn(`[archive] the bucket does not answer, so no job's files leave this sweep: ${errorText(err)}`);
+      return [];
+    }
+  }
+  const base = join(dataDir, "jobs");
+  await localMarked(base);
+  const now = o.now ?? Date.now;
+  /** Null: nothing for the sweep here, ever (no record, or its files left). */
+  const due = (root: string, rec: JobRecord | null): boolean | null => {
+    if (!rec || rec.parts?.files?.evictedAt) return null;
+    const restored = rec.parts?.files?.restoredAt;
+    const open = opened.get(resolve(root));
+    if (open !== undefined && now() - open > RESTORED_KEEP_MS) opened.delete(resolve(root));
+    return (
+      now() - Date.parse(rec.usedAt) > o.windowMs &&
+      !(restored && now() - Date.parse(restored) <= RESTORED_KEEP_MS) &&
+      !(open !== undefined && now() - open <= RESTORED_KEEP_MS) &&
+      !rec.holds?.length &&
+      !held.has(root) &&
+      !o.isLive?.(rec.name)
+    );
+  };
+  let budget = o.bytesPerSweep ?? ARCHIVE_BYTES_PER_SWEEP;
+  const moved: string[] = [];
+  let bytes = 0;
+  let waiting = 0;
+  for (const mark of (await readdir(join(base, LOCAL_DIR)).catch(() => [] as string[])).sort()) {
+    const root = join(base, mark);
+    const first = due(root, await readJobRecord(root));
+    if (first === null) await unmarkLocal(root);
+    if (!first) continue;
+    if (moved.length && budget <= 0) {
+      waiting++;
+      continue;
+    }
+    try {
+      const went = await withLock(filesLock(root), async (): Promise<{ name: string; bytes: number } | null> => {
+        // Again, under the lock: an open may have come first.
+        const rec = await readJobRecord(root);
+        const still = due(root, rec);
+        if (still === null) await unmarkLocal(root);
+        if (!still) return null;
+        const entries = await leavingEntries(root, rec!);
+        if (!entries.length) {
+          await unmarkLocal(root);
+          return null;
+        }
+        const paths = await listJobFiles(root, rec);
+        const key = jobFilesKey(archive, root);
+        const up = await uploadFolder(archive.objects, key, root, entries);
+        const at = new Date(now()).toISOString();
+        await mkdir(dirname(archivedListFile(root)), { recursive: true });
+        await writeFile(archivedListFile(root), JSON.stringify(paths));
+        // The record first: a crash before the files go leaves them here
+        // and in the bucket, and the next open brings back the same.
+        const noted = await withLock(`${root}.json`, async () => {
+          const after = await readJobRecord(root);
+          if (!after || after.usedAt !== rec!.usedAt) return false;
+          after.parts = { ...after.parts, files: { archive: { key, bytes: up.bytes, size: up.size, at }, evictedAt: at } };
+          await writeJobRecord(root, after);
+          return true;
+        });
+        if (!noted) return null;
+        for (const e of entries) await rm(join(root, e), { recursive: true, force: true });
+        await writeFile(join(root, ARCHIVED_NOTE), ARCHIVED_NOTE_TEXT);
+        await unmarkLocal(root);
+        return { name: rec!.name, bytes: up.bytes };
+      });
+      if (went) {
+        moved.push(went.name);
+        bytes += went.bytes;
+        budget -= went.bytes;
+      }
+    } catch (err) {
+      console.warn(`[archive] job ${mark}: its files did not leave this disk (the next sweep tries again): ${errorText(err)}`);
+    }
+  }
+  if (moved.length || waiting) {
+    console.log(`[archive] ${moved.length} idle job(s)' files went to ${archive.label}, ${fmtBytes(bytes)}${waiting ? `; ${waiting} more wait for the next sweep` : ""}`);
+  }
+  return moved;
 }
 
 // ── serving (plans/jobs.md §2.2) ──────────────────────────────────────────
@@ -1294,6 +1712,7 @@ export const JOB_UPLOADS_DIR = "uploads";
  *  of the job is in flight. Returns the path relative to the job's
  *  directory, `uploads/<name>`. */
 export async function saveJobUpload(root: string, job: string, file: { name: string; bytes: Buffer }): Promise<string> {
+  await openJobFiles(root);
   const abs = await writeNewFile(pathInside(root, JOB_UPLOADS_DIR), file.name, file.bytes);
   await touchJob(root, job);
   return `${JOB_UPLOADS_DIR}/${basename(abs)}`;
@@ -1302,6 +1721,7 @@ export async function saveJobUpload(root: string, job: string, file: { name: str
 /** Remove one upload: a file under the job's `uploads/` and nowhere else.
  *  False when there is no such file. */
 export async function deleteJobUpload(root: string, job: string, relPath: string): Promise<boolean> {
+  await openJobFiles(root);
   const uploads = join(root, JOB_UPLOADS_DIR);
   const named = resolve(root, relPath);
   if (!named.startsWith(uploads + sep)) throw new Error(`jobs: only a file under ${JOB_UPLOADS_DIR}/ is an upload: ${relPath}`);
@@ -1321,8 +1741,11 @@ export async function deleteJobUpload(root: string, job: string, relPath: string
 /** Relative paths of every file in a job's directory, recursive and sorted,
  *  skipping its repositories (a checkout is not a deliverable, and can be
  *  enormous): the walk never enters one, so a checkout's `node_modules` is
- *  not read on every `GET /jobs/:id`. `[]` for a job with no directory. */
+ *  not read on every `GET /jobs/:id`. `[]` for a job with no directory.
+ *  While its files are in the bucket, the paths they had when they left:
+ *  a listing brings nothing back. */
 export async function listJobFiles(root: string, rec: JobRecord | null): Promise<string[]> {
+  if (rec?.parts?.files?.evictedAt) return archivedList(root);
   const repoDirs = new Set(Object.keys(rec?.repos ?? {}).map((d) => resolve(d)));
   const out: string[] = [];
   const walk = async (dir: string): Promise<void> => {

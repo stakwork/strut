@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
+import { withoutPrivate } from "../../../graph/scope.js";
 import { graphCtx, errText } from "./_shared.js";
 export default defineStep({
   type: "graph/get-ontology-type",
@@ -21,7 +22,9 @@ export default defineStep({
   async run(cfg, ctx) {
     try {
       const b = await graphCtx(ctx as StepContext<StrutCapabilities>);
-      const schema = await b.reader.getSchema(cfg.type);
+      const found = await b.reader.getSchema(cfg.type);
+      // A type of another package's private domain is not this caller's to see.
+      const schema = found && withoutPrivate(b, { schemas: [found], edges: [] }).schemas[0];
       if (!schema) return `graph/get-ontology-type: unknown type ${cfg.type}`;
       return { attributes: schema.attributes };
     } catch (e) {

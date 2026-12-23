@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { withoutSealed } from "./ledger.js";
 import { coerceJsonArg, foldAccessedNodes, withAccessedNodes, withUsage, type AccessedNode, type ModelUsage, type AnyStepDef, type Flow, type McpServer, type RunEvent, type RunResult, type RunSummary, type RunTrial, type StepRegistry } from "./core.js";
 import { buildRunView, type RunViewOptions } from "./run-view.js";
 import { claimsBlockOf, flowFromYaml, workflowDisabled, type WorkflowMetadata, type WorkspaceStore } from "./workspace.js";
@@ -1264,12 +1265,12 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
       if (!claims || !deps.verifier) return claimsOff;
       const gate = await sealedGate(name, "verify its runs");
       if (gate) return { error: gate };
-      return deps.verifier.verifyRun(name, runId, { explicit: true });
+      return withoutSealed(await deps.verifier.verifyRun(name, runId, { explicit: true }));
     },
 
     async verifyJob(job, opts = {}) {
       if (!claims || !deps.verifier) return claimsOff;
-      return deps.verifier.verifyJob(job, opts);
+      return withoutSealed(await deps.verifier.verifyJob(job, opts));
     },
 
     async addEvidence(input, caller) {
@@ -1287,6 +1288,7 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
         ...(input.slot ? { slot: input.slot } : {}),
         by: harness ? caller!.workflow! : `${AI_PUBLISHER}${caller?.runId ? `:${caller.runId}` : ""}`,
         mode: harness ? "observed" : "asserted",
+        includeSealed: harness,
       });
     },
   };

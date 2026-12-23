@@ -4,9 +4,12 @@ import { jobsCapability, type JobsCapability } from "./jobs.js";
 import type { PeersCapability } from "./peers.js";
 import type { HistoryCapability } from "./history.js";
 import type { Channels } from "./channels.js";
+import type { InboxCapability } from "./inbox.js";
+import type { DevicesCapability } from "./devices.js";
 import type { AppDatabases } from "./apps/data.js";
 import type { PackagesCapability } from "./packages/indexes.js";
 import type { TurnDoorsCapability } from "./turn-doors.js";
+import type { FileLinksCapability } from "./file-links.js";
 // Type-only: the graph backend stays a lazy, opt-in dependency.
 import type { GraphBackend } from "./graph/backend.js";
 import type { StrutBrowser } from "./browser/service.js";
@@ -30,7 +33,7 @@ import type { LlmGrants, ModelCatalog } from "./llm.js";
  * their own typed services bag.
  */
 
-import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
+import { mkdir, readFile, writeFile, readdir, rm } from "node:fs/promises";
 import {
   dirname as pathDirname,
   join as pathJoin,
@@ -42,13 +45,15 @@ import { runProcess, startLocal, type ProcessRequest, type ProcessResult, type S
 import { bootEnv, hiddenFromSteps } from "./env.js";
 import { pathInside } from "./links.js";
 import { isValidSecretName } from "./secret-store.js";
-import { strutGitSecret, type GitHostsCapability, type GitSecretOf } from "./git-hosts.js";
+import { strutGitSecret, tokenHost, type GitHostsCapability, type GitSecretOf } from "./git-hosts.js";
+import { loginOf, type GitLocal, type MachineLogin } from "./git-login.js";
 import type { LightningCapability } from "./payments/lightning.js";
 import type { SphinxCapability } from "./payments/sphinx-dm.js";
 import type { PlacesCapability } from "./people.js";
 import type { EarningsQuery, EarningsView } from "./payments/earnings.js";
-import type { HumanTasksCapability } from "./tasks/tasks.js";
-import type { TaskTypesCapability } from "./tasks/set-type.js";
+import type { PayCapability, PayDoor } from "./payments/package-pay.js";
+import type { InvitesCapability, InvitesDoor } from "./payments/package-invites.js";
+import type { HumanAsks, HumanStart, HumanStarts } from "./human-provider.js";
 import type { PublicViewCapability } from "./public-view.js";
 import type { RemoteCapability } from "./remote.js";
 import type { KnowledgeCapability } from "./knowledge.js";
@@ -57,6 +62,9 @@ import type { BranchesCapability } from "./branches.js";
 import type { ConceptSources } from "./concept-sources.js";
 import type { ConceptFiles } from "./concept-seed.js";
 import type { NodeFilesCapability } from "./node-files.js";
+import type { CheckSpecInput, ClaimsResult } from "./claims-authoring.js";
+import type { NodeVerifyResult } from "./verify.js";
+import type { StepContext } from "./core.js";
 
 // ── secrets ────────────────────────────────────────────────────────────────
 
@@ -170,6 +178,9 @@ export interface SecretScopes {
   /** A person's own machine (`STRUT_GIT_LOCAL`): with no token for a
    *  host, git keeps this machine's own credentials (`gitLocalOf`). */
   gitLocal?: true;
+  /** There, the machine's own git login for a host (src/git-login.ts):
+   *  what a secret serving that host reads with no value of its own. */
+  login?: MachineLogin;
 }
 const SCOPES = new WeakMap<SecretsCapability, SecretScopes>();
 
@@ -200,7 +211,8 @@ export function gitTokens(cap: SecretsCapability | undefined): (url: string) => 
  *  token — and hand it only through `via`, the run's own shell and http,
  *  whatever the step puts in the ctx it calls them with. */
 export function keepGitTokens(view: SecretsCapability, from: SecretsCapability, via: { shell?: ShellCapability; http?: HttpCapability }): void {
-  SCOPES.set(view, { ...SCOPES.get(view), git: gitTokens(from), gitVia: via, ...(gitLocalOf(from) ? { gitLocal: true as const } : {}) });
+  const login = machineLoginOf(from);
+  SCOPES.set(view, { ...SCOPES.get(view), git: gitTokens(from), gitVia: via, ...(gitLocalOf(from) ? { gitLocal: true as const } : {}), ...(login ? { login } : {}) });
 }
 
 /** Whether a run with no token for a host keeps this machine's own git
@@ -208,6 +220,11 @@ export function keepGitTokens(view: SecretsCapability, from: SecretsCapability, 
  *  (`STRUT_GIT_LOCAL`). Only strut sets it, on a capability it builds:
  *  never a step. */
 export const gitLocalOf = (cap: SecretsCapability | undefined): boolean => !!(cap && SCOPES.get(cap)?.gitLocal);
+
+/** On a person's own machine, its git login for a host (src/git-login.ts):
+ *  what `cap` reads for a secret serving that host with no value. Git
+ *  itself is not handed it (`gitAccess`): it keeps the machine's own setup. */
+export const machineLoginOf = (cap: SecretsCapability | undefined): MachineLogin | undefined => (cap ? SCOPES.get(cap)?.login : undefined);
 
 /** The doors a token read through `cap` may go through, when they are not
  *  the caller's to choose (`keepGitTokens`). */
@@ -270,9 +287,10 @@ export function secretsCapability(
     /** Which secret serves a repository URL's host (src/git-hosts.ts):
      *  the box's map; default strut's own. */
     gitSecret?: GitSecretOf;
-    /** A person's own machine: with no token for a host, git keeps this
-     *  machine's own credentials (`STRUT_GIT_LOCAL`). */
-    gitLocal?: boolean;
+    /** A person's own machine (`STRUT_GIT_LOCAL`): with no token for a
+     *  host, git keeps this machine's own credentials, and a secret that
+     *  serves a host reads the machine's git login for it (src/git-login.ts). */
+    gitLocal?: GitLocal;
   } = {},
 ): SecretsCapability {
   return hideSecrets(unhiddenSecrets(source, opts), opts.gitSecret, opts.gitLocal);
@@ -287,13 +305,25 @@ const HIDDEN = Symbol("strut.hiddenSecrets");
  *  wrapped too. It also answers `git(url)` over `gitSecret`, the box's map
  *  of which secret serves which host (src/git-hosts.ts; default strut's
  *  own), and says whether git keeps this machine's own credentials with no
- *  token (`gitLocal`): wrapping again with others replaces them. */
-export function hideSecrets(cap: SecretsCapability, gitSecret: GitSecretOf = strutGitSecret, gitLocal = false): SecretsCapability {
-  if ((cap as { [HIDDEN]?: GitSecretOf })[HIDDEN] === gitSecret && gitLocalOf(cap) === gitLocal) return cap;
-  const get = (name: string) => (hiddenFromSteps(name) ? Promise.resolve(undefined) : cap.get(name));
+ *  token (`gitLocal`): wrapping again with others replaces them.
+ *
+ *  On a person's own machine (`gitLocal`) a secret that serves a git host
+ *  and has no value reads the machine's own git login for that host
+ *  (src/git-login.ts), by its name (`get`, a forge step's own read) or by
+ *  a URL (`git`). So a forge's API steps — strut's `github/*`, a package's
+ *  for its own host — work with the login the person's git already has. */
+export function hideSecrets(cap: SecretsCapability, gitSecret: GitSecretOf = strutGitSecret, gitLocal: GitLocal = false): SecretsCapability {
+  const login = loginOf(gitLocal);
+  if ((cap as { [HIDDEN]?: GitSecretOf })[HIDDEN] === gitSecret && machineLoginOf(cap) === login) return cap;
+  const saved = (name: string) => (hiddenFromSteps(name) ? Promise.resolve(undefined) : cap.get(name));
+  const orLogin = async (name: string, host: string | undefined) => {
+    const value = await saved(name);
+    return value || !login || !host || hiddenFromSteps(name) ? value : ((await login(host)) ?? value);
+  };
+  const get = login ? (name: string) => orLogin(name, gitSecret.hostOf?.(name)) : saved;
   const git = (url: string) => {
     const name = gitSecret(url);
-    return name ? get(name) : Promise.resolve(undefined);
+    return name ? orLogin(name, tokenHost(url)) : Promise.resolve(undefined);
   };
   const hidden: SecretsCapability = {
     get,
@@ -302,8 +332,8 @@ export function hideSecrets(cap: SecretsCapability, gitSecret: GitSecretOf = str
   };
   Object.defineProperty(hidden, HIDDEN, { value: gitSecret });
   // A scope refuses a hidden name itself (`secretScope`).
-  const { gitLocal: _was, ...scopes } = SCOPES.get(cap) ?? {};
-  SCOPES.set(hidden, { ...scopes, git, ...(gitLocal ? { gitLocal: true as const } : {}) });
+  const { gitLocal: _was, login: _read, ...scopes } = SCOPES.get(cap) ?? {};
+  SCOPES.set(hidden, { ...scopes, git, ...(login ? { gitLocal: true as const, login } : {}) });
   return hidden;
 }
 
@@ -500,9 +530,20 @@ export interface ArtifactsCapability {
   /** Read the file at `relPath` under the run's dir, as bytes.
    *  (`Buffer.from(bytes).toString()` for text.) */
   read(runId: string, relPath: string): Promise<Uint8Array>;
+  /** Where the file at `relPath` is on this disk, whether or not it is
+   *  there: for a caller that streams it instead of holding its bytes (the
+   *  file route, src/file-response.ts: a file of any size). Optional:
+   *  without it, and for a file that is not at the path (one that left for
+   *  the bucket), a caller takes `read`. */
+  path?(runId: string, relPath: string): Promise<string>;
   /** Relative paths of every file under the run's dir (recursive, sorted).
    *  `[]` when the run has no artifacts. */
   list(runId: string): Promise<string[]>;
+  /** Take the file at `relPath` off the run's files: off this disk and, where
+   *  it was uploaded, out of the bucket (src/artifacts-archive.ts). A file
+   *  that is not there is not an error. Optional: a host's own capability
+   *  may lack it, and a caller then removes the file under `dir`. */
+  remove?(runId: string, relPath: string): Promise<void>;
 }
 
 /** Reject run ids / relative paths that could escape the RUN's directory
@@ -510,7 +551,7 @@ export interface ArtifactsCapability {
  *  absolute path when safe. The run's own link (`/artifacts/<runId>/<path>`,
  *  what `GET /artifacts/:runId` serves) is taken as `<path>`: callers hand
  *  it back as the path; another run's link still escapes. */
-function artifactPath(root: string, runId: string, relPath = ""): string {
+export function artifactPath(root: string, runId: string, relPath = ""): string {
   if (!runId || /[/\\]|\.\./.test(runId)) {
     throw new Error(`artifacts: invalid runId "${runId}"`);
   }
@@ -547,6 +588,9 @@ export function fileArtifactsCapability(root: string): ArtifactsCapability {
       const abs = artifactPath(root, runId, relPath);
       return new Uint8Array(await readFile(pathInside(artifactPath(root, runId), abs)));
     },
+    async path(runId, relPath) {
+      return pathInside(artifactPath(root, runId), artifactPath(root, runId, relPath));
+    },
     async list(runId) {
       const d = artifactPath(root, runId);
       const out: string[] = [];
@@ -568,6 +612,9 @@ export function fileArtifactsCapability(root: string): ArtifactsCapability {
       };
       await walk(d);
       return out.sort();
+    },
+    async remove(runId, relPath) {
+      await rm(pathInside(artifactPath(root, runId), artifactPath(root, runId, relPath)), { force: true });
     },
   };
 }
@@ -605,6 +652,17 @@ export function shellCapability(start: StartProgram = startLocal): ShellCapabili
 
 // ── standard bag ───────────────────────────────────────────────────────────
 
+/** Claims on package-owned graph nodes (`kind: "node"`): what `node/add-claim`
+ *  and `node/verify` call. WHO asks is the step's context as the runner made
+ *  it, never the input: strut's admin page and a sealed harness may seal a
+ *  claim and read sealed ones (`sealedCaller`, src/sealed.ts); a package's
+ *  workflow or app is held to the graph types its package declares. A custom
+ *  step holds this bound to its own context (src/packages/fence.ts). */
+export interface NodeClaimsCapability {
+  addClaim(input: { node: string; text: string; checks: CheckSpecInput[]; sealed?: boolean }, ctx: StepContext): Promise<ClaimsResult<{ id: string; checks: string[] }>>;
+  verify(input: { node: string; version: string; input: Record<string, unknown>; claims?: readonly string[]; explicit?: boolean }, ctx: StepContext): Promise<NodeVerifyResult>;
+}
+
 /** The standard capability shape adapters rely on. Consumers extend this with
  *  their own typed services (graph store, llm client, …). */
 export interface StrutCapabilities {
@@ -617,6 +675,9 @@ export interface StrutCapabilities {
   /** Per-run artifact files. Present on the standard server (rooted in the
    *  workspace); optional because a bare in-code bag may not carry one. */
   artifacts?: ArtifactsCapability;
+  /** A link that opens one of a run's files for a while, for a person's
+   *  page to show it by (src/file-links.ts). The standard server's. */
+  fileLinks?: FileLinksCapability;
   /** Subprocesses (the `exec` step, CLI-wrapping custom steps). Injected by
    *  `standardServices`; optional because a bare in-code bag may not carry
    *  one — the exec step falls back to a local `shellCapability()`. A run
@@ -739,33 +800,56 @@ export interface StrutCapabilities {
    *  a workflow (run-step.ts `workflowStep`). A package's step holds it for
    *  its run's person. Set by the standard server. */
   places?: PlacesCapability;
+  /** PAIRED DEVICES (src/devices.ts): what the `device/*` steps reach —
+   *  pair the device showing a code with the app the step runs in, list its
+   *  devices, remove one (its sockets close with it). The steps run only as
+   *  an admin's own page call. Set by the standard server. */
+  devices?: DevicesCapability;
   /** What this server earned (plans/paid-runs.md §8, src/payments/earnings.ts):
    *  the read `GET /earnings` answers, what the `earnings/read` step is thin
    *  over. Reads only: nothing on it pays — the payer is never on the bag. */
   earnings?: { read(q?: EarningsQuery): Promise<EarningsView> };
+  /** THE PAY DOOR (src/payments/package-pay.ts): what people earn, recorded
+   *  as the calling package's own rows of the ledger's worker pay. Only on
+   *  the steps of a package whose `strut.yaml` says `requires.pay: true`,
+   *  put there by its fence (src/packages/fence.ts); never on the shared
+   *  bag. Nothing on it sends money: a person withdraws through strut's own
+   *  door. It sets a customer's sats aside and charges their account for
+   *  what it books (`hold`, `release`, `payer`). */
+  pay?: PayCapability;
+  /** THE INVITE DOOR (src/payments/package-invites.ts): a package invites
+   *  people to its own pages and learns who came in by which invite. Only
+   *  on the steps of a package whose `strut.yaml` says `requires.invites:
+   *  true`, put there by its fence (src/packages/fence.ts); never on the
+   *  shared bag. Making, listing and cancelling are an admin's call on the
+   *  package's own page; taking is a person's. */
+  invites?: InvitesCapability;
+  /** What a package's `pay` and `invites` are bound from: THIS server's
+   *  doors, over its own ledger and invites, on its own bag, so a journey's
+   *  copy (which runs the server's registry) books on the copy. Its fence
+   *  binds each to the package and the call; the fence takes both off every
+   *  package step's bag, and `holdStep` off every other custom step's.
+   *  Set by the standard server. */
+  payDoor?: PayDoor;
+  invitesDoor?: InvitesDoor;
   /** Another strut's public door (plans/paid-runs.md §10, src/remote.ts):
    *  what it sells, a run or a tool call there with the credit this strut
    *  holds — injected, never handed out — and the door an ACCEPTED
    *  `remote/buy-credit` proposal pays through. The payer is not on it. */
   remote?: RemoteCapability;
-  /** The TASK STORE (plans/human-steps.md §4, src/tasks/tasks.ts): people as
-   *  a step of a workflow. On the shared bag, the `human` step's call and
-   *  the run's own (`task/reply`, `task/group-status`, `task/adjust`,
-   *  `task/leases`), each
-   *  held to the run that calls it (§9.2): no step, workflow or agent tool reaches the
-   *  worker's calls or the staff's. A `worker: true` step's own call on an
-   *  app door (`step_run`) gets the worker's calls in its place (§5.2,
-   *  `TasksService.worker`); the staff reach the store through the `/tasks`
-   *  routes alone. Set by the standard server; a host's own is kept as it
-   *  is. */
-  tasks?: HumanTasksCapability;
-  /** The TASK TYPES (plans/human-steps.md §9.2, §9.8, src/tasks/set-type.ts):
-   *  `list()` — each type with its open tasks, how many workers hold it and
-   *  its answers in the last week — the card's reads, and `save`, which
-   *  opens only for an ACCEPTED `task/set-type` proposal on disk (an admin's)
-   *  for that name and input. Nothing on it grants a worker, deletes a type
-   *  or changes a worker. Set by the standard server; a host's own wins. */
-  taskTypes?: TaskTypesCapability;
+  /** WHO ANSWERS THE `human` STEP (src/human-provider.ts): the package that
+   *  says it does (`provides.human`), and why a run may not ask it. What the
+   *  `human` step reads. Set by the standard server. */
+  humanAsks?: HumanAsks;
+  /** WORK A PERSON STARTS (src/human-provider.ts): on the bag of the package
+   *  that answers `human` alone, from its fence, bound to the call's person:
+   *  start a run of a workflow whose first step asks them for that work, as
+   *  the workflow's owner. */
+  humanStart?: HumanStart;
+  /** What that is bound from: this server's own starter, on the shared bag
+   *  (so a journey's copy starts work on the copy) and taken off every
+   *  package step's by its fence. Set by the standard server. */
+  humanStarts?: HumanStarts;
   /** The PUBLIC VIEW's door for an agent's ask (src/public-view.ts;
    *  plans/public-surface.md §2 "The door"): `plan` — what adding an app
    *  brings into view, who can sign in, the card's reads — and `addApp`,
@@ -780,11 +864,19 @@ export interface StrutCapabilities {
    *  each write recorded with its run. Set by the standard server under
    *  `<dataDir>/nodes`. */
   nodeFiles?: NodeFilesCapability;
+  /** Claims and verification on package-owned graph nodes (Contract §5):
+   *  `node/add-claim` and `node/verify`, fenced to each package's declared
+   *  `graph/*.yaml` types. Set by the standard server wherever claims are on. */
+  nodeClaims?: NodeClaimsCapability;
   /** The box's GIT HOSTS (src/git-hosts.ts): strut's own entry and each
    *  installed package's `provides.git`, with the forge steps each names —
    *  what `git/repositories` and `git/pull-request` pick by host. Set by the
    *  standard server; without it those steps read strut's own entry. */
   gitHosts?: GitHostsCapability;
+  /** Durable per-actor inbox (`src/inbox.ts`, `deliver` core step): persists
+   *  messages with monotonic sequence numbers and pushes compact envelopes
+   *  onto the recipient's `GET /rooms` socket. Set by the standard server. */
+  inbox?: InboxCapability;
   /** One person's own machine (`STRUT_LOCAL_AGENTS=1`, the desktop's
    *  default): the coding agents installed here are offered to its person
    *  (`acp/agents`), each on their own login. Never on a shared server in
@@ -813,13 +905,14 @@ export function standardServices(
      *  `secrets.git`'s map; default strut's own. */
     gitSecret?: GitSecretOf;
     /** A person's own machine: with no token for a host, git keeps this
-     *  machine's own credentials (`STRUT_GIT_LOCAL`). */
-    gitLocal?: boolean;
+     *  machine's own credentials (`STRUT_GIT_LOCAL`), and a secret serving
+     *  a host reads the machine's git login for it. */
+    gitLocal?: GitLocal;
     dataDir?: string;
   } = {},
 ): StrutCapabilities {
   const actors = opts.actorSecretStore;
-  const git = { ...(opts.gitSecret ? { gitSecret: opts.gitSecret } : {}), ...(opts.gitLocal ? { gitLocal: true } : {}) };
+  const git = { ...(opts.gitSecret ? { gitSecret: opts.gitSecret } : {}), ...(opts.gitLocal ? { gitLocal: opts.gitLocal } : {}) };
   const secrets = opts.secretStore
     ? secretsCapability(opts.secretStore, { envFallback: bootEnv(), ...(actors ? { actors } : {}), ...git })
     : secretsCapability(opts.secretsSource, { ...(actors ? { actors } : {}), ...git });

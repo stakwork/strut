@@ -15,6 +15,7 @@
  */
 import { assertBranchMove } from "./branch.js";
 import type { GraphBackend } from "./backend.js";
+import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "./claims.js";
 import { GraphValidationError } from "./node-writer.js";
 import { namespaceName } from "./ladybug/namespaces.js";
 import { EDGE_TEXT_TYPE } from "./ladybug/registry.js";
@@ -40,12 +41,14 @@ export async function setNamespace(b: GraphBackend, input: SetNamespaceInput): P
   if (b.kind !== "ladybug") throw new GraphValidationError("WRONG_TYPE", input.kind, `moving between namespaces is not on this backend (${b.kind})`, "namespace");
   const ns = namespaceName(input.namespace, b.namespace);
   if (ns === null || !input.namespace.trim()) throw new GraphValidationError("UNKNOWN_ATTRIBUTE", "namespace", `${input.namespace} is not a namespace name`);
+  if (isSealedNamespace(ns)) throw new GraphValidationError("UNKNOWN_ATTRIBUTE", "namespace", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved`);
   if (input.kind === "edge") return moveEdge(b, input.ref_id, ns);
   return b.tx(async (tx) => {
     const raw = await b.nodeEngine.readRaw(tx, input.ref_id);
     const type = raw?.type;
     if (!raw || !type || type === "Schema" || raw.props["deleted_at"] != null) throw new GraphValidationError("NOT_FOUND", "node", `no node ${input.ref_id}`);
     const from = String(raw.props["namespace"] ?? b.namespace);
+    if (isSealedNamespace(from)) throw new GraphValidationError("NOT_FOUND", "node", `no node ${input.ref_id}`);
     if (from === ns) return { kind: "node", ref_id: input.ref_id, from, namespace: ns, moved: false };
     assertBranchMove(b, { type, from, to: ns });
     const key = raw.props["key"];
@@ -70,6 +73,7 @@ async function moveEdge(b: GraphBackend, ref_id: string, ns: string): Promise<Se
     const rows = await tx.run(`MATCH (:Node)-[r {ref_id: $ref_id}]->(:Node) RETURN r.namespace AS ns LIMIT 1`, { ref_id });
     if (!rows.length) throw new GraphValidationError("NOT_FOUND", "edge", `no edge ${ref_id}`);
     const from = String(rows[0]!["ns"] ?? b.namespace);
+    if (isSealedNamespace(from)) throw new GraphValidationError("NOT_FOUND", "edge", `no edge ${ref_id}`);
     if (from === ns) return { kind: "edge", ref_id, from, namespace: ns, moved: false };
     assertBranchMove(b, { from, to: ns });
     const now = Date.now();

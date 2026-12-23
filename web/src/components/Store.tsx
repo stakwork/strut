@@ -740,6 +740,13 @@ function PackagePage(props: { pkg: string; target: string | null; link: (pkg: st
                         <div>{a.grants.workflows.map((w) => <code key={w} class="badge">{w}</code>)}</div>
                       </div>
                     )}
+                    {!!a.grants.automations?.length && (
+                      <div class="store-app-show-runs">
+                        <h3>Manages the schedules of</h3>
+                        <div>{a.grants.automations.map((w) => <code key={w} class="badge">{w}</code>)}</div>
+                        <p class="auto-meta">Lists, pauses, resumes and re-times them as whoever opens the app (an admin, on workflows they own).</p>
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}
@@ -757,6 +764,7 @@ function PackagePage(props: { pkg: string; target: string | null; link: (pkg: st
                     <div class="store-card-foot">
                       <CanChips can={a.can} />
                       {a.grants.workflows.length > 0 && <span class="auto-meta">over {a.grants.workflows.map((w) => <code key={w}>{w} </code>)}</span>}
+                      {!!a.grants.automations?.length && <span class="auto-meta">schedules of {a.grants.automations.map((w) => <code key={w}>{w} </code>)}</span>}
                     </div>
                   </div>
                 ))}
@@ -887,6 +895,9 @@ function PackagePage(props: { pkg: string; target: string | null; link: (pkg: st
               <dd>{d?.secrets.length ? d.secrets.map((s) => <code key={s}>{s} </code>) : newest?.requires?.secrets?.length ? newest.requires.secrets.map((s) => <code key={s}>{s} </code>) : <span class="auto-meta">none</span>}</dd>
               {d?.optional?.length ? <><dt>Optional</dt><dd>{d.optional.map((s) => <code key={s}>{s} </code>)}</dd></> : null}
               {newest?.requires?.git ? <><dt>Git tokens</dt><dd>Its steps read your token for a repository's host</dd></> : null}
+              {newest?.requires?.pay ? <><dt>Pay</dt><dd>Records what people earn here</dd></> : null}
+              {newest?.requires?.invites ? <><dt>Invites</dt><dd>Invites people here, with starting sats</dd></> : null}
+              {newest?.requires?.sphinx ? <><dt>Support</dt><dd>Sends messages as Support</dd></> : null}
               {newest?.requires?.binaries?.length ? <><dt>Binaries</dt><dd>{newest.requires.binaries.map((b) => <code key={b}>{b} </code>)}</dd></> : null}
               {newest?.requires?.runtimes?.length ? <><dt>Runtimes</dt><dd>{newest.requires.runtimes.map((r) => <code key={r}>{r} </code>)}</dd></> : null}
               {newest?.requires?.packages?.length ? (
@@ -920,9 +931,51 @@ function PackagePage(props: { pkg: string; target: string | null; link: (pkg: st
             </ul>
             <div class="auto-meta">{page.source ? "Repository" : "Catalog"} read {new Date(page.readAt).toLocaleString()}</div>
           </section>
+          <ReportPackage key={props.pkg} pkg={props.pkg} {...(newest ? { digest: newest.digest } : {})} />
         </aside>
       </div>
     </article>
+  );
+}
+
+/** Report a package to the store's owner (plans/store-keeps-the-file.md,
+ *  item 2): why, in a sentence, with the release shown. Anyone; no sign-in. */
+function ReportPackage(props: { pkg: string; digest?: string }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [state, setState] = useState<"idle" | "sending" | "sent">("idle");
+  const [error, setError] = useState<string | null>(null);
+  const send = async () => {
+    setState("sending");
+    setError(null);
+    try {
+      await api.reportPackage(props.pkg, reason.trim(), props.digest);
+      setState("sent");
+    } catch (err) {
+      setError(errorMessage(err));
+      setState("idle");
+    }
+  };
+  return (
+    <section>
+      {state === "sent" ? (
+        <div class="auto-hint">Reported. The store's owner reads it.</div>
+      ) : !open ? (
+        <button class="btn btn-sm" onClick={() => setOpen(true)}>Report</button>
+      ) : (
+        <div class="listing-form">
+          <label>
+            <span class="auto-meta">What is wrong with it</span>
+            <input type="text" value={reason} maxLength={500} onInput={(e) => setReason((e.target as HTMLInputElement).value)} />
+          </label>
+          {error && <div class="auto-error">{error}</div>}
+          <div class="auto-card-actions">
+            <button class="btn btn-danger btn-sm" disabled={state === "sending" || !reason.trim()} onClick={() => void send()}>{state === "sending" ? "Sending…" : "Send"}</button>
+            <button class="btn btn-sm" disabled={state === "sending"} onClick={() => setOpen(false)}>Cancel</button>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 

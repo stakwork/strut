@@ -277,8 +277,30 @@ function lucideIconsDir(kit: KitLocation): string | undefined {
  * never a package's) draws it in that one colour instead, as the store's
  * tiles do. Undefined when the kit holds no such icon.
  */
+const CUSTOM_ICONS: Record<string, { strokeWidth?: number; body: string }> = {
+  "concept-node": {
+    strokeWidth: 1.75,
+    body:
+      `<circle cx="12" cy="11.5" r="3.25"/>` +
+      `<circle cx="19" cy="5" r="2"/>` +
+      `<circle cx="4.5" cy="7.5" r="2"/>` +
+      `<circle cx="11.5" cy="20" r="2"/>` +
+      `<path d="M14.38 9.29 17.53 6.36"/>` +
+      `<path d="M9.13 9.97 6.26 8.44"/>` +
+      `<path d="M11.81 14.74 11.62 18"/>`,
+  },
+};
+
 export function lucideIconSvg(kit: KitLocation, name: string, color?: string): string | undefined {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) return undefined;
+  const style = color ? `svg{color:${color}}` : "svg{color:#111}@media (prefers-color-scheme:dark){svg{color:#eee}}";
+  const custom = CUSTOM_ICONS[name];
+  if (custom) {
+    return (
+      `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${custom.strokeWidth ?? 2}" stroke-linecap="round" stroke-linejoin="round">` +
+      `<style>${style}</style>${custom.body}</svg>`
+    );
+  }
   const dir = lucideIconsDir(kit);
   if (!dir) return undefined;
   let source: string;
@@ -297,7 +319,7 @@ export function lucideIconSvg(kit: KitLocation, name: string, color?: string): s
   if (!parts.length) return undefined;
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">` +
-    `<style>${color ? `svg{color:${color}}` : "svg{color:#111}@media (prefers-color-scheme:dark){svg{color:#eee}}"}</style>${parts.join("")}</svg>`
+    `<style>${style}</style>${parts.join("")}</svg>`
   );
 }
 

@@ -431,7 +431,7 @@ describe("first-party apps through a whole strut", () => {
     assert.deepEqual((await bob.ok("conversation/get", { session: "hive-conv-1" })).participants, ["alice", "bob"]);
   });
 
-  it("a model-written page gets none of it", async () => {
+  it("a model-written page gets none of it but its viewer's list", async () => {
     const plain = page("plain", "alice");
     const { runId } = await plain.ok("run/launch", { workflow: ORCHESTRATOR_WORKFLOW, input: { prompt: "note it", session: "alice/c9" } });
     await plain.ok("run/get", { workflow: ORCHESTRATOR_WORKFLOW, runId, wait: 20_000 });
@@ -440,7 +440,9 @@ describe("first-party apps through a whole strut", () => {
     assert.equal(start.wakeAsked, undefined);
     const asked = requests.filter((b) => lastUser(b).includes("note it"));
     assert.ok(!toolsOf(asked.at(-1)).includes("note"), "the gated tool left out");
-    assert.match((await plain.call("conversation/list")).error!, /not available to an app's page/);
+    // Its viewer's own chats as rows (plans/work-about-a-node.md, ruled 2026-12-16), never a chat's turns.
+    assert.ok(Array.isArray((await plain.ok("conversation/list")).conversations));
+    assert.match((await plain.call("conversation/get", { session: "alice/c1" })).error!, /not available to an app's page/);
     assert.match((await plain.call("proposal/decide", { id: "x", action: "reject" })).error!, /a person's decision/);
     // Its session is the app's, never the person's conversation.
     const ids = (await page("strut/jamie", "alice").ok("conversation/list")).conversations.map((c: any) => c.id);

@@ -4,7 +4,7 @@ import type { StrutCapabilities } from "../../../capabilities.js";
 import { getStrutSchema } from "../../../graph/strut-schemas.js";
 import { nodeTitle } from "../../../graph/title.js";
 import type { FactEnvelope } from "../../../graph/search.js";
-import { graphCtx, errText, excludeDomainsInput, isoDates, timeInputs, deletedOut, trustOut, checkRunner, ownAgentRead, TRUST_NOTE } from "./_shared.js";
+import { graphCtx, errText, excludeDomainsInput, isoDates, timeInputs, deletedOut, trustOut, checkRunner, ownAgentRead, seededMapFor, TRUST_NOTE } from "./_shared.js";
 const splitList = (s?: string) => s?.split(",").map((x) => x.trim()).filter(Boolean);
 
 /** A node's human label: its title (the Strut schema's title_key when it is
@@ -44,8 +44,8 @@ export default defineStep({
   type: "graph/graph-search",
   effect: "read",
   description:
-    "Search the knowledge graph for nodes of any type it holds — what this deployment ingested (on a swarm: the code parsed from its repositories — File, Function, Endpoint, … with written descriptions — plus documents, concepts, tasks, …) and strut's own workflows, steps, runs and chats. " +
-    "Narrow with `type` to find one kind (e.g. 'Function,File,Endpoint' for code). " +
+    "Search the knowledge graph for nodes of any type it holds — what this deployment ingested (the code of its repositories — files, functions, endpoints, … with written descriptions — plus documents, concepts, tasks, …) and strut's own workflows, steps, runs and chats. " +
+    "Narrow with `type` to find one kind, or with `domains` to find a family of kinds (code is often a domain of its own); graph_get_ontology lists the types and domains this graph has. " +
     "A type whose schema says `untyped_search: false` (graph_get_ontology shows it) is found only by a search that names it in `type` or its domain in `domains`. " +
     "Leave test or mock code out by path with `exclude`. " +
     "Keep only results tied to a kind of node by an edge with `linked`. " +
@@ -184,6 +184,14 @@ export default defineStep({
       // it chose to read (`withAccessedNodes`). Facts only when asked, so the
       // shape never depends on the data; a graph holding none (Neo4j) has `[]`.
       const c = ctx as StepContext<StrutCapabilities>;
+      const conceptHitRefs = hits.filter((h) => h.node_type === "Concept").map((h) => h.ref_id);
+      if (conceptHitRefs.length) {
+        const seeded = await seededMapFor(c, conceptHitRefs);
+        for (const h of hits) {
+          const meta = seeded.get(h.ref_id);
+          if (meta) Object.assign(h, meta);
+        }
+      }
       const runStep = checkRunner(c);
       if (cfg.facts && b.kind === "ladybug" && res.facts?.length && runStep && ownAgentRead(c)) {
         // Checks due on what the user's own agent read run after the answer, never holding it up (plans/memory-checks.md).

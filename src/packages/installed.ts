@@ -17,6 +17,8 @@ import { createHash } from "node:crypto";
 import { delimiter, join } from "node:path";
 import type { GraphBackend } from "../graph/backend.js";
 import type { GitHost } from "../git-hosts.js";
+import type { ProvidesHuman } from "../human-provider.js";
+import type { ProvidesJourney } from "../journeys/package-seed.js";
 import { conceptEdited, declaredAttributes, parseConceptFile } from "../concept-seed.js";
 import { loadYaml } from "../yaml.js";
 import {
@@ -29,6 +31,7 @@ import {
 import type { PackageCache } from "./cache.js";
 import type { PackageChange } from "./pushes.js";
 import { MANIFEST_FILE, PACKAGE_DIGEST, type DeclaredImage } from "./format.js";
+import { packageTypeStamps, type TypeStamp } from "./graph-types.js";
 
 /** The stamp prefix of a package's Concepts (`seedConcepts`' set prefix). */
 export const conceptPrefix = (pkg: string): string => `pkg/${pkg}/`;
@@ -50,8 +53,9 @@ export interface InstalledItem {
 
 export interface InstalledPackage {
   package: string;
-  /** Read off the install's version records; for a package of Concepts
-   *  alone, off its directory in the cache when it is there. */
+  /** Read off the install's version records (for a package of graph types
+   *  alone, the stamps on its types); for a package of Concepts alone, off
+   *  its directory in the cache when it is there. */
   version?: string;
   digest?: string;
   source?: { ref: string; url?: string };
@@ -69,11 +73,23 @@ export interface InstalledPackage {
   /** `requires.git`: its steps read the run's token for a repository's
    *  host themselves (`secrets.git`, src/packages/fence.ts). */
   git?: true;
+  /** `requires.pay`: its steps record what people earn here
+   *  (`ctx.services.pay`, src/payments/package-pay.ts). */
+  pay?: true;
+  /** `requires.invites`: its steps invite people to its own pages
+   *  (`ctx.services.invites`, src/payments/package-invites.ts). */
+  invites?: true;
+  /** `requires.sphinx`: its steps send as Support on its own Workers app's
+   *  calls and runs (`ctx.services.sphinx`, src/packages/fence.ts). */
+  sphinx?: true;
   /** What it provides (`provides` in its `strut.yaml`): `secrets`, the ones
    *  its steps manage — a person's own value, and on an admin's call from
    *  its own `admin: true` app the deployment's (src/packages/fence.ts);
-   *  `git`, the hosts a token it holds serves (src/git-hosts.ts). */
-  provides?: { secrets?: string[]; git?: GitHost[] };
+   *  `git`, the hosts a token it holds serves (src/git-hosts.ts); `human`,
+   *  its steps that answer the `human` step (src/human-provider.ts);
+   *  `journey`, the steps that set it up on a journey's copy
+   *  (src/journeys/package-seed.ts). */
+  provides?: { secrets?: string[]; git?: GitHost[]; human?: ProvidesHuman; worker?: string[]; journey?: ProvidesJourney; cleanup?: string };
   /** `calls` in its `strut.yaml`: what a group call on the box records
    *  onto — `kind`, the scribe's job kind (a Concept page of the package),
    *  and `app`, what Jamie's screen shows, by its full name
@@ -81,6 +97,16 @@ export interface InstalledPackage {
    *  it. Absent when it has none, and once the package no longer holds
    *  its own (`holdsItsOwn`: uninstalled, a fork kept). */
   calls?: { kind: string; app: string };
+  /** The graph types its release declares (`graph/*.yaml`, `upstream.graphTypes`):
+   *  what the node-claims fence reads. For a package of graph types alone
+   *  (no `items` of those kinds), the types that carry its stamp
+   *  (graph-types.ts `stampPackageTypes`). Absent for a release installed
+   *  before they were recorded (read off the cache then, src/packages/fence.ts
+   *  `graphTypesResolver`). */
+  graphTypes?: string[];
+  /** `private.domains` in its `strut.yaml`: the graph domains it keeps to
+   *  itself (src/graph/scope.ts `PrivateDomains`). */
+  privateDomains?: string[];
   /** `GET /packages`'s (`withMissing`): what it requires that this server
    *  lacks, read as an install's `missing` reads it. `secrets`: the
    *  required ones (`secrets` less `optional`) the deployment has no value
@@ -111,7 +137,16 @@ export interface InstalledPackage {
    *  aside and locked here (src/packages/pushes.ts). */
   team?: { peer: string; subscription: string };
   changes?: PackageChange[];
+  /** `GET /packages`'s: where the package is kept, where its newest version
+   *  is and where a change to it goes (package-homes §1). */
+  home?: PackageHome;
 }
+
+/** Where a package is kept (package-homes §1): this box's own catalog, whose
+ *  Commit… releases it here; a git repository, opened here or followed from
+ *  a branch; another strut this box links to (a team's); or its publisher,
+ *  the store or a catalog at an address, where it is never changed. */
+export type PackageHome = { here: true } | { repository: string } | { peer: string } | { publisher: string; url?: string };
 
 /** The doors that write a package's versions: a person's install (`POST
  *  /packages/install`), the operator's distro, which applies a release
@@ -322,27 +357,33 @@ export async function listInstalledPackages(deps: InstalledDeps): Promise<Instal
       releasedAt.set(upstream.package, at);
       const source = versions[installed]!.source;
       const door: PackageDoor = source === "distro" || source === "repo" ? source : "install";
-      Object.assign(p, { version: upstream.version, digest: upstream.digest, source: upstream.source, ...(upstream.commit ? { commit: upstream.commit } : {}), secrets: upstream.secrets, ...(upstream.optional ? { optional: upstream.optional } : {}), ...(upstream.git ? { git: true } : {}), ...(upstream.provides ? { provides: upstream.provides } : {}), ...(upstream.calls ? { calls: upstream.calls } : {}), door });
+      Object.assign(p, { version: upstream.version, digest: upstream.digest, source: upstream.source, ...(upstream.commit ? { commit: upstream.commit } : {}), secrets: upstream.secrets, ...(upstream.optional ? { optional: upstream.optional } : {}), ...(upstream.git ? { git: true } : {}), ...(upstream.pay ? { pay: true } : {}), ...(upstream.invites ? { invites: true } : {}), ...(upstream.sphinx ? { sphinx: true } : {}), ...(upstream.provides ? { provides: upstream.provides } : {}), ...(upstream.calls ? { calls: upstream.calls } : {}), ...(upstream.graphTypes ? { graphTypes: upstream.graphTypes } : {}), ...(upstream.privateDomains ? { privateDomains: upstream.privateDomains } : {}), door });
       if (!upstream.commit) delete p.commit;
       if (!upstream.optional) delete p.optional;
       if (!upstream.git) delete p.git;
+      if (!upstream.pay) delete p.pay;
+      if (!upstream.invites) delete p.invites;
+      if (!upstream.sphinx) delete p.sphinx;
       if (!upstream.provides) delete p.provides;
       if (!upstream.calls) delete p.calls;
+      if (!upstream.graphTypes) delete p.graphTypes;
+      if (!upstream.privateDomains) delete p.privateDomains;
     }
     const helper = kind === "step" && name.split("/").pop()!.startsWith("_");
     p.items.push({ kind, name, ...(helper ? { helper: true as const } : {}), installed, active, modified: active !== installed });
   };
 
-  for (const w of await deps.workspace.listWorkflows()) {
-    if (!packagePrefixOf(w.name)) continue;
-    const meta = await deps.workspace.getWorkflowMetadata(w.name);
-    if (meta) note("workflow", w.name, meta.versions, meta.active);
+  // Every record in one read each, never one per item: on a graph each
+  // read is a round trip, and a box holds hundreds of packaged items.
+  const workflows = await deps.workspace.listWorkflowMetadata();
+  for (const name of Object.keys(workflows).sort()) {
+    if (packagePrefixOf(name)) note("workflow", name, workflows[name]!.versions, workflows[name]!.active);
   }
-  // Every custom step, helpers included (the listing leaves helpers out).
+  // Every custom step with an active version, helpers included (the listing leaves helpers out).
+  const steps = await deps.workspace.listStepMetadata();
   for (const type of Object.keys(await deps.workspace.getActiveStepHashes())) {
-    if (!packagePrefixOf(type)) continue;
-    const meta = await deps.workspace.getStepMetadata(type);
-    if (meta) note("step", type, meta.versions, meta.active);
+    const meta = steps[type];
+    if (meta && packagePrefixOf(type)) note("step", type, meta.versions, meta.active);
   }
   for (const a of await deps.workspace.listApps()) {
     if (!packagePrefixOf(a.name)) continue;
@@ -360,6 +401,26 @@ export async function listInstalledPackages(deps: InstalledDeps): Promise<Instal
     // An attribute this graph does not declare was never written: not an edit.
     const page = file && schema ? { ...file, attributes: declaredAttributes(schema, file.attributes).kept } : file;
     p.items.push({ kind: "concept", name: c.name, ...(page ? { modified: conceptEdited(c.props, page) } : {}) });
+  }
+  // A package of graph types alone has no version record: the stamp an
+  // install puts on each of its types says what one would (graph-types.ts
+  // `stampPackageTypes`). Its release is the newest stamp's; its types, the
+  // ones that carry that release.
+  const stamps = await packageTypeStamps(deps.graph);
+  const stamped = new Map<string, { stamp: TypeStamp; types: string[] }>();
+  for (const t of stamps) {
+    for (const s of t.stamps) {
+      const seen = stamped.get(s.package);
+      if (!seen || s.at > seen.stamp.at) stamped.set(s.package, { stamp: s, types: [] });
+    }
+  }
+  for (const t of stamps) {
+    for (const s of t.stamps) if (stamped.get(s.package)?.stamp.digest === s.digest) stamped.get(s.package)!.types.push(t.type);
+  }
+  for (const [pkg, { stamp, types }] of stamped) {
+    const p = entry(pkg);
+    if (!p.digest) Object.assign(p, { version: stamp.version, digest: stamp.digest, source: stamp.source, ...(stamp.commit ? { commit: stamp.commit } : {}), door: stamp.door });
+    if (!p.graphTypes && p.digest === stamp.digest) p.graphTypes = types.sort();
   }
 
   const kinds = ["workflow", "step", "app", "concept"];

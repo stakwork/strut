@@ -1,6 +1,6 @@
 # Retention: everything strut keeps, off the disk when it is old
 
-> **Status (2026-11-17): proposed, one part built.** Evan asked for it on
+> **Status (2026-11-17): proposed, one part built** (now three: §7). Evan asked for it on
 > 2026-11-17: "everything should be included, artifacts, jobs, etc", in a
 > simple way, and took the shape below ("Plan + reshape #705"). Ruled the
 > same day: with no bucket, artifacts are not deleted (§8). The rulings it
@@ -10,6 +10,15 @@
 > plans/run-archive.md is the record of that first part: the bucket, the
 > object store, the sweep's budget, restore on read. This plan is
 > everything after it.
+>
+> **2026-12-12: a run's files, built another way than §6 planned** (§7.2;
+> Evan's go the same day, after a review of scanner apps at a few hundred
+> workers at once): one file at a time as it is written, not the run's
+> folder as one part once the run is at rest.
+>
+> **2026-12-17: jobs built** (§7.3, Evan's go the same day, after finding
+> that walkthroughs, written into the job's folder, never left the disk):
+> as §6 planned, the folder as one part once the job is idle. §8.2 ruled.
 
 ## Why
 
@@ -195,10 +204,38 @@ Bucket keys: `<prefix>/<kind>/<group>/<id>/<part>`:
 By what each frees, each a kind or a part added to the one sweep:
 
 1. **A run's log.** Built (#693, #698, #705).
-2. **A run's artifacts (51 GB)**: the `artifacts` part, the streaming tar,
-   restore in the artifacts capability and route.
-3. **Jobs (22 GB)**: the `job` kind (`files` part), and `sweepJobs` moves
-   onto the hourly sweep with `STRUT_COPY_TTL` for its working copies.
+2. **A run's artifacts (51 GB)**: built 2026-12-12 (`src/artifacts-archive.ts`,
+   docs/engine.md "Artifacts"), not as planned in §6. A run that waits for
+   days filled the disk before it was ever at rest: a scan is one run,
+   parked while its workers send pages, about 20 GB an hour at 300 people.
+   So each file a step writes is uploaded by a sweep every 10 minutes and
+   leaves the disk an hour after it was written while its run is not
+   running (parked or finished), with a per-run index beside the folders,
+   no tar and no `parts.artifacts` on the summary. `read` takes a file from
+   the bucket without putting it back, `list` names it, `dir` (a program's
+   folder) brings the run's files back until the run stops running. Only
+   what `write` wrote leaves, and only with a bucket (§8.1 holds).
+3. **Jobs (22 GB)**: built 2026-12-17 (`src/jobs.ts` `archiveIdleJobs` /
+   `openJobFiles`, `src/job-archive.ts`, docs/jobs.md "A job's files in the
+   archive"), the `files` part as §6 planned: the folder without its working
+   copies as one gzipped tar, by the system `tar` streamed through the
+   shell's `startLocal`, once the job is unused past the fleet window (§8.2)
+   and no run holds it. Unlike §6: the runner opens the job's files for
+   every run under the job (a resume and a check of it too), which covers
+   the job's own steps (`job/dir`, `git/checkout`, a walkthrough's frames)
+   at one seam; the listing kept beside the record is paths only
+   (`jobs/.archived/<id>`); the sweep reads only the jobs marked in
+   `jobs/.local/`; every upload is whole (no change test); a job opened in
+   this process stays a day, as one brought back does, so a read or write
+   after its open never races the sweep; while the files are away the
+   folder holds `ARCHIVED.md`, a line naming the tools that bring them
+   back, for an agent that reads the folder with its own tools. `job/get` and the app and journey
+   steps that name another job's folder open it too. Not brought back at a
+   turn's start: the read-only mounts of other jobs' folders a
+   conversation's sandbox gets (container mode), which would restore every
+   job a conversation started at each turn; a `job/get` in the turn fills
+   the mount. Left for its own change: `sweepJobs` onto the
+   hourly sweep and `STRUT_COPY_TTL` (§8.3 is still open).
 4. **`step:` and `check:` runs (14 GB)**: the sweep walks every run key,
    after check run summaries carry their subject and reported cost
    (§2.1). Bucket keys for these keys (`step:clip/compute-times`) need a
@@ -216,11 +253,15 @@ Ruled by Evan, 2026-11-17:
    with no bucket a job's files, a chat's parts and the `step:` / `check:`
    runs stay too, and only a workflow run's log is deleted, as before.
 
+Ruled by Evan, 2026-12-17:
+
+2. **The window for jobs: the fleet window.** A conversation
+   may come back to a job months later; with a bucket the first open
+   restores its files, so a job needs no window of its own. A count
+   (`STRUT_RETENTION=runs:20`) is not a window: jobs then use 7 days.
+
 To rule:
 
-2. **The window for jobs.** A conversation may come back to a job months
-   later; with a bucket `job/dir` restores its files. Is the fleet window
-   right for jobs, or do jobs need their own?
 3. **`STRUT_COPY_TTL`**: the name, and that it replaces
    `STRUT_WORKDIR_TTL_DAYS`.
 4. **From #705, still open**: whether a public visitor's read of one

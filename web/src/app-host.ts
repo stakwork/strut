@@ -29,7 +29,7 @@
 // (`strut/image/load`, @strut/kit/image, ./host-images): the frame's own
 // request carries no Referer, which a map's tile server asks for.
 import { getHostLocale, setHostLocale, subscribeHostLocale } from "./words";
-import { LOCALE_CAPABILITY, LOCALE_PASS_THROUGH, LOCALE_SET_METHOD, parseSetLocaleParams } from "@strut/kit/folds";
+import { LOCALE_CAPABILITY, LOCALE_PASS_THROUGH, LOCALE_SET_METHOD, parseSetLocaleParams, workerSteps, type WorkerSteps } from "@strut/kit/folds";
 import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge";
 import type { McpUiHostContext, McpUiTheme } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
@@ -43,9 +43,9 @@ import { createHostWalletProbe, sellerOf as sellerBase, signInAsk, walletAsk, ty
 import { remoteAppLink, remoteHere } from "./remote-app";
 import { storePurse } from "./store-purse";
 import { CHANNELS_CAPABILITY, relayChannels } from "@strut/kit/channels";
-import { PAGE_CONTEXT } from "../../kit/src/links";
+import { PAGE_CONTEXT, UI_CONTEXT } from "../../kit/src/links";
 import { HOST_WALLET_CONTEXT } from "../../kit/src/host";
-import { CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_PASS_THROUGH, parseCaptureParams, type CameraActionResult, type CameraCapture, type CameraPhoto, type CameraScanResult } from "@strut/kit/camera";
+import { CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_PASS_THROUGH, parseCaptureParams, type CameraActionResult, type CameraCapture, type CameraPhoto, type CameraScanResult, type CameraUndoLastResult } from "@strut/kit/camera";
 import { HAPTICS_CAPABILITY, HAPTICS_PASS_THROUGH, HAPTICS_PLAY_METHOD, createHapticsPlayer, hapticsDeviceOf, parsePlayParams, type HapticsPlayer } from "@strut/kit/haptics";
 import { LOCATION_CAPABILITY, LOCATION_PASS_THROUGH, LOCATION_READ_METHOD, geolocationOf, readPosition } from "@strut/kit/location";
 import { IMAGE_CAPABILITY, IMAGE_LOAD_METHOD, IMAGE_PASS_THROUGH, parseLoadParams } from "@strut/kit/image";
@@ -55,7 +55,7 @@ import { createImageLoader } from "./host-images";
 import { ACCOUNT_CAPABILITY, ACCOUNT_PLACEMENT_METHOD, VISITOR_CAPABILITY, VISITOR_PASS_THROUGH, VISITOR_SIGN_IN_METHOD, VISITOR_SIGN_OUT_METHOD } from "@strut/kit/visitor";
 import { API_BASE, apiHeaders, channelSocketUrl, channelTicket, claimPublicCredit, liveCredit, watchedFetch, type BrandStyles } from "./api";
 import { signedInWithKey, signOutVisitor, visitorAuth, visitorChannelTicket, visitorInfo, type SignInMethod, type VisitorSession, type WithdrawAnswer } from "./visitor-signin";
-import { strutLink } from "./app-links";
+import { isWithdrawal, strutLink, tabOpen } from "./app-links";
 import { mcpPermissions, strangerMcpPermissions } from "./frame-permissions";
 import {
   callPaying, createClaimKeeper, loadPurse, payInTurn, savePurse, visitorHeaders,
@@ -90,7 +90,7 @@ export interface AppHostHandlers {
    *  (plans/browser-workers.md): their sign-in has no Sphinx address, so the
    *  HOST asks where it goes — the sheet — and sends it. Answer the
    *  withdrawal, or null when they closed the sheet. With it, the host
-   *  answers the page's `task/withdraw` itself: the page names an amount,
+   *  answers the page's `<package>/withdraw` itself: the page names an amount,
    *  never a destination. Absent, that call goes to the server as it is. */
   onWithdraw?: (ask: WithdrawAsk) => Promise<WithdrawAnswer | null>;
   /** A VISITOR's page asks to sign the visitor in (plans/app-repos.md §5):
@@ -109,7 +109,7 @@ export interface AppHostHandlers {
   /** The page asked for a photo (`strut/camera/capture`, @strut/kit/camera):
    *  the host's camera sheet, the photo the person took or null. Offered only
    *  to a page whose app declares `camera` — the frame itself gets none. */
-  onCapture?: (params: CameraCapture) => Promise<CameraPhoto | CameraActionResult | CameraScanResult | null>;
+  onCapture?: (params: CameraCapture) => Promise<CameraPhoto | CameraActionResult | CameraScanResult | CameraUndoLastResult | null>;
   /** The page's live video publishing spots changed (`strut/live-video/*`,
    *  @strut/kit/live-video): the host captures the camera, publishes to
    *  LiveKit, and draws the local preview over the frame
@@ -175,16 +175,25 @@ export interface AppHostOptions {
   /** The app's identity (its document's `strut-app-token`, ./account-widget
    *  `appIdentityOf`): what `run` calls `step_run` as. */
   identity?: string;
+  /** The package whose worker steps answer the page (its `worker:`,
+   *  `<meta name="strut-worker">`): the account widget reads and withdraws
+   *  through its `me` and `withdraw`, and the withdraw sheet answers its
+   *  `withdraw`. Absent: the page is no worker's page, and neither is drawn. */
+  worker?: string;
   /** The address of the page a person opens this app on — strut's own
    *  (`?app=<key>`), or the framing host's (./embed `embedPage`) — handed to
    *  the app as `strut/page` in its host context, so it can give a link to
    *  paste (@strut/kit `useShareLink`). None: no link to give. */
   page?: string;
+  /** This strut UI's own base address (origin + pathname, no query), handed
+   *  to signed-in local apps as `strut/ui` (`UI_CONTEXT`) so they can build
+   *  standalone artifact/app share links (`?artifact=…&solo=1`). */
+  ui?: string;
 }
 
 /** What the host's withdraw sheet is asked: the amount the page named (when
  *  it did), and the least and the most one withdrawal may ask now, with the
- *  rate to show fiat by (`task/me`). */
+ *  rate to show fiat by (`<package>/me`). */
 export interface WithdrawAsk {
   msat?: number;
   minMsat: number;
@@ -193,7 +202,7 @@ export interface WithdrawAsk {
 }
 
 /** How the host answers a page whose visitor closed the withdraw sheet: a
- *  refusal in `task/withdraw`'s own form (`code: sentence`), so a page that
+ *  refusal in `<package>/withdraw`'s own form (`code: sentence`), so a page that
  *  knows the code says nothing. */
 export const WITHDRAW_CANCELLED = "cancelled: nothing was withdrawn";
 
@@ -204,11 +213,13 @@ export interface AccountApi {
   /** The host's own `step_run` as the app's viewer (the grants and the visitor's
    *  rules apply as for the page); throws the refusal. Absent without the app's identity. */
   run?: (type: string, config: Record<string, unknown>) => Promise<unknown>;
+  /** The page's worker steps (`me`, `withdraw`): its package's. Absent on a page that names none. */
+  steps?: WorkerSteps;
   /** The same sign-in flow the page's `useVisitor().signIn` draws (the sheet,
    *  Peel's wallet first); absent where the server offers no sign-in. */
   signIn?: () => Promise<VisitorSession | null>;
   /** The host's own withdraw sheet, for a visitor who signed in with this
-   *  browser's key (`task/me`'s `payout.to` is `lightning`): the withdrawal,
+   *  browser's key (`<package>/me`'s `payout.to` is `lightning`): the withdrawal,
    *  or null when they closed it. Absent where the host draws none. */
   withdraw?: (msat?: number) => Promise<WithdrawAnswer | null>;
 }
@@ -357,7 +368,7 @@ export function createRelayClient(base = "", visitor = false, from?: string): { 
  *  address when it has one (`strut/page`, @strut/kit `PAGE_CONTEXT`), and
  *  the native host wallet's name when present (`strut/hostWallet`,
  *  @strut/kit `HOST_WALLET_CONTEXT`). */
-export function hostContextFor(asked: McpUiTheme, brand?: BrandStyles | null, page?: string, wallet?: string, locale?: string): McpUiHostContext {
+export function hostContextFor(asked: McpUiTheme, brand?: BrandStyles | null, page?: string, wallet?: string, locale?: string, ui?: string): McpUiHostContext {
   const theme = brand?.scheme ?? asked;
   // The spec types the variables as every standard name; the brand sets a
   // few, and the page reads a missing one as unset.
@@ -374,6 +385,7 @@ export function hostContextFor(asked: McpUiTheme, brand?: BrandStyles | null, pa
     userAgent: "strut-ui",
     platform: "web",
     ...(page ? { [PAGE_CONTEXT]: page } : {}),
+    ...(ui ? { [UI_CONTEXT]: ui } : {}),
     ...(wallet ? { [HOST_WALLET_CONTEXT]: wallet } : {}),
   };
 }
@@ -443,18 +455,18 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
         ...(channels ? { [CHANNELS_CAPABILITY]: { v: 1 } } : {}),
         ...(visitorCap ? { [VISITOR_CAPABILITY]: visitorCap } : {}),
         ...(accountOn ? { [ACCOUNT_CAPABILITY]: { v: 1 } } : {}),
-        ...(cameraOn ? { [CAMERA_CAPABILITY]: { v: 1, actions: true, scan: true, feedback: true } } : {}),
+        ...(cameraOn ? { [CAMERA_CAPABILITY]: { v: 1, actions: true, scan: true, feedback: true, autoShutter: true, frame: true, pileReview: true } } : {}),
         ...(haptics ? { [HAPTICS_CAPABILITY]: { v: 1 } } : {}),
         ...(geolocation ? { [LOCATION_CAPABILITY]: { v: 1 } } : {}),
         ...(loadImage ? { [IMAGE_CAPABILITY]: { v: 1, hosts: declaredHosts } } : {}),
         ...(liveVideoPublishOn ? { [LIVE_VIDEO_CAPABILITY]: { v: 1, publish: true, hosts: declaredHosts } } : {}),
       },
     },
-    { hostContext: hostContextFor(opts.theme, opts.brand, opts.page, walletName) },
+    { hostContext: hostContextFor(opts.theme, opts.brand, opts.page, walletName, undefined, opts.ui) },
   );
   let currentTheme = opts.theme;
   const stopLocale = subscribeHostLocale(() => {
-    void bridge.setHostContext(hostContextFor(currentTheme, opts.brand, opts.page, walletName, getHostLocale()));
+    void bridge.setHostContext(hostContextFor(currentTheme, opts.brand, opts.page, walletName, getHostLocale(), opts.ui));
   });
   bridge.setRequestHandler(LOCALE_SET_METHOD as never, { params: LOCALE_PASS_THROUGH } as never, (async (params: unknown) => {
     const parsed = parseSetLocaleParams(params);
@@ -565,7 +577,8 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   const here = from ? remoteHere(from) : opts.here ?? { origin: location.origin, pathname: location.pathname };
   bridge.onopenlink = async ({ url }) => {
     const params = strutLink(url, here);
-    if (params && opts.handlers.onNavigate && opts.handlers.onNavigate(params) !== false) return {};
+    const inTab = !!params && tabOpen(params);
+    if (params && !inTab && opts.handlers.onNavigate && opts.handlers.onNavigate(params) !== false) return {};
     // Another app on a remote page's server: hosted HERE too, never by that
     // server's own UI (./remote-app `remoteAppLink`).
     const hosted = from && params ? remoteAppLink(params, from, new URL(`${API_BASE}/`, location.href).href) : null;
@@ -575,6 +588,18 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
     } catch {
       return {};
     }
+    if (inTab && params?.["app"] && !hosted) {
+      // Another app ALONE in a new tab, the whole window its own (`solo=1`, ./components/SoloApp).
+      // This strut's own page, so opened with this one as its opener — the tab starts with a copy
+      // of its sessionStorage, the key and person a host handed over (./api), and opens signed in —
+      // then cut loose.
+      href.searchParams.delete("open");
+      href.searchParams.set("solo", "1");
+      const w = window.open(href.href, "_blank");
+      if (w) w.opener = null;
+      return {};
+    }
+    if (inTab) href.searchParams.delete("open");
     if (OPENABLE.test(href.protocol)) window.open(href.href, "_blank", "noopener");
     else if (APP_SCHEME.test(href.protocol)) window.location.assign(href.href);
     return {};
@@ -591,6 +616,8 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   if (!win) throw new Error("the frame has no window yet");
   await bridge.connect(new PostMessageTransport(win, win));
   const identity = opts.identity;
+  /** The page's worker steps: its package's, when it names one. */
+  const steps = opts.worker ? workerSteps(opts.worker) : undefined;
   /** The host's own `step_run` as the app's viewer. */
   const stepRun = async (type: string, config: Record<string, unknown>): Promise<unknown> => {
     const r = (await client.request({ method: "tools/call", params: { name: "step_run", arguments: { type, config, app: identity } } })) as CallResult;
@@ -605,12 +632,12 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   };
   // A visitor who signed in with this browser's key withdraws through the
   // host's sheet (plans/browser-workers.md): it reads what they may ask now,
-  // then asks them where it goes. The page's `task/withdraw` and the account
-  // widget's button are the one flow.
-  const onWithdraw = opts.visitor && identity ? opts.handlers.onWithdraw : undefined;
-  const hostWithdraw = onWithdraw
+  // then asks them where it goes. The page's own call of its package's
+  // `withdraw` and the account widget's button are the one flow.
+  const onWithdraw = opts.visitor && identity && steps ? opts.handlers.onWithdraw : undefined;
+  const hostWithdraw = onWithdraw && steps
     ? async (msat?: number): Promise<WithdrawAnswer | null> => {
-        const me = (await stepRun("task/me", {})) as { payout?: { minMsat?: number; maxMsat?: number }; rate?: { perBtc?: Record<string, number> } } | undefined;
+        const me = (await stepRun(steps.me, {})) as { payout?: { minMsat?: number; maxMsat?: number }; rate?: { perBtc?: Record<string, number> } } | undefined;
         const maxMsat = typeof me?.payout?.maxMsat === "number" ? me.payout.maxMsat : 0;
         // Nothing to ask for: a refusal in the step's own form.
         if (!(maxMsat > 0)) throw new Error("over_balance: nothing can be withdrawn right now");
@@ -623,7 +650,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
       }
     : undefined;
   /** Is this call the page's own withdrawal, which the host answers? */
-  const hostsWithdrawal = (p: CallParams) => !!hostWithdraw && p.name === "step_run" && (p.arguments as { type?: unknown } | undefined)?.type === "task/withdraw" && signedInWithKey(from);
+  const hostsWithdrawal = (p: CallParams) => !!hostWithdraw && !!steps && isWithdrawal(p, steps.withdraw) && signedInWithKey(from);
   // A visitor's page: every call passes through as it is, but a priced
   // launch is paid for here and sent again (./visitor-pay `callPaying`).
   // Set once connected — `connect` sets the plain forwarder — and still
@@ -694,6 +721,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
           return a ? creditOf(a.status, a.body) : null;
         },
         ...(identity ? { run: stepRun } : {}),
+        ...(steps ? { steps } : {}),
         ...(signInFlow ? { signIn: signInFlow } : {}),
         ...(hostWithdraw ? { withdraw: hostWithdraw } : {}),
       }

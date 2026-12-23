@@ -82,7 +82,7 @@ export default function App() {
       </header>
 
       {error && (
-        <div className="flex items-start gap-2 rounded-md border border-destructive/40 p-3 text-sm text-destructive">
+        <div className="flex items-start gap-2 rounded-md border border-warning/40 p-3 text-sm text-warning">
           <AlertCircle className="mt-0.5 size-4 shrink-0" />
           <span>{error instanceof Error ? error.message : String(error)}</span>
         </div>
@@ -100,7 +100,7 @@ export default function App() {
               label="Wallet"
               value={wallet?.balance ? fmtSats(wallet.balance.msat) : "—"}
               sub={wallet?.balance?.usd !== undefined && wallet.rate ? `≈ ${fmtUsd(wallet.balance.usd)} at ${fmtUsd(wallet.rate)} per bitcoin` : (wallet?.error ?? "")}
-              note={cover ? <span className={cn(cover.short && "text-destructive")}>{cover.text}</span> : undefined}
+              note={cover ? <span className={cn(cover.short && "text-warning")}>{cover.text}</span> : undefined}
             />
             <Figure
               label="Owed as service"
@@ -198,10 +198,10 @@ export default function App() {
                         <TableCell className="max-w-64 truncate"><Badge variant="outline" className="mr-2">{s.kind}</Badge>{s.name}</TableCell>
                         <TableCell>{r.price ? priceLine(r.price) : s.kind === "expired" ? "" : "not sold now"}</TableCell>
                         <TableCell className="text-right">{r.calls}</TableCell>
-                        <TableCell className={cn("text-right", r.failed && "text-destructive")}>{r.failed}</TableCell>
+                        <TableCell className={cn("text-right", r.failed && "text-warning")}>{r.failed}</TableCell>
                         <TableCell className="text-right">{fmtUsd(r.earned)}</TableCell>
                         <TableCell className="text-right">{fmtUsd(r.cost)}</TableCell>
-                        <TableCell className={cn("text-right", r.margin < 0 && "text-destructive")}>{fmtUsd(r.margin)}</TableCell>
+                        <TableCell className={cn("text-right", r.margin < 0 && "text-warning")}>{fmtUsd(r.margin)}</TableCell>
                       </TableRow>
                     );
                   })}
@@ -289,7 +289,7 @@ function ByDay(props: { view: EarningsView; days: EarningsView | undefined; work
               <TableCell className="text-right">{d?.calls ?? 0}</TableCell>
               <TableCell className="text-right">{fmtUsd(d?.earned ?? 0)}</TableCell>
               <TableCell className="text-right">{fmtUsd(d?.cost ?? 0)}</TableCell>
-              <TableCell className={cn("text-right", (d?.margin ?? 0) < 0 && "text-destructive")}>{fmtUsd(d?.margin ?? 0)}</TableCell>
+              <TableCell className={cn("text-right", (d?.margin ?? 0) < 0 && "text-warning")}>{fmtUsd(d?.margin ?? 0)}</TableCell>
               <TableCell className="text-right">{received.has(day) ? fmtSats(received.get(day)!.msat) : ""}</TableCell>
               {deposited.size > 0 && <TableCell className="text-right">{add ? fmtSats(add.msat) : ""}</TableCell>}
               <TableCell className="text-right">{withdrawn.has(day) ? fmtSats(withdrawn.get(day)!.msat) : ""}</TableCell>
@@ -321,7 +321,7 @@ function Tile(props: { label: string; value: string; sub: string; loss?: boolean
   return (
     <div className="flex flex-col gap-1 rounded-lg border p-3">
       <Label>{props.label}</Label>
-      <div className={cn("text-lg font-semibold tabular-nums", props.loss && "text-destructive")}>{props.value}</div>
+      <div className={cn("text-lg font-semibold tabular-nums", props.loss && "text-warning")}>{props.value}</div>
       <div className="truncate text-xs text-muted-foreground" title={props.sub}>{props.sub}</div>
     </div>
   );

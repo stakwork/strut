@@ -1,7 +1,7 @@
 /**
  * PAYOUTS (plans/human-steps.md §8.2, item 5b): the payer's THIRD door. A
  * worker withdraws what passed its hold: their page asks for an amount
- * (`task/withdraw { msat }`), and strut keysends it to the Sphinx address
+ * (`<package>/withdraw { msat }`), and strut keysends it to the Sphinx address
  * their sign-in gave, with nobody's yes per payment, inside the switch, the
  * solvency check, the ledger's reserve, the minimum, the day's caps and one
  * payout on its way per worker. Each withdrawal is one payment.
@@ -26,28 +26,40 @@
  * goes through `withdraw`: kept on file, read, resolved, and booked through
  * the ledger's hooks. The worker pays the routing fee, at most its cap
  * (`defaultMaxFeeMsat`), so a payout leaves the wallet's cover as it was.
+ * When their address is on the LSP the wallet's own account is on
+ * (`Payer.lsp`, off the daemon's `GET /balance`), the keysend is paid inside
+ * that LSP's mixer, which charges no routing fee: the cap is none
+ * (`OWN_LSP_FEE_MSAT`), so they withdraw all of it, not all but 0.5%. A daemon that gives no address keeps the LSP's limit.
  *
  * TO AN INVOICE (plans/browser-workers.md, ruled 2026-12-03): a worker who
  * signed in with a browser's key has no Sphinx address. Their host page asks
  * them for an invoice and sends it, signed by that key, to `POST
- * /visitors/withdraw` — never through the page's `task/withdraw`, so a page
+ * /visitors/withdraw` — never through the page's `<package>/withdraw`, so a page
  * still chooses only an amount. `pay` then runs the same checks with these
  * differences: the amount is the invoice's; the wallet need only pay an
  * invoice (an NWC wallet can); the payout's key is the invoice's payment
  * hash, so one invoice is one payout; and the send is `withdrawals.payout`,
  * which has no cancel — a stale one waits for a person.
  *
- * Never on a services bag: createStrut hands it to the task service
- * (`deps.payouts`), whose worker's `withdraw` counts the call against the
- * worker's budget, and to the staff's `/tasks/payouts` routes.
+ * Never on a services bag itself: createStrut holds it for the staff's
+ * `/tasks/payouts` routes and `POST /visitors/withdraw`. What a bag carries
+ * is ONE PERSON'S DOOR (`of(actor, address)`, a `PayoutsCapability`): their
+ * balance and a withdrawal of an amount to the address their session
+ * carries, bound to them, on the bag of a call they made themself
+ * (`ctx.services.payouts`). It takes no actor and no invoice, so a step
+ * that holds it names nobody else and sends nothing anywhere but their own
+ * address; an invoice is paid only through `POST /visitors/withdraw`,
+ * signed by the person's key.
  */
 
 import { randomBytes } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { Bolt11Error, decodeBolt11 } from "./bolt11.js";
-import { defaultMaxFeeMsat } from "./fee.js";
+import { defaultMaxFeeMsat, OWN_LSP_FEE_MSAT } from "./fee.js";
 import type { LightningCapability } from "./lightning.js";
 import {
   DEFAULT_PAYOUT_SETTINGS,
+  ZERO_BALANCE,
   payoutMaxMsat,
   type LedgerStore,
   type PayeeBalance,
@@ -57,8 +69,14 @@ import {
   type PayoutSettings,
   type PayoutSettingsInput,
 } from "./ledger.js";
-import type { Payer } from "./payer.js";
-import { KEYSEND_STALE_MS, WithdrawError, type WithdrawAnswer, type Withdrawals } from "./withdrawals.js";
+import { sphinxAddressLsp, type Payer } from "./payer.js";
+import { levelOf, type Level } from "./levels.js";
+import { KEYSEND_STALE_MS, TEST_PERSON_REFUSAL, WithdrawError, type WithdrawAnswer, type Withdrawals } from "./withdrawals.js";
+
+/** The key a door hands a worker step the session's Sphinx address under,
+ *  on that call's bag alone (createStrut's `workerServicesOf`), beside the
+ *  caller's own payouts door. */
+export const WORKER_ADDRESS = "workerAddress";
 
 /** How long the solvency check waits for the wallet's balance. */
 export const PAYOUT_BALANCE_MS = 5_000;
@@ -66,7 +84,7 @@ export const PAYOUT_BALANCE_MS = 5_000;
  *  sent: the process stopped between its reserve and its send. */
 export const ORPHAN_AFTER_MS = 60_000;
 
-/** Why `task/withdraw` refused, as a code its page reads. */
+/** Why `<package>/withdraw` refused, as a code its page reads. */
 export type PayoutErrorCode =
   | "bad_request"
   | "bad_invoice"
@@ -77,6 +95,7 @@ export type PayoutErrorCode =
   | "wallet_unavailable"
   | "unknown_payout"
   | "not_here"
+  | "test_person"
   | PayoutRefusal;
 
 /** The payout on its way, as the worker and the staff see it. */
@@ -103,11 +122,11 @@ export class PayoutError extends Error {
   }
 }
 
-/** What `task/me` answers as `payout` (plans/human-steps.md §8.2). */
+/** What `<package>/me` answers as `payout` (plans/human-steps.md §8.2). */
 export interface PayoutView {
   /** Withdrawing is open here now — what strut knows without asking the
    *  wallet: the switch, a pay credential that can keysend, an address in
-   *  the session, strut's own task store. */
+   *  the session. */
   on: boolean;
   why?: "off" | "no_wallet" | "no_keysend" | "no_address" | "not_here";
   /** `lightning`: this sign-in carries no Sphinx address, and its host page
@@ -123,7 +142,7 @@ export interface PayoutView {
   out?: PayoutOut;
 }
 
-/** What `task/withdraw` answers: `settled`, `pending` (on its way: `task/me`
+/** What `<package>/withdraw` answers: `settled`, `pending` (on its way: `<package>/me`
  *  shows it) or `failed` (its reserve back), with the fee the worker was
  *  charged (0 until settled) and its cap. */
 export interface PayoutAnswer {
@@ -155,11 +174,32 @@ export interface PayoutsDeps {
   payer(): Promise<Payer | null>;
   /** The wallet's receive side: its balance, for the solvency check. */
   lightning(): LightningCapability | null;
-  /** The clock earnings are held by (the task store's). */
+  /** The clock earnings are held by. */
   now?(): number;
   balanceMs?: number;
   /** A payout's key: 32 random bytes in hex (a test's: its own). */
   key?(): string;
+  /** The exchange rate this server trusts (src/payments/rate.ts), for `view`'s
+   *  `rate`; absent on a server that reads none. */
+  rate?(): Promise<{ perBtc?: Record<string, number>; usdPerBtc: number; at: string; source: string }>;
+  /** A load test's person (src/tests.ts): never paid, refused before anything
+   *  is reserved or the payer asked. */
+  testPerson?(actor: string): boolean;
+}
+
+/** How long `view` waits on a rate the server has not read yet: as `<package>/me`. */
+const RATE_WAIT_MS = 1_500;
+
+/** Their XP (plans/worker-progress.md): everything they ever earned here in
+ *  whole sats, a withdrawal never lowering it, and the level it reaches. */
+export type PayeeXp = { sats: number } & Level;
+
+/** The exchange rate, to show fiat beside sats: units of each currency per
+ *  bitcoin by ISO 4217 code, when and where it was read. */
+export interface PayeeRate {
+  perBtc: Record<string, number>;
+  at: string;
+  source: string;
 }
 
 /** Where a withdrawal goes. `address`: the Sphinx address the session
@@ -169,11 +209,26 @@ export interface PayoutsDeps {
  *  shows in place of the invoice. */
 export type PayoutTo = { address?: string; msat: number } | { invoice: string; to?: string };
 
+/** One person's own door (`Payouts.of`), bound to them and the address
+ *  their session carries: `ctx.services.payouts` on a call they made. */
+export interface PayoutsCapability {
+  /** What they are owed here, held and withdrawable, and whether they may
+   *  withdraw now and how much; their XP and level, with a ledger; and the
+   *  exchange rate, when one can be read: a worker's page (`<package>/me`, or a
+   *  package's own worker steps) shows what strut's worker screen shows. */
+  view(): Promise<{ balance: PayeeBalance; payout: PayoutView; xp?: PayeeXp; rate?: PayeeRate }>;
+  /** They withdraw `msat`, what they receive, to the Sphinx address their
+   *  session carries (`pay`). Throws a `PayoutError` for a refusal. */
+  withdraw(o: { msat: number }): Promise<PayoutAnswer>;
+}
+
 export interface Payouts {
+  /** `actor`'s own door, with the Sphinx address their session carries. */
+  of(actor: string, address?: string): PayoutsCapability;
   /** A worker's withdrawal: the checks, the reserve, the send. Throws a
    *  `PayoutError` for a refusal. */
   pay(actor: string, o: PayoutTo): Promise<PayoutAnswer>;
-  /** `task/me`'s `payout`, from the balance it already read. */
+  /** Whether `actor` may withdraw now, from the balance already read. */
   view(actor: string, o: { address?: string; balance: PayeeBalance }): Promise<PayoutView>;
   settings(): Promise<PayoutSettings>;
   saveSettings(input: Omit<PayoutSettingsInput, "by" | "at">, by?: string): Promise<PayoutSettings>;
@@ -225,6 +280,16 @@ export function payoutMessage(challenge: string, to: { invoice: string } | { add
 }
 
 const sats = (msat: number) => `${(msat / 1000).toLocaleString("en-US", { maximumFractionDigits: 3 })} sats`;
+
+/** Whether `address`, a Sphinx address, is on the LSP the wallet's own
+ *  account is on (`Payer.lsp`), asked for at most `ms`: a keysend there is
+ *  paid inside its mixer, with no routing fee. Not known in time is no. */
+export async function inWalletsLsp(payer: Payer | null, address: string | undefined, ms: number): Promise<boolean> {
+  const theirs = address ? sphinxAddressLsp(address) : undefined;
+  if (!payer?.lsp || !theirs) return false;
+  const ours = await Promise.race([payer.lsp().catch(() => undefined), sleep(ms, undefined, { ref: false })]);
+  return ours === theirs;
+}
 
 /** The wallet's balance in msat, or undefined when it cannot be read in time. */
 export async function walletBalanceMsat(lightning: LightningCapability | null, ms: number): Promise<number | undefined> {
@@ -329,7 +394,34 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
   const used = () => new PayoutError("bad_invoice", "this invoice was already used here: make a new one");
 
   const api: Payouts = {
+    of(actor, address) {
+      const own = address ? { address } : {};
+      return Object.freeze({
+        view: async () => {
+          const ledger = await deps.ledgerIfAny();
+          const [balance, earned, rate] = await Promise.all([
+            ledger ? ledger.payeeBalance(actor, { now: now() }) : { ...ZERO_BALANCE },
+            ledger ? ledger.payeeEarned(actor) : undefined,
+            // No rate (the source down, or slow) is no figure, never an error and never a wait: sats are the truth.
+            deps.rate ? Promise.race([deps.rate().catch(() => undefined), sleep(RATE_WAIT_MS, undefined, { ref: false })]) : undefined,
+          ]);
+          const sats = earned === undefined ? undefined : Math.floor(earned / 1000);
+          return {
+            balance,
+            payout: await api.view(actor, { balance, ...own }),
+            ...(sats !== undefined ? { xp: { sats, ...levelOf(sats) } } : {}),
+            ...(rate ? { rate: { perBtc: { ...rate.perBtc, USD: rate.usdPerBtc }, at: rate.at, source: rate.source } } : {}),
+          };
+        },
+        // An amount, and the session's address: never an invoice or another
+        // address a step names.
+        withdraw: (o: { msat: number }) => api.pay(actor, { msat: o?.msat, ...own }),
+      });
+    },
+
     async pay(actor, o) {
+      // 0. A load test's person is never paid (plans/scale-tests.md ruling 6).
+      if (deps.testPerson?.(actor)) throw new PayoutError("test_person", TEST_PERSON_REFUSAL);
       // 1. Where it goes: the session's address, the actor's own — or, for a
       // sign-in that carries none, the invoice their host page sent.
       const { msat, address, key, invoice } = o && "invoice" in o ? toInvoice(actor, o) : toAddress(actor, o);
@@ -351,11 +443,13 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
       // still out already named.
       if (invoice && ((await ledger.payoutOf(key)) || (await ledger.withdrawalOf(key)) || (await deps.withdrawals.pending()).some((p) => p.paymentHash === key))) throw used();
       // 4. The reserve: the switch again, the minimum, one on its way, the
-      // balance, the day's caps — and the payout is out of the balance.
-      const maxFeeMsat = defaultMaxFeeMsat(msat);
+      // balance, the day's caps — and the payout is out of the balance. A
+      // keysend inside the wallet's own LSP holds back nothing for a fee.
+      const flat = !invoice && (await inWalletsLsp(payer, address, balanceMs));
+      const maxFeeMsat = flat ? OWN_LSP_FEE_MSAT : defaultMaxFeeMsat(msat);
       let r;
       try {
-        r = await ledger.reservePayout({ key, worker: actor, address, msat, maxFeeMsat, at });
+        r = await ledger.reservePayout({ key, worker: actor, address, msat, maxFeeMsat, ...(flat ? { flatFee: true } : {}), at });
       } catch (err) {
         // Two workers sent one invoice at the same moment: the table's key.
         if (invoice && err instanceof Error && /UNIQUE constraint failed: payouts\.key/.test(err.message)) throw used();
@@ -392,7 +486,9 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
       const own = addressIsActors(actor, o.address);
       const lightning = !own && !!browserKeyOf(actor);
       const why: PayoutView["why"] = !own && !lightning ? "no_address" : !s.on ? "off" : !payer ? "no_wallet" : own && !payer.keysend ? "no_keysend" : undefined;
-      const maxMsat = !why && !out ? payoutMaxMsat({ withdrawableMsat: o.balance.withdrawableMsat, workerLeftMsat: dayLeftMsat, serverLeftMsat, minMsat }) : 0;
+      // To their own Sphinx address on the wallet's LSP: no fee to hold back.
+      const flat = !why && !out && own && (await inWalletsLsp(payer, o.address, RATE_WAIT_MS));
+      const maxMsat = !why && !out ? payoutMaxMsat({ withdrawableMsat: o.balance.withdrawableMsat, workerLeftMsat: dayLeftMsat, serverLeftMsat, minMsat, ...(flat ? { flatFeeMsat: OWN_LSP_FEE_MSAT } : {}) }) : 0;
       return { on: !why, ...(why ? { why } : {}), ...(lightning ? { to: "lightning" as const } : {}), minMsat, dayLeftMsat, maxMsat, ...(out ? { out } : {}) };
     },
 

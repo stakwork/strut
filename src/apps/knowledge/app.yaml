@@ -13,10 +13,16 @@ description: >-
   here; and, for an admin, what the dream learned, cycle by cycle: what
   people said, the claims, and what each cycle's run changed. Strut ships
   it and seeds it on every server; it acts as its viewer.
-icon: network
+icon: concept-node
+csp:
+  resourceDomains:
+    - https://cdn.jsdelivr.net
 grants:
   workflows: []
   steps:
+    - graph/create-node
+    - graph/delete-node
+    - graph/edit-node
     - graph/find
     - graph/get-ontology
     - graph/graph-edges
@@ -33,6 +39,9 @@ grants:
     - knowledge/use
     - knowledge/sample
     - knowledge/cycles
+    - knowledge/query
+    - knowledge/schema-impact
+    - knowledge/delete-schema
     - proposal/list
     - proposal/get
     - proposal/decide

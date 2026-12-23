@@ -166,6 +166,11 @@ describe("serve.yaml", () => {
     const white = lucideIconSvg(await kitForTests(), "hand", "#fff") ?? "";
     assert.match(white, /<style>svg\{color:#fff\}<\/style><path d="M18 11V6/);
     assert.doesNotMatch(white, /prefers-color-scheme/);
+    // Built-in custom Concept Node icon (used by strut/knowledge).
+    const concept = lucideIconSvg(await kitForTests(), "concept-node") ?? "";
+    assert.match(concept, /stroke-width="1\.75".*<circle cx="12" cy="11\.5" r="3\.25"\/>/);
+    const conceptWhite = lucideIconSvg(await kitForTests(), "concept-node", "#fff") ?? "";
+    assert.match(conceptWhite, /<style>svg\{color:#fff\}<\/style><circle cx="12" cy="11\.5" r="3\.25"\/>/);
   });
 });
 
@@ -280,7 +285,9 @@ describe("a served box over a file: ref", () => {
     const tool = buildRegistryTools(["app/make-public"], strut.getRegistry(), ctx, (d: unknown) => d, { approve: new Set(["app/make-public"]) })["app_make_public"] as { execute(i: unknown, o: unknown): Promise<{ proposal: string }> };
     const { proposal } = await tool.execute({ name: "acme/hello/hello" }, { strutToolPath: "builder/turn/001-app_make_public" });
     const rec = (await (strut.services as { proposals: { get(id: string): Promise<Proposal | null> } }).proposals.get(proposal))!;
-    assert.match(rec.summary!, /Approving it fails: this strut server serves file:.*, whose serve\.yaml writes the public view at every deploy/);
+    const fails = rec.card!.fields.find((f) => f.label === "Approving it fails");
+    assert.equal(fails?.danger, true, "in place, never folded");
+    assert.match(fails!.value, /^this strut server serves file:.*, whose serve\.yaml writes the public view at every deploy$/);
     const res = await strut.app.request(`/proposals/${proposal}/decide`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ action: "accept" }) });
     const body = (await res.json()) as Proposal;
     assert.equal(body.status, "failed");

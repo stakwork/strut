@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import * as api from "../api";
-import { appToolInput, frameableHold, holdAddress, holdNavigation, namesApp, pageOpen, panelTarget, type PanelTarget } from "../app-links";
+import { appToolInput, frameableHold, holdAddress, holdNavigation, namesApp, pageOpen, panelAppTabAddress, panelTarget, type PanelTarget } from "../app-links";
 import { STATE_LABEL, appVersionRows, isHeld, isSeeded, liveRelease, modeChange, panelChip, panelKey, rowChange, when, type LiveChange } from "../app-versions";
 import { errorMessage } from "../helpers";
 import { ArrowLeftIcon, ArrowRightIcon, CloseIcon, ExternalIcon, ReloadIcon } from "../icons";
 import { useListedApp } from "../use-listed-app";
 import { AppHost, type HostedApp } from "./AppHost";
 import { ArtifactViewer } from "./ArtifactViewer";
+import { ShareLinkButton } from "./CopyButton";
 import { WidthResizer } from "./FlyoutResizer";
 
 // ── An app's page with a side panel beside it (plans/jamie-app.md §4) ──────
@@ -75,7 +76,7 @@ export function AppWithPanel(props: AppHostProps) {
             maxWidth={() => (splitRef.current?.clientWidth ?? window.innerWidth) - MAIN_MIN}
           />
           {"artifact" in panel
-            ? <ArtifactViewer path={panel.artifact} solo onClose={() => setPanel(null)} />
+            ? <ArtifactViewer path={panel.artifact} {...(panel.title ? { title: panel.title } : {})} {...(panel.gallery ? { gallery: panel.gallery } : {})} solo onClose={() => setPanel(null)} />
             : "hold" in panel
             ? <PanelHold key={`${panel.job}/${panel.hold}`} job={panel.job} hold={panel.hold} onClose={() => setPanel(null)} />
             : <PanelApp
@@ -238,6 +239,7 @@ function PanelApp(props: {
 }) {
   // Read again after a change to what is live: the chip and the version shown follow.
   const [again, setAgain] = useState(0);
+  const [reload, setReload] = useState(0);
   const { app, entry } = useListedApp(props.target.app, again);
   const mayRelease = useMayRelease();
   const toolInput = appToolInput(props.target.input);
@@ -262,6 +264,16 @@ function PanelApp(props: {
   const chip = app && entry && !app.peer ? panelChip(app.version, entry) : null;
   const [versionsOpen, setVersionsOpen] = useState(false);
   useEffect(() => setVersionsOpen(false), [props.target.app]);
+  const tabHref = panelAppTabAddress(location.href, props.target, props.theme);
+  // Opened with this page as its opener so the new tab copies sessionStorage
+  // (the key and person from ?key= or an embedding host) and opens signed in,
+  // then cut loose — matching `app-host.ts`'s `open=tab`.
+  const openTab = (e: MouseEvent) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    const w = window.open(tabHref, "_blank");
+    if (w) w.opener = null;
+  };
   return (
     <div class="app-panel-app">
       <div class="app-panel-head">
@@ -280,8 +292,33 @@ function PanelApp(props: {
               <span class="app-version-caret" aria-hidden="true">▾</span>
             </button>
           </span>
-        ) : app && <span class="app-panel-sub">{`${app.peer ? `@${app.peer} · ` : ""}${app.name} ${app.version}`}</span>}
-        <button class="copy-btn" onClick={props.onClose} aria-label="Close" title="Close"><CloseIcon /></button>
+        ) : (
+          <span class="app-panel-sub">{app ? `${app.peer ? `@${app.peer} · ` : ""}${app.name} ${app.version}` : ""}</span>
+        )}
+        <span class="app-panel-actions">
+          <button
+            type="button"
+            class="copy-btn"
+            onClick={() => { setAgain((n) => n + 1); setReload((n) => n + 1); }}
+            aria-label="Reload"
+            title="Reload"
+          >
+            <ReloadIcon size={12} />
+          </button>
+          <ShareLinkButton url={panelAppTabAddress(location.href, props.target)} label={`Share ${title}`} size={12} />
+          <a
+            class="copy-btn"
+            href={tabHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Open in new tab"
+            title="Open in new tab"
+            onClick={openTab}
+          >
+            <ExternalIcon size={12} />
+          </a>
+          <button class="copy-btn" onClick={props.onClose} aria-label="Close" title="Close"><CloseIcon /></button>
+        </span>
       </div>
       {versionsOpen && app && entry && (
         <PanelVersions
@@ -306,6 +343,7 @@ function PanelApp(props: {
           ? <AppHost
               key={`${app.peer ?? ""}/${app.name}@${app.version}`}
               app={app}
+              reload={reload}
               onNavigate={onNavigate}
               {...(props.theme ? { theme: props.theme } : {})}
               {...(toolInput ? { toolInput } : {})}

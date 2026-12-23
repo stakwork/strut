@@ -137,17 +137,16 @@ for (const tb of testBackends()) describe(`claims authoring on ${tb.name}`, { sk
     await ws.publishWorkflowByContent("candidate-1", "name: candidate-1\nsteps:\n  - id: a\n    type: log\n    config: { message: hi }\n", "candidate", undefined, AI_PUBLISHER);
   });
 
-  it("door one: the `claims` arg adds, is idempotent by exact text, never retires, and warns on zero", async () => {
+  it("door one: the `claims` arg adds, is idempotent by exact text, never retires; zero claims is an answer, not a warning", async () => {
     const none = await claims.applyClaimsArg(STEP, undefined, chat);
-    assert.deepEqual([none.count, none.added, none.existing], [0, 0, 0]);
-    assert.match(none.warning!, /NO claims/);
+    assert.deepEqual(none, { count: 0, added: 0, existing: 0 });
 
     const contract = [
       { text: "computes start/end inside the video's duration", checks: [EXEC, { description: "scrub to the cut and look — code cannot see framing" }] },
       { text: "fails loudly on a private video", checks: [{ type: "exec", config: { cmd: "test", args: ["-n", "{{ input.error.message }}"] }, name: "error surfaced" }] },
     ];
     const first = await claims.applyClaimsArg(STEP, contract, chat);
-    assert.deepEqual([first.count, first.added, first.existing, first.warning], [2, 2, 0, undefined]);
+    assert.deepEqual(first, { count: 2, added: 2, existing: 0 });
     const again = await claims.applyClaimsArg(STEP, contract, chat);
     assert.deepEqual([again.count, again.added, again.existing], [2, 0, 2], "a republish with the same arg is a no-op");
     const grown = await claims.applyClaimsArg(STEP, [contract[0]!, { text: "fetches only the requested caption languages", checks: [EXEC] }], chat);
@@ -339,6 +338,105 @@ for (const tb of testBackends()) describe(`claims authoring on ${tb.name}`, { sk
     assert.match(errOf(await claims.retireCheck(k1, chat)), /retired or superseded/);
   });
 
+  it("a package's claims follow its files at every install: a changed check edited in place, a new one added, a dropped check or claim retired; what anyone else wrote stays", async () => {
+    const PKG = "acme/clip";
+    const BOUNDS = "computes start/end inside the video's duration";
+    const LOUD = "fails loudly on a private video";
+    const sampled = { policy: "sample" as const, sampleRate: 0.05 };
+    const release = (o: { policy?: typeof sampled; extra?: boolean; loud?: { name?: string; description: string } } = {}) => [
+      {
+        text: BOUNDS,
+        checks: [
+          { type: "exec", config: { cmd: "true" }, name: "bounds hold", ...o.policy },
+          // Two unnamed checks of one step: each is the step's name.
+          { type: "exec", config: { cmd: "test", args: ["-n", "a"] }, ...o.policy },
+          { type: "exec", config: { cmd: "test", args: ["-n", "b"] }, ...o.policy },
+          ...(o.extra ? [{ type: "exec", config: { cmd: "true" }, name: "never empty" }] : []),
+        ],
+      },
+      { text: LOUD, checks: [o.loud ?? { description: "open a private video and look" }] },
+    ];
+    const apply = async (claimSpecs: ReturnType<typeof release>) => {
+      const [o] = await claims.applyPackageClaims([{ subject: STEP, claims: claimSpecs }], PKG);
+      assert.equal(o!.error, undefined, o!.error);
+      return o!;
+    };
+    const claimOf = async (text: string) => (await listed(STEP)).find((c) => c.text === text)!;
+    const supersedes = async (next: string, old: string) =>
+      Number((await backend.query(`MATCH ${d().node("x", "Check", { id: "$a" })}-[:SUPERSEDES]->${d().node("y", "Check", { id: "$b" })} RETURN count(*) AS c`, { a: next, b: old }))[0]!["c"]);
+
+    // The first install writes each claim, spoken by the package; again, nothing.
+    assert.deepEqual(await apply(release()), { name: STEP.name, added: 2, existing: 0 });
+    const v1 = await claimOf(BOUNDS);
+    const loud1 = await claimOf(LOUD);
+    assert.deepEqual([v1.speaker, ...v1.checks.map((k) => `${k.name} ${k.policy} ${k.publisher}`).sort()], [PKG, "bounds hold always acme/clip", "exec always acme/clip", "exec always acme/clip"]);
+    assert.deepEqual(await apply(release()), { name: STEP.name, added: 0, existing: 2 });
+    assert.deepEqual((await claimOf(BOUNDS)).checks.map((k) => k.id).sort(), v1.checks.map((k) => k.id).sort());
+
+    // A release that samples every check, renames the external one, and adds one: each edited in place on
+    // the same claim (the same step and config, whatever the name; the external by its place), the new one added.
+    const next = release({ policy: sampled, extra: true, loud: { name: "private video", description: "open a private video and read the error" } });
+    assert.deepEqual(await apply(next), { name: STEP.name, added: 0, existing: 2, checks: { added: 1, edited: 4, retired: 0 } });
+    const v2 = await claimOf(BOUNDS);
+    assert.equal(v2.id, v1.id, "the same claim");
+    assert.deepEqual(v2.checks.map((k) => [k.name, k.policy, k.sampleRate ?? null, k.publisher]).sort(), [
+      ["bounds hold", "sample", 0.05, PKG],
+      ["exec", "sample", 0.05, PKG],
+      ["exec", "sample", 0.05, PKG],
+      ["never empty", "always", null, PKG],
+    ]);
+    const argsOf = (k: { config?: unknown }) => JSON.stringify((k.config as { args?: unknown })?.args ?? null);
+    for (const old of v1.checks) {
+      const successor = v2.checks.find((k) => k.name === old.name && argsOf(k) === argsOf(old))!;
+      assert.equal(await supersedes(successor.id, old.id), 1, `${old.name} ${argsOf(old)}: its own successor`);
+      assert.equal(typeof (await claims.reader.getCheck(old.id))!.retired_at, "number");
+    }
+    const loud2 = await claimOf(LOUD);
+    assert.equal(loud2.id, loud1.id);
+    assert.deepEqual(loud2.checks.map((k) => [k.name, k.description]), [["private video", "open a private video and read the error"]]);
+    assert.equal(await supersedes(loud2.checks[0]!.id, loud1.checks[0]!.id), 1);
+    // The same release again edits nothing, though a successor is listed after the checks it was written beside.
+    assert.deepEqual(await apply(next), { name: STEP.name, added: 0, existing: 2 });
+
+    // A check the release drops is retired, when the package wrote it. What anyone else wrote stays: a person's
+    // edit of the package's check, a check of their own on its claim, and their claim of a sentence the package then ships.
+    const bounds = v2.checks.find((k) => k.name === "bounds hold")!;
+    const dropped = v2.checks.find((k) => k.name === "never empty")!;
+    const edited = idOf(await claims.editCheck(bounds.id, { policy: "always" }, human));
+    const theirs = idOf(await claims.addCheck(v1.id, { description: "watch one clip" }, human));
+    const KEEPS = "keeps the cut under a minute";
+    idOf(await claims.addClaim({ subjects: [STEP], text: KEEPS, checks: [EXEC] }, human));
+    const third = [{ ...next[0]!, checks: next[0]!.checks.filter((k) => k.name !== "never empty") }, next[1]!, { text: KEEPS, checks: [{ type: "exec", config: { cmd: "false" } }] }];
+    assert.deepEqual(await apply(third), { name: STEP.name, added: 0, existing: 3, checks: { added: 0, edited: 0, retired: 1 } });
+    const v3 = await claimOf(BOUNDS);
+    assert.deepEqual(v3.checks.map((k) => k.id).sort(), [...v2.checks.filter((k) => k.id !== bounds.id && k.id !== dropped.id).map((k) => k.id), edited, theirs].sort());
+    assert.equal(typeof (await claims.reader.getCheck(dropped.id))!.retired_at, "number");
+    assert.deepEqual(v3.checks.find((k) => k.id === edited)!.policy, "always", "the person's edit holds");
+    assert.deepEqual((await claimOf(KEEPS)).checks.map((k) => [k.config, k.publisher]), [[{ cmd: "true" }, "evan"]]);
+
+    // A claim the release rewords or drops is retired, and every one when the file is gone. A person's claim
+    // stays, and so does one of the package's that someone attached to another subject too.
+    idOf(await claims.attachClaim(loud2.id, CANDIDATE, human));
+    const WITHIN = "computes start/end within the video's duration";
+    assert.deepEqual(await apply([{ ...third[0]!, text: WITHIN }]), { name: STEP.name, added: 1, existing: 0, retired: 1 });
+    assert.deepEqual((await listed(STEP)).map((c) => `${c.text} ${c.speaker}`).sort(), [`${KEEPS} evan`, `${LOUD} ${PKG}`, `${WITHIN} ${PKG}`].sort());
+    assert.equal(typeof (await claims.reader.getClaim(v1.id))!.belief_valid_to, "number");
+    assert.deepEqual(await apply([]), { name: STEP.name, added: 0, existing: 0, retired: 1 });
+    assert.deepEqual((await listed(STEP)).map((c) => c.text).sort(), [KEEPS, LOUD].sort());
+
+    // One subject's claims that cannot be written are its outcome, retiring nothing; the next subject's are written.
+    const out = await claims.applyPackageClaims(
+      [
+        { subject: STEP, claims: [{ text: "names a step nobody has", checks: [{ type: "acme/clip/missing" }] }] },
+        { subject: SEEDED, claims: [{ text: "answers", checks: [EXEC] }] },
+      ],
+      PKG,
+    );
+    assert.match(out[0]!.error!, /step type "acme\/clip\/missing" not found/);
+    assert.deepEqual((await listed(STEP)).map((c) => c.text).sort(), [KEEPS, LOUD].sort());
+    assert.deepEqual(out[1], { name: SEEDED.name, added: 1, existing: 0 });
+  });
+
   it("attach / detach: one node shared across subjects, idempotent, re-attachable, and never orphaned", async () => {
     const id = idOf(await claims.addClaim({ subjects: [SEEDED], text: "answer is a bare string", checks: [EXEC] }, human));
     assert.deepEqual(await claims.attachClaim(id, CANDIDATE, chat), { ok: true, id, attached: true });
@@ -491,9 +589,8 @@ for (const tb of testBackends()) describe(`claims authoring on ${tb.name}`, { sk
     assert.deepEqual([created.ok, created.claims?.count, created.claims?.added], [true, 1, 1]);
     const edited = (await authoring.editStep("cand/step", STEP_SRC("cand/step", "two"), "d", contract)) as { claims?: { count: number; added: number; existing: number } };
     assert.deepEqual(edited.claims, { count: 1, added: 0, existing: 1 });
-    const bare = (await authoring.publishWorkflow("candidate-2", "name: candidate-2\nsteps:\n  - id: a\n    type: log\n    config: { message: hi }\n")) as { claims?: { count: number; warning?: string } };
-    assert.equal(bare.claims?.count, 0);
-    assert.match(bare.claims!.warning!, /NO claims/);
+    const bare = (await authoring.publishWorkflow("candidate-2", "name: candidate-2\nsteps:\n  - id: a\n    type: log\n    config: { message: hi }\n")) as { claims?: { count: number } };
+    assert.deepEqual(bare.claims, { count: 0, added: 0, existing: 0 });
 
     const deps = { workspace: ws, registry, store: new MemoryRunStore(), getRegistry, claims };
     const tools = buildTools(deps) as Record<string, { inputSchema: z.ZodObject; execute: (a: unknown) => Promise<Record<string, unknown>> }>;

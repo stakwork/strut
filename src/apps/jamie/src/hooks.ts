@@ -8,11 +8,13 @@
 // conversation forked (`conversation/fork`); the viewer's linked accounts
 // (`account/*`); the composer's drafts (`app/state`). An admin's Everyone
 // (plans/jamie-app.md §2.3) is the same list, read and fork with `everyone`.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { APP_STATE_STEP, fileData, useAppState, useStrutClient } from "@strut/kit";
-import { draftKey, draftOf, draftText, modelParams, sentModel, staleDrafts, type Draft } from "./lib/chat";
-import type { AccountLinks, AgentList, AgentModelList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, LinkOffer, ModelCatalog } from "./lib/types";
+import { APP_STATE_STEP, filesData, useAppState, useStrutClient, type StrutClient } from "@strut/kit";
+import { DEFAULT_EFFORT, draftKey, draftOf, draftText, modelParams, sentModel, staleDrafts, validEffort, type Draft } from "./lib/chat";
+import { staleSentPrds } from "./lib/prd-sent";
+import { conversationJobIds } from "./lib/trace";
+import type { AccountLinks, AgentList, AgentModelList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, JobView, LinkOffer, ModelCatalog, ProposalList } from "./lib/types";
 
 export const ASSISTANT = "orchestrator";
 /** How long one `conversation/get` is held: under the kit's feeds' 25 s, so a
@@ -44,6 +46,20 @@ export function useConversationList(opts: { archived?: boolean; q?: string; limi
   });
 }
 
+/** Pending proposals waiting on the viewer's approval (`proposal/list`). */
+export function usePendingProposals(enabled = true) {
+  const client = useStrutClient();
+  return useQuery({
+    queryKey: ["assistant", "proposals", "pending"] as const,
+    queryFn: () => client.run<ProposalList>("proposal/list", { status: "pending", limit: 20 }),
+    refetchInterval: LIST_INTERVAL_MS,
+    staleTime: 3_000,
+    enabled,
+    retry: false,
+    placeholderData: (prev) => prev,
+  });
+}
+
 /** A conversation's flags: a rename, archive or restore, seen. The list is
  *  read again after, so every row says what the server now says. */
 export function useUpdateConversation() {
@@ -67,13 +83,19 @@ export function useConversation(session: string | null, everyone = false) {
   const [view, setView] = useState<ConversationView | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [older, setOlder] = useState<{ turns: ConversationTurn[]; next?: number } | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [nudge, setNudge] = useState(0);
   const rev = useRef<number | undefined>(undefined);
+  const activeKey = useRef("");
+  activeKey.current = `${session ?? ""}:${everyone ? 1 : 0}`;
+  const loadingOlderRef = useRef(false);
 
   useEffect(() => {
     setView(null);
     setError(null);
     setOlder(null);
+    setLoadingOlder(false);
+    loadingOlderRef.current = false;
     rev.current = undefined;
   }, [session, everyone]);
 
@@ -115,9 +137,20 @@ export function useConversation(session: string | null, everyone = false) {
 
   const loadOlder = useCallback(async () => {
     const before = older ? older.next : view?.next;
-    if (!session || before === undefined) return;
-    const v = await client.run<ConversationView>("conversation/get", { session, limit: PAGE, before, ...(everyone ? { everyone: true } : {}) });
-    setOlder((o) => ({ turns: [...(o?.turns ?? []), ...v.turns], ...(v.next !== undefined ? { next: v.next } : {}) }));
+    if (!session || before === undefined || loadingOlderRef.current) return;
+    const key = activeKey.current;
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    try {
+      const v = await client.run<ConversationView>("conversation/get", { session, limit: PAGE, before, ...(everyone ? { everyone: true } : {}) });
+      if (activeKey.current !== key) return;
+      setOlder((o) => ({ turns: [...(o?.turns ?? []), ...v.turns], ...(v.next !== undefined ? { next: v.next } : {}) }));
+    } finally {
+      if (activeKey.current === key) {
+        loadingOlderRef.current = false;
+        setLoadingOlder(false);
+      }
+    }
   }, [client, session, everyone, older, view?.next]);
 
   return {
@@ -126,6 +159,7 @@ export function useConversation(session: string | null, everyone = false) {
     /** Newest first: the followed page, then what was paged in. */
     turns: [...(view?.turns ?? []), ...(older?.turns ?? [])],
     hasOlder: older ? older.next !== undefined : view?.next !== undefined,
+    loadingOlder,
     loadOlder,
     /** Read again now (after a send). */
     refresh: () => setNudge((n) => n + 1),
@@ -174,12 +208,35 @@ export function useAgentModels(names: readonly string[], read: (name: string) =>
 
 /** The viewer's model pick, remembered across their conversations
  *  (`useAppState`), and the model a turn sends with it now (`sentModel`).
- *  The composer's picker sets it; every turn the page launches — a message,
+ *  The composer's picker sets it and flushes at once so a quick close or
+ *  host tab switch never drops it; every turn the page launches — a message,
  *  and a job turn a card sends — runs on `sent`. */
 export function useModelPick(): { pick: string; set: (v: string) => void; sent: string } {
-  const [pick, set] = useAppState<string>("model", "");
+  const [pick, setPick, { flush }] = useAppState<string>("model", "");
   const models = useModels();
+  const set = useCallback(
+    (v: string) => {
+      setPick(v);
+      flush();
+    },
+    [setPick, flush],
+  );
   return { pick, set, sent: sentModel(pick, models.data) };
+}
+
+/** The viewer's reasoning effort pick, remembered across new conversations
+ *  (`useAppState`, key `"effort"`). Flushes immediately on change so reopening
+ *  Jamie always restores it. */
+export function useEffortPick(): { pick: string; set: (v: string) => void } {
+  const [raw, setPick, { flush }] = useAppState<string>("effort", DEFAULT_EFFORT);
+  const set = useCallback(
+    (v: string) => {
+      setPick(validEffort(v));
+      flush();
+    },
+    [setPick, flush],
+  );
+  return { pick: validEffort(raw), set };
 }
 
 /** How long typing pauses before a draft is kept: each write of the viewer's
@@ -191,8 +248,8 @@ const DRAFT_SAVE_MS = 300;
  * for the viewer (lib/chat.ts `draftKey`) so it is there again when they
  * come back: after another chat, or a reload. What is typed shows at once
  * and is kept once typing pauses, or at once when the slot changes or the
- * page goes; emptied (deleted, or sent) it is dropped at once. The setter
- * writes the slot it was made in.
+ * page goes or is hidden; emptied (deleted, or sent) it is dropped at once.
+ * The setter writes the slot it was made in.
  */
 export function useDraft(slot: string): [string, (text: string) => void] {
   const [saved, save] = useAppState<Draft | undefined>(draftKey(slot), undefined);
@@ -206,11 +263,19 @@ export function useDraft(slot: string): [string, (text: string) => void] {
   }, []);
   // Leaving a slot keeps what was typed in it.
   useEffect(() => flush, [slot, flush]);
-  // So does the page going: capturing, this runs ahead of the kit's own
-  // `pagehide`, which sends what is still unsent.
+  // So does the page going or being hidden (a phone switching apps may never
+  // fire `pagehide`): capturing on the window, this runs ahead of the kit's
+  // own listeners, which send what is still unsent.
   useEffect(() => {
+    const hidden = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
     window.addEventListener("pagehide", flush, true);
-    return () => window.removeEventListener("pagehide", flush, true);
+    window.addEventListener("visibilitychange", hidden, true);
+    return () => {
+      window.removeEventListener("pagehide", flush, true);
+      window.removeEventListener("visibilitychange", hidden, true);
+    };
   }, [flush]);
   const set = useCallback(
     (text: string) => {
@@ -234,7 +299,8 @@ export function useDraftSweep() {
     void client
       .run<{ state: Record<string, unknown> }>(APP_STATE_STEP, {})
       .then(({ state }) => {
-        const stale = staleDrafts(state, Date.now());
+        const now = Date.now();
+        const stale = [...staleDrafts(state, now), ...staleSentPrds(state, now)];
         if (stale.length) return client.run(APP_STATE_STEP, { set: Object.fromEntries(stale.map((k) => [k, null])) });
       })
       .catch(() => undefined);
@@ -256,7 +322,7 @@ export function useConcepts(query: string | null) {
     staleTime: 30_000,
     retry: false,
     queryFn: async () => {
-      const r = await client.run<{ nodes: Array<{ ref_id: string; name?: string; properties: Record<string, unknown> }> }>("graph/find", {
+      const r = await client.run<{ nodes: Array<{ ref_id: string; name?: string; properties: Record<string, unknown>; seeded?: boolean; seededRepo?: string }> }>("graph/find", {
         node_type: "Concept",
         ...(query ? { where: { name: { contains: query } } } : {}),
         orderBy: "name",
@@ -264,7 +330,13 @@ export function useConcepts(query: string | null) {
       });
       return r.nodes
         .filter((n) => !!n.name)
-        .map((n) => ({ ref_id: n.ref_id, name: n.name!, ...(typeof n.properties["description"] === "string" ? { description: n.properties["description"] } : {}) }));
+        .map((n) => ({
+          ref_id: n.ref_id,
+          name: n.name!,
+          ...(typeof n.properties["description"] === "string" ? { description: n.properties["description"] } : {}),
+          ...(n.seeded ? { seeded: true } : {}),
+          ...(n.seededRepo ? { seededRepo: n.seededRepo } : {}),
+        }));
     },
   });
 }
@@ -293,14 +365,16 @@ export function useConceptPage(name: string | undefined) {
 export function useSend() {
   const client = useStrutClient();
   return useMutation({
-    mutationFn: async (v: { session: string; prompt: string; context: Record<string, unknown>; model?: string; agent?: string; agentModel?: string; effort?: string; files?: readonly File[] }) => {
-      const attachments = v.files?.length ? await Promise.all(v.files.map(fileData)) : undefined;
+    mutationFn: async (v: { session: string; prompt: string; context: Record<string, unknown>; model?: string; agent?: string; agentModel?: string; effort?: string; about?: string; files?: readonly File[] }) => {
+      const attachments = v.files?.length ? await filesData(v.files, client) : undefined;
       return client.run<{ runId: string }>("run/launch", {
         workflow: ASSISTANT,
         // A coding agent's model is the turn's `input.model`; strut's own is `params.model`.
         input: { prompt: v.prompt, session: v.session, context: v.context, ...(v.agent ? { agent: v.agent, ...(v.agentModel ? { model: v.agentModel } : {}) } : {}) },
         ...modelParams(v.model ?? "", v.effort ?? ""),
         ...(attachments ? { attachments } : {}),
+        // A new chat about a node: linked as strut writes the chat.
+        ...(v.about ? { about: v.about } : {}),
       });
     },
   });
@@ -384,3 +458,66 @@ export function useReached(at: string | undefined): boolean {
   }, [end, reached]);
   return reached;
 }
+
+/** The time now (epoch ms), ticking periodically while the tab is visible so
+ *  relative timestamps ("4m ago", "1h ago") stay fresh without wasting work
+ *  in the background. Refreshes immediately when the tab becomes visible. */
+export function useNow(intervalMs = 30_000): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const id = setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) tick();
+    }, intervalMs);
+    const onVisible = () => {
+      if (!document.hidden) tick();
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(id);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [intervalMs]);
+  return now;
+}
+
+/** `job/get` as Jamie reads a job, with each run's Concepts: one entry that
+ *  `JobCard`, `CaptchaCard`, `PullRequestCard` and `useConversationJobs`
+ *  share, so each reads it the same way. */
+export function jobViewQuery(client: StrutClient, job: string) {
+  return {
+    queryKey: ["assistant", "job-view", job] as const,
+    queryFn: () => client.run<JobView>("job/get", { job, concepts: true }),
+  };
+}
+
+/** Read `job/get` for every job in the conversation (`jobViewQuery`, the
+ *  entry `JobCard`'s `useJob` refetches while the job runs), so nothing is
+ *  fetched twice: every job's runs and artifacts, for the artifacts panel.
+ *  Folded only when a read lands: `useQueries` hands back a new array every
+ *  render, and the thread renders every second while a turn's cache counts
+ *  down. */
+export function useConversationJobs(turns: readonly ConversationTurn[], enabled = true) {
+  const client = useStrutClient();
+  const jobIds = useMemo(() => (enabled ? conversationJobIds(turns) : []), [turns, enabled]);
+  const combine = useCallback(
+    (results: ReadonlyArray<{ data?: JobView }>) => {
+      const map = new Map<string, JobView>();
+      results.forEach((q, i) => {
+        if (q.data) map.set(jobIds[i]!, q.data);
+      });
+      return map;
+    },
+    [jobIds],
+  );
+  const jobsById = useQueries({
+    queries: jobIds.map((job) => ({
+      ...jobViewQuery(client, job),
+      staleTime: 5_000,
+      retry: false,
+    })),
+    combine,
+  });
+  return { jobsById };
+}
+

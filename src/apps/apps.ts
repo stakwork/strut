@@ -9,11 +9,13 @@
  * written. Under the meta surface's rules (`surface: "ai"` — `app/publish`,
  * a model's door) a manifest may not grant a sealed workflow or step, nor
  * `llm`, `agent` or `exec` as direct step grants (§5.1, §9): the workflow
- * is the unit of spend, nor name `hosts:` (plans/people-and-hosts.md §3). A
+ * is the unit of spend, nor widen `hosts:` (plans/people-and-hosts.md §3) or
+ * `grants.automations` past what the active version holds. A
  * person's `POST /apps` (`surface: "person"`) may grant anything, the
  * `peer: true` precedent — and a person may lift the
- * seal for one app and one workflow (./grants.ts: `app/grant`, accepted as
- * a proposal), after which the meta surface's publishes may name it. Built
+ * seal for one app and one workflow, or let it manage a workflow's
+ * schedules (./grants.ts: `app/grant`, accepted as a proposal), after which
+ * the meta surface's publishes may name it. Built
  * by `createStrut` into
  * `ctx.services.apps`; an embedder builds one with `createApps`.
  *
@@ -21,6 +23,13 @@
  * graph at every build and registers them at publish, before the version is
  * recorded (./graph-types.ts), on Neo4j and on a LadybugDB file alike; on
  * the filesystem workspace, which has no graph, it does not build.
+ *
+ * An app that declares kinds of work (`tasks:`) names the package whose
+ * work they are (`worker:`, src/human-provider.ts): they are checked at
+ * every build and handed to that package at publish, before the version is
+ * recorded; without `taskTypes` it does not build. A page that grants a
+ * `task/*` step is one written for the task store strut once kept, and
+ * does not build either.
  *
  * An app's own SQLite (./data.ts, plans/apps.md §4.4): a publish applies the
  * directory's `db/*.sql` migrations to the app's database after the build
@@ -50,19 +59,19 @@ import type { AppRef, StepRegistry } from "../core.js";
 import { globToRegExp } from "../closure.js";
 import { withLock } from "../jobs.js";
 import { isSealedStep } from "../sealed.js";
-import { servicesPastVisitor } from "../step-lint.js";
+import { servicesPastVisitor, servicesPastWorker } from "../step-lint.js";
 import { treeHash } from "../version.js";
 import { packagePrefixOf } from "../package-lookup.js";
 import { newestVersion, versionLabelOrder, type AppListEntry, type AppRecord, type AppRelease, type AppReleaseSummary, type Upstream, type VersionSource, type WorkspaceStore } from "../workspace.js";
 import type { GraphBackend } from "../graph/backend.js";
 import { buildApp, readBuildInfo, type BuildDeps, type BuildInfo, type BuildResult, type InstalledApp } from "./build.js";
 import { copyAppDir, isEmptyDir, isPreviewLabel, listAppFiles, reservedAppName, validateAppName } from "./files.js";
-import { memoryAppGrants, type AppGrant, type AppGrantStore } from "./grants.js";
+import { memoryAppGrants, type AppGrant, type AppGrantKind, type AppGrantStore } from "./grants.js";
 import { removeAppState } from "./state.js";
 import { checkAppGraph, registerAppGraph, type RegisteredGraph } from "./graph-types.js";
 import type { AppDatabases } from "./data.js";
 import type { Kit, KitLocation } from "./kit.js";
-import { readManifest, type AppManifest } from "./manifest.js";
+import { MANIFEST_FILE, readManifest, type AppHosts, type AppManifest } from "./manifest.js";
 import { evictVersionDir, keptVersions, readTree, readTreeText, recordTree, restoreSources, type AppTree } from "./objects.js";
 import { appDiff, SUMMARY_TIMEOUT_MS, type AppSummarizer } from "./summary.js";
 import type { AppCallLog, AppMonitor, AppUsageBrief } from "./monitor.js";
@@ -74,7 +83,25 @@ export const DEFAULT_TEMPLATE = "default";
 
 /** Never a direct grant from a model-written manifest (§5.1): a paid or
  *  shell-shaped step runs inside a workflow the app launches. */
-export const PAID_OR_SHELL_STEPS: readonly string[] = ["llm", "agent", "image", "exec", "remote/run-workflow", "remote/call", "remote/buy-credit"];
+export const PAID_OR_SHELL_STEPS: readonly string[] = ["llm", "agent", "image", "decide", "exec", "remote/run-workflow", "remote/call", "remote/buy-credit"];
+
+/** What `next`'s `hosts:` lets a host do that `active`'s does not: a host it
+ *  does not name, a step its entry does not list (as written, globs
+ *  included), `unlinked` where it has none. Only a person widens `hosts:`;
+ *  a model's version may keep what the active one has, or less. */
+function hostsAdded(next: AppHosts, active: AppHosts | undefined): string[] {
+  const out: string[] = [];
+  for (const [host, entry] of Object.entries(next)) {
+    const was = active?.[host];
+    if (!was) {
+      out.push(`"${host}" is a host the active version does not name`);
+      continue;
+    }
+    for (const step of entry.steps) if (!was.steps.includes(step)) out.push(`${host}: "${step}" is a step the active version does not list`);
+    if (entry.unlinked && !was.unlinked) out.push(`${host}: unlinked: true, which the active version does not have`);
+  }
+  return out;
+}
 
 /** One app as `app/get` and `GET /apps/:name` read it: the record, the
  *  version's files and build, and what has moved since. */
@@ -181,8 +208,19 @@ export type AppPublishResult =
       graph?: RegisteredGraph;
       /** The migrations (`db/*.sql`) the publish applied to the app's database. */
       migrations?: string[];
+      /** The task types it made (turned off) or changed (`tasks:`). */
+      tasks?: { created: string[]; changed: string[] };
     }
   | { ok: false; errors: string[]; warnings: string[] };
+
+/** Where an app's `tasks:` go: the package it names (`worker:`,
+ *  src/human-provider.ts). */
+export interface AppTaskTypes {
+  /** What is wrong with what `manifest` declares, one line each. */
+  check(manifest: AppManifest, app?: string): Promise<string[]>;
+  /** Make or update the types it declares, as `app`'s. */
+  declare(app: string, manifest: AppManifest, by?: string): Promise<{ created: string[]; changed: string[] }>;
+}
 
 /** What `preview` hosts: the directory as built, under a label of its own. */
 export interface AppPreview {
@@ -350,6 +388,13 @@ export interface AppsCapability {
    *  before ./objects.ts) and drop the directories no longer kept: a boot
    *  step. A directory whose files no longer match its version is left alone. */
   compact(): Promise<{ recorded: number; evicted: number; mismatched: string[] }>;
+  /** Build again each live page that is behind an installed app it imports
+   *  (`stale`): at boot, where a strut release brings a new strut/views, and
+   *  with `importing` once that app was published. The version stays, as a
+   *  seed's does; a page that no longer builds keeps the document it has,
+   *  and the versions older releases name are left alone. `stopped` ends it
+   *  between pages. */
+  rebuildStale(opts?: { importing?: string; stopped?: () => boolean }): Promise<{ rebuilt: string[]; failed: string[] }>;
   /** Pin the app as a tab a host shows (`AppMetadata.pinned`), or unpin it.
    *  A tab is what people use, so pinning an app that follows latest also
    *  HOLDS it at the version it shows (plans/app-releases.md, ruled
@@ -363,11 +408,15 @@ export interface AppsCapability {
   grantsOf(name: string): Promise<AppGrant[]>;
   /** A PERSON's grant of a sealed workflow to one app — `app/grant` on an
    *  accepted proposal, or `POST /apps/:name/grants`. Refused for a workflow
-   *  that is not there or not sealed (a manifest grants that itself). */
-  grant(name: string, workflow: string, opts?: { by?: string; proposal?: string }): Promise<AppGrant>;
+   *  that is not there or not sealed (a manifest grants that itself). With
+   *  `kind: "automations"`, a workflow (or a `*` glob) whose schedules the
+   *  app's pages may manage: its `grants.automations` may name it. */
+  grant(name: string, workflow: string, opts?: { by?: string; proposal?: string; kind?: AppGrantKind }): Promise<AppGrant>;
   /** Take a grant back; false when there was none. The app's published
-   *  versions keep naming it, and their calls to it are refused. */
-  revoke(name: string, workflow: string): Promise<boolean>;
+   *  versions keep naming it: their calls to a sealed workflow are refused,
+   *  and a model's publish may no longer add an automations entry on its
+   *  strength (the active version's own entries it may keep). */
+  revoke(name: string, workflow: string, kind?: AppGrantKind): Promise<boolean>;
   /** Strut's template names. */
   templates(): Promise<string[]>;
   /** The build's dependencies, for a caller that builds elsewhere. */
@@ -390,6 +439,9 @@ export interface AppsDeps {
   /** The graph an app's declared types are checked against and registered
    *  on (./graph-types.ts). Absent: an app that declares any does not build. */
   graph?: GraphBackend;
+  /** The package an app's `tasks:` are checked against and handed to
+   *  (src/human-provider.ts). Absent: an app that declares any does not build. */
+  taskTypes?: AppTaskTypes;
   /** A person's grants of sealed workflows (./grants.ts). Default: in memory. */
   grants?: AppGrantStore;
   /** Where the viewers' state lives (./state.ts), dropped with the app. */
@@ -570,9 +622,22 @@ export function createApps(deps: AppsDeps): AppsCapability {
     ...(deps.now ? { now: deps.now } : {}),
   });
 
+  /** The upstream of a package's WORKER step: `worker: true` on its
+   *  definition and named in its package's `provides.worker`, which a
+   *  signed-in visitor's call runs with the package's own reach
+   *  (src/apps/tools.ts `packageWorker`). */
+  const workerUpstream = async (type: string, registry: StepRegistry) => {
+    if (registry[type]?.worker !== true) return undefined;
+    const meta = await workspace.getStepMetadata(type).catch(() => null);
+    const up = meta?.versions[meta.active]?.upstream;
+    return up?.provides?.worker?.includes(type) ? up : undefined;
+  };
+
   /** A WARNING for each custom step the app grants that reaches a service a
    *  visitor's call never carries (src/step-lint.ts `servicesPastVisitor`):
-   *  a member's page runs it, a public page's — every worker's — fails. */
+   *  a member's page runs it, a public page's — every worker's — fails. A
+   *  package's worker step is warned only for what even a worker's call
+   *  lacks (`servicesPastWorker`). */
   const pastVisitor = async (manifest: AppManifest): Promise<string[]> => {
     const registry = deps.getRegistry?.() ?? {};
     const types = new Set<string>();
@@ -583,10 +648,17 @@ export function createApps(deps: AppsDeps): AppsCapability {
     const out: string[] = [];
     for (const type of types) {
       const src = await workspace.getStepSource(type).catch(() => null);
-      const past = src?.origin === "custom" ? servicesPastVisitor(src.code) : [];
+      if (src?.origin !== "custom") continue;
+      const worker = await workerUpstream(type, registry);
+      const past = worker ? servicesPastWorker(src.code, worker) : servicesPastVisitor(src.code);
       if (!past.length) continue;
+      const uses = past.map((s) => `ctx.services.${s}`).join(", ");
+      if (worker) {
+        out.push(`grants.steps: "${type}" uses ${uses}, which a worker's call never carries — it fails for every worker`);
+        continue;
+      }
       out.push(
-        `grants.steps: "${type}" uses ${past.map((s) => `ctx.services.${s}`).join(", ")}, which a visitor's call never carries — ` +
+        `grants.steps: "${type}" uses ${uses}, which a visitor's call never carries — ` +
           `a member's page runs it, but on a public page it fails for every visitor, each worker who signs in through Peel included. ` +
           `Keep what the page lists in rows of a type the app declares (data.graph) or in useAppState, and do shell, file or ` +
           `app-database work in a workflow the app grants and launches (the App Concept, "Signed-in visitors")`,
@@ -595,11 +667,26 @@ export function createApps(deps: AppsDeps): AppsCapability {
     return out;
   };
 
-  /** What a build checks of the manifest: the graph types (./graph-types.ts)
-   *  and the granted steps a visitor cannot run (`pastVisitor`). */
+  /** What a build checks of the manifest: the graph types (./graph-types.ts),
+   *  the kinds of work it declares (src/human-provider.ts), a grant of a
+   *  step of the task store strut once kept, and the granted steps a visitor
+   *  cannot run (`pastVisitor`). */
   const manifestCheck = async (manifest: AppManifest, name?: string) => {
     const graph = await checkAppGraph(manifest, deps.graph, name);
-    return { errors: graph.errors, warnings: [...graph.warnings, ...(await pastVisitor(manifest))] };
+    const tasks = !Object.keys(manifest.tasks ?? {}).length
+      ? []
+      : deps.taskTypes
+        ? await deps.taskTypes.check(manifest, name)
+        : [`${MANIFEST_FILE}: tasks: this strut server hands no kinds of work to a package, so an app here declares none`];
+    // A worker's page calls its package's worker steps: `task/*` were the
+    // steps of a task store strut no longer keeps.
+    const old = manifest.grants.steps.filter((t) => t.startsWith("task/"));
+    const gone = old.length
+      ? [
+          `${MANIFEST_FILE}: grants.steps: ${old.join(", ")} ${old.length === 1 ? "is" : "are"} not ${old.length === 1 ? "a step" : "steps"} here — work by people is a package's: name it (worker: <publisher>/<name>) and grant its steps (<publisher>/<name>/${old[0]!.slice("task/".length)})`,
+        ]
+      : [];
+    return { errors: [...graph.errors, ...tasks, ...gone], warnings: [...graph.warnings, ...(await pastVisitor(manifest))] };
   };
 
   /** The check a build of `dir` runs; nothing when its manifest does not
@@ -613,10 +700,22 @@ export function createApps(deps: AppsDeps): AppsCapability {
    *  workflow a person granted `name` aside (./grants.ts). */
   const refusedGrants = async (manifest: AppManifest, name: string): Promise<string[]> => {
     const out: string[] = [];
+    // What the active version holds no model wrote: a person (or strut's
+    // seed, or a package install) did. Read once, when a rule below needs it.
+    let activeManifest: Promise<AppManifest | undefined> | undefined;
+    const activeOf = () => (activeManifest ??= workspace.getApp(name).then((r) => r?.manifest, () => undefined));
     // Which host may call the app's tools, as whom, is a person's call (as
-    // `peer:` on a workflow): plans/people-and-hosts.md §3.
+    // `peer:` on a workflow): plans/people-and-hosts.md §3. A model's
+    // version keeps what the active version has, or less.
     if (manifest.hosts && Object.keys(manifest.hosts).length) {
-      out.push(`hosts: only a person lets a host call an app's tools (plans/people-and-hosts.md §3) — drop the key; over an app whose hosts: a person wrote, your version closes it to those hosts until a person publishes one with it again`);
+      const active = (await activeOf())?.hosts;
+      const added = hostsAdded(manifest.hosts, active);
+      if (added.length) {
+        out.push(
+          `hosts: only a person lets a host call an app's tools (plans/people-and-hosts.md §3) — ` +
+            (active && Object.keys(active).length ? `${added.join("; ")}. Keep the active version's hosts: as it is, or less` : `drop the key`),
+        );
+      }
     }
     const registry = deps.getRegistry?.() ?? {};
     for (const g of manifest.grants.steps) {
@@ -630,17 +729,29 @@ export function createApps(deps: AppsDeps): AppsCapability {
       const sealed = isSealedStep(g, registry) ? g : glob ? Object.keys(registry).find((t) => re!.test(t) && isSealedStep(t, registry)) : undefined;
       if (sealed) out.push(`grants.steps: "${g}" ${sealed === g ? "is" : `reaches "${sealed}",`} sealed — a person may grant it (POST /apps); the meta surface may not (plans/apps.md §9)`);
     }
-    for (const key of ["workflows", "automations"] as const) {
-      for (const wf of manifest.grants[key]) {
-        const flow = await workspace.getWorkflow(wf).catch(() => null);
-        if (!flow?.sealed) continue;
-        if (key === "workflows" && (await grants.has(name, wf))) continue;
+    // Managing schedules as the viewer is a person's grant, like a host (above):
+    // a model's version names what the active version names (a glob covering
+    // a narrower entry), or what a person granted the app (./grants.ts, kind
+    // `automations`: `app/grant { automations }` on their yes). Anything more
+    // waits for that grant.
+    if (manifest.grants.automations.length) {
+      const granted = (await grants.list(name)).filter((g) => g.kind === "automations").map((g) => g.workflow);
+      const approved = [...((await activeOf())?.grants.automations ?? []), ...granted].map(globToRegExp);
+      const added = manifest.grants.automations.filter((w) => !approved.some((re) => re.test(w)));
+      if (added.length) {
+        const list = added.map((w) => JSON.stringify(w)).join(", ");
         out.push(
-          key === "workflows"
-            ? `grants.workflows: "${wf}" is a sealed workflow — only a person may grant it to an app: say in your reply that ${name} needs "${wf}" granted (the assistant proposes app/grant { name: "${name}", workflow: "${wf}" }, a person approves it), then publish again`
-            : `grants.${key}: "${wf}" is a sealed workflow — a person may grant it (POST /apps); the meta surface may not (plans/apps.md §9)`,
+          `grants.automations: ${list} — only a person lets an app manage a workflow's schedules (they run unattended, as its owner), and neither the active version of ${name} nor a person's grant covers ${added.length === 1 ? "it" : "them"}. ` +
+            `Ask for it with app/grant { name: "${name}", automations: [${list}] }: a person approves it on a card (where you hold no app/grant, say in your reply that ${name} needs it: the assistant asks). Once approved, publish again`,
         );
       }
+    }
+    for (const wf of manifest.grants.workflows) {
+      const flow = await workspace.getWorkflow(wf).catch(() => null);
+      if (!flow?.sealed || (await grants.has(name, wf))) continue;
+      out.push(
+        `grants.workflows: "${wf}" is a sealed workflow — only a person may grant it to an app: say in your reply that ${name} needs "${wf}" granted (the assistant proposes app/grant { name: "${name}", workflow: "${wf}" }, a person approves it), then publish again`,
+      );
     }
     return out;
   };
@@ -686,7 +797,7 @@ export function createApps(deps: AppsDeps): AppsCapability {
 
   const inert = async (manifest: AppManifest): Promise<string[]> => {
     const out: string[] = [];
-    for (const wf of new Set([...manifest.grants.workflows, ...manifest.grants.automations])) {
+    for (const wf of new Set([...manifest.grants.workflows, ...manifest.grants.automations.filter((g) => !g.includes("*"))])) {
       if (!(await workspace.getWorkflowMetadata(wf).catch(() => null))) out.push(wf);
     }
     return out;
@@ -829,6 +940,16 @@ export function createApps(deps: AppsDeps): AppsCapability {
       if (migrated && !migrated.ok) return { ok: false, errors: migrated.errors, warnings: [...check.warnings, ...built.warnings, ...migrated.warnings] };
       // The types before the version: a version is never live without them.
       const graph = deps.graph && built.manifest.data?.graph ? await registerAppGraph(built.manifest, deps.graph, name) : undefined;
+      // So are the task types it answers — but not from a version put
+      // beside the active one (a package update beside a fork).
+      let tasks: { created: string[]; changed: string[] } | undefined;
+      if (deps.taskTypes && opts.activate !== false && Object.keys(built.manifest.tasks ?? {}).length) {
+        try {
+          tasks = await deps.taskTypes.declare(name, built.manifest, opts.actor);
+        } catch (err) {
+          return { ok: false, errors: [`${MANIFEST_FILE}: tasks: ${err instanceof Error ? err.message : String(err)}`], warnings: [...check.warnings, ...built.warnings, ...(migrated?.warnings ?? [])] };
+        }
+      }
       const publisher = opts.publisher ?? (opts.surface === "ai" ? "ai" : undefined);
       const r = await workspace.publishApp(name, built.hash, built.manifest, {
         ...(publisher !== undefined ? { publisher } : {}),
@@ -873,10 +994,18 @@ export function createApps(deps: AppsDeps): AppsCapability {
         changed: r.changed,
         hash: built.hash,
         bytes: built.bytes,
-        warnings: [...check.warnings, ...built.warnings, ...(migrated?.warnings ?? [])],
+        warnings: [
+          ...check.warnings,
+          ...built.warnings,
+          ...(migrated?.warnings ?? []),
+          ...(tasks?.created.length
+            ? [`tasks: ${tasks.created.join(", ")} made ${built.manifest.worker ? `in ${built.manifest.worker}` : "turned off"} — an admin turns ${tasks.created.length === 1 ? "it" : "each"} on in ${built.manifest.worker ? "that package's admin page" : "the Workers app"}`]
+            : []),
+        ],
         live: !held,
         ...(graph && (graph.types.length || graph.edges.length) ? { graph } : {}),
         ...(migrated?.applied.length ? { migrations: migrated.applied } : {}),
+        ...(tasks && (tasks.created.length || tasks.changed.length) ? { tasks } : {}),
         ...(held
           ? {
               liveVersion: held.active,
@@ -995,6 +1124,40 @@ export function createApps(deps: AppsDeps): AppsCapability {
       return { recorded, evicted, mismatched };
     },
 
+    async rebuildStale({ importing, stopped } = {}) {
+      const rebuilt: string[] = [];
+      const failed: string[] = [];
+      const again = async (name: string, version: string): Promise<void> => {
+        const at = await workspace.materializeAppVersion(name, version).catch(() => null);
+        if (!at) return; // deleted since it was listed
+        await withLock(`app-version:${at.path}`, async () => {
+          // No build: a folder no longer kept, made and built when it is next read (`ensure`).
+          const build = await readBuildInfo(at.path);
+          if (!build || (importing && !build.imports.some((i) => i.name === importing))) return;
+          const now = await Promise.all(build.imports.map((i) => workspace.getApp(i.name, i.pinned ? i.version : undefined).catch(() => null)));
+          // One that is gone leaves nothing to build the page with.
+          if (now.some((a) => !a) || now.every((a, i) => a!.hash === build.imports[i]!.hash)) return;
+          const tmp = join(dirname(at.path), `.rebuild-${version}-${process.pid}-${Date.now()}`);
+          try {
+            await copyAppDir(at.path, tmp, { dist: false });
+            const built = await buildApp(tmp, buildDeps(name));
+            if (!built.ok) throw new Error(built.errors.join("; "));
+            if (built.hash !== at.hash) throw new Error("its files no longer match the version");
+            await rename(join(at.path, "dist"), join(tmp, ".was"));
+            await rename(join(tmp, "dist"), join(at.path, "dist"));
+            rebuilt.push(`${name}@${version}`);
+          } finally {
+            await rm(tmp, { recursive: true, force: true });
+          }
+        });
+      };
+      for (const { name, activeVersion } of await workspace.listApps()) {
+        if (stopped?.()) break;
+        await again(name, activeVersion).catch((err) => failed.push(`${name}@${activeVersion}: ${err instanceof Error ? err.message : String(err)}`));
+      }
+      return { rebuilt, failed };
+    },
+
     async pin(name, pinned, opts) {
       // The hold first: a version that no longer builds pins nothing.
       const rec = pinned ? await workspace.getApp(name) : null;
@@ -1014,18 +1177,22 @@ export function createApps(deps: AppsDeps): AppsCapability {
 
     async grant(name, workflow, opts) {
       validateAppName(name);
-      const flow = await workspace.getWorkflow(workflow).catch(() => null);
-      if (!flow) throw new Error(`no workflow "${workflow}" on this strut server`);
-      if (!flow.sealed) throw new Error(`"${workflow}" is not sealed: an app's manifest grants it in grants.workflows, no person's grant needed`);
+      const automations = opts?.kind === "automations";
+      if (!automations) {
+        const flow = await workspace.getWorkflow(workflow).catch(() => null);
+        if (!flow) throw new Error(`no workflow "${workflow}" on this strut server`);
+        if (!flow.sealed) throw new Error(`"${workflow}" is not sealed: an app's manifest grants it in grants.workflows, no person's grant needed`);
+      }
       return grants.add(name, {
         workflow,
+        ...(automations ? { kind: "automations" as const } : {}),
         at: (deps.now ? deps.now() : new Date()).toISOString(),
         ...(opts?.by ? { by: opts.by } : {}),
         ...(opts?.proposal ? { proposal: opts.proposal } : {}),
       });
     },
 
-    revoke: (name, workflow) => grants.remove(name, workflow),
+    revoke: (name, workflow, kind) => grants.remove(name, workflow, kind),
 
     async templates() {
       const { readdir } = await import("node:fs/promises");

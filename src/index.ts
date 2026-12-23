@@ -202,6 +202,7 @@ export {
   type ResolvedModel,
   type ModelOption,
   type ModelCatalog,
+  type PromptCachePolicy,
   type LlmAuth,
   type LlmAuthContext,
   type LlmAuthResult,
@@ -266,6 +267,8 @@ export {
   type SinkEvent,
 } from "./events-sink.js";
 
+// A link that opens one run file for a while (`ctx.services.fileLinks`).
+export { fileLinks, SMALL_PX, type FileLinksCapability } from "./file-links.js";
 // Standard capabilities — the http + secrets + artifacts + shell services adapter steps build on.
 export {
   standardServices,
@@ -385,12 +388,15 @@ export {
   briefOf,
   proposalUrl,
   PROPOSAL_RESULT_PREFIX,
+  // Whether a step's person is an admin here: what a package's admin-only step asks.
+  isAdmin,
 } from "./proposals.js";
 // The job INDEX (plans/job-index.md) — what `GET /jobs[/:id]` and the
 // `job/*` steps read — and the thread fold it serves (plans/jobs-sidebar.md).
 export {
   type JobIndex,
   type JobIndexDeps,
+  type JobList,
   type JobListing,
   type JobView,
   type JobRunView,
@@ -488,9 +494,9 @@ export {
 // Default filesystem-backed server (a thin wrapper over createStrut).
 export { getApp, startServer } from "./server.js";
 
-// Graph backend — jarvis-compatible Neo4j writes/reads over bolt, no jarvis
-// in the loop (plans/jarvis-graph-compat.md). Opt-in: nothing here runs
-// unless a consumer opens a backend.
+// Graph backend — Neo4j writes/reads over bolt, or one LadybugDB file
+// (plans/jarvis-graph-compat.md, plans/ladybug-backend.md). Opt-in: nothing
+// here runs unless a consumer opens a backend.
 export {
   Bolt,
   graphConfigFromEnv,
@@ -500,7 +506,6 @@ export {
 export {
   STRUT_SCHEMAS,
   STRUT_EDGES,
-  JARVIS_SOURCED_EDGES,
   STRUT_DOMAIN,
   STRUT_DOMAIN_LABEL,
   getStrutSchema,
@@ -530,7 +535,19 @@ export {
   CHECK_TYPE,
   EVIDENCE_TYPE,
   CLAIM_EDGES,
+  SEALED_CLAIMS_NAMESPACE,
+  isSealedNamespace,
   DEFAULT_FRESHNESS_DAYS,
+  COMPARE_ALPHA,
+  claimCountOf,
+  clopperPearsonLow,
+  compareClaimStats,
+  fisherExactTwoSided,
+  canonicalParams,
+  testCaseId,
+  type ClaimCount,
+  type CompareOutcome,
+  type ConceptVersionScope,
   type SubjectRef,
   type VersionRef,
   type ClaimsReaderDeps,
@@ -550,10 +567,18 @@ export {
   type EvidenceMode,
   type EvidenceStatus,
 } from "./graph/claims.js";
-export { conceptVersionOf, readConceptVersion } from "./graph/concept-version.js";
+export {
+  conceptVersionOf,
+  conceptTreeVersionOf,
+  readConceptVersion,
+  readConceptTreeVersion,
+  type ConceptPageForVersion,
+  type ConceptTreeNodeForVersion,
+} from "./graph/concept-version.js";
 export { ClaimsWriter, ClaimsError, boundedName, type CheckData, type ClaimsErrorCode } from "./graph/claims-writer.js";
 export {
   buildClaimsAuthoring,
+  nodeClaimsCapability,
   toSubjectRef,
   type ClaimsAuthoring,
   type ClaimsAuthoringDeps,
@@ -608,6 +633,9 @@ export {
   type VerifierDeps,
   type VerifyResult,
   type JobVerifyResult,
+  type NodeCheckSubject,
+  type NodeVerifyOptions,
+  type NodeVerifyResult,
   type VerifiedCheck,
   type LastVerify,
   type SkipReason,
@@ -644,7 +672,7 @@ export {
   type GraphValidationCode,
 } from "./graph/node-writer.js";
 export { EdgeWriter, type EdgeInput, type EdgeWriteResult } from "./graph/edge-writer.js";
-export { SchemaResolver, EDGE_TYPES_ALLOWLIST, type NodeSchema, type EdgeSchemaMatch } from "./graph/schema-resolver.js";
+export { SchemaResolver, type NodeSchema, type EdgeSchemaMatch } from "./graph/schema-resolver.js";
 export { MiniLMEmbedder, EmbeddingPass, EMBEDDING_DIM, type EmbeddingPassOptions, type EmbeddingPassStatus } from "./graph/embeddings.js";
 export {
   type GraphReader,
@@ -803,6 +831,20 @@ export {
   type RateSource,
 } from "./payments/rate.js";
 export { createPayments, receiveProvider, type Payments } from "./payments/wallet.js";
+// The pay door (src/payments/package-pay.ts): what a package with
+// `requires.pay` holds as `ctx.services.pay`.
+export type { PayCapability, PackageEarning, PackageAdjustment, PayBookInput, PayAdjustInput, PayTakeBackResult, PayRestoreResult, PayAccount, PayHoldInput, PayCharge } from "./payments/package-pay.js";
+// A package invites people to its own pages (`ctx.services.invites`, `requires.invites`).
+export type { InvitesCapability, PackageInvite, PackageInviteInput, TakenInvite } from "./payments/package-invites.js";
+export type { PayeeBalance } from "./payments/ledger.js";
+// A person's own door to their balance and withdrawal (`ctx.services.payouts`
+// on a call they make on an app door), for a package's step that types it.
+export type { PayoutAnswer, PayoutsCapability, PayoutView } from "./payments/payouts.js";
+// The files a page sends, read as strut's own steps read them
+// (src/ai/attachments.ts): inline, or sent in parts first (`upload`, the
+// kit's fileData over 10 MB) and taken by the call that names it, held to the
+// same caps. For a package's worker steps, which take a page's files too.
+export { parseAttachments, normalizeType, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_IMAGE_BYTES, MAX_ATTACHMENTS_TOTAL_BYTES, type Attachment, type AttachmentInput } from "./ai/attachments.js";
 // The credit token (plans/paid-runs.md §4): L402 macaroons as strut mints and
 // reads them — for a host or a client that holds one, narrows one before
 // handing it on, or reads what it was sold.
@@ -826,3 +868,27 @@ export { hideSecrets } from "./capabilities.js";
 // What a host gate in front of strut lets anyone reach: the public view's
 // reads by path, and its POSTs by name.
 export { PUBLIC_PATH, PUBLIC_POST } from "./public-routes.js";
+// Durable per-actor inbox (`GET /inbox`, `GET /inbox/changes`, `deliver` step).
+export {
+  createInbox,
+  envelopeOf,
+  inboxPath,
+  INBOX_IN_MEMORY,
+  INBOX_DEFAULT_LIMIT,
+  INBOX_READ_MAX,
+  INBOX_MAX_WAIT_MS,
+  INBOX_SEVERITIES,
+  type Inbox,
+  type InboxCapability,
+  type InboxEnvelope,
+  type InboxMessage,
+  type InboxPointer,
+  type InboxSeverity,
+  type DeliverInput,
+  type DeliverResult,
+  type InboxListOptions,
+  type InboxListRead,
+  type InboxChangesOptions,
+  type InboxChangesRead,
+  type InboxOptions,
+} from "./inbox.js";

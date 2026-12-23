@@ -73,7 +73,7 @@ describe("schema rules on a ladybug file (plans/graph-memory-plan.md step 2)", {
     for (const t of ["Person", "Lingo", "Concept", "Claim"]) assert.ok(types.includes(t), t);
     for (const t of ["Self", "Document", "Episode", "Organization", "Entity"]) assert.ok(!types.includes(t), t);
     const p = (await b.schemas.schema("person"))!;
-    assert.deepEqual([p.role, p.identifiers, p.key_spec, p.requiresTitle, p.embed], ["entity", ["email"], "ref_id", true, true]);
+    assert.deepEqual([p.role, p.identifiers, p.key_spec, p.requiresTitle, p.embed], ["entity", ["email", "actor"], "ref_id", true, true]);
     assert.equal((await b.schemas.schema("Concept"))!.role, "concept");
   });
 

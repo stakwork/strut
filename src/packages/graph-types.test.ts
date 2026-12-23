@@ -6,12 +6,12 @@
  */
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { reservedAppType } from "../apps/graph-types.js";
 import { createStrut, type Strut } from "../createStrut.js";
-import { seedJarvisOntology } from "../graph/__fixtures__/jarvis-seed.js";
 import type { GraphBackend } from "../graph/backend.js";
 import { createNodeSchema } from "../graph/schema-crud.js";
 import { seedStrutDomain } from "../graph/schema-seed.js";
@@ -23,8 +23,9 @@ import { loadYaml } from "../yaml.js";
 import { buildPackage, type BuildRequest, type BuildResult } from "./build.js";
 import { packageCache } from "./cache.js";
 import { readPackage } from "./format.js";
-import { parseTypeFile, typeFileText } from "./graph-types.js";
+import { packageTypeStamps, parseTypeFile, stampPackageTypes, typeFileText, type TypeStamp } from "./graph-types.js";
 import type { InstallResult } from "./install.js";
+import type { InstalledPackage } from "./installed.js";
 
 describe("graph types in a package: the format", () => {
   let dir: string;
@@ -136,6 +137,18 @@ for (const tb of testBackends()) {
       const res = await s.app.request("/packages/install", json({ ref }));
       return { status: res.status, body: (await res.json()) as InstallResult & { error?: string } };
     };
+    /** Schema rows as an older Neo4j graph holds them (openlaw1's, written
+     *  while jarvis shared it), written raw: shapes `createNodeSchema`
+     *  refuses today — a keyless anchor, settings that name fields the type
+     *  never declares. */
+    const rawTypes = async (g: GraphBackend, types: Array<Record<string, unknown>>, edges: Array<[string, string, string]> = []) => {
+      for (const t of types) {
+        await g.schemaSource.createSchema({ parent: "Thing", ...t, ref_id: randomUUID() });
+        await g.schemaSource.ensureChildOf(String(t["type"]), String(t["parent"] ?? "Thing"), randomUUID());
+      }
+      for (const [s, e, t] of edges) await g.schemaSource.ensureEdgeSchema(s, e, t, { ref_id: randomUUID() });
+      g.schemas.invalidate();
+    };
 
     before(async () => {
       source = await tb.open();
@@ -162,8 +175,8 @@ for (const tb of testBackends()) {
       await createNodeSchema(source, source.schemas, { type: "Agreement", parent: "Legal", attributes: { effective: "?string", ref: "string" }, key_spec: "ref", domain: "Legal", untyped_search: false, erase_on_delete: true });
       await createNodeSchema(source, source.schemas, { type: "Advocate", attributes: {} });
       // An edge rule of its own, and edges the graph holds under a wildcard
-      // rule — as a Jarvis graph holds its allowlisted edges, with no rule
-      // between the two types.
+      // rule — as an older graph holds edges written with no rule between
+      // the two types.
       await source.schemas.createEdgeSchema("Agreement", "AMENDS", "Agreement");
       await source.schemas.createEdgeSchema("*", "PARTY_TO", "*");
       await source.schemas.createEdgeSchema("*", "REPRESENTED_BY", "*");
@@ -226,16 +239,24 @@ for (const tb of testBackends()) {
       assert.deepEqual(again.body.packages[0]!.items.map((i) => i.status), ["present", "present", "present"]);
     });
 
-    // openlaw1's legal desk: types a jarvis graph holds under jarvis's domain
-    // anchors (`Content`, `Legal`), which declare no key of their own and
-    // inherit Thing's `thing-name`, installed on a graph strut alone holds
-    // (a self-hosted box on Neo4j, no jarvis).
-    it("exports types under jarvis's keyless parents, and installs them on a graph without jarvis", { skip: tb.kind === "neo4j" ? false : "jarvis's ontology is a Neo4j graph's" }, async () => {
+    // openlaw1's legal desk: a domain anchor (`Legal`) that declares no key
+    // of its own and inherits Thing's `thing-name`, and `Document` under
+    // `Content`, which strut now seeds — installed on a graph that has only
+    // strut's seed.
+    it("exports types under a keyless parent, and installs them on a fresh graph", { skip: tb.kind === "neo4j" ? false : "Schema rows written raw: a Neo4j graph's" }, async () => {
       await tb.wipe(source);
-      await seedJarvisOntology(source);
       await seedStrutDomain(source);
-      source.schemas.invalidate();
-      const legal = ["Figure", "ContractClause", "DefinedTerm", "Excerpt", "Deadline", "DataAnomalyRecord", "Document", "LegalParty", "TimelineEntry", "Agreement", "Jurisdiction", "Regulation"];
+      await rawTypes(
+        source,
+        [
+          { type: "Legal", domain: "Legal" },
+          { type: "Figure", parent: "Legal", domain: "Legal", node_key: "figure-matter_slug-source_ref-locator", label: "?string", matter_slug: "string", source_ref: "string", locator: "string", value_as_stated: "?string" },
+          { type: "DataAnomalyRecord", parent: "Legal", domain: "Legal", node_key: "dataanomalyrecord-source_doc_ref-field_name", anomaly_type: "?string", field_name: "string", source_doc_ref: "string", detected_at: "?datetime", resolved: "?boolean" },
+          { type: "Document", parent: "Content", domain: "Content", node_key: "document-source_link", index: ["source_link", "title"], source_link: "string", title: "?string" },
+        ],
+        [["Figure", "EXTRACTED_FROM", "Document"], ["DataAnomalyRecord", "FLAGS", "Concept"]],
+      );
+      const legal = ["Figure", "DataAnomalyRecord", "Document"];
       const fig = { label: "Fee", matter_slug: "m1", source_ref: "msa.pdf", locator: "p1§2", value_as_stated: "$10" };
       const writeDesk = async (g: GraphBackend) => {
         const doc = (await g.nodes.write({ type: "Document", data: { source_link: "file://msa.pdf", title: "MSA" } }, "create")).ref_id;
@@ -252,23 +273,21 @@ for (const tb of testBackends()) {
       const built = await build(src, source, { types: legal });
       assert.deepEqual(
         built.files.filter((f) => f.startsWith("graph/")),
-        [...legal, "Content", "Legal"].sort().map((t) => `graph/${t}.yaml`),
+        [...legal, "Legal"].sort().map((t) => `graph/${t}.yaml`),
       );
-      // The anchors carry no key: Thing's prefix is not an attribute.
-      for (const anchor of ["Content", "Legal"]) {
-        const doc = loadYaml(await readFile(join(built.dir, `graph/${anchor}.yaml`), "utf-8")) as Record<string, unknown>;
-        assert.equal(doc["key_spec"], undefined, anchor);
-      }
+      // The anchor carries no key: Thing's prefix is not an attribute.
+      const legalDoc = loadYaml(await readFile(join(built.dir, "graph/Legal.yaml"), "utf-8")) as Record<string, unknown>;
+      assert.equal(legalDoc["key_spec"], undefined, "Legal");
       assert.equal((loadYaml(await readFile(join(built.dir, "graph/Figure.yaml"), "utf-8")) as Record<string, unknown>)["key_spec"], "matter_slug-source_ref-locator");
       assert.deepEqual((loadYaml(await readFile(join(built.dir, "graph/DataAnomalyRecord.yaml"), "utf-8")) as { edges: string[][] }).edges.filter(([, t]) => t === "Concept"), [["FLAGS", "Concept"]]);
 
-      // A graph strut alone holds: no jarvis ontology, strut's seed only.
+      // A graph with strut's seed only.
       const buyerGraph = await freshGraph();
       assert.equal(await buyerGraph.schemas.resolveType("Legal"), null);
       const buyer = await strutOn(buyerGraph, "buyer");
       const r = await install(buyer, `file:${built.dir}`);
       assert.equal(r.status, 201, JSON.stringify(r.body));
-      assert.equal(r.body.packages[0]!.items.filter((i) => i.kind === "type" && i.status === "installed").length, legal.length + 2);
+      assert.equal(r.body.packages[0]!.items.filter((i) => i.kind === "type" && i.status === "installed").length, legal.length + 1);
       assert.equal((await buyerGraph.schemas.schema("Document"))?.parent, "Content");
       assert.equal((await buyerGraph.schemas.schema("Figure"))?.parent, "Legal");
       // The children write, with their edges among them and to a Concept, and keep their keys.
@@ -277,16 +296,25 @@ for (const tb of testBackends()) {
       assert.equal(again.ref_id, figure);
     });
 
-    // jarvis's ontology names fields its types never declare: ComputedFigure's
-    // index lists `matter_slug`, Hint's index and title read `ref_id`. The
-    // install refuses such a setting, so the build leaves it out — its
-    // default in its place — and says so, rather than refusing jarvis's own
-    // inconsistency (openlaw1's legal desk, 2026-11-09).
-    it("exports jarvis's types whose settings name attributes they never declare, and installs and writes them on a graph without jarvis", { skip: tb.kind === "neo4j" ? false : "jarvis's ontology is a Neo4j graph's" }, async () => {
+    // A graph's ontology may name fields its types never declare
+    // (openlaw1's: ComputedFigure's index lists `matter_slug`, Hint's index
+    // and title read `ref_id`). The install refuses such a setting, so the
+    // build leaves it out — its default in its place — and says so, rather
+    // than refusing the graph's own inconsistency (2026-11-09).
+    it("exports types whose settings name attributes they never declare, and installs and writes them on a fresh graph", { skip: tb.kind === "neo4j" ? false : "Schema rows written raw: a Neo4j graph's" }, async () => {
       await tb.wipe(source);
-      await seedJarvisOntology(source);
       await seedStrutDomain(source);
-      source.schemas.invalidate();
+      // A Person a box declared keyed by its name, with a `title` of its own
+      // (a job title), in place of the seed's.
+      await source.query(`MATCH (s:Schema {type: "Person"}) DETACH DELETE s`);
+      await rawTypes(source, [
+        { type: "Person", domain: "Entity", node_key: "person-name", index: ["name"], title: "?string" },
+        { type: "Legal", domain: "Legal" },
+        { type: "KnowledgeArtifact", domain: "KnowledgeArtifact" },
+        { type: "ComputedFigure", parent: "Legal", domain: "Legal", node_key: "computedfigure-label", index: ["label", "matter_slug", "discrepancy_flag"], label: "string", discrepancy_flag: "?string" },
+        { type: "Hint", parent: "KnowledgeArtifact", domain: "KnowledgeArtifact", node_key: "ref_id", index: ["question", "ref_id", "answer"], title_key: "ref_id", question: "?string", answer: "?string" },
+        { type: "EvalTriggerOutput", domain: "Eval", node_key: "evaltriggeroutput-id", index: "evaltriggeroutput-id", id: "string", result: "?string" },
+      ]);
 
       // Every such type, read off the ontology: a key token, an index field,
       // a title_key field or the description_key that is not an attribute.
@@ -305,15 +333,13 @@ for (const tb of testBackends()) {
         if (named.length) odd[type] = named.map(([k, f]) => `${k} ${f}`);
       }
       assert.deepEqual(odd, {
-        AISystem: ["index ref_id"],
         ComputedFigure: ["index matter_slug"],
         EvalTriggerOutput: ["index evaltriggeroutput-id"],
         Hint: ["index ref_id", "title_key ref_id"],
-        InvestigationLog: ["index matter_slug"],
       });
 
       // Built with their parents, and Person: it declares its own `title`
-      // (a job title) and jarvis titles it by name.
+      // (a job title) and the graph titles it by name.
       const named = [...Object.keys(odd), "Person"];
       const src = await strutOn(source, "source");
       const built = await build(src, source, { types: named });
@@ -328,33 +354,113 @@ for (const tb of testBackends()) {
       assert.match(warned, /graph\/Person\.yaml: Person declares its own title attribute and this graph titles it by name/);
       const file = async (t: string) => loadYaml(await readFile(join(built.dir, `graph/${t}.yaml`), "utf-8")) as Record<string, unknown>;
       assert.deepEqual((await file("ComputedFigure"))["index"], ["label", "discrepancy_flag"]);
-      assert.deepEqual((await file("InvestigationLog"))["index"], ["status", "investigation_type"]);
-      assert.deepEqual((await file("AISystem"))["index"], ["name", "risk_tier", "regulatory_regime"]);
       assert.equal((await file("EvalTriggerOutput"))["index"], undefined);
       const hint = await file("Hint");
       assert.deepEqual([hint["key_spec"], hint["index"], hint["title_key"]], ["ref_id", ["question", "answer"], undefined]);
       assert.equal((await file("Person"))["title_key"], undefined);
 
-      // A graph strut alone holds: they install, parents first, and each writes.
+      // The same without Person, built before the buyer's graph is made.
+      const others = named.filter((t) => t !== "Person");
+      const builtOthers = await build(src, source, { types: others });
+      const otherFiles = builtOthers.files.filter((f) => f.startsWith("graph/"));
+
+      // A graph with strut's seed keeps its own Person, keyed by its
+      // ref_id: one keyed by its name is refused, and nothing installs.
       const buyerGraph = await freshGraph();
       assert.equal(await buyerGraph.schemas.resolveType("ComputedFigure"), null);
       const buyer = await strutOn(buyerGraph, "buyer");
-      const r = await install(buyer, `file:${built.dir}`);
+      const refused = await install(buyer, `file:${built.dir}`);
+      assert.equal(refused.status, 409, JSON.stringify(refused.body));
+      assert.match(refused.body.error!, /graph\/Person\.yaml: key_spec: Person is keyed by \[\] in the graph, and this package declares \[name\]/);
+      assert.equal(await buyerGraph.schemas.resolveType("ComputedFigure"), null);
+
+      // Without Person: they install, parents first, and each writes.
+      const r = await install(buyer, `file:${builtOthers.dir}`);
       assert.equal(r.status, 201, JSON.stringify(r.body));
       const installed = r.body.packages[0]!.items.filter((i) => i.kind === "type");
-      assert.deepEqual(installed.map((i) => i.name).sort(), files.map((f) => f.slice("graph/".length, -".yaml".length)).sort());
+      assert.deepEqual(installed.map((i) => i.name).sort(), otherFiles.map((f) => f.slice("graph/".length, -".yaml".length)).sort());
       assert.ok(installed.every((i) => i.status === "installed"), JSON.stringify(installed));
       assert.deepEqual((await buyerGraph.schemas.schema("ComputedFigure"))?.index, ["label", "discrepancy_flag"]);
       assert.equal((await buyerGraph.schemas.schema("Hint"))?.title_key, "name");
-      assert.equal((await buyerGraph.schemas.schema("Person"))?.title_key, "title");
       const sample: Record<string, unknown> = { boolean: false, int: 1, float: 1.5, datetime: "2026-11-09T00:00:00Z", list: ["x"] };
-      for (const type of named) {
+      for (const type of others) {
         const s = (await buyerGraph.schemas.schema(type))!;
         const data: Record<string, unknown> = { name: `A ${type}` };
         for (const [k, v] of Object.entries(s.attributes)) if (!v.startsWith("?")) data[k] = sample[v] ?? `${k} of ${type}`;
         const w = await buyerGraph.nodes.write({ type, data }, "create");
         assert.ok(w.ref_id, type);
       }
+    });
+
+    it("lists a package of graph types alone, unlists it on an uninstall that keeps its types, and lists the next release", async () => {
+      const graph = await freshGraph();
+      const pkgDir = async (name: string, version: string, types: Record<string, string>) => {
+        const dir = join(scratch, name.replace("/", "-"), version);
+        await mkdir(join(dir, "graph"), { recursive: true });
+        await writeFile(join(dir, "strut.yaml"), `package: ${name}\nversion: ${version}\n`);
+        for (const [t, body] of Object.entries(types)) await writeFile(join(dir, "graph", `${t}.yaml`), body);
+        return dir;
+      };
+      const buyer = await strutOn(graph, "buyer");
+      const listed = async (name: string) => ((await (await buyer.app.request("/packages")).json()) as { packages: InstalledPackage[] }).packages.find((p) => p.package === name);
+
+      const v1 = await pkgDir("acme/media", "1.0.0", { Clip: "attributes: { url: ?string }\n", Reel: "attributes: {}\n" });
+      const r1 = await install(buyer, `file:${v1}`);
+      assert.equal(r1.status, 201, JSON.stringify(r1.body));
+      const one = (await listed("acme/media"))!;
+      assert.ok(one, "a package of types alone is listed");
+      assert.equal(one.version, "1.0.0");
+      assert.equal(one.digest, r1.body.digest);
+      assert.deepEqual(one.graphTypes, ["Clip", "Reel"]);
+      assert.deepEqual(one.items, []);
+      assert.equal(one.door, "install");
+      assert.equal(one.source?.ref, `file:${v1}`);
+      assert.equal((await install(buyer, `file:${v1}`)).body.packages[0]!.status, "present", "the same release again is all here");
+
+      // Another package that ships one of the same types: both are listed with it.
+      const other = await pkgDir("acme/clips", "1.0.0", { Clip: "attributes: { url: ?string }\n" });
+      assert.equal((await install(buyer, `file:${other}`)).status, 201);
+      assert.deepEqual((await listed("acme/clips"))?.graphTypes, ["Clip"]);
+
+      // A person's door installs no other release over it, as for any package (a subscription updates).
+      const v2 = await pkgDir("acme/media", "1.1.0", { Clip: "attributes: { url: ?string }\n", Frame: "attributes: {}\n" });
+      const r2 = await install(buyer, `file:${v2}`);
+      assert.equal(r2.status, 409, JSON.stringify(r2.body));
+      assert.match(r2.body.error!, /package_update_not_built: acme\/media 1\.0\.0 is installed here/);
+
+      // An uninstall: no longer listed, its types stay, the other package keeps its own.
+      const del = await buyer.app.request("/packages/acme/media", { method: "DELETE" });
+      assert.equal(del.status, 200);
+      const out = (await del.json()) as { removed: unknown[]; kept: Array<{ kind: string; name: string }> };
+      assert.deepEqual(out.removed, []);
+      assert.deepEqual(out.kept.map((k) => `${k.kind}:${k.name}`).sort(), ["type:Clip", "type:Reel"]);
+      assert.equal(await listed("acme/media"), undefined);
+      for (const t of ["Clip", "Reel"]) assert.ok(await graph.schemas.resolveType(t), `${t} stays`);
+      assert.deepEqual((await listed("acme/clips"))?.graphTypes, ["Clip"]);
+
+      // Installed again at the next release: listed with that release's types alone.
+      const r3 = await install(buyer, `file:${v2}`);
+      assert.equal(r3.status, 201, JSON.stringify(r3.body));
+      const two = (await listed("acme/media"))!;
+      assert.equal(two.version, "1.1.0");
+      assert.deepEqual(two.graphTypes, ["Clip", "Frame"]);
+    });
+
+    it("stamps each release's types, takes a dropped type's stamp away, and keeps another package's", async () => {
+      const graph = await freshGraph();
+      for (const type of ["Xa", "Ya", "Za"]) await createNodeSchema(graph, graph.schemas, { type, attributes: {} });
+      const stamp = (pkg: string, version: string, at: string): TypeStamp => ({ package: pkg, version, digest: `sha256:${version.replace(/\./g, "")}`, source: { ref: `file:/${pkg}` }, door: "distro", at });
+      const of = async () => Object.fromEntries((await packageTypeStamps(graph)).map((t) => [t.type, t.stamps.map((s) => `${s.package}@${s.version}`)]));
+      await stampPackageTypes(graph, [{ package: "acme/a", stamp: stamp("acme/a", "1.0.0", "2026-01-01"), types: ["Xa", "Ya"] }, { package: "acme/b", stamp: stamp("acme/b", "1.0.0", "2026-01-01"), types: ["Xa"] }]);
+      assert.deepEqual(await of(), { Xa: ["acme/a@1.0.0", "acme/b@1.0.0"], Ya: ["acme/a@1.0.0"] });
+      graph.schemas.invalidate();
+      assert.ok(!("package_stamps" in (await graph.reader.getSchema("Xa"))!), "the ontology a reader lists leaves the stamps out");
+      assert.ok(!("package_stamps" in (await graph.reader.listSchemas()).schemas.find((t) => t.type === "Xa")!));
+      await stampPackageTypes(graph, [{ package: "acme/a", stamp: stamp("acme/a", "2.0.0", "2026-02-01"), types: ["Xa", "Za"] }]);
+      assert.deepEqual(await of(), { Xa: ["acme/a@2.0.0", "acme/b@1.0.0"], Za: ["acme/a@2.0.0"] }, "Ya, dropped, loses acme/a's stamp");
+      await stampPackageTypes(graph, [{ package: "acme/a", types: [] }]);
+      assert.deepEqual(await of(), { Xa: ["acme/b@1.0.0"] }, "no stamp: every one of the package's goes");
+      for (const type of ["Xa", "Ya", "Za"]) assert.ok(await graph.schemas.resolveType(type), `${type} stays`);
     });
 
     it("refuses a type the graph holds with another key, before anything is written", async () => {

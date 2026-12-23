@@ -50,13 +50,13 @@ import { SoloApp } from "./components/SoloApp";
 import { Store } from "./components/Store";
 import { INSTALL_LINK_PARAMS, parseInstallLink, type InstallLink } from "./store-links";
 import { ArtifactViewer } from "./components/ArtifactViewer";
-import { AppGlyph, SidebarIcon } from "./icons";
+import { AppGlyph, ConceptNodeIcon, SidebarIcon } from "./icons";
 import { appKey, appMessage, appPageAddress, appToolInput } from "./app-links";
-import { workersAppOf } from "./waiting";
 import { pickPage, type PageSession, type ServedBox } from "./page";
 import { AppsPage } from "./components/AppsPage";
 import { RunInputPopover } from "./components/RunInputPopover";
 import { ConfirmButton } from "./components/ConfirmButton";
+import { TestBanner } from "./components/TestBanner";
 import { useDismiss } from "./use-dismiss";
 import { applyLookups, bindingsFromInputBlock, deriveInputBindings, nodeLookups, stepTypesIn, type InputBinding } from "./run-inputs";
 import { installedTitle, nameInGroup, sidebarGroups } from "./package-release";
@@ -142,7 +142,7 @@ export function App({ session = null }: { session?: PageSession | null } = {}) {
   if (page.kind === "refused") return <Refused message={page.message} />;
   if (page.kind === "artifact") {
     return isServedFilePath(page.artifact)
-      ? <ArtifactViewer path={page.artifact} solo />
+      ? <ArtifactViewer path={page.artifact} {...(page.title ? { title: page.title } : {})} {...(page.gallery ? { gallery: page.gallery } : {})} solo />
       : <div class="app-solo"><div class="empty">Not a file strut serves: {page.artifact}</div></div>;
   }
   if (page.kind === "apps") {
@@ -214,7 +214,6 @@ function Shell() {
   const [apps, setApps] = useState<api.AppListEntry[]>([]);
   // The box's Workers app is an admin's (plans/human-steps.md §9.1): listed
   // here, marked by GET /apps, a waiting run's task links to it.
-  const workersApp = workersAppOf(apps);
   const [selectedApp, setSelectedApp] = useState<string | null>(initialUrl.get("app"));
   const [appInput, setAppInput] = useState<string | null>(initialUrl.get("input"));
   const [appQuery, setAppQuery] = useState("");
@@ -283,14 +282,15 @@ function Shell() {
   const [publishTab, setPublishTab] = useState<PublishTab | null>(installLink ? "get" : null);
   const publishOpen = publishTab !== null;
   const pickPublishTab = (tab: PublishTab) => { setPublishTab(tab); savePref("publishTab", tab); };
-  // On an INDEX strut, the listing requests waiting for its operator
-  // (plans/index-listing.md §3): the Publish dialog's Index tab, and a dot on
-  // the button while any wait. Undefined on any other strut: asked once.
+  // On an INDEX strut, the listing requests and the reports waiting for its
+  // operator (plans/index-listing.md §3, plans/store-keeps-the-file.md item 2):
+  // the Publish dialog's Index tab, and a dot on the button while any wait.
+  // Undefined on any other strut: asked once.
   const [indexWaiting, setIndexWaiting] = useState<number | undefined>(undefined);
   useEffect(() => {
     let timer: ReturnType<typeof setInterval> | undefined;
-    const read = () => api.listIndexRequests().then((r) => {
-      setIndexWaiting(r ? r.pending.length : undefined);
+    const read = () => Promise.all([api.listIndexRequests(), api.listIndexReports().catch(() => null)]).then(([r, reports]) => {
+      setIndexWaiting(r ? r.pending.length + (reports?.reports.length ?? 0) : undefined);
       if (!r && timer) clearInterval(timer);
     }, () => {});
     void read().then(() => { timer = setInterval(() => void read(), 60_000); });
@@ -1854,7 +1854,7 @@ function Shell() {
               {matchedApps.map((a) => (
                 <div key={appKey(a)} class={`list-item ${selectedApp === appKey(a) ? "is-active" : ""}`} title={a.description ? `${appKey(a)} — ${a.description}` : appKey(a)}
                   onClick={() => selectApp(appKey(a))}>
-                  <span class="app-icon" aria-hidden="true"><AppGlyph /></span>
+                  <span class="app-icon" aria-hidden="true">{a.name === "strut/knowledge" ? <ConceptNodeIcon size={14} /> : <AppGlyph />}</span>
                   <span class="list-item-name">{a.title}</span>
                   {!!a.warnings && <span class="usage-dot" title={`${a.warnings} warning${a.warnings === 1 ? "" : "s"} on ${a.activeVersion}: its pages cost the server too much — open its Usage`} />}
                   {a.peer && <span class="badge" title={`Lives on the peer ${a.peer}: it runs there, as you`}>@{a.peer}</span>}
@@ -1984,6 +1984,7 @@ function Shell() {
           {selectedRun && <span class="topbar-run">{selectedRun.slice(0, 10)}</span>}
           {isDirty && <span class="dirty-dot" style="margin-left:8px;" />}
         </span>
+        <TestBanner />
         <div class="topbar-actions">
           {wf && !viewingOld && (
             <div class="run-anchor">
@@ -2093,7 +2094,7 @@ function Shell() {
               const last = loadPref<PublishTab>("publishTab", "packages");
               setPublishTab(last === "index" && indexWaiting === undefined ? "public" : last);
             }}
-          >Publish{!!indexWaiting && <span class="publish-dirty-dot" title={`${indexWaiting} listing request${indexWaiting === 1 ? "" : "s"} waiting for you`} />}</button>
+          >Publish{!!indexWaiting && <span class="publish-dirty-dot" title={`${indexWaiting} waiting for you on the Index tab`} />}</button>
           <button class={`btn btn-ai${showChat ? " is-active" : ""}`} onClick={() => setShowChat(!showChat)}>AI</button>
           <button class="btn btn-icon" onClick={() => setShowSettings(true)} aria-label="Settings" title="Settings">
             <GearIcon />
@@ -2218,7 +2219,6 @@ function Shell() {
               onOpenStep={openRunStep}
               onOpenJob={selectJob}
               onOpenApp={selectApp}
-              workersApp={workersApp}
             />
           }
         />
@@ -2389,8 +2389,6 @@ function Shell() {
               step={step}
               events={flyoutEvents}
               onClose={closeFlyout}
-              onOpenApp={selectApp}
-              workersApp={workersApp}
               {...(!runIsLive && (runIsResumable || runControlStatus === "success")
                 ? { onRerunFrom: () => handleRerunFrom(truePath) }
                 : {})}

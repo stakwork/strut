@@ -39,6 +39,10 @@ class StandIn {
   ownHashes = new Set<string>();
   /** What GET /balance answers; undefined: no such route. */
   balanceMsat: number | undefined = undefined;
+  /** The account's own address GET /balance gives beside it; undefined: an older daemon, which gives none. */
+  balanceAddress: string | undefined = undefined;
+  /** How many times GET /balance was asked. */
+  balanceReads = 0;
 
   async start() {
     this.server = createServer(async (req, res) => {
@@ -48,8 +52,9 @@ class StandIn {
         res.end(JSON.stringify(b));
       };
       if (req.method === "GET" && req.url === "/balance") {
+        this.balanceReads++;
         if (this.balanceMsat === undefined) return send(404, { error: "no route GET /balance", code: "not_found" });
-        return send(200, { msat: this.balanceMsat });
+        return send(200, { msat: this.balanceMsat, ...(this.balanceAddress ? { address: this.balanceAddress } : {}) });
       }
       this.requests.push({ auth: req.headers.authorization, body });
       if (req.method !== "POST" || req.url !== "/pay") return send(404, { error: `no route ${req.method} ${req.url}`, code: "not_found" });
@@ -143,7 +148,25 @@ describe("SphinxDaemonPayer", () => {
     daemon.outcomes = [];
     daemon.requests = [];
     daemon.balanceMsat = undefined;
+    daemon.balanceAddress = undefined;
+    daemon.balanceReads = 0;
     payer = new SphinxDaemonPayer({ url: daemon.url, payToken: PAY });
+  });
+
+  it("reads its own LSP off the address GET /balance gives, and keeps it once known; an older daemon gives none", async () => {
+    daemon.balanceMsat = 1_000_000;
+    assert.equal(await payer.lsp(), undefined, "no address: no LSP");
+    assert.equal(await payer.lsp(), undefined);
+    assert.equal(daemon.balanceReads, 2, "not known is asked again");
+    const lsp = `03${"b".repeat(64)}`;
+    daemon.balanceAddress = `02${"a".repeat(64)}_${lsp}_1099511627776`;
+    assert.equal(await payer.lsp(), lsp);
+    daemon.balanceAddress = undefined;
+    assert.equal(await payer.lsp(), lsp, "kept: the account never moves to another LSP");
+    assert.equal(daemon.balanceReads, 3);
+    // A daemon that does not answer the balance says no LSP.
+    daemon.balanceMsat = undefined;
+    assert.equal(await new SphinxDaemonPayer({ url: daemon.url, payToken: PAY }).lsp(), undefined);
   });
 
   it("names its wallet by the daemon's URL, never a credential", () => {

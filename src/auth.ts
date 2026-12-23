@@ -72,7 +72,9 @@ export function warnIfUnconfigured(): void {
  * `<img>` / `<video>` / new tab). Permissive when the env var is unset.
  */
 export function carriesApiKey(c: Context): boolean {
-  return inProcessOf(c) !== undefined || apiKeyMatches(c.req.header("authorization"), c.req.query("key")) || fullSession(sessionOf(c));
+  const own = inProcessOf(c);
+  if (own) return (own.scope ?? "full") === "full";
+  return apiKeyMatches(c.req.header("authorization"), c.req.query("key")) || fullSession(sessionOf(c));
 }
 
 // ── In-process requests ──────────────────────────────────────────────────
@@ -82,19 +84,19 @@ export function carriesApiKey(c: Context): boolean {
 // whose every request is answered by `app.fetch` instead of over the
 // network (BrowserService `lookAtApp`). Marked by the Request OBJECT, which
 // nothing outside this process can hand in: it carries the key's rights
-// (the gate, `requireApiKey`, scope `full`) and names its actor itself,
-// whatever its headers say — the browser never holds a credential.
+// (the gate, `requireApiKey`, scope `full` unless narrowed) and names its
+// actor itself, whatever its headers say — the browser never holds a credential.
 
-const IN_PROCESS = new WeakMap<Request, { actor?: string }>();
+const IN_PROCESS = new WeakMap<Request, { actor?: string; scope?: Scope }>();
 
-/** Mark `req` as strut's own, made for `actor`; returns it. */
-export function inProcessRequest(req: Request, actor?: string): Request {
-  IN_PROCESS.set(req, actor ? { actor } : {});
+/** Mark `req` as strut's own, made for `actor` (default scope `"full"`); returns it. */
+export function inProcessRequest(req: Request, actor?: string, scope?: Scope): Request {
+  IN_PROCESS.set(req, { ...(actor ? { actor } : {}), ...(scope ? { scope } : {}) });
   return req;
 }
 
 /** The mark `inProcessRequest` left on this request, if any. */
-export function inProcessOf(c: Context): { actor?: string } | undefined {
+export function inProcessOf(c: Context): { actor?: string; scope?: Scope } | undefined {
   return IN_PROCESS.get(c.req.raw);
 }
 
@@ -181,8 +183,13 @@ export function apiKeyMatches(authorization: string | undefined, queryKey?: stri
  * proposals.ts `visibleTo`, which no other host's, person's or threadless
  * one passes), decides those proposals and links accounts. The gate
  * refuses it everything else.
+ *
+ * `workflow` (src/workflow-keys.ts): a WORKFLOW KEY, which starts the one
+ * workflow it was minted for and reads back the runs it started. Its run
+ * has no actor, as a launch with the deployment key and no
+ * `x-strut-actor` has none. The gate refuses it everything else.
  */
-export type Scope = "full" | "peer" | "peer:person" | "member" | "visitor" | "host";
+export type Scope = "full" | "peer" | "peer:person" | "member" | "visitor" | "host" | "workflow";
 
 /** Is this a peer's request — a strut server's, or a person's through one? */
 export function isPeerScope(scope: Scope | undefined): boolean {
@@ -196,7 +203,8 @@ export function isPeerScope(scope: Scope | undefined): boolean {
  *  a visitor's, and `full` for the rest (dev mode — and a request the gate
  *  already refused). */
 export function scopeFromKey(c: Context): Scope {
-  if (inProcessOf(c)) return "full";
+  const own = inProcessOf(c);
+  if (own) return own.scope ?? "full";
   if (configuredKey() && carriesApiKey(c)) return "full";
   if (hostOf(c)) return "host";
   if (personOf(c)) return "peer:person";
@@ -231,12 +239,13 @@ export function hostKeys(): Map<string, string> {
     const at = entry.indexOf(":");
     const name = entry.slice(0, at).trim();
     const token = entry.slice(at + 1).trim();
-    if (at < 1 || !HOST_NAME.test(name) || !token || out.has(name)) bad.push(at < 1 ? "(no name)" : name);
+    // `device` is a paired device's (`DEVICE_HOST`): no host key takes it.
+    if (at < 1 || !HOST_NAME.test(name) || !token || out.has(name) || name === "device") bad.push(at < 1 ? "(no name)" : name);
     else out.set(name, token);
   }
   if (bad.length && warnedHosts !== raw) {
     warnedHosts = raw;
-    console.warn(`[strut] ${HOST_ENV}: skipped ${bad.join(", ")} — each entry is <name>:<token>, a name of lowercase letters, digits and -, once`);
+    console.warn(`[strut] ${HOST_ENV}: skipped ${bad.join(", ")} — each entry is <name>:<token>, a name of lowercase letters, digits and -, once, never "device" (a paired device's)`);
   }
   return out;
 }
@@ -424,6 +433,62 @@ export function isTurnToken(id: string, got: string | undefined): boolean {
   return typeof got === "string" && got.length === expected.length && timingSafeEqual(Buffer.from(expected), Buffer.from(got));
 }
 
+// ── A file link (docs/public.md "File links") ────────────────────────────
+//
+// How a person's page shows ONE run file — a worker's own page photo — by
+// `<img src>`: an app's frame carries no key and no sign-in, so the link
+// is the credential. An HMAC over `file-link:<runId>/<path>@<until>` under
+// the run token's secret: it opens that one file, and only until `until`;
+// no other route takes its input. A step hands it out only after its own
+// check (the package's `file` step: the worker's own lease). Handed out in
+// 48-hour steps, each link opening its file until the end of the step after
+// it (48 to 96 hours): asked again within a step, a page gets the SAME
+// link, so the phone shows the picture it kept instead of loading it again.
+
+/** How often the link to a file changes. */
+export const FILE_LINK_STEP_MS = 48 * 3600_000;
+/** Where file links are served. */
+export const FILE_LINK_PREFIX = "/public/files/";
+
+/** When a link handed out at `now` stops opening its file, in seconds. */
+export function fileLinkUntil(now = Date.now()): number {
+  return ((Math.floor(now / FILE_LINK_STEP_MS) + 2) * FILE_LINK_STEP_MS) / 1000;
+}
+
+function fileLinkSignature(runId: string, path: string, until: number): string {
+  return createHmac("sha256", runTokenSecret()).update(`file-link:${runId}/${path}@${until}`).digest("base64url");
+}
+
+/** The link to one file of a run, relative to the server: `/public/files/<runId>/<path>?u=<until>&t=<token>`. */
+export function fileLink(runId: string, path: string, now = Date.now()): string {
+  const until = fileLinkUntil(now);
+  const enc = encodeURIComponent;
+  return `${FILE_LINK_PREFIX}${enc(runId)}/${path.split("/").map(enc).join("/")}?u=${until}&t=${fileLinkSignature(runId, path, until)}`;
+}
+
+/** The run and file a request's link opens — or undefined: not a file
+ *  link, run out, or a token strut cannot vouch for. */
+export function fileLinkOf(c: Context, now = Date.now()): { runId: string; path: string } | undefined {
+  if (c.req.method !== "GET" && c.req.method !== "HEAD") return undefined;
+  const raw = c.req.path;
+  if (!raw.startsWith(FILE_LINK_PREFIX)) return undefined;
+  let runId: string;
+  let path: string;
+  try {
+    const [first, ...rest] = raw.slice(FILE_LINK_PREFIX.length).split("/");
+    runId = decodeURIComponent(first ?? "");
+    path = rest.map(decodeURIComponent).join("/");
+  } catch {
+    return undefined;
+  }
+  const until = Number(c.req.query("u"));
+  const got = c.req.query("t");
+  if (!runId || !path || !Number.isInteger(until) || until * 1000 <= now || !got) return undefined;
+  const expected = fileLinkSignature(runId, path, until);
+  if (expected.length !== got.length || !timingSafeEqual(Buffer.from(expected), Buffer.from(got))) return undefined;
+  return { runId, path };
+}
+
 /** The run token a request presents: `?t=`, else `Authorization: Bearer`. */
 export function presentedRunToken(c: Context): string | undefined {
   const q = c.req.query("t")?.trim();
@@ -583,7 +648,7 @@ export function sessionTtlMs(): number {
  *  read token, a channel ticket, a device token, a sign-in ticket, a visitor's challenge,
  *  a worker invite, a link challenge. The kind is in the HMAC input, so one
  *  is never accepted as another. */
-type ClaimsKind = "session" | "person" | "catalog" | "channel" | "device" | "ticket" | "challenge" | "invite" | "link";
+type ClaimsKind = "session" | "person" | "catalog" | "channel" | "device" | "ticket" | "challenge" | "invite" | "link" | "paired" | "pair";
 
 function sign(kind: ClaimsKind, payload: string, secret: string): string {
   return createHmac("sha256", secret).update(`${kind}:${payload}`).digest("base64url");
@@ -778,6 +843,21 @@ export function bareOrigin(value: unknown): string | undefined {
   try {
     const url = new URL(value);
     return (url.protocol === "https:" || url.protocol === "http:") && url.origin === value ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Where a person with no session signs in to this strut: a page of the
+ *  host's (`STRUT_SIGN_IN_URL`), which signs them in by its own means and
+ *  sends them back with a ticket, to the `next` it was given. Undefined
+ *  when unset or not an http(s) URL: the page asks for the key. */
+export function signInUrl(): string | undefined {
+  const value = bootEnv()["STRUT_SIGN_IN_URL"]?.trim();
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.href : undefined;
   } catch {
     return undefined;
   }
@@ -988,9 +1068,12 @@ function spendNonce(nonce: string, exp: number, now: number): boolean {
 // ── Link challenges (plans/people-and-hosts.md §2.1) ─────────────────────
 //
 // Peel links its Sphinx key to a person here by SIGNING a link challenge:
-// `strut-link.<claims>.<hmac>`, claims `{ host, actor?, name?, nonce, exp }`.
-// The person's own signed-in page mints one naming them (`account/link`, ten
-// minutes): `POST /people/link` links the key that signed it to `actor`.
+// `strut-link.<claims>.<hmac>`, claims `{ host, actor?, name?, role?, nonce,
+// exp }`. The person's own signed-in page mints one naming them
+// (`account/link`, ten minutes): `POST /people/link` links the key that
+// signed it to `actor`. `role: "admin"`: whoever minted it vouched that the
+// person is an admin here, as a host's sign-in ticket does, and the link
+// keeps it (plans/member-rights.md, "An admin in Peel").
 // `GET /people/challenge` mints one naming nobody (a minute): Peel signs it
 // again for a new token (`POST /people/token`). Stateless, and good ONCE, as
 // a visitor's challenge is.
@@ -1002,18 +1085,21 @@ export const LINK_CHALLENGE_MS = 10 * 60_000;
 export const RENEW_CHALLENGE_MS = 60_000;
 
 /** What a link challenge holds: the box it is for, and the person it
- *  links (with the name Peel shows), or nobody (a renewal). */
+ *  links (with the name Peel shows, and `admin` when the minter vouched they
+ *  are one), or nobody (a renewal). */
 export interface LinkChallenge {
   host: string;
   actor?: string;
   name?: string;
+  role?: "admin";
   nonce: string;
   exp: number;
 }
 
-/** A link challenge for `host`, naming `actor` (and their `name`) or
- *  nobody, living `ttlMs` — or undefined with no secret to sign it. */
-export function linkChallenge(claims: { host: string; actor?: string; name?: string }, ttlMs = LINK_CHALLENGE_MS): { challenge: string; exp: number } | undefined {
+/** A link challenge for `host`, naming `actor` (and their `name` and
+ *  `role`) or nobody, living `ttlMs` — or undefined with no secret to sign
+ *  it. */
+export function linkChallenge(claims: { host: string; actor?: string; name?: string; role?: "admin" }, ttlMs = LINK_CHALLENGE_MS): { challenge: string; exp: number } | undefined {
   const exp = Date.now() + ttlMs;
   const signed = signClaims("link", { ...claims, nonce: randomBytes(16).toString("hex"), exp });
   return signed ? { challenge: `${LINK_PREFIX}${signed}`, exp } : undefined;
@@ -1025,9 +1111,9 @@ export function readLinkChallenge(challenge: unknown, now = Date.now()): LinkCha
   if (typeof challenge !== "string" || !challenge.startsWith(LINK_PREFIX)) return undefined;
   const claims = readClaims("link", challenge.slice(LINK_PREFIX.length), now);
   if (!claims) return undefined;
-  const { host, actor, name, nonce } = claims;
-  if (typeof host !== "string" || typeof nonce !== "string" || (actor !== undefined && typeof actor !== "string") || (name !== undefined && typeof name !== "string")) return undefined;
-  return { host, ...(actor ? { actor } : {}), ...(name ? { name } : {}), nonce, exp: claims.exp };
+  const { host, actor, name, role, nonce } = claims;
+  if (typeof host !== "string" || typeof nonce !== "string" || (actor !== undefined && typeof actor !== "string") || (name !== undefined && typeof name !== "string") || (role !== undefined && role !== "admin")) return undefined;
+  return { host, ...(actor ? { actor } : {}), ...(name ? { name } : {}), ...(role ? { role } : {}), nonce, exp: claims.exp };
 }
 
 /** Why `readLinkChallenge` refuses a challenge, for logs only (call it on the
@@ -1083,22 +1169,35 @@ export const LINKED_TOKEN_DAYS = 7;
 
 /** What a person token holds: the actor, and when it ends (ms). A token
  *  Peel holds for a link also names the account (`sphinx:<66 hex>`): it
- *  holds only while that account is linked to the actor (the gate checks). */
+ *  holds only while that account is linked to the actor (the gate checks).
+ *  `apps`: minted for the apps alone (`POST /peers/tokens { apps: true }`),
+ *  it opens what a member's session opens and nothing else (the gate); a
+ *  list of app names (`{ apps: ["stakwork/stakwork/customer"] }`), those
+ *  apps alone of them. */
 export interface PersonToken {
   actor: string;
   exp: number;
   account?: string;
+  apps?: true | string[];
 }
+
+/** The apps a person token was minted for by name (`apps: [...]`), or
+ *  undefined when it names none: a plain token, or one for every app. */
+export const namedAppsOf = (person: PersonToken | undefined): readonly string[] | undefined => (Array.isArray(person?.apps) ? person.apps : undefined);
 
 /** A person token for `actor`, living `ttlMs` — or undefined with no
  *  secret to sign it (dev mode with no `STRUT_SECRET_KEY`). `secret` is for
  *  a process that mints for a strut it is not (`strut move serve`, before the
  *  strut it receives has started): that strut's `STRUT_API_KEY`, else its
  *  `STRUT_SECRET_KEY`, as `tokenSecret` picks. `account`: the linked
- *  account the token stands on (§2.1). */
-export function personToken(actor: string, ttlMs = PERSON_TOKEN_DAYS * 86_400_000, opts: { secret?: string; account?: string } = {}): { token: string; exp: number } | undefined {
+ *  account the token stands on (§2.1). `apps`: the apps alone
+ *  (`PersonToken`). */
+export function personToken(actor: string, ttlMs = PERSON_TOKEN_DAYS * 86_400_000, opts: { secret?: string; account?: string; apps?: boolean | readonly string[] } = {}): { token: string; exp: number } | undefined {
+  // An empty list would name no app, and read as no claim at all: every route.
+  if (Array.isArray(opts.apps) && !opts.apps.length) throw new Error("personToken: apps names at least one app");
   const exp = Date.now() + ttlMs;
-  const signed = signClaims("person", { actor, exp, ...(opts.account ? { account: opts.account } : {}) }, opts.secret ?? tokenSecret());
+  const apps = opts.apps === true ? { apps: true } : Array.isArray(opts.apps) ? { apps: [...opts.apps] } : {};
+  const signed = signClaims("person", { actor, exp, ...(opts.account ? { account: opts.account } : {}), ...apps }, opts.secret ?? tokenSecret());
   return signed ? { token: `${PERSON_PREFIX}${signed}`, exp } : undefined;
 }
 
@@ -1109,7 +1208,15 @@ export function verifyPersonToken(token: string, now = Date.now()): PersonToken 
   const claims = readClaims("person", token.slice(PERSON_PREFIX.length), now);
   if (!claims || typeof claims.actor !== "string" || !claims.actor) return undefined;
   if (claims["account"] !== undefined && typeof claims["account"] !== "string") return undefined;
-  return { actor: claims.actor, exp: claims.exp, ...(claims["account"] ? { account: claims["account"] as string } : {}) };
+  const apps = claims["apps"];
+  const named = Array.isArray(apps) && apps.length > 0 && apps.every((a) => typeof a === "string" && a.length > 0);
+  if (apps !== undefined && apps !== true && !named) return undefined;
+  return {
+    actor: claims.actor,
+    exp: claims.exp,
+    ...(claims["account"] ? { account: claims["account"] as string } : {}),
+    ...(apps === true ? { apps: true as const } : named ? { apps: [...(apps as string[])] } : {}),
+  };
 }
 
 /** The person token this request carries as `Authorization: Bearer`,
@@ -1349,6 +1456,85 @@ export function deviceTokenOf(c: Context): DeviceToken | undefined {
   if (c.req.method !== "GET" || c.req.path !== DEVICE_SOCKET_PATH) return undefined;
   const t = c.req.query("token")?.trim();
   return t ? verifyDeviceToken(t) : undefined;
+}
+
+// ── Paired devices (src/devices.ts) ──────────────────────────────────────
+//
+// A device that is not a page — a robot — PAIRS with one app, as a TV pairs:
+// it asks for a code (`POST /devices/pair`), shows it on its own screen, an
+// admin types it into the app (`device/pair`), and the device's poll
+// (`POST /devices/pair/token`) gets its PAIRED TOKEN:
+// `strut-paired.<claims>.<hmac>`, claims `{ device, app, exp }`, signed and
+// unsigned like a device token. The pairing is a linked account
+// (`device:<id>`, people.db), and the gate holds the token to that link on
+// every request, as it holds Peel's: removing the device ends it at once,
+// so it lives for years. Bearer only. Past the gate it is a HOST's call
+// (host `device`, its account the device's), on `POST /mcp` alone, to the
+// app that paired it: the steps that app's `hosts.device` lists.
+
+const PAIRED_PREFIX = "strut-paired.";
+/** How long a paired token lives: the link, not the clock, ends it. */
+export const PAIRED_TOKEN_DAYS = 5 * 365;
+/** The host name a paired device's calls go by (`hosts.device` in an
+ *  app.yaml), and the kind of account it is (`device:<id>`). No host key
+ *  takes it (`hostKeys`). */
+export const DEVICE_HOST = "device";
+
+/** What a paired token holds: the device's id and the app it paired with. */
+export interface PairedToken {
+  device: string;
+  app: string;
+  exp: number;
+}
+
+/** A paired token for `device` on `app`. */
+export function pairedToken(claims: { device: string; app: string }, ttlMs = PAIRED_TOKEN_DAYS * 86_400_000): { token: string; exp: number } {
+  const exp = Date.now() + ttlMs;
+  return { token: prefixedToken("paired", PAIRED_PREFIX, { device: claims.device, app: claims.app, exp }), exp };
+}
+
+/** The token's claims, if strut can vouch for it and it has not expired. */
+export function verifyPairedToken(token: string, now = Date.now()): PairedToken | undefined {
+  const claims = readPrefixedToken("paired", PAIRED_PREFIX, token, now);
+  if (!claims) return undefined;
+  const { device, app, exp } = claims;
+  if (typeof device !== "string" || !device || typeof app !== "string" || !app) return undefined;
+  return { device, app, exp: exp as number };
+}
+
+/** The paired token this request carries as `Authorization: Bearer`. */
+export function pairedOf(c: Context): PairedToken | undefined {
+  const match = (c.req.header("authorization") ?? "").match(/^Bearer\s+(.+)$/i);
+  const token = match?.[1]?.trim();
+  return token?.startsWith(PAIRED_PREFIX) ? verifyPairedToken(token) : undefined;
+}
+
+const PAIR_PREFIX = "strut-pair.";
+
+/** What a device polls with while its code waits (`POST /devices/pair/token`):
+ *  the id the pairing will give it, for as long as the code lives. */
+export interface PairPoll {
+  device: string;
+  nonce: string;
+  exp: number;
+}
+
+/** A poll handle for `device`, ending at `exp`. */
+export function pairPoll(device: string, exp: number): string {
+  return prefixedToken("pair", PAIR_PREFIX, { device, nonce: randomBytes(12).toString("hex"), exp });
+}
+
+/** A poll handle's claims, if strut can vouch for it and it has not expired. */
+export function readPairPoll(poll: unknown, now = Date.now()): PairPoll | undefined {
+  if (typeof poll !== "string") return undefined;
+  const claims = readPrefixedToken("pair", PAIR_PREFIX, poll.trim(), now);
+  if (!claims || typeof claims["device"] !== "string" || !claims["device"] || typeof claims["nonce"] !== "string") return undefined;
+  return { device: claims["device"], nonce: claims["nonce"], exp: claims["exp"] as number };
+}
+
+/** Spend a poll handle that has been answered with a token: true once. */
+export function spendPairPoll(poll: PairPoll, now = Date.now()): boolean {
+  return spendNonce(`pair:${poll.nonce}`, poll.exp, now);
 }
 
 /**

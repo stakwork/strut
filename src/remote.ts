@@ -114,6 +114,7 @@ export const RUN_TOKEN_KEEP_MS = 7 * 24 * 60 * 60_000;
 // ── errors ──────────────────────────────────────────────────────────────
 
 export type RemoteErrorCode =
+  | "test_person"
   | "bad_url"
   | "payment_required"
   | "token_refused"
@@ -400,6 +401,9 @@ export interface RemoteDeps {
   /** A person's name here (src/people.ts), sent with their sign-in at a
    *  seller, for showing there. */
   nameOf?: (person: string) => Promise<string | undefined>;
+  /** A load test's person (src/tests.ts): never paid, so a purchase that
+   *  person proposed or runs is refused before anything is sent. */
+  testPerson?: (actor: string) => boolean;
 }
 
 export interface RemoteService {
@@ -1008,6 +1012,9 @@ export function createRemote(deps: RemoteDeps): RemoteService {
         );
       }
       if (!Number.isFinite(usd) || usd <= 0) throw new RemoteError("bad_challenge", "usd is a number of dollars above 0");
+      if ([rec.by?.actor, o.actor].some((a) => !!a && !!deps.testPerson?.(a))) {
+        throw new RemoteError("test_person", "a load test's person is never paid for, nor pays: this purchase was proposed or run by one");
+      }
       if (!(await deps.canPay())) {
         throw new RemoteError("no_pay_credential", "this strut server's wallet has no pay credential (Earnings → Wallet): nothing was paid");
       }

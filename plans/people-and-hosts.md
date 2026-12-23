@@ -340,10 +340,12 @@ Nothing here is about Sphinx or Support. An email gateway would be
   no paid or shell step, nothing sealed, `run/*` only on `grants.workflows`,
   a graph write only on a declared type, as for a page. `hosts:` replaces
   the page's `grants.steps`, not those checks.
-- **A model's publish that names `hosts:` is refused**, as one naming
-  `peer:` is. So a builder's new version of a person's app with `hosts:`
-  must drop it, and closes the app to those hosts until a person publishes
-  one with it again.
+- **A model's publish may keep the active version's `hosts:`, or less**
+  (2026-12-09). Anything it adds is refused: a host, a step as written (a
+  wider glob included), `unlinked: true`. As built in #737 any model's
+  version naming `hosts:` was refused, as one naming `peer:` is, so a
+  builder could not change Workers without closing it to the Sphinx
+  daemon.
 - **"Unless the tool asks"** is the usual rule: the door keeps nothing,
   and a step with an active claim keeps its run as it does anywhere.
 - **`ctx.host` is the call's alone**: nothing records it, and a run the

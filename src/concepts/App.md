@@ -136,6 +136,8 @@ data:
     types: {}                  # node types it declares and may WRITE (below: Graph types)
 permissions: []                # motion, camera, geolocation, live-video: beyond every app's (below)
 account: { corner: top-right, style: pill }   # where strut's account widget sits on a public page (below); optional
+worker: acme/work              # the package whose worker steps its page calls (below: Worker apps); optional
+tasks: {}                      # the kinds of work its page takes and answers (below: Worker apps); optional
 ```
 
 The grants are the app's whole reach, checked by the strut server on every call in
@@ -203,7 +205,8 @@ React 19, Tailwind 4, shadcn/ui at `@/components/ui/<name>` and `cn` at
 three's addons by path (`three/addons/controls/OrbitControls.js`), Rapier
 physics (`@react-three/rapier`, `@dimforge/rapier3d-compat`,
 `@dimforge/rapier2d-compat`), `@react-three/postprocessing`,
-`three-mesh-bvh`, `leaflet` + `react-leaflet` (a map: see "Maps"). An
+`three-mesh-bvh`, `leaflet` + `react-leaflet` (a map: see "Maps"),
+`@strut/kit/pdf` (a PDF's pages as pictures: see "Files a person brings"). An
 import outside this set is a build error naming
 the set — ask for a workflow instead. A `.css` import of a kit stylesheet
 (`@xyflow/react/dist/style.css`, `leaflet/dist/leaflet.css`) is appended
@@ -306,8 +309,8 @@ plans/work-products.md.
 `AgentTrace` draws every agent the run started as a nested cascade: the
 agents that ran together side by side, their tool calls in pills that open
 into each call and the reasoning before it, the nodes a call read or wrote
-(a click opens one, with `graph/graph-get-batched` granted), sub-agents on
-lanes of their own, and a "Download HTML" of what is on screen. Nodes
+(a click opens one, with `graph/graph-get-batched` granted), and sub-agents on
+lanes of their own. Nodes
 other than Concepts, two or more in a row, fold into one row a click opens
 ("collapse all" folds them again). Use it rather than folding a run's
 events into agents yourself.
@@ -402,7 +405,7 @@ tool (`step_run`) the host relays to the strut server:
 | `useHost()` → `{ theme, public, runnable, results, sendMessage(text), openLink(url) }` | the host: `sendMessage` reaches the builder chat ("change this app"), `openLink` opens a link to the strut server's UI in place; `public` is true when a visitor opened the page in the server's public view, `runnable` the workflows a visitor may start there and `results` what it reads of its own runs (see "The public view") |
 | `useAssistant({ thread? })` → `{ messages, send(text, files?), pending, jobs }` | a chat with the person's ASSISTANT (`orchestrator`), as the viewer — see "The assistant" |
 | `useAccountWidget()` → `{ available, setPlacement({ corner?, collapsed? }) }` | on a public page, strut's own account widget (see "Signed-in visitors"): move it to another corner or collapse / expand it — e.g. a game collapses it during play and expands it in menus. It can never be hidden |
-| `useCamera()` → `{ available, scanAvailable, capture({ facing?, maxSide?, title?, review? }), captureOrAction({ …, actions?, scan?, pile?, haptics? }) }` | a photo the person takes in strut's camera sheet, as a JPEG `File` (null when they cancel), or with `scan` a barcode or QR code read off the live picture; needs `camera` in `permissions:` — see "The camera" |
+| `useCamera()` → `{ available, scanAvailable, capture({ facing?, maxSide?, title?, review?, frame? }), captureOrAction({ …, actions?, scan?, pile?, haptics?, autoShutter?, pileReview? }) }` | a photo the person takes in strut's camera sheet, as a JPEG `File` (null when they cancel), or with `scan` a barcode or QR code read off the live picture; needs `camera` in `permissions:` — see "The camera" |
 | `<LiveVideo url token publish? facing? fit? placeholder? onStatus?>…</LiveVideo>`, `useLiveVideo()` → `{ available, canPublish }` | a live video room in a box the page lays out: subscribe-only by default (joined in the page; needs `live-video` in `permissions:` and the server under `csp.resourceDomains`), or `publish` to stream the device's camera from the host (`facing`: `"environment"` | `"user"`, needs both `camera` and `live-video` in `permissions:`) — see "Live video" |
 | `useHaptics()` → `{ available, play(kind?) }` | a tap or a buzz on the person's phone, played by strut — every app has it; see "Haptics" |
 | `useLocation()` → `{ available, read() }` | where the person is, asked for by strut's own page — list `geolocation` in `permissions:`; see "Location" |
@@ -546,10 +549,10 @@ On a public page (a visitor's, never a member's), strut itself draws an
 ACCOUNT WIDGET over the app, outside its frame: a small pill that opens a
 panel with who is signed in (Sign in / Sign out, the same flow as
 `useVisitor`), the credit held at this server, and — for a signed-in worker on
-an app that grants `task/me` — what they earned: what is held and what can be
-withdrawn (Withdraw, which also needs `task/withdraw`); a worker's panel shows
-credit only when they hold some. Without those grants the worker
-part is not drawn. The app draws none of this and sees nothing of it.
+a worker app (`worker:`) that grants its package's `me` step — what they
+earned: what is held and what can be withdrawn (Withdraw, which also needs
+its `withdraw` step); a worker's panel shows credit only when they hold
+some. Without those grants the worker part is not drawn. The app draws none of this and sees nothing of it.
 
 Say where it sits by default in `app.yaml`:
 
@@ -593,7 +596,12 @@ if (photo) await launch({}, undefined, undefined, [photo]);
 The person sees a full-screen viewfinder that says which app asks, takes the
 shot, and chooses Retake or Use photo; the page gets that one JPEG (its
 longest side `maxSide`, 1600 px by default, at most 4096) and never the
-stream. `facing: "user"` asks for the front camera. Cancel answers null.
+stream. By default (`frame: "full"`), the viewfinder shows the entire native
+camera frame with `object-fit: contain` and saves that exact frame with zero
+hidden margins (working for single pages and 2-page spreads alike); pass
+`frame: "portrait"` for a 3:4 portrait viewfinder and matching crop with a
+subtle page-framing guide.
+`facing: "user"` asks for the front camera. Cancel answers null.
 `available` is false where the host draws no camera (no `camera` in
 `permissions:`, or an app hosted from another server). To send the photo
 with a run, see `useLaunch`'s `files`; on a public page the workflow's
@@ -613,7 +621,18 @@ Asked again within a second, the camera stays open between photos, and
 each one flies as a small card to a pile beside the shutter, so the person
 sees every page taken; the phone gives a light buzz at each where it can.
 `pile: false` leaves out the pile and `haptics: false` the buzz (both on
-by default).
+by default). Pass `autoShutter: true` (or `{ paces?: number[], defaultSec?: number }`)
+with `review: false` to add a top-bar hands-free timer (`Off / 2s / 3s / 4s`):
+picking a pace arms the timer paused/ready so the person taps the shutter (`▶`)
+to start the continuous countdown loop, and taps again to pause or resume.
+Pass `pileReview: true` (with `review: false` and `pile`
+enabled) to make the bottom-right pile tappable once a shot is taken: tapping
+it pauses any running auto-shutter and opens a full-screen preview of the most
+recent shot with **Keep** (returns to the viewfinder, leaving auto-shutter
+paused) and **Delete** (pops that card off the pile and resolves
+`captureOrAction` with `{ undoLast: true }` while keeping the camera open, so
+the page can drop that last photo and step its counter back by one). Only the
+single most recent shot can be deleted until another shot is taken.
 
 #### Scanning a barcode or QR code
 
@@ -838,53 +857,45 @@ its `src` to the `<img>`.
 
 ## Worker apps
 
-A WORKER APP is the page people answer a workflow's `human` steps in;
-every server has one, `strut/tasks`. How to build another, and what the
-person decides first, is on the `Worker Tasks` Concept under `Workflow
-Builder`, where this server has one.
+A WORKER APP is the page people answer a workflow's `human` steps in. The
+work is an installed package's, the one that answers the `human` step on
+this server, and a worker app names it: `worker: <publisher>/<name>` in
+`app.yaml`. Its page then calls that package's worker steps (the kit's
+worker hooks do: `useTask`, `useWorker`, `useKept`, …), and the app grants
+them by their full names (`<publisher>/<name>/next`, `…/submit`, …). How to
+build one, and what the person decides first, is on the `Worker Tasks`
+Concept under `Workflow Builder`, where this server has one. Where it has
+none, no package answers the `human` step and a worker app has nothing to
+call: say so.
+
+A worker app declares the kinds of work its page answers under `tasks:`, by
+name, with the fields that follow from its code: `title`, `intro`,
+`answer` (the shape its page sends), `attachments`, `pick`,
+`leaseSeconds`, `withinHours`. They go to its package at every publish, so
+the app carries them wherever its package is installed. The package says
+which fields it takes beyond those and what a new one starts as, and its
+refusal is the publish's error: read it, fix the declaration and publish
+again. Whether one is on, who takes it and what it pays are the server's
+admin's, in that package's admin page: say so when the publish makes one.
 
 Work a person does over hours or days and comes back to (a document scanned
-a page at a time, a long form) is ONE task of a KEPT type, never a task a
-page or a ledger of your own: save the type with `keep: true` and a
-`standing` workflow (`task/set-type`), and build the page on
-`useKept(type)`. `start()` makes the task, `save(lease, { add, remove,
+a page at a time, a long form) is ONE task of a kind of work that keeps
+what is saved as it goes, never a task a page or a ledger of your own. How
+a kind of work is made so is its package's (its page says). Build the page
+on `useKept(type)`. `start()` makes the task, `save(lease, { add, remove,
 answer })` keeps each file and the answer on the server as they go, with no
 time limit and any number of tasks at once, `useKeptTask(lease)` reads one
 back with every file, and `submit(lease)` hands it in once: the workflow's
 `human` step then returns the answer and every file in order
-(`attachments`). The workflow says what is wrong with `task/reply {
-verdict: "rejected", why }`, and the page starts the fix with `start({
-from: item.lease })`. `payPer: "file"` on the type pays for each file.
+(`attachments`). Work that is sent back comes with why, and the page starts
+the fix with `start({ from: item.lease })`. A rejection may also mark pages
+(`item.review.marks`): the fix's files then carry `mark: { do: "replace" |
+"remove" | "add", why? }` until each is done, so the page takes the worker
+to each marked page in turn. Replacing or removing a page ends its mark;
+send `done: [path]` with the page added after one marked `add`.
 
-## Tasks a visitor pays for
-
-A person with no account can post work for this server's workers and pay
-for it themselves. It is three things a person here makes once:
-
-- a TASK TYPE the workers answer (its form, its pay, its check), saved
-  `retake: true` when the work takes a while, so a worker who puts a task
-  down can pick it up again, and `pick: true` when each task is different,
-  so a worker's page lists the open ones (`useOpenTasks`) and takes the
-  one they choose (`useTask(type, { task })`);
-- a workflow anyone may RUN, PRICED and with a per-run cap, whose `human`
-  steps make the tasks: its `input:` is what the visitor fills in, and one
-  number field of it is the visitor's BUDGET in dollars, named on its
-  runnable entry (`budget: "<field>"`), so the invoice follows what each
-  visitor asks for;
-- a public app that grants that workflow: a form, `useLaunch`, and the
-  visitor's own runs with `useRuns` and `useRun`.
-
-The server holds each run to what its visitor paid: a task whose pay would
-pass the budget is refused, so write the page to send a budget that covers
-the answers it asks for. Such a run asks one worker a task (several
-answers are a `foreach` over a count, each a task) and a type that pays
-when the answer is accepted. Put the `human` step in a subflow whose last
-step packs what the visitor is shown (the answer and its files, never
-`by`), with an `onError` on the `human` step for a task nobody took; a
-`foreach` body's own `options` are not read. Declare the workers' files in
-the output's `artifacts` so the page may show them. The run reads
-`waiting` until its tasks are answered, which may be days: say so on the
-page. A free public run cannot ask a person.
+A run anyone may start (a public run) cannot ask a person: a workflow that
+reaches a `human` step is refused in the public view.
 
 ## The assistant
 
@@ -925,7 +936,8 @@ cancelable, verified.
 ## Files a person brings
 
 A page can open no connection, so a file reaches the strut server through the same
-tool, as base64 (a third larger; at most 10 MB a file). Hand the browser's
+tool, as base64 (a third larger; one over 10 MB the kit sends in parts first;
+at most 200 MB a file, 5 MB an image). Hand the browser's
 `File` objects to a hook — a plain `<input type="file">` or a drop zone —
 and never read them yourself.
 
@@ -946,6 +958,20 @@ and never read them yourself.
   holds it, one run at a time (`job_busy:`).
 - Grant `job/upload`, `job/delete-upload` and `job/get` (its `files` is
   what the job holds) in `grants.steps`.
+
+**A PDF as its pages** (a document scanned on someone else's machine, sent
+on like photos): `import { openPdf, isPdf } from "@strut/kit/pdf"`. Let the
+picker take PDFs (`accept="image/*,application/pdf"`), and for a file where
+`isPdf(file)`, `const pdf = await openPdf(file)` gives `pdf.count` and
+`pdf.page(n)`, page `n` (from 1) as a JPEG `File` with its long side
+`maxSide` (1600 px by default), named after the PDF (`thesis-p007.jpg`);
+`pdf.close()` when done. The page is drawn in the person's browser, a
+fraction of a second each, so show (or check) page 1 first, then send the
+rest one at a time as they come, with a count, so the person sees them
+arrive and need not wait for the whole PDF. A locked PDF throws an error
+whose `name` is `"PasswordException"`, and a file that is not one
+`"InvalidPDFException"`: say which. Only an app that imports it carries
+it: about 2 MB of the document.
 
 ## Payments: the viewer's wallet
 
@@ -1132,7 +1158,7 @@ data:
   graph:
     types:
       Customer: { name: string, phone: string?, search: [name] }
-      Invoice: { number: string, amount: number, due: date, status: string, meta: json?, key: [number] }
+      Invoice: { number: string, amount: number, due: date, status: string, meta: json?, key: [number], find_by: [status, due] }
     edges:
       - [Invoice, BILLED_TO, Customer]
 ```
@@ -1141,7 +1167,11 @@ An attribute is `string`, `number`, `boolean`, `date` or `json`, with `?`
 for optional. `key` lists the attributes that identify a node: the same key
 values are the same node, so a second create returns the first (default
 `[name]`, which every type has). `search` lists the ones the graph indexes
-(default the key). A `date` is an ISO string (`2026-11-01`) and compares as
+for words and meaning (default the key). `find_by` lists the ones a
+`graph/find` filters by (its `where`): the graph keeps a quick way to each,
+so the list stays fast as the type grows. Name every attribute your page's
+or workflow's `where` uses; without it, each find reads every node of the
+type. A `date` is an ISO string (`2026-11-01`) and compares as
 text. A `json` attribute is JSON text: `JSON.stringify` it when you write,
 `JSON.parse` it when you read.
 
@@ -1223,8 +1253,10 @@ as: worker                    # worker | new-worker | uninvited | reviewer | adm
 viewport: phone               # phone 390×844 | small-phone 320×568 | desktop
 seed:
   workflows: { label-photos: fixtures/label-photos.yaml }   # the copy's own, from fixtures
-  task_types:                 # by name (copied from this server), or written here
-    - { name: label-photo, app: strut/tasks, paySats: 50, payOn: ok, standing: { workflow: label-photos } }
+  task_types:                 # the kinds of work, handed to the package that answers `human`: by name (as this server has them), or written here in its words
+    - { name: label-photo, app: acme/work/tasks, paySats: 50 }
+  packages:                   # what a package the app is built on sets up, in its own words
+    acme/notes: { names: [hello] }
   files: { book-scanning/books.db: fixtures/books.db }      # into the copy's data root
 fakes:
   camera: [fixtures/label.jpg]  # or: deny
@@ -1235,7 +1267,6 @@ steps:
   - fill: { label: Product, value: oat milk }
   - tap: Send
   - expect: { text: ["Sent. Thank you!"] }
-  - check: { step: task/report, expect: { "types.label-photo.spentSats": 50 } }
 ```
 
 The verbs: `open` (an app, with its `input`); `tap`, `fill`, `press`,
@@ -1246,13 +1277,22 @@ device); `reload`; `network` (`offline`, `slow`, `normal`); `expect`
 (`app`, `text`, `no_text`, `selector`, `debug` — paths into
 `window.__debug` — `no_errors`; it waits); `check` (a step or workflow run
 on the copy, compared by dot path); `judge` (a model reads the screen
-against a sentence; full mode only). Fixtures sit in `journeys/fixtures/`. `strut/tasks`'s own
-journeys (src/apps/tasks/journeys/) are a worked example.
+against a sentence; full mode only). Fixtures sit in `journeys/fixtures/`.
 
 A WORKER APP's end-to-end journey (`layer: e2e`) covers the whole loop: a
 worker takes a task and answers it, a reviewer (`as: reviewer`) reviews it,
-the worker sees the reply, is paid (`check` task/report), and leaves and
-comes back (`back: host`, then Continue).
+the worker sees the reply, is paid (`check` a step of its package that
+reads what was paid), and leaves and comes back (`back: host`, then
+Continue).
+
+An app built on a PACKAGE (its page calls the package's steps, or its work
+is the package's: `worker:`) plays with that package installed on the copy,
+as the server has it, on a graph of the copy's own. The package sets up
+what the journey needs: `seed.packages` says what, in the package's own
+words, and the package that answers the `human` step takes `task_types`
+too — a worker app on the Stakwork package names its skills there, as
+before. Its admin's screens are the package's own: a staff step opens the
+package's admin app (`as: admin`).
 
 A backend step that keeps data of its own (a database, a ledger, photos)
 keeps it under the DATA ROOT — `ctx.dataRoot` in a step, `$STRUT_DATA_ROOT`

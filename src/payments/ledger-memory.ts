@@ -778,6 +778,39 @@ export class MemoryLedgerStore implements LedgerStore {
     return out;
   }
 
+  async forgetWorkers(workers: readonly string[]): Promise<number> {
+    const who = new Set(workers);
+    let n = 0;
+    for (const [lease, e] of [...this.pays]) {
+      if (!who.has(e.worker)) continue;
+      const d = this.payDay(e);
+      d.answers -= 1;
+      d.msat -= e.msat;
+      if (e.takenBack !== undefined) {
+        d.takenBackAnswers -= 1;
+        d.takenBackMsat -= e.msat;
+      }
+      for (let i = this.restores.length - 1; i >= 0; i--) {
+        if (this.restores[i]!.lease === lease) {
+          this.restores.splice(i, 1);
+          n++;
+        }
+      }
+      this.pays.delete(lease);
+      this.payByTaskWorker.delete(k(e.task, e.worker));
+      n++;
+    }
+    for (const [key, a] of [...this.adjustments]) {
+      if (!who.has(a.worker)) continue;
+      this.payDay({ at: a.at, type: a.type }).msat -= a.msat;
+      this.adjustments.delete(key);
+      n++;
+    }
+    for (const [key, d] of [...this.payDays]) if (!d.answers && !d.msat && !d.takenBackAnswers && !d.takenBackMsat) this.payDays.delete(key);
+    for (const w of who) if (this.payeeRows.delete(w)) n++;
+    return n;
+  }
+
   private payDay(e: Pick<Earning, "at" | "type">): PayDailyRow {
     const day = dayOf(e.at);
     const key = k(day, e.type);
@@ -811,7 +844,7 @@ export class MemoryLedgerStore implements LedgerStore {
     const out = this.payoutList.find((p) => p.worker === i.worker && p.state === "out");
     const withdrawableMsat = this.balanceOf(i.worker, i.at)?.withdrawableMsat ?? 0;
     const today = this.payoutDay(day, i.worker);
-    const r = payoutRefusal({ settings, msat: i.msat, maxFeeMsat: i.maxFeeMsat, out, withdrawableMsat, workerTodayMsat: today.workerMsat ?? 0, serverTodayMsat: today.paidMsat + today.outMsat });
+    const r = payoutRefusal({ settings, msat: i.msat, maxFeeMsat: i.maxFeeMsat, ...(i.flatFee ? { flatFee: true } : {}), out, withdrawableMsat, workerTodayMsat: today.workerMsat ?? 0, serverTodayMsat: today.paidMsat + today.outMsat });
     if (r.reason) return { ok: false, reason: r.reason, maxMsat: r.maxMsat, ...(out ? { out: { ...out } } : {}), settings };
     if (this.payoutByKey.has(i.key)) throw new Error(`UNIQUE constraint failed: payouts.key (${i.key})`);
     const p: Payout = { seq: this.payoutList.length + 1, key: i.key, worker: i.worker, address: i.address, msat: i.msat, maxFeeMsat: i.maxFeeMsat, state: "out", at: i.at, day };

@@ -9,7 +9,7 @@ claims:
         prompt: "We have a small web app with accounts, where each person keeps private notes. Plan this: a person can share one of their notes with someone else."
       - kind: Plan
         prompt: "Yesterday we merged a change to our notes app that stores a note's tags as one comma-separated string. Plan changing them to a list."
-  - text: Its questions are few and about what gets built, never how it is built, in words the person can answer, and it plans the smaller version, saying what it leaves out.
+  - text: "Its questions are few, in the person's terms and about what gets built first: with someone who doesn't talk in technical terms, nothing asks how it is built. It plans the smaller version, saying what it leaves out."
     workflow: job
     cases:
       - kind: Plan
@@ -20,7 +20,32 @@ claims:
 Work too large for one job, or that the person wants planned first.
 
 Keep ONE file in your directory, `plan.md`, and build nothing yourself.
-It holds:
+It opens with a block listing the items, which is how anyone finds the
+plan and sees how it is going:
+
+```
+---
+title: Borrowing board games
+items:
+  - id: shelf
+    title: Members see which games are free
+    state: done
+    job: <the job it was done in>
+  - id: reserve
+    title: Members reserve a game
+    after: [shelf]
+  - id: late-fees
+    title: Late fees
+    state: later
+---
+```
+
+An item's `title` is a few words about what the person gets, put the way
+the questions are. Its `state` is planned, later (what the plan leaves
+out), done or dropped; `after` names the items it waits for, and `job` the
+job it was done in, once there is one. Keep the block as the plan changes.
+
+Below it, the file holds:
 
 - **Overview.** What will exist when the plan is done, in a few lines.
   First look for a smaller plan (what already exists, what can wait,
@@ -33,7 +58,7 @@ It holds:
 - **Contracts.** The names and shapes that two items both depend on,
   written once, here.
 - **Open questions**, each with a default: the few whose answer would
-  change the plan, often three or four. That is anything the
+  change the plan, often two or three. That is anything the
   person knows and you cannot see (what is live, who uses it, what comes
   next), and any choice that changes what gets built or how much. Put
   each so someone who has never built software can answer it, unless the
@@ -43,12 +68,58 @@ It holds:
   the simplest option that is safe; say what it leaves for later. Once
   ruled they move to **Decided**, with who decided: the person, the
   default, or the plan.
-- **Progress.** For each item: its job, its state, and what it did
-  differently from the plan.
+- **Progress.** For each item, what it did differently from the plan.
 
 The person reads only your reply, in the same words: a short overview as
-your `text`, and the questions as your `ask`, since you cannot go on
-without their go. The detail is in `plan.md` for whoever wants it.
+your `text`, the plan's requirements and open questions as the
+Requirements card, and one line of `ask` saying it waits for them, since
+you cannot go on without their go. Write the card as `prd.json` in your
+directory: the why, the requirements most important first, around five
+(the person sees the first five; the rest fold away), each open
+question a decision of a few options with your suggestion, or a value
+with its default, and what the plan leaves out. The card is for the
+person: short, in plain words, only what they would want to change. A
+requirement that is obvious, or yours to decide, goes under **Decided** in
+`plan.md` instead. The card reads this shape:
+
+```json
+{
+  "v": 1,
+  "title": "Borrowing board games",
+  "why": "Members ask at the desk to borrow a game, and nobody knows which games are out. Members should see what is free and reserve it.",
+  "requirements": [
+    { "id": "r1", "text": "Members see which games are free today", "status": "proposed" }
+  ],
+  "decisions": [
+    {
+      "id": "d1",
+      "question": "Who can reserve a game?",
+      "reversible": true,
+      "options": [
+        { "id": "a", "text": "Any member", "pros": ["Simplest"], "cons": ["A game can sit reserved"] },
+        { "id": "b", "text": "Members with nothing overdue", "pros": ["Fewer late returns"], "cons": ["One more rule"] }
+      ],
+      "suggested": "a",
+      "chosen": null
+    }
+  ],
+  "questions": [
+    { "id": "q1", "text": "How long can a member keep a game?", "type": "number", "default": "7", "unit": "days", "answer": null }
+  ],
+  "out": ["Late fees"]
+}
+```
+
+List it as `{ id: "prd", kind: "prd", title, path: "prd.json", label:
+"Requirements" }`, the same id every turn. Its Go comes back as one
+`[prd] Go on …` message holding every answer: those are the person's, so
+move them to **Decided** and write the card's next version with every
+answer in it (each kept requirement `accepted`, each decision's `chosen`,
+each value's `answer`), so it asks nothing and shows no Go. A change the
+person asks for in words goes in the same way, as theirs. Leave something
+open (a requirement `proposed`, a decision with no `chosen`, a value with
+no `answer`) only when you are asking them it now, with the `ask`.
+The detail is in `plan.md` for whoever wants it.
 "Go" takes every default, once the person has seen the questions: a go
 sent before them started the plan, not the work.
 

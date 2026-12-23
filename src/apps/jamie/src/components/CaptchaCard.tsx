@@ -5,7 +5,7 @@
 // browser-captcha with it), naming the conversation so strut wakes it when
 // that turn ends. Never solved by a model.
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ShieldQuestion } from "lucide-react";
 import { useStrutClient } from "@strut/kit";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,7 @@ import { captchaPrompt, cellOf, msLeft, parseCaptcha, tapAt, toggleCell, type Ca
 import type { FileRun } from "../lib/artifacts";
 import { useViewer } from "../viewer";
 import { modelParams, sendRefusal } from "../lib/chat";
-import { useModelPick } from "../hooks";
+import { jobViewQuery, useModelPick } from "../hooks";
 import type { JobView } from "../lib/types";
 import { Notice, errorText } from "./bits";
 import { useJobRun } from "./ArtifactCard";
@@ -28,11 +28,12 @@ interface RunFile {
 
 export function CaptchaCard({ title, job, path, run: given, conversation }: { title: string; job: string; path: string; run?: FileRun; conversation?: string }) {
   const client = useStrutClient();
+  const qc = useQueryClient();
   const { sent: model } = useModelPick();
   const viewer = useViewer();
   const found = useJobRun(given ? undefined : job);
   const run = given ?? found.data;
-  const jobView = useQuery({ queryKey: ["assistant", "job-view", job], queryFn: () => client.run<JobView>("job/get", { job }), staleTime: 10_000 });
+  const jobView = useQuery({ ...jobViewQuery(client, job), staleTime: 10_000 });
   const manifestQ = useQuery({
     queryKey: ["assistant", "captcha", job, path, run?.runId],
     enabled: !!run,
@@ -82,6 +83,8 @@ export function CaptchaCard({ title, job, path, run: given, conversation }: { ti
         ...(conversation ? { conversation } : {}),
       });
       setSent({ state: "sent" });
+      // Its card shows the turn this answer started.
+      void qc.invalidateQueries({ queryKey: jobViewQuery(client, job).queryKey });
     } catch (err) {
       const r = sendRefusal(errorText(err));
       setSent({ state: "failed", error: r.kind === "busy" ? "The job is still working — try again in a minute." : r.text });

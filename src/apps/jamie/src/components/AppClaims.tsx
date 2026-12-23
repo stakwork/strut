@@ -4,6 +4,7 @@
 // is played here (Jamie runs the tests). A node a package keeps — a
 // workspace — has the same card (plans/workspace-journey-claims.md), read
 // with `journeys/claims`: its status is on the newest code played.
+import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
 import { useHost, useStrutClient } from "@strut/kit";
@@ -70,39 +71,53 @@ export function AppClaims(of: { app: string } | { node: string }) {
   return (
     <ul className="divide-y rounded-md border" data-testid="app-claims">
       {rows.map((r) => (
-        <li key={r.id ?? r.journey} className="space-y-1 px-3 py-2">
-          <div className="flex items-start gap-2">
-            <span className="min-w-0 flex-1 text-sm">{r.claim}</span>
-            <span title={hint[r.status]} className={cn("shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ring-1 ring-inset", PILL[r.status])}>
-              {r.status}
-            </span>
-          </div>
-          {r.verdict && <p className="text-xs text-muted-foreground">{r.verdict}</p>}
-          {r.walkthrough && <Walkthrough url={r.walkthrough} />}
+        <li key={r.id ?? r.journey} className="px-3 py-2">
+          <JourneyRow row={r} hint={hint[r.status]} />
         </li>
       ))}
     </ul>
   );
 }
 
+/** A journey's claim, its status and verdict, and its walkthrough: the
+ *  player draws the claim itself, so a phone's recording has it beside the
+ *  frame rather than above. */
+function JourneyRow({ row: r, hint }: { row: JourneyClaim; hint: string }) {
+  const head = (
+    <div className="space-y-1">
+      <div className="flex items-start gap-2">
+        <span className="min-w-0 flex-1 text-sm">{r.claim}</span>
+        <span title={hint} className={cn("shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ring-1 ring-inset", PILL[r.status])}>
+          {r.status}
+        </span>
+      </div>
+      {r.verdict && <p className="text-xs text-muted-foreground">{r.verdict}</p>}
+    </div>
+  );
+  return r.walkthrough ? <Walkthrough url={r.walkthrough} head={head} /> : head;
+}
+
 /** A play's walkthrough, played in place through its job's run (Jamie runs
  *  the tests in a job); one played under no job is the check run's file,
  *  which this page may not read: it opens beside the chat. */
-function Walkthrough({ url }: { url: string }) {
+function Walkthrough({ url, head }: { url: string; head: ReactNode }) {
   const host = useHost();
   const served = servedFile(url);
   const job = served && "job" in served ? served.job : undefined;
   const run = useJobRun(job, url);
-  if (served && run.data) return <WalkthroughPlayer mode="compact" workflow={run.data.workflow} runId={run.data.runId} path={served.rel} />;
-  if (job && run.isPending) return null;
+  if (served && run.data) return <WalkthroughPlayer mode="compact" workflow={run.data.workflow} runId={run.data.runId} path={served.rel} head={head} />;
+  if (job && run.isPending) return head;
   return (
-    <button
-      type="button"
-      onClick={() => void host.openLink(artifactLink(url.split(/[?#]/, 1)[0]!))}
-      className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground hover:underline"
-    >
-      <ExternalLink className="size-3" />
-      The recording
-    </button>
+    <div className="space-y-1">
+      {head}
+      <button
+        type="button"
+        onClick={() => void host.openLink(artifactLink(url.split(/[?#]/, 1)[0]!))}
+        className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground hover:underline"
+      >
+        <ExternalLink className="size-3" />
+        The recording
+      </button>
+    </div>
   );
 }

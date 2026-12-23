@@ -67,7 +67,7 @@ export function RunTimeline({ workflow, runId, events: given, onOpenStep, onOpen
   }, [ticking]);
 
   if (!o) {
-    if (q.isError) return <p className={cn("text-sm text-destructive", className)}>{errorText(q.error)}</p>;
+    if (q.isError) return <p className={cn("text-sm text-warning", className)}>{errorText(q.error)}</p>;
     if (events && !events.length) return <p className={cn("text-sm text-muted-foreground", className)}>The run has no events yet.</p>;
     return <Skeleton className={cn("h-40 w-full", className)} />;
   }
@@ -94,7 +94,7 @@ export function RunTimeline({ workflow, runId, events: given, onOpenStep, onOpen
       {o.error && (
         <button
           type="button"
-          className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-left text-xs text-destructive"
+          className="rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-left text-xs text-warning"
           onClick={() => o.error?.path && onOpenStep?.(o.error.path)}
         >
           {o.error.message || "failed"}
@@ -123,7 +123,7 @@ export function RunTimeline({ workflow, runId, events: given, onOpenStep, onOpen
                 <span
                   className={cn(
                     "absolute inset-y-0 rounded-sm",
-                    r.status === "error" ? "bg-destructive" : r.status === "skipped" ? "bg-muted-foreground/30" : k.bar,
+                    r.status === "error" ? "bg-warning" : r.status === "skipped" ? "bg-muted-foreground/30" : k.bar,
                     r.status === "running" && "animate-pulse",
                     r.status === "replayed" && "opacity-40",
                   )}

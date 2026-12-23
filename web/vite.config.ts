@@ -57,12 +57,14 @@ export default defineConfig({
       "/secrets": "http://localhost:3000",
       "/sessions": "http://localhost:3000",
       "/jobs": "http://localhost:3000",
+      "/inbox": "http://localhost:3000",
       "/apps": "http://localhost:3000",
       // The app host's MCP client (src/app-host.ts): a page's tools/call,
       // relayed to strut's MCP door as it is. JSON-RPC over POST, answered
       // as SSE.
       "/mcp": { target: "http://localhost:3000", configure: sseConfigure },
       "/graph": "http://localhost:3000",
+      "/nodes": "http://localhost:3000",
       "/health": "http://localhost:3000",
       "/llm": "http://localhost:3000",
       "/actor": "http://localhost:3000",
@@ -85,6 +87,8 @@ export default defineConfig({
       "/tasks": "http://localhost:3000",
       // People's names (plans/people-and-hosts.md §1).
       "/people": "http://localhost:3000",
+      // Load tests (plans/scale-tests.md): the banner while one runs.
+      "/tests": "http://localhost:3000",
       // The index role's open reads: the store front (`?store=1`).
       "/index": index ? { target: index, changeOrigin: true } : "http://localhost:3000",
       // Model downloads are SSE; /audio/stream is a WebSocket.

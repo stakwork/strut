@@ -16,11 +16,13 @@
 // from it, aieo/). It stays lazy-imported through `loadAieo()`: its index
 // pulls every provider SDK at load.
 
-import type { MediaKind, Provider, ProviderRecord, TokenPricing } from "./aieo/index.js";
+import type { MediaKind, PromptCachePolicy, Provider, ProviderRecord, TokenPricing } from "./aieo/index.js";
+export type { PromptCachePolicy };
 import type { SecretsCapability } from "./capabilities.js";
 import { workflowOf, type StepContext } from "./core.js";
 import { bootEnv } from "./env.js";
 import { applyModelWrappers } from "./extensions.js";
+import { modelCall } from "./pulse.js";
 
 /** aieo, loaded on first use: its index imports every provider SDK, so a
  *  process that never calls a model never loads one (the lib step
@@ -260,6 +262,7 @@ export async function resolveModel(opts: ResolveModelOptions = {}): Promise<Reso
   if (grant?.explainError) model = await explaining(model, grant.explainError);
   if (grant?.baseUrl) model = await idleTimeoutOnce(model);
   model = await applyModelWrappers(model, { provider: r.provider, modelId: r.modelId, baseUrl: grant?.baseUrl, routed: !!grant?.baseUrl, ctx: opts.ctx, session: opts.session });
+  model = await counted(model);
   return {
     provider: r.provider,
     modelId: r.modelId,
@@ -335,17 +338,30 @@ async function explainingImage(model: any, explain: (err: unknown) => string | u
   });
 }
 
-// ── evaluation models (for `experimental_evaluate`) ─────────────────────────
+// ── decision models (for `experimental_decide`) ─────────────────────────────
 
 /** Where TypeSafe's key lives (secret store or env). */
 export const TYPESAFE_KEY_NAME = "TYPESAFE_AI_API_KEY";
 
+/** The decision model a call that names none runs on, where Google can
+ *  answer (`googleReachable`): Gemini Decision. */
+export const DEFAULT_DECISION_MODEL = "google/gemini-decision-2";
+
 export interface ResolvedEvaluationModel {
-  /** Canonical "<provider>/<modelId>" — "typesafe/jev-latest", "anthropic/claude-haiku-…". */
+  /** Canonical "<provider>/<modelId>" — "typesafe/jev-latest", "google/gemini-decision-2", "anthropic/claude-haiku-…". */
   name: string;
-  /** The AI SDK EvaluationModel. Typed loosely so `ai` stays lazy. */
+  /** What prices the call: `computeSessionCost(provider, usage, modelId)`. */
+  provider: string;
+  modelId: string;
+  /** The AI SDK decision model. Typed loosely so `ai` stays lazy. */
   model: any;
+  /** The media types of the files it is shown as files ("image/*": every
+   *  image), for `decisionParts`. */
+  media: readonly string[];
 }
+
+/** The images a chat model and the SDK's language-model adapter take. */
+const LANGUAGE_MODEL_MEDIA = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
 /** "jev", "jev-latest", "typesafe/<id>" → the TypeSafe model id; else undefined. */
 function typesafeModelId(model: string | undefined): string | undefined {
@@ -357,21 +373,28 @@ function typesafeModelId(model: string | undefined): string | undefined {
 }
 
 /**
- * Name → an evaluation model for `experimental_evaluate` (src/evaluate.ts).
+ * Name → a decision model for `experimental_decide` (src/evaluate.ts).
  *
  * - "jev" / "jev-<ver>" / "typesafe/<id>": TypeSafe's jev, keyed by
  *   `TYPESAFE_AI_API_KEY` (secret store, then env) — throws naming it when
  *   missing.
- * - no model and no provider: jev when that key is configured, otherwise
- *   `fallback` (the caller's default language model, e.g. STRUT_LLM_*)
- *   as below.
+ * - a decision model ("google/gemini-decision-2", aieo's `isDecisionModel`):
+ *   its provider's Decisions API, with the keys and `llmAuth` grant an image
+ *   model gets (`resolveMediaModel`): through the Mothership it is made as
+ *   the run's person, like any call.
+ * - no model and no provider: `DEFAULT_DECISION_MODEL` (Gemini Decision)
+ *   where Google can answer (`googleReachable`); else jev when its key is
+ *   configured; else `fallback` (the caller's default language model, e.g.
+ *   STRUT_LLM_*) as below.
  * - anything else: `resolveModel` (same names, aliases and key errors as
- *   the llm step) wrapped in the SDK's `EvaluationLanguageModel`, which
+ *   the llm step) wrapped in the SDK's `DecisionLanguageModel`, which
  *   answers the questions with one structured-output call.
  */
 export async function resolveEvaluationModel(
   opts: ResolveModelOptions & { fallback?: { model?: string; provider?: string } } = {},
 ): Promise<ResolvedEvaluationModel> {
+  const named = !!(opts.model || opts.provider);
+  if (!named && (await googleReachable(opts))) return decisionModel({ ...opts, model: DEFAULT_DECISION_MODEL });
   const getKey = async () =>
     (await opts.secrets?.get(TYPESAFE_KEY_NAME))?.trim() || bootEnv()[TYPESAFE_KEY_NAME]?.trim() || undefined;
   let jevId = opts.provider ? undefined : typesafeModelId(opts.model);
@@ -385,9 +408,10 @@ export async function resolveEvaluationModel(
   }
   if (jevId && apiKey) {
     const { createTypeSafeAi } = await import("@ai-sdk/typesafe-ai");
-    return { name: `typesafe/${jevId}`, model: createTypeSafeAi({ apiKey }).evaluationModel(jevId) };
+    // jev reads png and jpeg images (`@ai-sdk/typesafe-ai`).
+    return { name: `typesafe/${jevId}`, provider: "typesafe", modelId: jevId, model: createTypeSafeAi({ apiKey }).decisionModel(jevId), media: ["image/png", "image/jpeg"] };
   }
-  const named = !!(opts.model || opts.provider);
+  if (named && (await isDecisionModelName(opts.model, opts.provider))) return decisionModel(opts);
   const r = await resolveModel({
     model: named ? opts.model : opts.fallback?.model,
     provider: named ? opts.provider : opts.fallback?.provider,
@@ -396,8 +420,49 @@ export async function resolveEvaluationModel(
     auth: opts.auth,
     ctx: opts.ctx,
   });
-  const { Experimental_EvaluationLanguageModel } = await import("@ai-sdk/provider-utils/experimental-evaluation");
-  return { name: r.name, model: new Experimental_EvaluationLanguageModel({ model: r.model, provider: `${r.provider}.evaluation` }) };
+  const { Experimental_DecisionLanguageModel } = await import("@ai-sdk/provider-utils/experimental-decision");
+  return {
+    name: r.name,
+    provider: r.provider,
+    modelId: r.modelId,
+    model: new Experimental_DecisionLanguageModel({ model: r.model, provider: `${r.provider}.decision` }),
+    media: LANGUAGE_MODEL_MEDIA,
+  };
+}
+
+/** A decision model aieo knows, through `resolveMediaModel`. */
+async function decisionModel(opts: ResolveModelOptions): Promise<ResolvedEvaluationModel> {
+  const d = await resolveMediaModel("decision", opts);
+  const media = (await loadAieo()).decisionMedia(d.provider, d.routed);
+  return { name: d.name, provider: d.provider, modelId: d.modelId, model: d.model, media };
+}
+
+/**
+ * Whether a call can reach Google here: through the deployment's gateway
+ * (an `llmAuth` hook and the call's context), or with a Google key in the
+ * secret store or env. Never when the host's model list (`STRUT_MODELS`)
+ * names no Google model: stadeum lists only the providers its gateway
+ * holds a key for.
+ */
+async function googleReachable(opts: ResolveModelOptions): Promise<boolean> {
+  const listed = await hostModels(opts.secrets);
+  if (listed && !listed.some((n) => n.startsWith("google/"))) return false;
+  if (opts.llmAuth && opts.auth) return true;
+  const name = (await loadAieo()).API_KEY_ENV.google;
+  return !!((await opts.secrets?.get(name))?.trim() || bootEnv()[name]?.trim());
+}
+
+/** Whether a name is a decision model aieo knows. One aieo cannot place (a
+ *  provider only the deployment's gateway has) is not: `resolveModel` places
+ *  it, as any language model. */
+async function isDecisionModelName(model: string | undefined, provider: string | undefined): Promise<boolean> {
+  const aieo = await loadAieo();
+  try {
+    const ref = aieo.canonicalModelName(model, provider);
+    return aieo.isDecisionModel(ref.provider, ref.modelId);
+  } catch {
+    return false;
+  }
 }
 
 /** The `llmAuth` + `auth` pair for a STEP's `resolveModel` call, from its
@@ -494,6 +559,60 @@ async function explaining(model: any, explain: (err: unknown) => string | undefi
           return rethrow(err);
         }
       },
+    },
+  });
+}
+
+/** Every call of `model` counted in the pulse (src/pulse.ts): in flight
+ *  from its start until its answer ends — a stream's last part, its error
+ *  or its reader's cancel. */
+async function counted(model: any): Promise<any> {
+  const { wrapLanguageModel } = await import("ai");
+  return wrapLanguageModel({
+    model,
+    middleware: {
+      wrapGenerate: async ({ doGenerate }) => {
+        const end = modelCall();
+        try {
+          return await doGenerate();
+        } finally {
+          end();
+        }
+      },
+      wrapStream: async ({ doStream }) => {
+        const end = modelCall();
+        let r: Awaited<ReturnType<typeof doStream>>;
+        try {
+          r = await doStream();
+        } catch (err) {
+          end();
+          throw err;
+        }
+        return { ...r, stream: endsWith(r.stream, end) };
+      },
+    },
+  });
+}
+
+/** `stream` as it is, calling `end` once when it ends, fails or is cancelled. */
+export function endsWith<T>(stream: ReadableStream<T>, end: () => void): ReadableStream<T> {
+  const reader = stream.getReader();
+  return new ReadableStream<T>({
+    async pull(ctrl) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          end();
+          ctrl.close();
+        } else ctrl.enqueue(value);
+      } catch (err) {
+        end();
+        ctrl.error(err);
+      }
+    },
+    cancel(reason) {
+      end();
+      return reader.cancel(reason);
     },
   });
 }
@@ -728,6 +847,36 @@ export async function modelProvider(
   }
 }
 
+/**
+ * Keyless: resolve a model name to its canonical `<provider>/<modelId>`,
+ * honoring custom `STRUT_PROVIDERS` records, built-in aieo providers/aliases,
+ * and gateway-only models listed in `STRUT_MODELS`. Returns `undefined` when
+ * the name cannot be placed (rather than throwing, so callers doing launch
+ * bookkeeping let the actual step run report any bad-model error).
+ */
+export async function resolveCanonicalModel(
+  model: string | undefined,
+  provider: string | undefined,
+  secrets?: SecretsCapability,
+): Promise<{ provider: string; modelId: string; name: string } | undefined> {
+  const aieo = await loadAieo();
+  const records = await providerRecords(secrets);
+  const named = aieo.findProviderRecord(records, model, provider);
+  if (named) return { provider: named.record.id, modelId: named.modelId, name: `${named.record.id}/${named.modelId}` };
+  try {
+    return aieo.canonicalModelName(model, provider);
+  } catch {
+    const name = model?.trim() ?? "";
+    const slash = name.indexOf("/");
+    const head = slash > 0 ? name.slice(0, slash) : "";
+    const tail = slash > 0 ? name.slice(slash + 1) : "";
+    if (head && tail && (!provider || provider === head) && (await hostModels(secrets))?.includes(name)) {
+      return { provider: head, modelId: tail, name };
+    }
+    return undefined;
+  }
+}
+
 /** A deployment setting a host changes at run time (Peel, stadeum): read
  *  through the secrets boundary, so the secret store first, then env; the
  *  boot env without one. Blank is unset. */
@@ -787,6 +936,9 @@ export interface ModelOption {
    *  from). Absent otherwise: aieo then bills at a flat per-provider rate,
    *  which is not the model's price. */
   pricing?: TokenPricing;
+  /** Prompt cache behavior for this provider and model (`promptCachePolicy`,
+   *  workflow-independent defaults). */
+  cache?: PromptCachePolicy;
 }
 
 export interface ModelCatalog {
@@ -803,7 +955,8 @@ export interface ModelCatalog {
 
 /** Every model aieo knows — its aliases, and every Maple, Numes and Token Factory model
  *  it lists — plus any name the host lists in `STRUT_MODELS` that aieo does
- *  not, each with whether people may pick it. The default is
+ *  not, each with whether people may pick it. Grouped by provider (`PROVIDERS`
+ *  order, then any other providers in first-seen order). The default is
  *  `STRUT_DEFAULT_MODEL`, else `opts.default`. Never returns key values,
  *  only whether one exists. */
 export async function listModelOptions(
@@ -848,6 +1001,7 @@ export async function listModelOptions(
       available: allowed ? allowed.has(name) : (keyed[provider] ?? false),
       contextLimit: aieo.getContextLimit(modelId, provider),
       ...(pricing ? { pricing } : {}),
+      cache: aieo.promptCachePolicy(provider, modelId),
     });
   };
   const aliased = aieo.listModels();
@@ -866,7 +1020,15 @@ export async function listModelOptions(
     }
     const slash = name.indexOf("/");
     const provider = slash > 0 ? name.slice(0, slash) : "";
-    models.set(name, { provider, modelId: slash > 0 ? name.slice(slash + 1) : name, name, default: false, available: true });
+    const modelId = slash > 0 ? name.slice(slash + 1) : name;
+    models.set(name, {
+      provider,
+      modelId,
+      name,
+      default: false,
+      available: true,
+      cache: aieo.promptCachePolicy(provider, modelId),
+    });
   }
   const want = (await deploymentSetting("STRUT_DEFAULT_MODEL", opts.secrets)) ?? opts.default;
   let def: string;
@@ -875,5 +1037,11 @@ export async function listModelOptions(
   } catch {
     def = want ?? ""; // a misconfigured default still lists the catalog
   }
-  return { default: def, models: [...models.values()], listed: !!allowed, keyNames: { ...aieo.API_KEY_ENV } };
+  const byProvider = new Map<string, ModelOption[]>();
+  for (const m of models.values()) {
+    const group = byProvider.get(m.provider);
+    if (group) group.push(m);
+    else byProvider.set(m.provider, [m]);
+  }
+  return { default: def, models: [...byProvider.values()].flat(), listed: !!allowed, keyNames: { ...aieo.API_KEY_ENV } };
 }

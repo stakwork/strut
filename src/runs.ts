@@ -79,6 +79,10 @@ export interface RunLaunchQuery {
    *  Strut's own app alone names one, and only one its viewer may
    *  continue (§2.2): a captcha's answer is a job turn the page launches. */
   conversation?: string;
+  /** A new chat's first turn: the graph node the chat is about, linked as
+   *  the person when strut writes the chat's record (src/about.ts). A
+   *  page's own call alone; a chat already on file keeps its links. */
+  about?: string;
 }
 
 /** Who is launching, and for what — from the calling step's context. */
@@ -89,6 +93,14 @@ export interface RunLaunchQuery {
 export interface RunCaller {
   actor?: string;
   app?: AppRef;
+  /** The host the call came through (`ctx.host.name`). A paired device's
+   *  (`device`, src/devices.ts) reaches only the runs it launched, sealed
+   *  or not: one robot never reads or cancels another's. */
+  host?: string;
+  /** An admin of this server asks (`isAdmin`, src/proposals.ts). Read by
+   *  `cancel` alone: a run a paired device launched is cancelled by that
+   *  device, an admin, or a caller with no actor (the key, an automation). */
+  admin?: boolean;
 }
 
 export interface RunLaunchBy extends RunCaller {

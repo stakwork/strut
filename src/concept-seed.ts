@@ -51,11 +51,16 @@ import { readPageClaims, type PageClaim } from "./claims-schemas.js";
  *     file does not set is not the seed's, and is left as it is);
  *   - our path, node DELETED → upsert, which restores it: a Concept the
  *     files ship is in the graph, whoever deleted it there. To be rid of one
- *     for good, retire the file, or take the node over (clear its stamp);
+ *     for good, retire the file (or clear its stamp, then delete it: a
+ *     deleted node with no stamp is never written);
  *   - our path with an older hash → upsert (a changed template wins, as for
  *     workflows);
- *   - no stamp, or someone else's → skip, never touched: a Concept a person
- *     made under that name, or took over by clearing the stamp, is theirs.
+ *   - no stamp, node live, its text the file's (docs and every attribute
+ *     the page sets) → upsert, which stamps it: a page made here and then
+ *     shipped in git is the same page, and taking it loses nothing;
+ *   - no stamp with other text, or someone else's stamp → skip, never
+ *     touched: a Concept a person made under that name is theirs (one log
+ *     line names each page made here that a file shares a name with).
  * "Our path" is `<prefix><file>@`, or the same file under one of the set's
  * `legacyPrefixes` — the stamp another seeder wrote before this one shipped
  * the file. A legacy stamp with the same hash is the same text: kept, the
@@ -174,7 +179,8 @@ export const STRUT_CONCEPTS: ConceptSet = {
   legacyPrefixes: ["lab/builder/concepts/", "lab/job/concepts/"],
   // `Worker Tasks`: work by people, strut's until 2026-12; the package
   // that holds the Workers app ships it now (src/apps/workers-app.ts).
-  retired: ["Workflow Build.md", "Job App.md", "Worker Tasks.md"],
+  // `HTML Artifact Design Style`: retired from strut's seeded Concepts.
+  retired: ["Workflow Build.md", "Job App.md", "Worker Tasks.md", "HTML Artifact Design Style.md"],
 };
 
 /** The root page's name (src/concepts/personal/Personal.md). */
@@ -368,7 +374,8 @@ export function conceptEdited(existing: Record<string, unknown>, file: Pick<Conc
 /** Pure: the reconcile rule in the module comment. `legacy` are the file's
  *  earlier paths, `<prefix><file>@`; `file` is the file's text — when given,
  *  a page of ours whose text was edited in the graph is put back, or with
- *  `keepEdited` kept (see `ConceptSet.keepEdited`). `anyFileOf`, a package
+ *  `keepEdited` kept (see `ConceptSet.keepEdited`), and a live page with no
+ *  stamp whose docs and attributes are already the file's is taken. `anyFileOf`, a package
  *  set's prefix: a stamp of any of its files is ours, and one of another
  *  file is written again. */
 export function planConceptSeed(
@@ -384,7 +391,10 @@ export function planConceptSeed(
   const usid = typeof existing.unique_source_id === "string" && existing.unique_source_id ? existing.unique_source_id : undefined;
   const at = stamp.lastIndexOf("@") + 1;
   const samePath = usid !== undefined && [stamp.slice(0, at), ...legacy].some((path) => usid.startsWith(path));
-  const ours = samePath || (usid !== undefined && anyFileOf !== undefined && usid.startsWith(anyFileOf)) || (adopt && usid === undefined);
+  // A live page made here whose text is already the file's is the file's
+  // page, handed to git from this server: taking it loses nothing.
+  const handedOver = usid === undefined && !existing.deleted && file?.docs !== undefined && !conceptEdited(existing, file);
+  const ours = samePath || (usid !== undefined && anyFileOf !== undefined && usid.startsWith(anyFileOf)) || (adopt && usid === undefined) || handedOver;
   if (existing.deleted) return ours || keepEdited ? "update" : "skip"; // an upsert restores a deleted node
   if (!ours) return "skip";
   if (!samePath || usid!.slice(usid!.lastIndexOf("@") + 1) !== stamp.slice(at)) return "update";
@@ -491,11 +501,13 @@ export async function seedConcepts(graph: GraphBackend | undefined, sets: Concep
     const set = page.set;
     return planConceptSeed(existing, page.c!.stamp, pathsOf(set, page.file).slice(1), page.c!, set.keepEdited, set.keepEdited ? set.prefix : undefined, set.adopt);
   };
+  const madeHere: string[] = []; // live pages with no stamp under a file's name, their text not the file's
   /** A page kept or skipped: nothing written. */
   const leave = (page: SeedPage, existing: ExistingConcept, action: "keep" | "skip") => {
     const c = page.c!;
     if (!existing.deleted) refs.set(c.name, existing.ref_id); // a deleted node is nobody's parent
     if (action === "keep") owned.set(c.name, existing.ref_id);
+    if (action === "skip" && !existing.deleted && !(typeof existing.unique_source_id === "string" && existing.unique_source_id)) madeHere.push(c.name);
     const edited = action === "keep" && conceptEdited(existing, c);
     page.outcome = { name: c.name, file: page.file, action, ref_id: existing.ref_id, ...(edited ? { edited: true as const } : {}) };
   };
@@ -664,6 +676,9 @@ export async function seedConcepts(graph: GraphBackend | undefined, sets: Concep
     ...(unlinked.length ? [`unlinked ${unlinked.length} ${EDGE} no file declares (${someOf(unlinked, 3)})`] : []),
   ];
   if (said.length) console.log(`[concepts] ${said.join("; ")}${of("keep").length ? `; ${of("keep").length} kept` : ""}`);
+  if (madeHere.length) {
+    console.warn(`[concepts] left ${madeHere.length} Concept(s) made here as they are (${someOf(madeHere)}): a file ships the name with other text; once the texts match, the next seed takes the page`);
+  }
   return outcomes;
 }
 

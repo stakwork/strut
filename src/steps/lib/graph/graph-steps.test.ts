@@ -105,12 +105,18 @@ describe("graph/* lib steps (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO
     assert.ok(out.domains.includes("strut"));
     assert.deepEqual(
       out.node_types.strut.map((n: any) => n.type).sort(),
-      ["StrutAgentSession", "StrutApp", "StrutAppVersion", "StrutArtifact", "StrutChat", "StrutJob", "StrutProposal", "StrutRun", "StrutStep", "StrutStepVersion", "StrutToolCall", "StrutTurn", "StrutWorkflow", "StrutWorkflowVersion"],
+      ["StrutAgentSession", "StrutApp", "StrutAppVersion", "StrutArtifact", "StrutChat", "StrutJob", "StrutProposal", "StrutRun", "StrutStep", "StrutStepVersion", "StrutToolCall", "StrutTurn", "StrutWorkflow", "StrutWorkflowStep", "StrutWorkflowVersion"],
     );
     assert.ok(out.edges.some((e: any) => e.edge_type === "VERSION_OF" && e.source_type === "StrutWorkflowVersion" && e.target_type === "StrutWorkflow"));
     const runType = out.node_types.strut.find((n: any) => n.type === "StrutRun");
     assert.equal(runType.attributes.run_id, "string");
     assert.equal(runType.inherited_attributes.name, "string");
+    assert.equal(runType.raw, undefined);
+    const rawOut = await run("graph/get-ontology", { include_edges: true, include_attributes: true, include_raw: true });
+    assert.ok(typeof rawOut !== "string", rawOut);
+    const rawRun = rawOut.node_types.strut.find((n: any) => n.type === "StrutRun");
+    assert.equal(rawRun.raw.type, "StrutRun");
+    assert.equal(rawRun.raw.domain, "Strut");
     const single = await run("graph/get-ontology-type", { type: "strutworkflow" });
     assert.deepEqual(Object.keys(single), ["attributes"]);
     assert.equal(single.attributes.name, "string");
@@ -494,7 +500,6 @@ describe("graph/* lib steps (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO
   });
 
   it("move-node: re-points the edge that places a node, either direction; refuses cycles, ambiguity, bad triples", async () => {
-    assert.equal((await run("graph/create-schema", { type: "Topic", attributes: {} })).status, "Success");
     const topic = async (name: string) => (await run("graph/create-node", { node_type: "Topic", namespace: NS, node_data: { name } })).ref_id as string;
     const [root, a, b, a1, a1x] = [await topic("root"), await topic("a"), await topic("b"), await topic("a1"), await topic("a1x")];
     const link = async (source_ref_id: string, target_ref_id: string, edge_type = "PARENT_OF", extra = {}) => {

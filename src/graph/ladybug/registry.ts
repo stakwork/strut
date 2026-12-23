@@ -12,8 +12,9 @@
  *     src/trials.ts) and `Concept` with
  *     their edge rules, the seed both engines share (`../seed-types.ts`,
  *     plans/ontology.md);
- *   - the base types `Person` (the user is the one marked `is_owner`) and
- *     `Lingo` (plans/graph-memory-plan.md step 2), with their rules;
+ *   - `Person` (the user is the one marked `is_owner`; the projector links
+ *     each to the runs they launch), and `Lingo` (plans/graph-memory-plan.md
+ *     step 2), seed types both engines share;
  *   - `Mishearing`, dictation's hidden record of a word it mishears
  *     (`Lingo` and `Mishearing` are dictation's vocabulary, which Neo4j
  *     seeds too: `../seed-types.ts`);
@@ -29,12 +30,10 @@
 import { createHash } from "node:crypto";
 import type { EdgeSchemaRow } from "../engine.js";
 import { fromStrut, type NodeSchema } from "../schema-resolver.js";
-import { CONCEPT_TYPE, LINGO_SCHEMA, LINGO_TYPE, MISHEARING_SCHEMA, MISHEARING_TYPE, SEED_EDGES, SEED_TYPES, seedType } from "../seed-types.js";
+import { CONCEPT_TYPE, LINGO_SCHEMA, LINGO_TYPE, MISHEARING_SCHEMA, MISHEARING_TYPE, PERSON_TYPE, SEED_DOMAINS, SEED_EDGES, SEED_TYPES, seedType } from "../seed-types.js";
 import { STRUT_DOMAIN, STRUT_EDGES, THING_TYPE, getStrutSchema, type AttrBase } from "../strut-schemas.js";
 
-export { CONCEPT_TYPE, LINGO_TYPE, MISHEARING_TYPE };
-/** A person; the user is the one Person marked `is_owner` (no `Self` type). */
-export const PERSON_TYPE = "Person";
+export { CONCEPT_TYPE, LINGO_TYPE, MISHEARING_TYPE, PERSON_TYPE };
 /** A temporal edge's search row (plans/graph-edge-search.md): one hidden
  *  node per fact, holding its composed text and vector, since a rel table
  *  takes no index. Written by `assert` alone (`ladybug/temporal.ts`). */
@@ -48,7 +47,7 @@ export const MERGE_TYPE = "Merge";
 export const SCHEMA_TYPE = "Schema";
 
 /** The Strut types in the file (plans/ladybug-backend.md §3). */
-export const LADYBUG_STRUT_TYPES: readonly string[] = ["StrutWorkflow", "StrutWorkflowVersion", "StrutStep", "StrutStepVersion", "StrutApp", "StrutAppVersion", "StrutRun", "StrutJob", "StrutArtifact", "StrutProposal"];
+export const LADYBUG_STRUT_TYPES: readonly string[] = ["StrutWorkflow", "StrutWorkflowVersion", "StrutWorkflowStep", "StrutStep", "StrutStepVersion", "StrutApp", "StrutAppVersion", "StrutRun", "StrutJob", "StrutArtifact", "StrutProposal"];
 
 /** Thing's attributes nothing on the desktop reads: not in the table. */
 const THING_VESTIGES = ["weight", "is_muted", "unique_source_id", "image_url"];
@@ -64,19 +63,10 @@ function strutType(type: string): NodeSchema {
 /** Every node type, canonical name → schema. */
 export const LADYBUG_SCHEMAS: readonly NodeSchema[] = [
   ...LADYBUG_STRUT_TYPES.map(strutType),
+  // `Person` among them (the user is the one marked `is_owner`).
   ...SEED_TYPES,
-  // The base types (plans/graph-memory-plan.md step 2), without jarvis's
-  // fixture. Two people may share a name, so a Person is keyed by its
-  // ref_id and named by its email; the user is the Person whose `is_owner` is
-  // true. Lingo, dictation's word, is the seed both engines share
+  // Lingo, dictation's word, is the seed both engines share
   // (`../seed-types.ts`).
-  seedType(PERSON_TYPE, "ref_id", ["name", "description", "email"], "name", "description", {
-    name: "string",
-    description: "?string",
-    email: "?string",
-    is_owner: "?boolean",
-    alt_names: "?list",
-  }, { role: "entity", identifiers: ["email"] }),
   LINGO_SCHEMA,
   // No domain: these rows are memory, which the memory tools read.
   seedType(EDGE_TEXT_TYPE, "edgetext-edge_ref_id", ["composed"], "text", "text", {
@@ -269,6 +259,7 @@ export const SCHEMA_COLUMNS: Readonly<Record<string, ColumnType>> = {
   embed: "BOOL",
   untyped_search: "BOOL",
   erase_on_delete: "BOOL",
+  find_by: "STRING[]",
   exact_key: "BOOL",
   attributes: "STRING",
   aliases: "STRING[]",
@@ -277,6 +268,7 @@ export const SCHEMA_COLUMNS: Readonly<Record<string, ColumnType>> = {
   identifiers: "STRING[]",
   naming: "STRING",
   managed_by: "STRING",
+  package_stamps: "STRING[]",
 };
 
 const baseOf = (t: string) => t.replace(/^\?/, "") as AttrBase | "complex";
@@ -337,6 +329,7 @@ const THING_SEED: NodeSchema = {
  *  The Strut types carry their domain and display keys. */
 function seedFlat(s: NodeSchema): Record<string, unknown> {
   const strut = getStrutSchema(s.type);
+  const domain = SEED_DOMAINS[s.type] === "Content" ? "Content" : undefined;
   return {
     type: s.type,
     ...(s.parent ? { parent: s.parent } : {}),
@@ -345,10 +338,13 @@ function seedFlat(s: NodeSchema): Record<string, unknown> {
     vector_index: [...s.vector_index],
     ...(s.title_key ? { title_key: s.title_key } : {}),
     ...(s.description_key ? { description_key: s.description_key } : {}),
+    ...(s.type_description ? { type_description: s.type_description } : {}),
     embed: s.embed,
+    ...(s.untyped_search === false ? { untyped_search: false } : {}),
     ...(s.exact_key ? { exact_key: true } : {}),
     ...(s.role ? { role: s.role } : {}),
     ...(s.identifiers?.length ? { identifiers: [...s.identifiers] } : {}),
+    ...(domain ? { domain } : {}),
     ...(strut
       ? { domain: STRUT_DOMAIN, icon: strut.icon, shape: strut.shape, primary_color: strut.primary_color, secondary_color: strut.secondary_color, type_description: strut.type_description }
       : {}),

@@ -21,7 +21,7 @@ import { FakeWallet } from "./payments/fake-wallet.js";
 import { lightningCapability } from "./payments/lightning.js";
 import { MemoryLedgerStore } from "./payments/ledger-memory.js";
 import { usdToMicros } from "./payments/ledger.js";
-import { createPublicRuns, dailyRoom, publicRunsPath, secondsToUtcMidnight } from "./public-runs.js";
+import { createPublicRuns, publicRunsPath, secondsToUtcMidnight } from "./public-runs.js";
 import { stepAuth } from "./llm.js";
 import { createMothership } from "./mothership.js";
 import { MemorySecretStore } from "./secret-store.js";
@@ -181,19 +181,21 @@ describe("free public runs", () => {
     assert.equal(summary.origin, "public");
     assert.equal(summary.actor, undefined);
     assert.equal(summary.principal, "owner-1");
-    // $3 spent of $5: with no per-run cap, the next run's cap is a tenth of
-    // the daily cap ($0.50, under the $2 left), and once the day is spent
-    // the launch is a 429 until tomorrow (UTC).
+    // $3 spent of $5: with no per-run cap, the next run's cap is what is
+    // left of the day ($2), and once the day is spent the launch is a 429
+    // until tomorrow (UTC).
     const ledger = await strut.ledger();
     assert.equal((await ledger.today("workflow:spend")).cost, usdToMicros(3));
     assert.equal((await ledger.today("workflow:spend")).calls, 2);
     const third = await launched("spend", { input: { cost: 2 } });
     await ended("spend", third.runId, third.token);
     const start = (await strut.store.getRunEvents("spend", third.runId)).find((e) => e.type === "run.start")!;
-    assert.equal(start.maxCostUsd, 0.5, "with no per-run cap, a tenth of the daily cap");
+    assert.equal(start.maxCostUsd, 2, "with no per-run cap, what is left of the day");
     const refused = await launch("spend", { input: { cost: 1 } });
     assert.equal(refused.status, 429);
-    assert.match(((await refused.json()) as { error: string }).error, /spent its daily cap \(\$5\.00\)/);
+    const refusedBody = (await refused.json()) as { error: string; budget?: string };
+    assert.match(refusedBody.error, /spent its daily cap \(\$5\.00\)/);
+    assert.equal(refusedBody.budget, "item.day");
     const after = Number(refused.headers.get("retry-after"));
     assert.ok(after > 0 && after <= 86_400, String(after));
     // Credentials are ignored: the key is not a way past the cap.
@@ -219,7 +221,9 @@ describe("free public runs", () => {
     assert.equal(direct[60], 429);
     const over = await launchFrom(strut, "::ffff:203.0.113.7", "192.0.2.1");
     assert.equal(over.status, 429, "the same client over IPv4-mapped IPv6");
-    assert.match(((await over.json()) as { error: string }).error, /too many launches: 60 a minute/);
+    const overBody = (await over.json()) as { error: string; budget?: string };
+    assert.match(overBody.error, /too many launches: 60 a minute/);
+    assert.equal(overBody.budget, "address.launches");
     assert.equal((await launchFrom(strut, "203.0.113.8", "192.0.2.1")).status, 404, "another client has its own");
     // Through a proxy on the container network (trusted by default), the
     // hop it appended names each visitor; what a client wrote before it does not.
@@ -276,35 +280,32 @@ describe("free public runs", () => {
     assert.equal((await launch("nope", {})).status, 404, "not here");
   });
 
-  it("twenty launches at once never pass the daily cap: three fit, seventeen are 429", async () => {
-    const { strut, launch, ended } = await boot({ runnable: [{ kind: "workflow", name: "spend", capUsd: 1, dailyCapUsd: 3 }] });
-    const answers = await Promise.all(Array.from({ length: 20 }, () => launch("spend", { input: { cost: 1, ms: 200 } })));
-    const ok = answers.filter((r) => r.status === 202);
-    assert.equal(ok.length, 3);
-    assert.equal(answers.filter((r) => r.status === 429).length, 17);
-    const runs = (await Promise.all(ok.map((r) => r.json()))) as Array<{ runId: string; token: string }>;
-    for (const r of runs) await ended("spend", r.runId, r.token);
-    assert.equal((await (await strut.ledger()).today("workflow:spend")).cost, usdToMicros(3));
-    assert.equal((await launch("spend", { input: {} })).status, 429, "and the day is spent");
-  });
-
-  it("with a daily cap and no per-run cap, ten run at once — each may spend a tenth of the day's cap", async () => {
+  it("runs in flight are not counted against the daily cap: as many start as the server lets, each capped at what is left of the day", async () => {
     const { strut, launch, launched, ended } = await boot({ runnable: [{ kind: "workflow", name: "spend", dailyCapUsd: 5 }], maxInFlight: 20 });
     const answers = await Promise.all(Array.from({ length: 12 }, () => launch("spend", { input: { cost: 0.25, ms: 200 } })));
-    const ok = answers.filter((r) => r.status === 202);
-    assert.equal(ok.length, 10, "ten fit, not one");
-    const refused = answers.filter((r) => r.status === 429);
-    assert.equal(refused.length, 2);
-    assert.match(((await refused[0]!.json()) as { error: string }).error, /set aside for runs in flight/);
-    const runs = (await Promise.all(ok.map((r) => r.json()))) as Array<{ runId: string; token: string }>;
+    assert.deepEqual(answers.map((r) => r.status), Array(12).fill(202), "all twelve run at once");
+    const runs = (await Promise.all(answers.map((r) => r.json()))) as Array<{ runId: string; token: string }>;
     for (const r of runs) {
       await ended("spend", r.runId, r.token);
       const start = (await strut.store.getRunEvents("spend", r.runId)).find((e) => e.type === "run.start")!;
-      assert.equal(start.maxCostUsd, 0.5, "each run's cap is a tenth of the daily cap");
+      assert.equal(start.maxCostUsd, 5, "nothing spent yet when each started: the whole day");
     }
-    // $2.50 spent, nothing in flight: the next launch runs.
+    // $3 spent: the next run may spend the $2 left.
     const next = await launched("spend", { input: {} });
     await ended("spend", next.runId, next.token);
+    assert.equal((await strut.store.getRunEvents("spend", next.runId)).find((e) => e.type === "run.start")!.maxCostUsd, 2);
+  });
+
+  it("the day may end over the daily cap by what runs already in flight spend; then a 429 until tomorrow", async () => {
+    const { strut, launch, ended } = await boot({ runnable: [{ kind: "workflow", name: "spend", capUsd: 1, dailyCapUsd: 3 }], maxInFlight: 20 });
+    const answers = await Promise.all(Array.from({ length: 5 }, () => launch("spend", { input: { cost: 1, ms: 200 } })));
+    assert.deepEqual(answers.map((r) => r.status), Array(5).fill(202));
+    const runs = (await Promise.all(answers.map((r) => r.json()))) as Array<{ runId: string; token: string }>;
+    for (const r of runs) await ended("spend", r.runId, r.token);
+    assert.equal((await (await strut.ledger()).today("workflow:spend")).cost, usdToMicros(5));
+    const refused = await launch("spend", { input: {} });
+    assert.equal(refused.status, 429, "and the day is spent");
+    assert.match(((await refused.json()) as { error: string }).error, /spent its daily cap \(\$3\.00\)/);
   });
 
   it("a workflow whose name carries a slash launches and reads back by its encoded name", async () => {
@@ -322,20 +323,22 @@ describe("free public runs", () => {
     const refused = await launch("spend", { input: {} });
     assert.equal(refused.status, 429);
     assert.equal(refused.headers.get("retry-after"), "30");
-    assert.match(((await refused.json()) as { error: string }).error, /too many public runs in flight on this server \(2\)/);
+    const refusedBody = (await refused.json()) as { error: string; budget?: string };
+    assert.match(refusedBody.error, /too many public runs in flight on this server \(2\)/);
+    assert.equal(refusedBody.budget, "public-runs.full");
     await ended("spend", a.runId, a.token);
     await ended("spend", b.runId, b.token);
     await launched("spend", { input: {} });
   });
 
-  it("the same key from the same caller returns the run in flight, and sets nothing more aside", async () => {
-    const { strut, launch, launched, ended } = await boot({ runnable: [{ kind: "workflow", name: "spend", capUsd: 1, dailyCapUsd: 1 }] });
+  it("the same key from the same caller returns the run in flight, and counts nothing more in flight", async () => {
+    const { strut, launch, launched, ended } = await boot({ runnable: [{ kind: "workflow", name: "spend", capUsd: 1, dailyCapUsd: 1 }], maxInFlight: 1 });
     const first = await launched("spend", { input: { ms: 300 }, key: "k1" });
     const again = await launched("spend", { input: { ms: 300 }, key: "k1" });
     assert.equal(again.runId, first.runId);
     assert.equal(again.existing, true);
     assert.equal(again.token, first.token);
-    assert.equal((await launch("spend", { input: {}, key: "k2" })).status, 429, "another key is another run, past the cap");
+    assert.equal((await launch("spend", { input: {}, key: "k2" })).status, 429, "another key is another run, past the server's limit");
     await ended("spend", first.runId, first.token);
     assert.equal((await (await strut.ledger()).today("workflow:spend")).calls, 1);
   });
@@ -507,67 +510,6 @@ describe("public runs: the charge, once, across a restart", () => {
     }
   });
 
-  it("a paid run that waits for a person: its pay is held to its cap and kept across a restart; the boot leaves it uncharged and out of flight; its end charges it", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "strut-public-runs-wait-"));
-    try {
-      const store = new MemoryRunStore();
-      const ledger = new MemoryLedgerStore();
-      const file = publicRunsPath(dir);
-      const price = { base: 0, markup: usdToMicros(1.2) / 1_000_000 };
-      const item = { kind: "workflow" as const, name: "w", markup: 1.2, capUsd: 2 };
-      const a = createPublicRuns({ ledger: async () => ledger, store, file, maxInFlight: 1, unreturned: async () => 0.25 });
-      const free = await a.admit({ kind: "workflow", name: "free", dailyCapUsd: 5 }, {});
-      assert.equal(free.ok, true);
-      const freeId = (free as { runId: string }).runId;
-      assert.equal(a.paid("free", freeId), false, "a free run pays nobody");
-      assert.deepEqual(await a.fund("free", freeId, usdToMicros(1)), { ok: false, why: `run ${freeId} set nothing aside to pay a person with` });
-      (free as { release(): void }).release();
-
-      await ledger.firstUse({ id: "tok", paymentHash: "hash-tok", askedMsat: 5_000_000, settledMsat: 5_000_000, credit: usdToMicros(5), rate: 100_000, expires: Date.now() + 86_400_000, at: Date.now() });
-      const got = await a.admit(item, {});
-      assert.equal(got.ok, true);
-      const { runId, hold } = got as { runId: string; hold: (h: { token: string; price: typeof price; reserve: number }) => Promise<{ ok: boolean }> };
-      assert.equal((await hold({ token: "tok", price, reserve: usdToMicros(2.4) })).ok, true);
-      assert.equal(a.paid("w", runId), true);
-      // Two tasks at $1 fit a $2 cap; a third does not, and counts nothing.
-      assert.deepEqual(await a.fund("w", runId, usdToMicros(1)), { ok: true });
-      assert.deepEqual(await a.fund("w", runId, usdToMicros(1)), { ok: true });
-      const third = await a.fund("w", runId, usdToMicros(0.5));
-      assert.equal(third.ok, false);
-      assert.match((third as { why: string }).why, /this task pays \$0\.50 and the run has \$0\.00 left of the \$2\.00 it set aside/);
-      assert.equal((JSON.parse(await readFile(file, "utf-8")) as Array<{ pay: number }>)[0]!.pay, usdToMicros(2), "on file");
-
-      // It waits: no slot in flight, still on file.
-      assert.equal(a.inFlight(), 1);
-      a.parked("w", runId);
-      assert.equal(a.inFlight(), 0);
-      assert.equal(a.pending("w", runId), true);
-
-      // A restart. The run's summary says it waits: not charged, not counted.
-      store.summaries.set(`w/${runId}`, { runId, workflow: "w", status: "waiting", origin: "public" } as never);
-      store.events.set(`w/${runId}`, [ev(runId, "run.start", { origin: "public", credit: "tok" })]);
-      const b = createPublicRuns({ ledger: async () => ledger, store, file, maxInFlight: 1, unreturned: async () => 0.25 });
-      await b.load();
-      assert.deepEqual(await b.reconcile(() => false, { holds: true }), [{ workflow: "w", runId, action: "waiting" }]);
-      assert.equal(b.inFlight(), 0);
-      assert.equal(b.pending("w", runId), true);
-      assert.equal((await ledger.token("tok"))!.held, usdToMicros(2.4), "its hold is still open");
-      assert.equal((await b.fund("w", runId, 1)).ok, false, "the pay it had counted came back with the file");
-
-      // Its wake resumes it (counted again), and its end charges it: what its
-      // log spent plus the pay no step returned, by the rule.
-      await b.track("w", runId, 2, "tok");
-      assert.equal(b.inFlight(), 1);
-      putSummary(store, "w", runId, "success", 1);
-      await b.ended("w", runId);
-      assert.equal(await b.charged("w", runId), usdToMicros(1.5), "1.2 × ($1 its log spent + $0.25 of pay no step returned)");
-      assert.equal(b.inFlight(), 0);
-      assert.deepEqual(JSON.parse(await readFile(file, "utf-8")), []);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
   it("a public run cut off by a restart is resumed as a public run and charged once, for its whole cost", async () => {
     const dir = await mkdtemp(join(tmpdir(), "strut-public-runs-resume-"));
     const saved = process.env["STRUT_API_KEY"];
@@ -623,22 +565,6 @@ describe("public runs: the charge, once, across a restart", () => {
       else process.env["STRUT_API_KEY"] = saved;
       await rm(dir, { recursive: true, force: true });
     }
-  });
-
-  it("dailyRoom: a full cap while the day holds one, never a sliver; the last of the day to one run alone", () => {
-    const $ = usdToMicros;
-    const base = { daily: $(5), full: $(1) };
-    assert.deepEqual(dailyRoom({ ...base, today: 0, held: $(3), inFlight: 3 }), { ok: true, cap: $(1) });
-    // $4.70 spent or held, runs in flight: $0.30 is left — a sliver the
-    // gateway would stop partway, so wait for a run to end.
-    assert.deepEqual(dailyRoom({ ...base, today: $(0.7), held: $(4), inFlight: 4 }), { ok: false, spent: false });
-    // Nothing in flight and $0.30 left: the last run of the day, with that.
-    assert.deepEqual(dailyRoom({ ...base, today: $(4.7), held: 0, inFlight: 0 }), { ok: true, cap: $(0.3) });
-    assert.deepEqual(dailyRoom({ ...base, today: $(5), held: 0, inFlight: 0 }), { ok: false, spent: true });
-    // A per-run cap over the daily cap: one run at a time, all day.
-    const big = { daily: $(5), full: $(8) };
-    assert.deepEqual(dailyRoom({ ...big, today: $(1), held: 0, inFlight: 0 }), { ok: true, cap: $(4) });
-    assert.deepEqual(dailyRoom({ ...big, today: $(1), held: $(4), inFlight: 1 }), { ok: false, spent: false });
   });
 
   it("a charge that fails at the run's end is tried again, not left until the next boot", async () => {

@@ -32,7 +32,10 @@
  * search that names no type and no domain (search.ts `untypedOut`). One is
  * read by a delete: `erase_on_delete: true` removes a node of the type, its
  * edges and its vector, where any other type's is hidden
- * (`NodeWriter.deleteNode`). An edge type's
+ * (`NodeWriter.deleteNode`). One is read by nobody but the database:
+ * `find_by` lists the fields the type's nodes are looked up by, and on
+ * Neo4j each gets an index (`ensureFindIndexes`), so a `graph/find` on one
+ * reads the nodes that match, not every node of the type. An edge type's
  * `temporal` and `cardinality` are rules on its edge rules
  * (`SchemaResolver.createEdgeSchema`), never on a node type.
  *
@@ -40,9 +43,9 @@
  * the way `seedStrutDomain` reconciles: attributes the schema lacks are
  * added, nothing existing is changed, identity keys (`type`, `parent`,
  * `key_spec`, `index`) are never touched. That is what lets a workflow add
- * `verdict` to a jarvis-seeded `Claim` without editing the ontology by hand.
+ * `verdict` to a seeded `Claim` without editing the ontology by hand.
  * The rules are the exception: a `role`, `embed`, `identifiers`,
- * `untyped_search` or `erase_on_delete` given is set, and a `key` given re-keys every node of the type. Both check the
+ * `untyped_search`, `erase_on_delete` or `find_by` given is set, and a `key` given re-keys every node of the type. Both check the
  * stored nodes first — two live nodes sharing an identifier value, or two
  * nodes the new key would give one key, refuse the change, and nothing is
  * written.
@@ -51,7 +54,7 @@
  * (plans/memory-in-workspace-graph.md decision 9): a type's name and its
  * `aliases` may not be another type's name or alias, case-blind, and a type
  * `managed_by` an owner (memory) is extended by that owner only. Neo4j
- * keeps jarvis's rules (`SchemaSource.typesNamed` is Ladybug's).
+ * checks neither (`SchemaSource.typesNamed` is Ladybug's).
  *
  * Strut's own types are a closed in-code registry (`strut-schemas.ts`) and
  * are refused here. On Ladybug the same calls write `Schema` rows, and a
@@ -59,41 +62,15 @@
  * name is already a column of another type.
  */
 import { randomUUID } from "node:crypto";
+import { nowMs } from "./deletion.js";
 import type { EngineLike, GraphEngine, GraphKind } from "./engine.js";
-import { asEngine } from "./neo4j-engine.js";
+import type { Bolt } from "./bolt.js";
+import { asEngine, storedName } from "./neo4j-engine.js";
 import { GraphValidationError, composeNodeKey, keyedByRef, refNodeKey } from "./node-writer.js";
 import { NODE_ROLES, isNodeRole, type NodeSchema, type SchemaResolver } from "./schema-resolver.js";
-import { SEARCH_TEXT_INDEX, domainSearchTextIndexDdl, schemaStatement } from "./schema-seed.js";
-import { RESERVED_ATTRIBUTE_NAMES, SCHEMA_CORE_PROPERTIES, THING_TYPE, TYPE_OWNABLE_CORE, isGenericProperty, isStrutType } from "./strut-schemas.js";
+import { domainSearchTextIndexDdl, schemaStatement } from "./schema-seed.js";
+import { RESERVED_ATTRIBUTE_NAMES, STRUT_SCHEMAS, THING_TYPE, TYPE_OWNABLE_CORE, isGenericProperty, isStrutType } from "./strut-schemas.js";
 import { titleFields } from "./title.js";
-
-/**
- * `get_searchable_attributes_from_schema`: with an explicit index → index
- * fields + title_key + description_key; otherwise every string-typed
- * non-core attribute (plus index/title/description keys).
- */
-export function searchableAttributesOf(schema: Record<string, unknown>): Set<string> {
-  const out = new Set<string>();
-  const rawIndex = schema["index"];
-  const indexFields = Array.isArray(rawIndex) ? rawIndex.map(String).filter(Boolean) : typeof rawIndex === "string" && rawIndex ? [rawIndex] : [];
-  const add = (k: unknown) => {
-    if (typeof k === "string" && k.trim()) out.add(k.trim());
-  };
-  if (indexFields.length) {
-    for (const f of indexFields) add(f);
-    add(schema["title_key"]);
-    add(schema["description_key"]);
-    return out;
-  }
-  for (const [k, v] of Object.entries(schema)) {
-    if (SCHEMA_CORE_PROPERTIES.has(k)) continue;
-    if (v === "string" || v === "?string") out.add(k);
-  }
-  out.add("node_key");
-  add(schema["title_key"]);
-  add(schema["description_key"]);
-  return out;
-}
 
 export interface NodeSchemaInput {
   /** New type label, e.g. `Evidence`. */
@@ -138,6 +115,10 @@ export interface NodeSchemaInput {
    *  for good, instead of hiding it; nothing is left to restore. For nodes
    *  copied from somewhere else, which can be made again. Inherited (false). */
   erase_on_delete?: boolean;
+  /** The fields its nodes are looked up by (`graph/find`'s `where`): on
+   *  Neo4j each gets an index. Scalar attributes of the type. Not inherited:
+   *  a subtype names its own. */
+  find_by?: string[];
   /** The type's key: `-`-joined attribute tokens like `key_spec`, or
    *  `ref_id` (every write a new node). Unlike `key_spec`, on an existing
    *  type a different key re-keys its nodes. */
@@ -171,8 +152,8 @@ export interface NodeSchemaResult {
   /** Full effective attribute map after the write (inherited included). */
   attributes: Record<string, string>;
   /** The rules an existing schema had changed (`role`, `embed`,
-   *  `untyped_search`, `erase_on_delete`, `identifiers`, `key_spec`); empty
-   *  on create. */
+   *  `untyped_search`, `erase_on_delete`, `identifiers`, `find_by`,
+   *  `key_spec`); empty on create. */
   changed: string[];
   /** Nodes given a new key by a change of `key`. */
   rekeyed: number;
@@ -290,8 +271,8 @@ export function planNodeSchema(input: NodeSchemaInput, kind?: GraphKind, known: 
 const REF_KEY = "ref_id";
 
 /** The node rules an input sets, checked: a known role, a boolean embed,
- *  untyped_search and erase_on_delete, identifiers that are scalar
- *  attributes of the type. */
+ *  untyped_search and erase_on_delete, identifiers and find_by that are
+ *  scalar attributes of the type. */
 function planRules(type: string, input: NodeSchemaInput, typeOf: (attr: string) => string | undefined): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (input.role !== undefined) {
@@ -320,7 +301,34 @@ function planRules(type: string, input: NodeSchemaInput, typeOf: (attr: string) 
     }
     out["identifiers"] = ids;
   }
+  if (input.find_by !== undefined) {
+    if (!Array.isArray(input.find_by)) throw new GraphValidationError("WRONG_TYPE", type, "find_by is a list of attribute names", "find_by");
+    const fields = [...new Set(input.find_by.map((x) => String(x).trim()).filter(Boolean))].sort();
+    for (const f of fields) {
+      const t = typeOf(f);
+      if (!t) throw new GraphValidationError("UNKNOWN_ATTRIBUTE", type, `find_by field ${f} is not a declared attribute`, "find_by");
+      if (/^\??(list|complex)$/.test(t)) throw new GraphValidationError("WRONG_TYPE", type, `find_by field ${f} is a ${t}: a lookup compares one value`, "find_by");
+    }
+    out["find_by"] = fields;
+  }
   return out;
+}
+
+/**
+ * On Neo4j, an index for each field a type is looked up by (`find_by`), on
+ * the type's own label: what `graph/find` and a package's own query match
+ * on. Each is `IF NOT EXISTS`, so a type registered again (a package's
+ * update) makes only what is missing, and one a box lost comes back. An
+ * index is never dropped: a field taken off the list keeps its index, as a
+ * type keeps an attribute. A LadybugDB file keeps no index but its key's,
+ * so there the list is only recorded.
+ */
+export async function ensureFindIndexes(bolt: Bolt, schema: Pick<NodeSchema, "type" | "attributes">, fields: readonly string[]): Promise<void> {
+  if (!TYPE_LABEL.test(schema.type)) return;
+  for (const f of fields) {
+    if (!IDENT.test(f)) continue;
+    await schemaStatement(bolt, `CREATE INDEX IF NOT EXISTS FOR (n:\`${schema.type}\`) ON (n.\`${storedName(schema, f)}\`)`);
+  }
 }
 
 /**
@@ -398,25 +406,19 @@ export async function createNodeSchema(e: EngineLike, resolver: SchemaResolver, 
     await schemaStatement(bolt, `CREATE CONSTRAINT ${`unique_${t.toLowerCase()}_node_key`} IF NOT EXISTS FOR (n:\`${t}\`) REQUIRE (n.node_key, n.namespace) IS UNIQUE`);
     await schemaStatement(bolt, `CREATE INDEX IF NOT EXISTS FOR (n:\`${t}\`) ON (n.node_key)`);
     const d = plan.domain.toLowerCase();
-    // A graph with the search-text index keyword-searches every type through
-    // it, and keeps the same text per domain for an untyped search to read
-    // around a type that says `untyped_search: false`; a graph jarvis shares
-    // keeps an attribute index per domain, as jarvis does.
-    const searchText = await bolt.run(`SHOW INDEXES YIELD name WHERE name = $name RETURN count(*) AS c`, { name: SEARCH_TEXT_INDEX });
-    if (Number(searchText[0]?.["c"] ?? 0) > 0) await schemaStatement(bolt, domainSearchTextIndexDdl(d));
-    else {
-      const props = [...new Set([...searchableAttributesOf(plan.flat), "node_key"])].sort().map((p) => `n.\`${p}\``).join(", ");
-      await schemaStatement(
-        bolt,
-        `CREATE FULLTEXT INDEX \`domain_${d}_attribute_index_v2\` IF NOT EXISTS FOR (n:\`Domain_${d}\`) ON EACH [${props}]
-         OPTIONS { indexConfig: { \`fulltext.analyzer\`: 'english' } }`,
-      );
-    }
+    // Every type is keyword-searched through the one search-text index; the
+    // same text per domain is what an untyped search reads around a type
+    // that says `untyped_search: false`.
+    await schemaStatement(bolt, domainSearchTextIndexDdl(d));
     await schemaStatement(bolt, `CREATE VECTOR INDEX \`domain_${d}_vector_index\` IF NOT EXISTS FOR (n:\`Domain_${d}\`) ON n.text_embeddings ${VECTOR_OPTIONS}`);
   }
 
   resolver.invalidate();
   const schema = await resolver.schema(result.type);
+  // The lookups' indexes whenever the list is given, new or not: a type
+  // registered again makes what is missing.
+  const findBy = plan.flat["find_by"];
+  if (bolt && schema && Array.isArray(findBy) && findBy.length) await ensureFindIndexes(bolt, schema, findBy as string[]);
   return {
     created: result.created,
     ref_id: result.ref_id,
@@ -431,7 +433,7 @@ export async function createNodeSchema(e: EngineLike, resolver: SchemaResolver, 
 }
 
 /** The rules an extend may change (`key_spec` through `key`, `planRekey`). */
-const RULE_KEYS = ["role", "embed", "untyped_search", "erase_on_delete", "identifiers"] as const;
+const RULE_KEYS = ["role", "embed", "untyped_search", "erase_on_delete", "identifiers", "find_by"] as const;
 
 /** Refuse identifiers two live nodes of the type share in one namespace. */
 function refuseSharedIdentifiers(engine: GraphEngine, schema: NodeSchema, ids: string[], nodes: Array<{ ref_id: string; props: Record<string, unknown> }>): void {
@@ -469,4 +471,219 @@ function planRekey(engine: GraphEngine, schema: NodeSchema, nodes: Array<{ ref_i
     if (key !== n.props["key"]) out.push({ ref_id: n.ref_id, key });
   }
   return out;
+}
+
+// ── Schema impact, soft-delete, and permanent purge ─────────────────────────
+
+/** Internal graph-plumbing node types that must never be deleted via schema CRUD. */
+const INTERNAL_PLUMBING_TYPES = new Set(["schema", "edgetext", "merge"]);
+const STRUT_TYPES_LOWER = new Set(STRUT_SCHEMAS.map((s) => s.type.toLowerCase()));
+
+export interface SchemaProtection {
+  protected: boolean;
+  system: boolean;
+  reason: string | null;
+}
+
+/** Whether `type` is a protected / system schema that cannot be deleted. Pure. */
+export function schemaProtection(type: string): SchemaProtection {
+  const t = type.trim();
+  const lower = t.toLowerCase();
+  if (t === "*") return { protected: true, system: true, reason: "Wildcard schema cannot be deleted" };
+  if (lower === THING_TYPE.toLowerCase()) {
+    return { protected: true, system: true, reason: "Thing is the root ontology schema and cannot be deleted" };
+  }
+  if (isStrutType(t) || STRUT_TYPES_LOWER.has(lower)) {
+    return { protected: true, system: true, reason: "Strut system types are a closed in-code registry and cannot be deleted" };
+  }
+  if (INTERNAL_PLUMBING_TYPES.has(lower)) {
+    return { protected: true, system: true, reason: `${t} is an internal graph type and cannot be deleted` };
+  }
+  return { protected: false, system: false, reason: null };
+}
+
+export interface SchemaImpact {
+  type: string;
+  ref_id: string | null;
+  domain: string | null;
+  is_deleted: boolean;
+  deleted_at: number | null;
+  /** Live (non-deleted) instances of this type. */
+  node_count: number;
+  /** Soft-deleted instances of this type. */
+  deleted_node_count: number;
+  /** Total instances (live + soft-deleted) of this type. */
+  total_node_count: number;
+  /** Distinct incident edges touching instances of this type. */
+  edge_count: number;
+  /** Active (non-deleted) direct child schemas connected via CHILD_OF. */
+  child_schemas: string[];
+  protected: boolean;
+  system: boolean;
+  protected_reason: string | null;
+  can_soft_delete: boolean;
+  can_permanent_delete: boolean;
+}
+
+export interface SoftDeleteSchemaResult {
+  type: string;
+  ref_id: string | null;
+  mode: "soft";
+  deleted_at: number;
+  deleted_nodes: number;
+  deleted_edges: number;
+  already_deleted: boolean;
+}
+
+export interface PurgeSchemaOptions {
+  /** Explicit confirmation flag required for permanent purge. */
+  confirm_permanent: boolean;
+}
+
+export interface PurgeSchemaResult {
+  type: string;
+  ref_id: string | null;
+  mode: "permanent";
+  deleted_nodes: number;
+  deleted_edges: number;
+  purged_schema: true;
+}
+
+/**
+ * Inspect the deletion impact of a node type (live or already soft-deleted):
+ * instance counts, incident edge count, active CHILD_OF child schemas, and
+ * protected/system status.
+ */
+export async function schemaImpact(e: EngineLike, resolver: SchemaResolver, rawType: string): Promise<SchemaImpact> {
+  const type = String(rawType ?? "").trim();
+  if (!type) throw new GraphValidationError("UNKNOWN_TYPE", "?", "type is required");
+  const engine = asEngine(e);
+  const src = engine.schemaSource;
+  const row = await src.schemaRow(type, { live: false });
+  const initialProt = schemaProtection(row?.type ?? type);
+  if (!row && !initialProt.protected) {
+    throw new GraphValidationError("NOT_FOUND", type, `schema "${type}" does not exist`);
+  }
+  const canonicalType = row?.type ?? (isStrutType(type) ? (await resolver.resolveType(type)) ?? type : type);
+  const prot = schemaProtection(canonicalType);
+  const child_schemas = row ? await src.childSchemas(canonicalType) : [];
+  const stats = TYPE_LABEL.test(canonicalType) ? await src.schemaStats(canonicalType) : { live_nodes: 0, deleted_nodes: 0, edges: 0 };
+  const is_deleted = Boolean(row && (row.props["is_deleted"] === true || row.props["deleted_at"] != null));
+  const deleted_at = row && row.props["deleted_at"] != null ? Number(row.props["deleted_at"]) : null;
+  return {
+    type: canonicalType,
+    ref_id: row?.ref_id ?? null,
+    domain: typeof row?.props["domain"] === "string" ? String(row.props["domain"]) : null,
+    is_deleted,
+    deleted_at,
+    node_count: stats.live_nodes,
+    deleted_node_count: stats.deleted_nodes,
+    total_node_count: stats.live_nodes + stats.deleted_nodes,
+    edge_count: stats.edges,
+    child_schemas,
+    protected: prot.protected,
+    system: prot.system,
+    protected_reason: prot.reason,
+    can_soft_delete: !prot.protected && !is_deleted && child_schemas.length === 0,
+    can_permanent_delete: !prot.protected && child_schemas.length === 0,
+  };
+}
+
+/**
+ * Soft-delete a node type: tombstones the `:Schema` node (`deleted_at` and
+ * `is_deleted = true` on Neo4j; `deleted_at` on LadybugDB) and soft-deletes
+ * all live instances. Refuses protected/system types and types with active
+ * child schemas.
+ */
+export async function softDeleteNodeSchema(e: EngineLike, resolver: SchemaResolver, rawType: string): Promise<SoftDeleteSchemaResult> {
+  const type = String(rawType ?? "").trim();
+  if (!type) throw new GraphValidationError("UNKNOWN_TYPE", "?", "type is required");
+  const earlyProt = schemaProtection(type);
+  if (earlyProt.protected) throw new GraphValidationError("UNKNOWN_TYPE", type, earlyProt.reason!);
+
+  const engine = asEngine(e);
+  const src = engine.schemaSource;
+  const now = nowMs();
+
+  const result = await engine.tx(async (tx) => {
+    const row = await src.schemaRow(type, { live: false }, tx);
+    if (!row) throw new GraphValidationError("NOT_FOUND", type, `schema "${type}" does not exist`);
+    const canonicalType = row.type;
+    const prot = schemaProtection(canonicalType);
+    if (prot.protected) throw new GraphValidationError("UNKNOWN_TYPE", canonicalType, prot.reason!);
+    const children = await src.childSchemas(canonicalType, tx);
+    if (children.length > 0) {
+      throw new GraphValidationError(
+        "WRONG_TYPE",
+        canonicalType,
+        `cannot soft-delete schema "${canonicalType}": active child schemas depend on it (${children.join(", ")})`,
+      );
+    }
+    const already_deleted = row.props["is_deleted"] === true || row.props["deleted_at"] != null;
+    const res = await src.softDeleteSchema(canonicalType, now, tx);
+    return {
+      type: canonicalType,
+      ref_id: res.ref_id ?? row.ref_id ?? null,
+      mode: "soft" as const,
+      deleted_at: res.deleted_at,
+      deleted_nodes: res.deleted_nodes,
+      deleted_edges: res.deleted_edges,
+      already_deleted,
+    };
+  });
+
+  resolver.invalidate();
+  return result;
+}
+
+/**
+ * Permanently purge a node type: detach-deletes all instances (live and
+ * soft-deleted), their vectors / search rows, and the `:Schema` node itself.
+ * Requires `confirm_permanent: true` and refuses protected/system types and
+ * types with active child schemas.
+ */
+export async function purgeNodeSchema(
+  e: EngineLike,
+  resolver: SchemaResolver,
+  rawType: string,
+  opts: PurgeSchemaOptions,
+): Promise<PurgeSchemaResult> {
+  const type = String(rawType ?? "").trim();
+  if (!type) throw new GraphValidationError("UNKNOWN_TYPE", "?", "type is required");
+  if (opts?.confirm_permanent !== true) {
+    throw new GraphValidationError("MISSING_REQUIRED", type, "permanent purge requires confirm_permanent: true", "confirm_permanent");
+  }
+  const earlyProt = schemaProtection(type);
+  if (earlyProt.protected) throw new GraphValidationError("UNKNOWN_TYPE", type, earlyProt.reason!);
+
+  const engine = asEngine(e);
+  const src = engine.schemaSource;
+
+  const result = await engine.tx(async (tx) => {
+    const row = await src.schemaRow(type, { live: false }, tx);
+    if (!row) throw new GraphValidationError("NOT_FOUND", type, `schema "${type}" does not exist`);
+    const canonicalType = row.type;
+    const prot = schemaProtection(canonicalType);
+    if (prot.protected) throw new GraphValidationError("UNKNOWN_TYPE", canonicalType, prot.reason!);
+    const children = await src.childSchemas(canonicalType, tx);
+    if (children.length > 0) {
+      throw new GraphValidationError(
+        "WRONG_TYPE",
+        canonicalType,
+        `cannot permanently delete schema "${canonicalType}": active child schemas depend on it (${children.join(", ")})`,
+      );
+    }
+    const res = await src.purgeSchema(canonicalType, tx);
+    return {
+      type: canonicalType,
+      ref_id: res.ref_id ?? row.ref_id ?? null,
+      mode: "permanent" as const,
+      deleted_nodes: res.deleted_nodes,
+      deleted_edges: res.deleted_edges,
+      purged_schema: true as const,
+    };
+  });
+
+  resolver.invalidate();
+  return result;
 }

@@ -23,8 +23,7 @@
  *
  * Validation: an edge whose SOURCE is a Strut type must be a row of the
  * closed Strut registry (§6 item 6; `ACCESSED` accepts any target). Any
- * other source type follows jarvis's own rules — the `EDGE_TYPES`
- * allowlist, else an edge schema must exist between the endpoint types or
+ * other source type needs an edge schema between the endpoint types or
  * their ancestors (or the `*` wildcard). Both endpoints must resolve — a
  * miss is an error, not a silent zero-row no-op. An edge type whose rule is
  * `cardinality: "one"` (`EdgeRule`) holds one live edge per source node: a
@@ -43,6 +42,7 @@ import { GraphValidationError, type WriterCallOptions } from "./node-writer.js";
 import { SchemaResolver } from "./schema-resolver.js";
 import { STRUT_EDGES, WILDCARD_TARGET_EDGES, isStrutType, typeLabelOf } from "./strut-schemas.js";
 import { writeNamespace } from "./ladybug/namespaces.js";
+import { WrittenListeners } from "./written.js";
 
 export { typeLabelOf };
 
@@ -186,6 +186,8 @@ interface ResolvedEdge {
 
 export class EdgeWriter {
   readonly resolver: SchemaResolver;
+  /** Told of each edge a write CREATES for a caller (`created_by`): ./written.ts. */
+  readonly created = new WrittenListeners();
   private readonly engine: GraphEngine;
   constructor(engine: EngineLike, opts: EdgeWriterOptions = {}) {
     this.engine = asEngine(engine);
@@ -220,6 +222,12 @@ export class EdgeWriter {
       }
     };
     await (tx ? go(tx) : this.engine.tx(go));
+    if (this.created.size) {
+      results.forEach((r, i) => {
+        const by = inputs[i]!.created_by;
+        if (by && r.created) this.created.tell({ kind: "edge", ref_id: r.ref_id, by });
+      });
+    }
     return results;
   }
 
@@ -361,8 +369,7 @@ export class EdgeWriter {
   }
 
   /** Resolve every endpoint's type label and check each triple: Strut
-   *  registry for Strut sources, jarvis's allowlist/edge-schema rules for the
-   *  rest, then the edge type's cardinality. Throws on a missing endpoint, a
+   *  registry for Strut sources, the edge-schema rules for the rest, then the edge type's cardinality. Throws on a missing endpoint, a
    *  disallowed triple or a full slot. `replacing`: the edge a move deletes
    *  once this one is written, which holds no slot. */
   private async validateEndpoints(tx: GraphTx, inputs: EdgeInput[], replacing?: string): Promise<ResolvedEdge[]> {

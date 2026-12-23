@@ -316,7 +316,7 @@ describe("a file written with the old core column names (plans/graph-memory-plan
       assert.ok(schemaEdge.has("temporal") && schemaEdge.has("cardinality"));
       assert.equal((await h.query("MATCH (m:Migration {migration_id: $id}) RETURN count(m) AS c", { id: SCHEMA_RULES_MIGRATION }))[0]!["c"], 1);
       const person = (await h.query("MATCH (n:Node {node_type: 'Schema', type: 'Person'}) RETURN n.identifiers AS ids, n.role AS role, n.key_spec AS k"))[0]!;
-      assert.deepEqual([person["ids"], person["role"], person["k"]], [["email"], "entity", "ref_id"]);
+      assert.deepEqual([person["ids"], person["role"], person["k"]], [["email", "actor"], "entity", "ref_id"]);
       // Namespaces: default's data is private, Strut's records too; a Schema row has none (file-wide).
       const ns = Object.fromEntries((await h.query("MATCH (n:Node) WHERE n.ref_id IN $ids RETURN n.ref_id AS r, n.namespace AS ns", { ids: ["wf", "v1", "check", "concept", "schema-check"] })).map((r) => [r["r"], r["ns"] ?? null]));
       assert.deepEqual(ns, { wf: "private", v1: "private", check: "private", concept: "private", "schema-check": null });

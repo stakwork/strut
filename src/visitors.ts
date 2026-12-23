@@ -32,6 +32,7 @@ import { bech32Encode } from "./payments/bolt11.js";
 import { GRAPH_WRITES } from "./apps/tools.js";
 import { visitorRefusal, VISITOR_METHOD_NAMES, VISITOR_RUN_READS, runnableWorkflow, type PublicSurface } from "./public-surface.js";
 import type { VisitorKeyMode } from "./auth.js";
+import { budgetRefusal, type BudgetRefusal } from "./pulse.js";
 
 // ── Verifiers ────────────────────────────────────────────────────────────
 
@@ -309,22 +310,21 @@ export const DEFAULT_VISITOR_LIMITS: Readonly<VisitorLimits> = { writesPerDay: 1
 export function visitorLimits(surface: Pick<PublicSurface, "visitors">): VisitorLimits {
   return { ...DEFAULT_VISITOR_LIMITS, ...(surface.visitors?.limits ?? {}) };
 }
-/** What every signed-in visitor from ONE address may do in a UTC day,
- *  together — on top of each one's limits, whatever `limits` says: a key
- *  costs nothing to make. Ten visitors' defaults (a school, a café). */
-export const ADDRESS_VISITOR_LIMITS: Readonly<VisitorLimits> = { writesPerDay: 10_000, launchesPerDay: 1_000 };
-
 export type BudgetKind = "write" | "launch";
 
 export interface VisitorBudget {
-  /** Why one more `kind` by this actor from this address is refused today, or null. */
-  check(kind: BudgetKind, actor: string, address: string, limits: VisitorLimits): string | null;
+  /** Why one more `kind` by this actor is refused today (`person.day`), or
+   *  null. */
+  check(kind: BudgetKind, actor: string, limits: VisitorLimits): BudgetRefusal | null;
   /** Count one. */
-  spend(kind: BudgetKind, actor: string, address: string): void;
+  spend(kind: BudgetKind, actor: string): void;
+  /** Drop these actors' counts (a deleted load test's people). */
+  forget(actors: readonly string[]): number;
 }
 
-/** The counts, in memory: a restart forgets the day's. */
-export function createVisitorBudget(now: () => number = Date.now): VisitorBudget {
+/** The counts, in memory: a restart forgets the day's. `exempt`: who no
+ *  cap holds (a live load test's people, src/tests.ts). */
+export function createVisitorBudget(now: () => number = Date.now, exempt?: (actor: string) => boolean): VisitorBudget {
   let day = "";
   const counts = new Map<string, number>();
   const today = () => {
@@ -337,24 +337,30 @@ export function createVisitorBudget(now: () => number = Date.now): VisitorBudget
   const field = (kind: BudgetKind) => (kind === "write" ? "writesPerDay" : "launchesPerDay");
   const words = (kind: BudgetKind) => (kind === "write" ? "writes" : "launches");
   return {
-    check(kind, actor, address, limits) {
+    check(kind, actor, limits) {
+      if (exempt?.(actor)) return null;
       today();
-      const mine = counts.get(`${kind}|a|${actor}`) ?? 0;
-      if (mine >= limits[field(kind)]) return `visitor_limit: ${limits[field(kind)]} ${words(kind)} a day for one visitor — this one has used them; try again tomorrow (UTC)`;
-      const theirs = counts.get(`${kind}|ip|${address}`) ?? 0;
-      if (theirs >= ADDRESS_VISITOR_LIMITS[field(kind)]) return `visitor_limit: ${ADDRESS_VISITOR_LIMITS[field(kind)]} ${words(kind)} a day from one address, for every visitor on it together; try again tomorrow (UTC)`;
+      const mine = counts.get(`${kind}|${actor}`) ?? 0;
+      if (mine >= limits[field(kind)]) {
+        return budgetRefusal("person.day", `visitor_limit: ${limits[field(kind)]} ${words(kind)} a day for one visitor — this one has used them; try again tomorrow (UTC)`);
+      }
       return null;
     },
-    spend(kind, actor, address) {
+    spend(kind, actor) {
       today();
-      for (const k of [`${kind}|a|${actor}`, `${kind}|ip|${address}`]) counts.set(k, (counts.get(k) ?? 0) + 1);
+      const k = `${kind}|${actor}`;
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    },
+    forget(actors) {
+      let n = 0;
+      for (const a of actors) for (const kind of ["write", "launch"] as const) if (counts.delete(`${kind}|${a}`)) n++;
+      return n;
     },
   };
 }
 
-/** Is this call one a visitor's write budget counts? Not a worker's step
- *  (`task/*`, plans/human-steps.md §5.2): the task store keeps its own
- *  count per worker (`TASK_CALLS_PER_MINUTE`). */
+/** Is this call one a visitor's write budget counts? Not a worker's step:
+ *  its package keeps its own rules for how often a worker may ask. */
 export function visitorWrite(type: string, config: Record<string, unknown>): boolean {
   if (type === "app/state") return !!config["set"] && typeof config["set"] === "object" && Object.keys(config["set"] as object).length > 0;
   return type === "app/report-error" || GRAPH_WRITES.has(type);
@@ -402,7 +408,7 @@ export async function signedInRefusal(
   if (anonymous === null) return null;
   if (!surface.apps.some((a) => a.name === app.name) || live !== app.version) return anonymous;
   if (type.startsWith("graph/") && config["namespace"] !== undefined) return `${type}: a visitor reads and writes this server's own namespace — leave out \`namespace\``;
-  if (type === "app/state" || type === "app/report-error" || GRAPH_WRITES.has(type)) return null;
+  if (type === "app/state" || type === "app/report-error" || type === "app/upload" || GRAPH_WRITES.has(type)) return null;
   if (rules.worker?.(type) || type === "people/names") return null;
   if (type === "graph/find") {
     const t = config["node_type"];

@@ -925,6 +925,38 @@ export class SqliteLedgerStore implements LedgerStore {
     }, true);
   }
 
+  async forgetWorkers(workers: readonly string[]): Promise<number> {
+    if (!workers.length) return 0;
+    const db = this.live().db;
+    const list = JSON.stringify([...workers]);
+    // The rows a load test's people left are the only ones ever deleted: the
+    // triggers that keep the books stand down inside this one transaction
+    // and are put back, as they were, before it commits.
+    const KEPT = ["pay_kept", "pay_restores_kept", "adjustments_kept_delete"];
+    return this.tx<number>(() => {
+      const triggers = db.prepare(`select sql from sqlite_master where type = 'trigger' and name in (select value from json_each(?))`).all(JSON.stringify(KEPT)) as Array<{ sql: string }>;
+      const pays = db.prepare("select * from pay where worker in (select value from json_each(?))").all(list) as Row[];
+      const adjustments = db.prepare("select * from adjustments where worker in (select value from json_each(?))").all(list) as Row[];
+      const day = db.prepare(
+        `update pay_daily set answers = answers - ?, msat = msat - ?, taken_back_answers = taken_back_answers - ?, taken_back_msat = taken_back_msat - ? where day = ? and type = ?`,
+      );
+      for (const r of pays) {
+        const taken = r.taken_back !== null && r.taken_back !== undefined;
+        day.run(1, r.msat as number, taken ? 1 : 0, taken ? (r.msat as number) : 0, dayOf(r.at as number), r.type as string);
+      }
+      for (const r of adjustments) day.run(0, r.msat as number, 0, 0, dayOf(r.at as number), r.type as string);
+      db.prepare("delete from pay_daily where answers = 0 and msat = 0 and taken_back_answers = 0 and taken_back_msat = 0").run();
+      for (const name of KEPT) db.exec(`drop trigger if exists ${name}`);
+      let n = 0;
+      n += Number(db.prepare("delete from pay_restores where lease in (select lease from pay where worker in (select value from json_each(?)))").run(list).changes);
+      n += Number(db.prepare("delete from pay where worker in (select value from json_each(?))").run(list).changes);
+      n += Number(db.prepare("delete from adjustments where worker in (select value from json_each(?))").run(list).changes);
+      n += Number(db.prepare("delete from payees where worker in (select value from json_each(?))").run(list).changes);
+      for (const t of triggers) db.exec(t.sql);
+      return n;
+    }, true);
+  }
+
   async payOf(lease: string): Promise<Earning | undefined> {
     const row = this.live().s.payOf.get(lease) as Row | undefined;
     return row ? earningRow(row) : undefined;
@@ -1159,7 +1191,7 @@ export class SqliteLedgerStore implements LedgerStore {
       const today = this.s.serverToday.get(day) as Row;
       const serverTodayMsat = Number(today.paid ?? 0) + Number(today.out ?? 0);
       const out = outRow ? payoutRow(outRow) : undefined;
-      const r = payoutRefusal({ settings, msat: i.msat, maxFeeMsat: i.maxFeeMsat, out, withdrawableMsat, workerTodayMsat, serverTodayMsat });
+      const r = payoutRefusal({ settings, msat: i.msat, maxFeeMsat: i.maxFeeMsat, ...(i.flatFee ? { flatFee: true } : {}), out, withdrawableMsat, workerTodayMsat, serverTodayMsat });
       if (r.reason) return { ok: false, reason: r.reason, maxMsat: r.maxMsat, ...(out ? { out } : {}), settings };
       this.s.insertPayout.run(i.key, i.worker, i.address, i.msat, i.maxFeeMsat, i.at, day);
       this.s.payeeOut.run(i.msat + i.maxFeeMsat, i.worker);

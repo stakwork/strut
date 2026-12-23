@@ -2,7 +2,8 @@
 // conversations with the workspace's `orchestrator`, as Hive's org page
 // draws them (`ChatsLayout`): the chat list beside the thread. The page
 // opens on a new conversation; a row in the list or a deep link
-// (`?app=strut/jamie&input=session%3D…`) opens an earlier one. A
+// (`?app=strut/jamie&input=session%3D…`) opens an earlier one, and one with
+// `about=<ref_id>` a new one about that node, which its first message links. A
 // first-party app (src/apps/tools.ts `firstPartyApp`): it acts with its
 // viewer's own rights. The thread always shows: wide, the list is docked
 // beside it and folds away (remembered per viewer); narrow — a phone, or a
@@ -22,8 +23,9 @@
 // conversation, opened as a reader. A link an admin may not read as
 // themselves opens that way too, so their own address to it reloads. On one
 // person's strut (`solo`, STRUT_SOLO) there is no one else's: neither.
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAppLink, useAppState, useHost, useToolInput } from "@strut/kit";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { newConversationId, offersConnect } from "./lib/chat";
 import { useConversationList, useDraftSweep, useLinks } from "./hooks";
@@ -32,6 +34,7 @@ import { ChatList } from "./components/ChatList";
 import { Thread } from "./components/Thread";
 import { Connect, type Offer } from "./components/Connect";
 import { NARROW, Notice, errorText } from "./components/bits";
+import "./styles.css";
 
 function useNarrow() {
   const [narrow, setNarrow] = useState(() => typeof window !== "undefined" && window.innerWidth < NARROW);
@@ -49,7 +52,7 @@ export default function App() {
   /** Read once at load, under Connect's own key: whether to offer it. */
   const connectOffered = offersConnect(useLinks(false).data);
   const viewer = list.data?.viewer;
-  const input = useToolInput<{ session?: string }>();
+  const input = useToolInput<{ session?: string; about?: string }>();
   const host = useHost();
   const link = useAppLink();
   /** The conversation whose link the page last opened itself: when the host
@@ -66,15 +69,55 @@ export default function App() {
   const [everyone, setEveryone] = useState(false);
   /** A new conversation's id, before its first turn makes it one. */
   const [draft, setDraft] = useState<string | null>(null);
+  /** The node a new conversation is about (a link's `about`): its first
+   *  turn carries it, and strut links the conversation as it starts. */
+  const [draftAbout, setDraftAbout] = useState<string | null>(null);
   const narrow = useNarrow();
   /** Wide: the person folded the list away. */
   const [listHidden, setListHidden] = useAppState<boolean>("chatsHidden", false);
+  /** Temporarily folded while split-pane "For you" triage is open on wide screens. */
+  const [triageSidebarHidden, setTriageSidebarHidden] = useState(false);
+  const [sidebarMotion, setSidebarMotion] = useState(false);
+  const sidebarMotionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const listHiddenRef = useRef(listHidden);
+  listHiddenRef.current = listHidden;
+  const narrowRef = useRef(narrow);
+  narrowRef.current = narrow;
   /** Narrow: the drawer is open. */
   const [drawer, setDrawer] = useState(false);
   // Turning narrow (a panel opened beside the page) never covers the thread.
   useEffect(() => {
-    if (narrow) setDrawer(false);
+    if (narrow) {
+      setDrawer(false);
+      setTriageSidebarHidden(false);
+    }
   }, [narrow]);
+  useEffect(
+    () => () => {
+      if (sidebarMotionTimer.current) clearTimeout(sidebarMotionTimer.current);
+    },
+    [],
+  );
+
+  const onTriageChange = useCallback((open: boolean) => {
+    if (narrowRef.current) return;
+    if (open) {
+      if (listHiddenRef.current) return;
+      setSidebarMotion(true);
+      setTriageSidebarHidden(true);
+    } else {
+      setTriageSidebarHidden((cur) => {
+        if (!cur) return false;
+        setSidebarMotion(true);
+        return false;
+      });
+    }
+    if (sidebarMotionTimer.current) clearTimeout(sidebarMotionTimer.current);
+    sidebarMotionTimer.current = setTimeout(() => {
+      setSidebarMotion(false);
+      sidebarMotionTimer.current = null;
+    }, 380);
+  }, []);
 
   // A deep link opens its conversation, as the viewer's own read; the page's
   // own link coming back keeps how it was opened.
@@ -85,6 +128,15 @@ export default function App() {
       if (input.session !== followed.current) setEveryone(false);
     }
   }, [input?.session]);
+
+  // A link about a node opens a new conversation about it.
+  useEffect(() => {
+    if (!input?.about || !viewer) return;
+    setActive("");
+    setDraft(newConversationId(viewer));
+    setDraftAbout(input.about);
+    setEveryone(false);
+  }, [input?.about, viewer]);
 
   // Nothing open: a new conversation. An earlier one opens only when the
   // person picks it or a link names it.
@@ -102,51 +154,90 @@ export default function App() {
   const [linkOffer, setLinkOffer] = useState<Offer>(null);
   const open = (id: string, job?: string, asReader = false) => {
     setDraft(null);
+    setDraftAbout(null);
     setActive(id);
     setEveryone(asReader);
     follow(id);
     setFocusJob(job ? { job, at: Date.now() } : null);
     setDrawer(false);
     setConnect(false);
+    setSidebarMotion(false);
+    setTriageSidebarHidden(false);
   };
   const newChat = () => {
     if (!viewer) return;
     setDraft(newConversationId(viewer));
+    setDraftAbout(null);
     setEveryone(false);
     follow(null);
     setDrawer(false);
     setConnect(false);
+    setSidebarMotion(false);
+    setTriageSidebarHidden(false);
   };
   const session = draft ?? (active || null);
   const showList = narrow ? drawer : !listHidden;
-  const hideList = () => (narrow ? setDrawer(false) : setListHidden(true));
-  const showListAgain = () => (narrow ? setDrawer(true) : setListHidden(false));
+  const sidebarCollapsed = !narrow && triageSidebarHidden;
+  const hideList = () => {
+    if (narrow) setDrawer(false);
+    else {
+      setSidebarMotion(false);
+      setTriageSidebarHidden(false);
+      setListHidden(true);
+    }
+  };
+  const showListAgain = () => {
+    if (narrow) setDrawer(true);
+    else if (triageSidebarHidden && !listHidden) {
+      setSidebarMotion(true);
+      setTriageSidebarHidden(false);
+      if (sidebarMotionTimer.current) clearTimeout(sidebarMotionTimer.current);
+      sidebarMotionTimer.current = setTimeout(() => {
+        setSidebarMotion(false);
+        sidebarMotionTimer.current = null;
+      }, 380);
+    } else {
+      setListHidden(false);
+    }
+  };
 
   return (
     <ViewerContext.Provider value={viewer}>
+      <TooltipProvider delayDuration={200}>
       <div className="relative flex h-dvh w-full overflow-hidden bg-background text-foreground" data-testid="assistant">
         {showList && narrow && (
           <button type="button" aria-label="Hide chats" onClick={hideList} className="absolute inset-0 z-10 bg-black/40" data-testid="chats-scrim" />
         )}
         {showList && (
-          <aside className={cn("w-72 shrink-0 border-r", narrow && "absolute inset-y-0 left-0 z-20 max-w-[85%] shadow-xl")} data-testid="chats">
-            <ChatList
-              active={draft ? null : active || null}
-              onOpen={open}
-              onNewChat={newChat}
-              onHide={hideList}
-              {...(connectOffered
-                ? {
-                    onConnect: () => {
-                      setConnect(true);
-                      setDrawer(false);
-                    },
-                  }
-                : {})}
-            />
+          <aside
+            className={cn(
+              "shrink-0 border-r",
+              narrow ? "absolute inset-y-0 left-0 z-20 w-72 max-w-[85%] shadow-xl" : "isolate jamie-sidebar",
+            )}
+            data-testid="chats"
+            data-triage-collapsed={sidebarCollapsed ? "true" : undefined}
+            data-triage-motion={!narrow && sidebarMotion ? "true" : undefined}
+            aria-hidden={sidebarCollapsed || undefined}
+          >
+            <div className={cn(!narrow && "jamie-sidebar-inner", narrow && "h-full")}>
+              <ChatList
+                active={draft ? null : active || null}
+                onOpen={open}
+                onNewChat={newChat}
+                onHide={hideList}
+                {...(connectOffered
+                  ? {
+                      onConnect: () => {
+                        setConnect(true);
+                        setDrawer(false);
+                      },
+                    }
+                  : {})}
+              />
+            </div>
           </aside>
         )}
-        <main className="flex min-w-0 flex-1 flex-col">
+        <main className="isolate flex min-w-0 flex-1 flex-col">
           {list.isError && !list.data ? (
             <div className="p-6">
               <Notice tone="error">{errorText(list.error)}</Notice>
@@ -157,22 +248,28 @@ export default function App() {
             <Thread
               session={session}
               draft={!!draft}
+              conversations={list.data?.conversations ?? []}
+              isAdmin={!!list.data?.admin}
               everyone={!draft && everyone}
               solo={!!list.data?.solo}
               {...(list.data?.admin && !list.data.solo ? { onReadAsAdmin: () => setEveryone(true) } : {})}
               {...(focusJob ? { focusJob } : {})}
+              {...(draft && draftAbout ? { about: draftAbout } : {})}
               onStarted={(id) => {
+                setDraftAbout(null);
                 setDraft(null);
                 setActive(id);
                 setEveryone(false);
                 follow(id);
               }}
-              onOpen={(id) => open(id)}
-              {...(showList ? {} : { onShowList: showListAgain })}
+              onOpen={(id, job) => open(id, job)}
+              onTriageChange={onTriageChange}
+              {...(showList && !sidebarCollapsed ? {} : { onShowList: showListAgain })}
             />
           )}
         </main>
       </div>
+      </TooltipProvider>
     </ViewerContext.Provider>
   );
 }

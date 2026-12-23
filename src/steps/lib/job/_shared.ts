@@ -38,6 +38,19 @@ export function requireJobLaunch(services: unknown): NonNullable<JobsCapability[
   return launch;
 }
 
+/** `job/cancel` cancels through `ctx.services.jobs.cancel`, which
+ *  `createStrut` sets: cancelling a live run needs the server's controllers. */
+export function requireJobCancel(services: unknown): NonNullable<JobsCapability["cancel"]> {
+  const cancel = (services as { jobs?: JobsCapability } | undefined)?.jobs?.cancel;
+  if (!cancel) {
+    throw new Error(
+      "job/cancel needs a server to cancel the job on (ctx.services.jobs.cancel). " +
+        "The standard strut server provides it.",
+    );
+  }
+  return cancel;
+}
+
 /** What job/start and job/continue return. */
 export const launchOutput = z.object({
   job: z.string(),
@@ -168,10 +181,10 @@ export async function journal(ctx: StepContext, key: string | undefined, record:
 }
 
 /**
- * A PERSON's act on a job's claims (`job/verify`, `job/evidence`): what a
- * person does at `POST /jobs/:id/verify` and `POST /claims/:id/evidence`,
- * from strut's own app (plans/jamie-app.md §5). Like `proposal/decide`, it
- * runs only as a FIRST-PARTY page's own call (a one-step run) — never from
+ * A PERSON's act on a job's claims (`job/verify`): what a person does at
+ * `POST /jobs/:id/verify`, from strut's own app (plans/jamie-app.md §5).
+ * Like `proposal/decide`, it runs only as a FIRST-PARTY page's own call
+ * (a one-step run) — never from
  * a page a model wrote, never as an agent's tool (an agent verifies with
  * `meta/verify-job`, and what it says is never a person's word) — and only
  * on a job the viewer launched a run of (the record's `actors`).

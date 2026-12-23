@@ -14,6 +14,8 @@ export interface Concept {
   docs: string | null;
   repo: string | null;
   file: string | null;
+  seeded: boolean;
+  seededRepo: string | null;
 }
 
 export interface ConceptTree {
@@ -120,7 +122,7 @@ export function opening(path: readonly string[]): string[] {
 }
 
 /** Concept fields from a node's properties; a missing or blank text is null. */
-export function conceptOf(n: { ref_id: string; name?: string; properties?: Record<string, unknown> }): Concept {
+export function conceptOf(n: { ref_id: string; name?: string; properties?: Record<string, unknown>; seeded?: boolean; seededRepo?: string }): Concept {
   const p = n.properties ?? {};
   const text = (k: string) => (typeof p[k] === "string" && (p[k] as string).trim() ? (p[k] as string) : null);
   return {
@@ -130,6 +132,8 @@ export function conceptOf(n: { ref_id: string; name?: string; properties?: Recor
     docs: text("docs"),
     repo: text("repo"),
     file: text("file"),
+    seeded: !!n.seeded,
+    seededRepo: typeof n.seededRepo === "string" && n.seededRepo.trim() ? n.seededRepo.trim() : null,
   };
 }
 

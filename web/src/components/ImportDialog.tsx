@@ -76,7 +76,7 @@ export function ImportDialog(props: { onClose: () => void; onDone: (firstCreated
             ))}
           </ul>
         )}
-        {error && <div style="color:var(--danger);font-size:12px;margin-bottom:8px;">{error}</div>}
+        {error && <div style="color:var(--warning);font-size:12px;margin-bottom:8px;">{error}</div>}
         <div class="dialog-actions">
           <button class="btn" onClick={props.onClose}>{results ? "Close" : "Cancel"}</button>
           {!results && <button class="btn btn-primary" disabled={!bundle || busy} onClick={() => void run()}>Import</button>}

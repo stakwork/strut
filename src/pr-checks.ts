@@ -7,8 +7,9 @@
  * `kind: "pull_request"`, with the run that last reported it, and that run's
  * `run.start` says who ran it and which conversation its end woke. A pass
  * looks at the jobs used in the last `PR_WATCH_MS`, newest first (the
- * `.used` index), reads each such pull request as that run's person (their
- * token for github.com), and once every check has finished and one failed,
+ * `.used` index), reads each such pull request as that run's person
+ * (`git/pull-request-status`, whichever forge holds it: their token for
+ * its host), and once every check has finished and one failed,
  * launches one turn of the job — the PR card's Fix, made by the server —
  * naming the conversation, so its end wakes it (src/wake.ts).
  *
@@ -32,8 +33,9 @@
  * text, so a caller can only make strut look sooner.
  */
 
+import { pullRequestAt } from "./git-hosts.js";
 import { editPrFixes, jobRoot, jobsByUse, turnOf, type JobRecord, type PrFix } from "./jobs.js";
-import type { PrStatus, PrStatusApi } from "./steps/lib/github/pr-status.js";
+import type { PullRequestStatus as PrStatus } from "./steps/lib/git/_forge.js";
 
 /** How long after its last use a job's pull requests are still read. */
 export const PR_WATCH_MS = 7 * 24 * 60 * 60 * 1000;
@@ -44,19 +46,17 @@ export const PR_FIXES_MAX = 3;
 /** The turn's second line: for the agent, and for whoever reads the thread. */
 export const STRUT_SENT = "Strut sent this when the checks finished. The person didn't type it.";
 
-const PR_URL = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/;
-
 export interface PrRef {
-  /** `https://github.com/<owner>/<repo>/pull/<n>`. */
+  /** Its page, `https://<host>/<repo>/pull/<n>` on github.com. */
   url: string;
-  owner: string;
+  /** `owner/name` (a GitLab group's path). */
   repo: string;
   number: number;
 }
 
-/** The pull request an artifact is: `kind: "pull_request"` with a GitHub
- *  link — its `url`, or a `url` in its content — else null. The Jamie
- *  card's `prOf`. */
+/** The pull request an artifact is: `kind: "pull_request"` with a pull
+ *  request's link on any forge (`pullRequestAt`) — its `url`, or a `url` in
+ *  its content — else null. The Jamie card's `prOf`. */
 export function prOf(a: { kind?: string; url?: string; content?: unknown }): PrRef | null {
   if (a.kind !== "pull_request") return null;
   let content = a.content;
@@ -69,10 +69,7 @@ export function prOf(a: { kind?: string; url?: string; content?: unknown }): PrR
   }
   const inContent = (content as { url?: unknown } | null | undefined)?.url;
   const url = a.url ?? (typeof inContent === "string" ? inContent : typeof a.content === "string" ? a.content : "");
-  const m = PR_URL.exec(url.trim());
-  if (!m) return null;
-  const [, owner, repo, n] = m;
-  return { url: `https://github.com/${owner}/${repo}/pull/${n}`, owner: owner!, repo: repo!, number: Number(n) };
+  return pullRequestAt(url);
 }
 
 export type PrOutcome = "over" | "running" | "clean" | "failed";
@@ -132,10 +129,9 @@ export interface PrChecksDeps {
   artifacts(job: string): Promise<ReadonlyArray<{ kind?: string; url?: string; content?: unknown; runId: string }>>;
   /** The `run.start` of one of the job's runs. */
   reporter(rec: JobRecord, runId: string): Promise<Reporter | undefined>;
-  /** The person's token for a repository (`secrets.git`, bound to them). */
-  token(principal: string | undefined, repoUrl: string): Promise<string | undefined>;
-  /** Read a pull request with a token. Default: `readPullRequest` over Octokit. */
-  read?(token: string, pr: PrRef): Promise<PrStatus>;
+  /** Read a pull request as the person whose turn delivered it:
+   *  `git/pull-request-status`, the forge's step for its host. */
+  read(pr: PrRef, who: Reporter): Promise<PrStatus>;
   /** Whether a run of the job is in flight now. */
   busy(job: string): boolean;
   /** Launch the job's next turn, naming the conversation; its run id. */
@@ -157,16 +153,10 @@ export interface PrChecksCapability {
   check(o?: { url?: string }): Promise<PrChecksResult>;
 }
 
-async function readWithOctokit(token: string, pr: PrRef): Promise<PrStatus> {
-  const [{ Octokit }, { readPullRequest }] = await Promise.all([import("@octokit/rest"), import("./steps/lib/github/pr-status.js")]);
-  return readPullRequest(new Octokit({ auth: token }) as unknown as PrStatusApi, pr.owner, pr.repo, pr.number);
-}
-
 export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { checkJob(rec: JobRecord, only?: string): Promise<{ read: boolean; sent: boolean }> } {
   const now = () => deps.now?.() ?? Date.now();
-  const read = deps.read ?? readWithOctokit;
   const warn = deps.warn ?? ((m: string) => console.warn(m));
-  // A pull request no token reads is warned about once per process, not on every pass.
+  // A pull request that cannot be read is warned about once per process, not on every pass.
   const warned = new Set<string>();
   const warnOnce = (key: string, message: string) => {
     if (warned.has(key)) return;
@@ -203,16 +193,11 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
       const who = await deps.reporter(rec, runId);
       // Nowhere for the reply to land: the person fixes it from the card.
       if (!who?.conversation) continue;
-      const token = await deps.token(who.principal, `https://github.com/${pr.owner}/${pr.repo}`);
-      if (!token) {
-        warnOnce(`${job} ${pr.url}`, `[pr-checks] job ${job}: no GitHub token reads ${pr.url} for ${who.principal ?? "nobody"}; its checks are not read`);
-        continue;
-      }
       let status: PrStatus;
       try {
-        status = await read(token, pr);
+        status = await deps.read(pr, who);
       } catch (err) {
-        warnOnce(`${job} ${pr.url}`, `[pr-checks] job ${job}: ${pr.url} not read: ${err instanceof Error ? err.message : String(err)}`);
+        warnOnce(`${job} ${pr.url}`, `[pr-checks] job ${job}: ${pr.url} not read for ${who.principal ?? "nobody"}: ${err instanceof Error ? err.message : String(err)}`);
         continue;
       }
       didRead = true;
@@ -294,7 +279,7 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
       let only: string | undefined;
       if (o.url !== undefined) {
         only = prOf({ kind: "pull_request", url: o.url })?.url;
-        if (!only) return Promise.reject(new Error(`job/pr-checks: "${o.url}" is not a GitHub pull request's URL`));
+        if (!only) return Promise.reject(new Error(`job/pr-checks: "${o.url}" is not a pull request's URL`));
       }
       running = pass(only).finally(() => {
         running = undefined;

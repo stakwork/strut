@@ -110,6 +110,18 @@ describe("accounts (plans/people-and-hosts.md §2)", () => {
     await people.close();
   });
 
+  it("a step's reader says who linked an account, never a key's own actor; a visitor's does not say", async () => {
+    const people = createPeople(PEOPLE_IN_MEMORY);
+    const reader = peopleReader(people);
+    assert.equal(await reader.linkedActor!(`sphinx:${KEY}`), undefined, "nobody linked it");
+    await people.link({ kind: "sphinx", key: KEY }, "ada-1", { host: "sphinx" });
+    assert.equal(await reader.linkedActor!(`sphinx:${KEY.toUpperCase()}`), "ada-1", "one spelling of the account");
+    for (const bad of [KEY, `sphinx:${KEY}00`, ""]) assert.equal(await reader.linkedActor!(bad), undefined, bad);
+    assert.equal("linkOf" in reader, false, "the link itself stays in people.db");
+    assert.equal(ownName(people, "ada-1").linkedActor, undefined);
+    await people.close();
+  });
+
   it("nameOf falls back to the name on an account that is the person's; their own name comes first", async () => {
     const people = createPeople(PEOPLE_IN_MEMORY);
     await people.link({ kind: "sphinx", key: KEY }, "ada-1", { name: "ada on sphinx" });
@@ -216,6 +228,11 @@ describe("accounts (plans/people-and-hosts.md §2)", () => {
     assert.equal(`${link.protocol}//${link.host}${link.pathname}`, PEEL_LINK);
     assert.deepEqual([link.searchParams.get("url"), link.searchParams.get("challenge")], ["https://box.example/lab", made.challenge]);
     assert.match(made.qr, /^data:image\/svg\+xml;base64,/);
+    // An admin viewer's challenge says so, and the link Peel makes keeps it
+    // (plans/member-rights.md, "Peel").
+    const admins = (await linkStep.run({}, { ...page, app: { ...page.app, admin: true } } as never)) as { challenge: string };
+    assert.equal(readLinkChallenge(admins.challenge)?.role, "admin");
+    assert.equal(readLinkChallenge(made.challenge)?.role, undefined, "a member's names none");
     // A bag with no address (a run strut started itself) makes none.
     await assert.rejects(linkStep.run({}, { ...page, services: { accounts: accountsCapability(people) } } as never), /names this strut server's address/);
     await people.link({ kind: "sphinx", key: KEY }, "ada-1");
@@ -238,5 +255,30 @@ describe("accounts (plans/people-and-hosts.md §2)", () => {
     }
     await people.close();
     restore();
+  });
+
+  it("a link keeps the role it was made with, until it is made again; an accounts table from before gains the column", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "strut-people-role-"));
+    try {
+      const file = peoplePath(dir);
+      // A people.db from before roles: its accounts table has no role column.
+      const { DatabaseSync } = await import("node:sqlite");
+      const old = new DatabaseSync(file);
+      old.exec("CREATE TABLE accounts (kind TEXT NOT NULL, key TEXT NOT NULL, actor TEXT NOT NULL, address TEXT, name TEXT, host TEXT, at INTEGER NOT NULL, PRIMARY KEY (kind, key))");
+      old.prepare("INSERT INTO accounts (kind, key, actor, at) VALUES (?, ?, ?, ?)").run("sphinx", KEY, "ada-1", 1);
+      old.close();
+      const people = createPeople(file);
+      const account = { kind: "sphinx", key: KEY };
+      assert.equal((await people.linkOf(account))?.role, undefined, "linked before roles: a member's");
+      assert.equal((await people.link(account, "ada-1", { role: "admin" })).role, "admin");
+      assert.equal((await people.linkOf(account))?.role, "admin");
+      assert.equal((await people.accountsOf("ada-1"))[0]?.role, "admin");
+      // Made again with no role, it is a member's: the last vouch holds.
+      await people.link(account, "ada-1");
+      assert.equal((await people.linkOf(account))?.role, undefined);
+      await people.close();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

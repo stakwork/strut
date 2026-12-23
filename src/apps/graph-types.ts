@@ -31,9 +31,8 @@
  *
  * `reservedAppType` is also what the app door's write scope reads
  * (./tools.ts), so a manifest published before this check cannot write
- * those types either. The schema writer (and with it the Neo4j driver and
- * jarvis's ontology fixture) is imported on the first app that declares a
- * type, never at boot.
+ * those types either. The schema writer (and with it the Neo4j driver) is
+ * imported on the first app that declares a type, never at boot.
  */
 import type { GraphBackend } from "../graph/backend.js";
 import { CHECK_TYPE, CLAIM_TYPE, EVIDENCE_TYPE } from "../graph/claims.js";
@@ -79,6 +78,7 @@ export function appSchemaInputs(manifest: AppManifest, app?: string): NodeSchema
     }
     const key = Array.isArray(spec["key"]) && spec["key"].length ? spec["key"] : ["name"];
     const search = Array.isArray(spec["search"]) && spec["search"].length ? spec["search"] : key;
+    const findBy = Array.isArray(spec["find_by"]) ? spec["find_by"] : [];
     // The title a search hit shows: `name` when the type has one, else the key's first field.
     const title = "name" in attributes || key.includes("name") ? undefined : key[0];
     return {
@@ -86,6 +86,7 @@ export function appSchemaInputs(manifest: AppManifest, app?: string): NodeSchema
       attributes,
       key_spec: key.join("-"),
       index: [...search],
+      ...(findBy.length ? { find_by: [...findBy] } : {}),
       ...(title ? { title_key: title } : {}),
       ...(app ? { type_description: `Declared by the app ${app} (app.yaml data.graph).` } : {}),
     };
@@ -146,6 +147,12 @@ export interface GraphCheckOptions {
   /** The attributes a declared type inherits from declared parents, which
    *  satisfy a required attribute the graph holds. */
   inherited?(type: string): Record<string, string>;
+  /** A type the declarer's installed release declared too: a required
+   *  attribute this declaration drops is the declarer's own to drop, so it
+   *  is not refused but put in `loosen` (type → attribute → `?<type>`),
+   *  which the registration makes optional. A package's update only. */
+  own?(type: string): boolean;
+  loosen?: Map<string, Record<string, string>>;
 }
 
 /**
@@ -181,6 +188,10 @@ export async function checkAgainstGraph(inputs: NodeSchemaInput[], graph: GraphB
     const inherited = o.inherited?.(input.type) ?? {};
     for (const [k, t] of Object.entries(schema.attributes)) {
       if (t.startsWith("?") || k in input.attributes || k in inherited || k === "name") continue;
+      if (o.loosen && o.own?.(input.type)) {
+        o.loosen.set(live, { ...o.loosen.get(live), [k]: `?${baseOf(t)}` });
+        continue;
+      }
       errors.push(`${o.at(input.type)}: ${named} requires ${k} (${baseOf(t)}) on every node, and this ${o.noun} does not declare it — the ${o.noun}'s writes would be refused`);
     }
     const index = [...(input.index ?? key)].sort().join(",");

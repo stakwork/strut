@@ -1,20 +1,21 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Download } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   foldAgentTrace, useRunEvents, useStrutClient, useTranscripts,
-  type AccessedNode, type RunEvent, type RunGraphNodeBody, type TraceAgent, type TraceEvent, type TraceTranscripts,
+  type AccessedNode, type AgentTraceModel, type RunEvent, type RunGraphNodeBody, type TraceAgent, type TraceEvent, type TraceTranscripts, type TraceTurn,
 } from "@strut/kit";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { nodeColor } from "../../lib/colors";
-import { errorText, fmtCost, fmtDuration } from "../../lib/format";
+import { errorText, fmtCost, fmtDuration, fmtTime } from "../../lib/format";
 import { getNodes } from "../../lib/graph-steps";
+import { useSeededConcepts } from "../../lib/graph";
 import { RunGraphNodeReader } from "../run-graph/NodeReader";
+import { ConceptNodeIcon } from "../ConceptNodeIcon";
+import { SeededConceptIcon, seededConceptTooltip } from "../SeededConceptIcon";
 import { RunStatus } from "../RunStatus";
 import type { ReplayClock } from "../../lib/replay-clock";
-import { downloadHtml, fileName, snapshotHtml } from "./snapshot";
-import { atOf, buildViewRows, Chip, foldKeys, LANE_TEXT, LANE_X, LanesSvg, MIN_W, ROW_H, TOP_PAD, TraceRowItem, tokensOf, type ViewRow } from "./TraceRows";
+import { atOf, buildViewRows, Chip, foldKeys, geometryFor, LANE_TEXT, LanesSvg, ROW_H, TOP_PAD, TraceRowItem, tokensOf, type TraceGeometry, type ViewRow } from "./TraceRows";
 
 /** How often a live trace reads what its log gained: the server reads the
  *  whole log to answer, and a long run's agents move in minutes. */
@@ -56,6 +57,9 @@ export interface AgentTraceProps {
   className?: string;
 }
 
+/** What the reading dialog shows: a text whole, or one call — its input, its output, the nodes it named. */
+type Reading = { title: string; text: string } | { session: string; order: number };
+
 type Peek = { node: AccessedNode; state: "reading" } | { node: AccessedNode; state: "read"; body: RunGraphNodeBody } | { node: AccessedNode; state: "failed"; error: string };
 
 /**
@@ -64,8 +68,10 @@ type Peek = { node: AccessedNode; state: "reading" } | { node: AccessedNode; sta
  * in each, the prompt, pills of tool calls that open into the calls and the
  * reasoning before them, the nodes a call read or wrote on the right (a click
  * opens one from the graph), sub-agents forking off on their own lane and
- * merging back, the response. Live, it grows as the log does. "Download HTML"
- * saves what is on screen as one file.
+ * merging back, the response. A call opens whole: its input, its output and
+ * the nodes it named. Live, it grows as the log does. It fits its container's
+ * width: below `COMPACT_BELOW` the lanes pack to the left and a node sits in
+ * its row (`geometryFor`), so a sidebar never scrolls sideways.
  */
 export function AgentTrace({ workflow, runId, live, events: given, transcripts: givenTranscripts, reasoning = true, readTypes, intervalMs, cursor = null, clock, className }: AgentTraceProps) {
   const wf = workflow ?? "";
@@ -79,6 +85,18 @@ export function AgentTrace({ workflow, runId, live, events: given, transcripts: 
   }, [events, givenTranscripts, reasoning, opts]);
   const read = useTranscripts(wf, runId, finished, { enabled: finished.length > 0 });
   const model = useMemo(() => (events ? foldAgentTrace(events, givenTranscripts ?? read, opts) : null), [events, givenTranscripts, read, opts]);
+  const missingConceptRefs = useMemo(() => {
+    const refs: string[] = [];
+    for (const a of model?.agents ?? []) {
+      for (const r of a.rows) {
+        if (r.kind === "node" && r.node.node_type === "Concept" && !r.node.peer && !r.node.seeded && r.node.ref_id) {
+          refs.push(r.node.ref_id);
+        }
+      }
+    }
+    return refs;
+  }, [model]);
+  const seededLookup = useSeededConcepts(missingConceptRefs);
 
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const toggle = useCallback((key: string) => setOpen((prev) => {
@@ -100,8 +118,9 @@ export function AgentTrace({ workflow, runId, live, events: given, transcripts: 
     return best;
   }, [cursor, viewRows]);
 
-  const [reading, setReading] = useState<{ title: string; text: string } | null>(null);
+  const [reading, setReading] = useState<Reading | null>(null);
   const onRead = useCallback((title: string, text: string) => setReading({ title, text }), []);
+  const onCall = useCallback((session: string, order: number) => setReading({ session, order }), []);
 
   const client = useStrutClient();
   const [peek, setPeek] = useState<Peek | null>(null);
@@ -123,6 +142,19 @@ export function AgentTrace({ workflow, runId, live, events: given, transcripts: 
   }, [client]);
 
   const root = useRef<HTMLDivElement>(null);
+  // The layout follows the container's width, not the window's: a trace in a sidebar is narrow on any screen.
+  const [width, setWidth] = useState(0);
+  const drawn = model !== null && model.agents.length > 0;
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    setWidth(el.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(([entry]) => entry && setWidth(entry.contentRect.width));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [drawn]);
+  const geo = geometryFor(width);
   // The scroll follows the replay an agent at a time: a little before the
   // replay (the clock, frame by frame — else the cursor) reaches an agent, or
   // a batch of them side by side, its heading is scrolled to the top; the
@@ -172,7 +204,7 @@ export function AgentTrace({ workflow, runId, live, events: given, transcripts: 
   }, [clock, cursor, toHead]);
 
   if (!model) {
-    if (q.isError) return <p className={cn("text-sm text-destructive", className)}>{errorText(q.error)}</p>;
+    if (q.isError) return <p className={cn("text-sm text-warning", className)}>{errorText(q.error)}</p>;
     return <Skeleton className={cn("h-40 w-full", className)} />;
   }
   if (!model.agents.length) return <p className={cn("text-sm text-muted-foreground", className)}>{model.finished ? "The run started no agents." : "No agent has started yet."}</p>;
@@ -185,7 +217,7 @@ export function AgentTrace({ workflow, runId, live, events: given, transcripts: 
     else batches.push([a]);
   }
   const section = (a: TraceAgent, head?: string) => (
-    <AgentSection key={a.session.path} head={head} agent={a} rows={viewRows.get(a.session.path) ?? []} current={current} startMs={s.startedAt} open={open} onToggle={toggle} onRead={onRead} onPeek={onPeek} peeking={peek?.state === "reading" ? peek.node.ref_id : null} />
+    <AgentSection key={a.session.path} head={head} agent={a} rows={viewRows.get(a.session.path) ?? []} geo={geo} current={current} startMs={s.startedAt} open={open} onToggle={toggle} onRead={onRead} onCall={onCall} onPeek={onPeek} peeking={peek?.state === "reading" ? peek.node.ref_id : null} seededMap={seededLookup.data} />
   );
 
   return (
@@ -197,23 +229,23 @@ export function AgentTrace({ workflow, runId, live, events: given, transcripts: 
             running
           </span>
         )}
-        <Chip label="agents" value={s.agents} />
-        <Chip label="sub-agents" value={s.subAgents} />
-        <Chip label="nodes" value={s.nodes} />
-        <Chip label="tool calls" value={s.toolCalls} />
-        {tokensOf(s.usage) && <Chip label="tok" value={tokensOf(s.usage)} />}
-        {s.cost > 0 && <Chip label="cost" value={fmtCost(s.cost)} />}
-        <span className="ml-auto inline-flex items-center gap-2" data-snapshot="omit">
-          <button type="button" onClick={() => root.current && downloadHtml(snapshotHtml(root.current, `${model.workflow}${runId ? ` · ${runId}` : ""} · agents`), `${fileName(model.workflow, runId, "agents")}.html`)} className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1 font-mono text-[11px] text-muted-foreground hover:text-foreground">
-            <Download className="size-3" /> Download HTML
-          </button>
-          <button type="button" onClick={() => setOpen(allOpen ? new Set() : new Set([...open, ...allPills]))} className="rounded-md border px-3 py-1 font-mono text-[11px] text-muted-foreground hover:text-foreground">
-            {allOpen ? "collapse all" : "expand all"}
-          </button>
-        </span>
+        {/* The run's totals; with one agent and no sub-agent its own heading says them. */}
+        {(s.agents > 1 || s.subAgents > 0) && (
+          <>
+            <Chip label="agents" value={s.agents} />
+            {s.subAgents > 0 && <Chip label="sub-agents" value={s.subAgents} />}
+            <Chip label="tool calls" value={s.toolCalls} />
+            {tokensOf(s.usage) && <Chip label="tok" value={tokensOf(s.usage)} />}
+            {s.cost > 0 && <Chip label="cost" value={fmtCost(s.cost)} />}
+          </>
+        )}
+        {s.nodes > 0 && <Chip label="nodes" value={s.nodes} />}
+        <button type="button" onClick={() => setOpen(allOpen ? new Set() : new Set([...open, ...allPills]))} className="ml-auto rounded-md border px-3 py-1 font-mono text-[11px] text-muted-foreground hover:text-foreground">
+          {allOpen ? "collapse all" : "expand all"}
+        </button>
       </div>
-      <div className="overflow-x-auto pb-2">
-        <div className="flex flex-col gap-1" style={{ minWidth: MIN_W }}>
+      <div className="pb-2">
+        <div className="flex min-w-0 flex-col gap-1">
           {batches.map((batch) =>
             batch.length === 1 ? section(batch[0]!, `batch-${batch[0]!.batch}`) : (
               <div key={`batch-${batch[0]!.batch}`} className="border-l-2 border-dashed pl-2" data-batch={batch[0]!.batch} data-head={`batch-${batch[0]!.batch}`}>
@@ -227,11 +259,17 @@ export function AgentTrace({ workflow, runId, live, events: given, transcripts: 
 
       <Dialog open={reading !== null} onOpenChange={(o) => !o && setReading(null)}>
         <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
-          <DialogHeader>
-            <DialogTitle className="font-mono text-sm">{reading?.title}</DialogTitle>
-            <DialogDescription className="sr-only">The whole text, as the run's log keeps it.</DialogDescription>
-          </DialogHeader>
-          <pre className="font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">{reading?.text}</pre>
+          {reading && "text" in reading ? (
+            <>
+              <DialogHeader>
+                <DialogTitle className="font-mono text-sm break-all">{reading.title}</DialogTitle>
+                <DialogDescription className="sr-only">The whole text, as the run's log keeps it.</DialogDescription>
+              </DialogHeader>
+              <WholeText text={reading.text} />
+            </>
+          ) : reading ? (
+            <CallView model={model} session={reading.session} order={reading.order} onPeek={(n) => { setReading(null); void onPeek(n); }} seededMap={seededLookup.data} />
+          ) : null}
         </DialogContent>
       </Dialog>
       {peek?.state === "read" && (
@@ -255,18 +293,93 @@ export function AgentTrace({ workflow, runId, live, events: given, transcripts: 
   );
 }
 
-function AgentSection({ head, agent, rows, current, startMs, open, onToggle, onRead, onPeek, peeking }: {
+/** A text as the log keeps it: JSON laid out, anything else as it is; a long word breaks rather than widening the dialog. */
+function WholeText({ text }: { text: string }) {
+  let shown = text;
+  try {
+    const v: unknown = JSON.parse(text);
+    if (v && typeof v === "object") shown = JSON.stringify(v, null, 2);
+  } catch {
+    // Not JSON, or cut short by the log: as it is.
+  }
+  return <pre className="rounded-md bg-muted/40 p-2 font-mono text-xs leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{shown}</pre>;
+}
+
+/** One call, whole: the step it ran (and the tool that ran it), its input, its output, and the nodes it named — a click opens one. */
+function CallView({ model, session, order, onPeek, seededMap }: { model: AgentTraceModel | null; session: string; order: number; onPeek: (node: AccessedNode) => void; seededMap?: ReadonlyMap<string, { seeded: true; seededRepo?: string }> }) {
+  const turns = model?.sessions.find((x) => x.path === session)?.turns ?? [];
+  const call: TraceTurn | undefined = turns.find((t) => t.kind === "call" && t.order === order);
+  const result = turns.find((t) => t.kind === "result" && t.order === order + 1);
+  if (!call) {
+    return (
+      <DialogHeader>
+        <DialogTitle>Call</DialogTitle>
+        <DialogDescription>This call is no longer in the trace.</DialogDescription>
+      </DialogHeader>
+    );
+  }
+  const at = call.at !== null ? fmtTime(new Date(call.at).toISOString(), true) : "";
+  return (
+    <div className="flex min-w-0 flex-col gap-3" data-testid="trace-call">
+      <DialogHeader>
+        <DialogTitle className="font-mono text-sm break-all">{call.tool}</DialogTitle>
+        <DialogDescription className="font-mono text-xs">{[call.via && `via ${call.via}`, call.access === "write" ? "writes" : "reads", at].filter(Boolean).join(" · ")}</DialogDescription>
+      </DialogHeader>
+      {!!call.nodes?.length && (
+        <section className="flex flex-col gap-1.5">
+          <h3 className="text-xs font-medium text-muted-foreground">{call.access === "write" ? "Wrote" : "Read"} {call.nodes.length === 1 ? "1 node" : `${call.nodes.length} nodes`}</h3>
+          <div className="flex flex-wrap gap-1.5">
+            {call.nodes.map((n) => {
+              const isConcept = n.node_type === "Concept";
+              const typeLabel = isConcept ? "Concept Node" : (n.node_type ?? "node");
+              const sm = isConcept ? (n.seeded ? { seeded: true as const, seededRepo: n.seededRepo } : seededMap?.get(n.ref_id)) : undefined;
+              return (
+                <button
+                  key={n.peer ? `${n.peer}:${n.ref_id}` : n.ref_id}
+                  type="button"
+                  disabled={!!n.peer}
+                  onClick={() => onPeek(n)}
+                  title={`${typeLabel} · ${n.ref_id}${sm?.seeded ? `\n${seededConceptTooltip(sm.seededRepo)}` : ""}`}
+                  className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full border border-amber-600/45 bg-amber-500/10 px-2.5 py-0.5 font-mono text-[11px] text-amber-700 hover:border-amber-600 disabled:cursor-default dark:border-amber-400/45 dark:text-amber-400"
+                >
+                  {isConcept && <ConceptNodeIcon size={12} strokeWidth={2} className="shrink-0" aria-hidden />}
+                  <span className="truncate font-semibold">{n.name || n.ref_id.slice(0, 8)}</span>
+                  {sm?.seeded && <SeededConceptIcon seeded repository={sm.seededRepo} size={11} className="text-current opacity-80" />}
+                  <span className="shrink-0 opacity-70">{typeLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+      <section className="flex min-w-0 flex-col gap-1.5">
+        <h3 className="text-xs font-medium text-muted-foreground">Input</h3>
+        <WholeText text={call.text} />
+      </section>
+      <section className="flex min-w-0 flex-col gap-1.5">
+        <h3 className={cn("text-xs font-medium text-muted-foreground", result?.error && "text-warning")}>{result?.error ? "Error" : "Output"}</h3>
+        {result ? <WholeText text={result.text} /> : <p className="text-xs text-muted-foreground">No answer yet.</p>}
+      </section>
+      <p className="text-[11px] text-muted-foreground">As the run's log keeps it: a long output is its first part.</p>
+    </div>
+  );
+}
+
+function AgentSection({ head, agent, rows, geo, current, startMs, open, onToggle, onRead, onCall, onPeek, peeking, seededMap }: {
   /** The heading the scroll goes to, when this agent runs alone. */
   head?: string;
   agent: TraceAgent;
   rows: ViewRow[];
+  geo: TraceGeometry;
   current: number | null;
   startMs: number | null;
   open: ReadonlySet<string>;
   onToggle: (key: string) => void;
   onRead: (title: string, text: string) => void;
+  onCall: (session: string, order: number) => void;
   onPeek: (node: AccessedNode) => void;
   peeking: string | null;
+  seededMap?: ReadonlyMap<string, { seeded: true; seededRepo?: string }>;
 }) {
   const s = agent.session;
   const height = TOP_PAD + rows.length * ROW_H + (agent.live ? 40 : 8);
@@ -274,10 +387,10 @@ function AgentSection({ head, agent, rows, current, startMs, open, onToggle, onR
   return (
     <section data-agent={s.path} data-head={head}>
       <div className="flex flex-wrap items-center gap-2 border-t px-1 pt-3 pb-1">
-        <span className={cn("font-mono text-[10.5px] font-bold tracking-[0.1em] uppercase", LANE_TEXT[0])}>{s.label}</span>
+        <span className={cn("min-w-0 truncate font-mono text-[10.5px] font-bold tracking-[0.1em] uppercase", LANE_TEXT[0])} title={s.path}>{s.label}</span>
         <RunStatus status={s.status} />
         {took && <span className="font-mono text-[10.5px] text-muted-foreground">· {took}</span>}
-        <span className="ml-auto inline-flex flex-wrap items-center gap-2">
+        <span className="ml-auto inline-flex max-w-full min-w-0 flex-wrap items-center gap-2">
           <Chip label="calls" value={s.toolCalls} />
           {tokensOf(s.usage) && <Chip label="tok" value={tokensOf(s.usage)} />}
           {s.cost > 0 && <Chip label="cost" value={fmtCost(s.cost)} />}
@@ -285,14 +398,14 @@ function AgentSection({ head, agent, rows, current, startMs, open, onToggle, onR
         </span>
       </div>
       <div className="relative" style={{ height }}>
-        <LanesSvg rows={rows} height={height} live={agent.live} />
+        <LanesSvg rows={rows} height={height} live={agent.live} geo={geo} />
         {rows.map((vr, i) => (
-          <TraceRowItem key={vr.key} vr={vr} index={i} startMs={startMs} open={open} onToggle={onToggle} onRead={onRead} onPeek={onPeek} peeking={peeking} current={current !== null && atOf(vr) === current} />
+          <TraceRowItem key={vr.key} vr={vr} index={i} geo={geo} startMs={startMs} open={open} onToggle={onToggle} onRead={onRead} onCall={onCall} onPeek={onPeek} peeking={peeking} current={current !== null && atOf(vr) === current} seededMap={seededMap} />
         ))}
         {agent.live && (
           <div
             className="absolute size-2.5 rounded-full bg-cyan-600 motion-safe:animate-pulse dark:bg-cyan-400"
-            style={{ left: LANE_X[0]! - 5, top: TOP_PAD + (rows.length - 1) * ROW_H + ROW_H / 2 + ROW_H * 0.8 - 5 }}
+            style={{ left: geo.laneX[0]! - 5, top: TOP_PAD + (rows.length - 1) * ROW_H + ROW_H / 2 + ROW_H * 0.8 - 5 }}
           />
         )}
       </div>

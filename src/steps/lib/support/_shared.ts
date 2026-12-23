@@ -368,34 +368,6 @@ export async function payoutLine(db: DatabaseSync, sphinx: SphinxCapability, p: 
   }
 }
 
-/**
- * A worker's first time in Tasks (plans/support-chat.md §11): the welcome,
- * once an admin has saved one, to the Sphinx address their sign-in carried.
- * So someone who already had Peel — whose invite Peel ignored, or who came
- * by a Share link — has Support as a contact too: the daemon meets them at
- * the address first (3 sats). Never to anyone Support already has a
- * conversation with (ruling 8 leaves the backlog alone; an invite's new
- * account is welcomed by its key exchange, whichever comes first), and once
- * per worker (`welcomed_at`). The engine's own, as the payout line. Never
- * throws.
- */
-export async function welcomeWorker(db: DatabaseSync, sphinx: SphinxCapability, w: { actor: string; address: string }): Promise<void> {
-  try {
-    const pubkey = /^(0[23][0-9a-f]{64})_0[23][0-9a-f]{64}_\d+$/.exec(w.address)?.[1];
-    if (!pubkey || actorOfPubkey(pubkey) !== w.actor) return;
-    const at = now();
-    const key = tx(db, () => {
-      const text = welcomeOf(db).text;
-      if (!text.trim() || one(db, "SELECT 1 FROM conversations WHERE pubkey = ?", pubkey)) return undefined;
-      db.prepare("INSERT INTO conversations (pubkey, actor, first_at, welcomed_at) VALUES (?, ?, ?, ?)").run(pubkey, w.actor, at, at);
-      return keepOwn(db, { pubkey, text, by: "welcome" }, newClientId(), at);
-    });
-    if (key !== undefined) await deliver(db, sphinx, key, w.address);
-  } catch (err) {
-    console.warn(`[support] ${w.actor}'s welcome could not be sent: ${err instanceof Error ? err.message : String(err)}`);
-  }
-}
-
 /** Bytes a page sent as base64, at most `max`, not empty. */
 export function bytesOf(v: unknown, max: number, what: string): Buffer {
   if (typeof v !== "string" || !v || v.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(v)) throw new Error(`bad_request: ${what} is base64`);

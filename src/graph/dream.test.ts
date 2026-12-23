@@ -381,7 +381,7 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
       assert.deepEqual((await json<{ proposals: unknown[] }>(`/proposals?runId=${run["runId"]}`)).proposals, []);
       assert.equal(await docsOf("Assistant Conversations"), seeded["d"]);
       assert.match(tendLast, /\\+"status\\+":\\+"skipped\\+"/);
-      assert.match(tendLast, /comes from git \(strut\/concepts\/Assistant Conversations\.md\)/);
+      assert.match(tendLast, /comes from git \(strut\/concepts\/Assistant Conversations\.md, in github\.com\/stakwork\/strut\)/);
     }
   });
 
@@ -592,13 +592,19 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     // proposal the person accepts (2026-11-25: changing a page is the
     // assistant's to do when asked, and a job records a new kind); never
     // the claims' writers, the tender's read, or the dream's own steps.
+    // A job also tests a change to a page (the `Testing a Page Change`
+    // kind, 2026-12-18): the page's checks, past jobs as cases, the test and
+    // its result, which spend only a budget the person gave; a new check is
+    // a card, as a page is.
     const PAGE_TOOLS = ["knowledge/edit-page", "knowledge/add-page"];
+    const TEST_TOOLS = ["knowledge/checks", "knowledge/add-check", "knowledge/cases", "knowledge/test", "knowledge/test-result", "knowledge/sample"];
+    const ASKED = [...PAGE_TOOLS, "knowledge/add-check"];
     for (const seed of ["job", "orchestrator", "builder"]) {
       const text = await readFile(new URL(`../workflows/${seed}.yaml`, import.meta.url), "utf-8");
       const { tools, approve = [] } = (yaml.load(text) as { params: { tools: string[]; approve?: string[] } }).params;
       const held = tools.filter((t) => t.startsWith("knowledge/") || t.startsWith("dream/"));
-      assert.deepEqual(held, seed === "builder" ? [] : PAGE_TOOLS, `${seed}: the two page steps, never the Knowledge door`);
-      for (const t of held) assert.ok(approve.includes(t), `${seed} asks the person before ${t}`);
+      assert.deepEqual(held, seed === "builder" ? [] : seed === "job" ? [...PAGE_TOOLS, ...TEST_TOOLS] : PAGE_TOOLS, `${seed}: the page steps (a job's test steps too), never the Knowledge door`);
+      for (const t of held.filter((x) => ASKED.includes(x))) assert.ok(approve.includes(t), `${seed} asks the person before ${t}`);
     }
   });
 });

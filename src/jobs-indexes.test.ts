@@ -118,29 +118,74 @@ describe("jobs — the indexes beside the records", () => {
     const index = createJobIndex({ dataDir, store: new MemoryRunStore() });
     await jobsIndexed(dataDir);
 
-    const top = await recordReads(dataDir, () => index.list({ limit: 5 }));
+    const top = await recordReads(dataDir, async () => (await index.list({ limit: 5 })).jobs);
     assert.deepEqual(top.result.map((j) => j.job), ["k-19", "k-18", "k-17", "k-16", "k-15"]);
     assert.equal(top.reads, 5, "not the 82 on file");
 
-    const app = await recordReads(dataDir, () => index.list({ prefix: "app/bench/" }));
+    const app = await recordReads(dataDir, async () => (await index.list({ prefix: "app/bench/" })).jobs);
     assert.deepEqual(app.result.map((j) => j.job), ["app/bench/b", "app/bench/a"]);
     assert.equal(app.reads, 2);
 
     // A job used again moves to the front; its earlier entry goes.
     await jobsCapability(dataDir).recordRun("j-0", { workflow: "job", runId: "again" });
-    assert.deepEqual((await index.list({ limit: 2 })).map((j) => [j.job, j.runs]), [["j-0", 2], ["k-19", 1]]);
+    assert.deepEqual((await index.list({ limit: 2 })).jobs.map((j) => [j.job, j.runs]), [["j-0", 2], ["k-19", 1]]);
     assert.equal((await usedEntries(dataDir)).length, 82, "one entry per job");
 
     // A deleted job leaves the listing and the index.
     await deleteJob(shell, jobRoot(dataDir, "k-19"), "k-19", undefined);
-    assert.deepEqual((await index.list({ limit: 2 })).map((j) => j.job), ["j-0", "k-18"]);
+    assert.deepEqual((await index.list({ limit: 2 })).jobs.map((j) => j.job), ["j-0", "k-18"]);
     assert.equal((await usedEntries(dataDir)).length, 81);
 
     // Without a limit, every job, newest-used first.
-    const all = await index.list();
+    const { jobs: all } = await index.list();
     assert.equal(all.length, 81);
     const used = all.map((j) => Date.parse(j.usedAt));
     assert.deepEqual(used, [...used].sort((a, b) => b - a));
+  });
+
+  it("a search stops at its time limit and says how far back it read; a listing has no time limit", async () => {
+    await jobsOfRuns(many(10));
+    const newest = (await readJobRecord(jobRoot(dataDir, "j-9")))!.usedAt;
+    const hurried = createJobIndex({ dataDir, store: new MemoryRunStore(), searchBudgetMs: 0 });
+    assert.deepEqual(await hurried.list({ q: "nothing" }), { jobs: [], searchedSince: newest }, "one job read, then out of time");
+    assert.deepEqual((await hurried.list({ q: "j-9" })).jobs.map((j) => j.job), ["j-9"], "what it read is searched");
+    const listed = await hurried.list();
+    assert.equal(listed.jobs.length, 10);
+    assert.equal("searchedSince" in listed, false, "no q, no time limit");
+
+    const patient = createJobIndex({ dataDir, store: new MemoryRunStore() });
+    assert.deepEqual(await patient.list({ q: "j-0" }), { jobs: [(await patient.list({ prefix: "j-0" })).jobs[0]] }, "every job read: nothing said");
+  });
+
+  it("a search keeps a job's deliverables' text once its runs have ended, until a run is added", async () => {
+    await jobsOfRuns(["a", "b"]);
+    const summaries = new Map<string, unknown>();
+    const invite = (title: string) => ({ status: "success", output: { artifacts: [{ id: "link", kind: "url", title, url: "https://invite.example/" }] } });
+    summaries.set("a-run", invite("Invite link"));
+    summaries.set("b-run", { status: "running" });
+    let reads = 0;
+    const store = {
+      getRunSummary: async (_w: string, runId: string) => (reads++, (summaries.get(runId) ?? null) as never),
+      getRunEvents: async () => [],
+    };
+    const index = createJobIndex({ dataDir, store });
+    const search = async () => (await index.list({ q: "invite" })).jobs.map((j) => j.job);
+
+    assert.deepEqual(await search(), ["a"]);
+    assert.equal(reads, 2);
+    assert.deepEqual(await search(), ["a"]);
+    assert.equal(reads, 3, "a's text kept; b, still running, read again");
+
+    summaries.set("b-run", invite("Invite page"));
+    assert.deepEqual(await search(), ["b", "a"]);
+    assert.equal(reads, 4);
+    assert.deepEqual(await search(), ["b", "a"]);
+    assert.equal(reads, 4, "both ended: no run read");
+
+    await jobsCapability(dataDir).recordRun("a", { workflow: "job", runId: "a-2" });
+    summaries.set("a-2", { status: "success", output: { artifacts: [{ id: "link", kind: "url", title: "Signup page", url: "https://signup.example/" }] } });
+    assert.deepEqual(await search(), ["b"], "a's newer deliverable replaced the invite link");
+    assert.equal(reads, 6, "a run added: a's two runs read again");
   });
 
   it("records from before the indexes are put in by one pass, the first time a sweep or a listing needs them", async () => {
@@ -156,7 +201,7 @@ describe("jobs — the indexes beside the records", () => {
     for (const rec of records) await writeFile(join(base, `${rec.name}.json`), JSON.stringify(rec));
 
     const index = createJobIndex({ dataDir, store: new MemoryRunStore() });
-    assert.deepEqual((await index.list()).map((j) => j.job), ["newer", "older", "old-repo"]);
+    assert.deepEqual((await index.list()).jobs.map((j) => j.job), ["newer", "older", "old-repo"]);
     assert.ok(existsSync(join(base, ".indexed")), "done once for this data directory");
     assert.deepEqual(await sweepJobs(shell, dataDir, 7 * DAY), ["old-repo"], "its repository is found and swept");
     assert.ok(!existsSync(join(base, "old-repo", "repo")));

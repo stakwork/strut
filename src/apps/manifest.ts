@@ -27,7 +27,9 @@
  * what a game needs (fullscreen, pointer lock, the gamepad, the wake lock).
  * `screenshots` are images in the app's own directory that the package
  * store shows beside its title (src/packages/detail.ts): never loaded by
- * the app, never part of the document. Nothing else is declared: an app has
+ * the app, never part of the document. `tasks` are the task types the app
+ * answers, each with the part of it that is the app's (`appTasksSchema`).
+ * Nothing else is declared: an app has
  * no `connectDomains` — it talks to the world through a workflow (a
  * `live-video` app's room servers are its `resourceDomains`).
  */
@@ -43,19 +45,21 @@ export const MANIFEST_FILE = "app.yaml";
 const ATTR_RE = /^(string|number|boolean|date|json)\??$/;
 export const attributeType = z.string().regex(ATTR_RE, "an attribute is string | number | boolean | date | json, with ? for optional");
 
-/** The two keys of a type declaration that take a list of attribute names. */
-export const TYPE_LISTS = ["search", "key"] as const;
+/** The keys of a type declaration that take a list of attribute names. */
+export const TYPE_LISTS = ["search", "key", "find_by"] as const;
 
 /** One declared node type: its attributes, plus `search`, the fields the
- *  graph indexes, and `key`, the fields that identify a node — two nodes
- *  with the same key values are one node (default `[name]`; `name` is every
- *  type's, declared or not). */
+ *  graph indexes for words and meaning, `key`, the fields that identify a
+ *  node — two nodes with the same key values are one node (default
+ *  `[name]`; `name` is every type's, declared or not) — and `find_by`, the
+ *  fields `graph/find` filters it by, each kept in an index
+ *  (docs/graph.md "Types looked up by a field"). */
 export const graphTypeSchema = z
   .record(z.string(), z.union([attributeType, z.array(z.string())]))
   .superRefine((spec, ctx) => {
     for (const [k, v] of Object.entries(spec)) {
       if (Array.isArray(v) && !(TYPE_LISTS as readonly string[]).includes(k)) {
-        ctx.addIssue({ code: "custom", path: [k], message: "only `search` (the attributes the graph indexes) and `key` (the attributes that identify a node) take a list" });
+        ctx.addIssue({ code: "custom", path: [k], message: "only `search` (the attributes the graph indexes), `key` (the attributes that identify a node) and `find_by` (the attributes graph/find filters by) take a list" });
       }
       if (!Array.isArray(v) && (TYPE_LISTS as readonly string[]).includes(k)) {
         ctx.addIssue({ code: "custom", path: [k], message: `\`${k}\` is a list of attribute names, so it cannot be an attribute itself` });
@@ -65,7 +69,7 @@ export const graphTypeSchema = z
       const names = spec[list];
       if (!Array.isArray(names)) continue;
       for (const f of names) {
-        if (list === "key" && f === "name") continue;
+        if (list !== "search" && f === "name") continue;
         if (!(f in spec) || Array.isArray(spec[f])) ctx.addIssue({ code: "custom", path: [list], message: `${list} names "${f}", which is not an attribute of this type` });
       }
     }
@@ -188,8 +192,8 @@ const HOST_NAME = /^[a-z][a-z0-9-]{0,31}$/;
  * this app's tools, as the person who spoke: `step_run { app, type, config }`
  * on `POST /mcp`, at the app's live version. `unlinked: true` lets an
  * account nobody linked be the caller, as its key's own actor. Only a
- * person's publish and strut's seeds may write it, never a model's (as
- * `peer:` on a workflow): ./apps.ts `refusedGrants`.
+ * person's publish and strut's seeds may write it; a model's keeps the
+ * active version's or less: ./apps.ts `refusedGrants`.
  */
 export const hostsSchema = z
   .record(
@@ -246,6 +250,33 @@ export const screenshotsSchema = z
   });
 export type AppScreenshot = { file: string; caption?: string };
 
+/** Text in one language, or `{ en, es }` — a task type's title and intro. */
+const localText = z.union([z.string(), z.record(z.string(), z.string())]);
+
+/**
+ * `tasks:` — the kinds of work the app's page answers, by name. They are
+ * the package's the app names (`worker:`, src/human-provider.ts): the block
+ * is handed to that package as written at every publish, and the package
+ * says what an app may write beyond these fields (`keep`, `start`, say) and
+ * what a new kind of work starts as.
+ */
+export const appTasksSchema = z.record(
+  z.string(),
+  z.looseObject({
+    title: localText.optional(),
+    intro: localText.optional(),
+    /** The answer's shape, a JSON Schema in the subset strut checks. */
+    answer: z.record(z.string(), z.unknown()).optional(),
+    /** The files a worker sends with an answer: `{ max, min, types }`. */
+    attachments: z.record(z.string(), z.unknown()).optional(),
+    /** Workers pick their task from a list (the page calls `next { task }`). */
+    pick: z.boolean().optional(),
+    leaseSeconds: z.number().optional(),
+    withinHours: z.number().optional(),
+  }),
+);
+export type AppTasks = z.infer<typeof appTasksSchema>;
+
 export const manifestSchema = z
   .object({
     title: z.string().min(1),
@@ -260,7 +291,7 @@ export const manifestSchema = z
      *  what the app may do is still its grants and its steps' own checks. */
     admin: z.boolean().optional(),
     /** The box's WORKERS APP (./workers-app.ts): the admin's page over the
-     *  task store, where Support keeps its tables and a waiting task opens.
+     *  work by people, where Support keeps its tables.
      *  Honoured on an installed package's `admin: true` app, which takes
      *  the place of `strut/workers` (strut's own until 2026-12); on any
      *  other app it means nothing. */
@@ -286,6 +317,14 @@ export const manifestSchema = z
     wallet: walletRequestSchema.optional(),
     /** Where the visitor's account widget sits by default. */
     account: accountSchema.optional(),
+    /** The package whose worker steps answer this page (its strut.yaml's
+     *  `provides.worker`): strut's worker screen (strut/views' WorkerPage,
+     *  the kit's worker hooks), the account widget and its withdraw sheet
+     *  call `<package>/<job>` where they call `task/<job>`, and the app
+     *  grants those. Written into the document (`<meta name="strut-worker">`).
+     *  It also lets that package's own code reach every channel of this app,
+     *  derived names included (`channel/send` / `channel/derive` with `app`). */
+    worker: z.string().regex(/^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*$/, "worker: names a package, publisher/name").optional(),
     /** Browser features the frame grants beyond every app's (`DECLARED_PERMISSIONS`). */
     permissions: permissionsSchema.optional(),
     csp: z
@@ -297,6 +336,12 @@ export const manifestSchema = z
       })
       .strict()
       .optional(),
+    /** The kinds of work the app's page answers (`appTasksSchema`). */
+    tasks: appTasksSchema.optional(),
+    /** The graph node types the app shows (plans/work-about-a-node.md): a
+     *  chat or a job linked to such a node opens the app on it, with
+     *  `input: node=<ref_id>`. A type no app opens opens in Knowledge. */
+    opens: z.array(z.string().regex(/^[A-Z][A-Za-z0-9_]*$/, "a node type is CapitalizedLikeThis")).optional(),
   })
   .strict();
 

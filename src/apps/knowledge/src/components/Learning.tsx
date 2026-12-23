@@ -3,9 +3,9 @@
 // here (`proposal/decide`). What the page's readers are held to is ./Checks.
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronDown, Lightbulb, Loader2, RotateCcw, X } from "lucide-react";
+import { Check, ChevronDown, Loader2, RotateCcw, X } from "lucide-react";
 import { useStrutClient } from "@strut/kit";
-import { ConceptDiff } from "strut/views";
+import { ConceptDiff, ConceptNodeIcon, readableText } from "strut/views";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { PendingChange } from "../lib/learning";
@@ -57,10 +57,10 @@ function ChangeCard({ change, wide, onWide }: { change: PendingChange; wide: boo
         <ConceptDiff proposal={change.id} />
       ) : (
         <div className="flex items-start gap-2">
-          <Lightbulb className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+          <ConceptNodeIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
           <div className="min-w-0 space-y-0.5">
-            <p className="break-words text-sm font-medium">{change.title}</p>
-            {change.rationale && <p className="break-words text-xs italic text-muted-foreground">{change.rationale}</p>}
+            <p className="break-words text-sm font-medium">{readableText(change.title)}</p>
+            {change.rationale && <p className="break-words text-xs italic text-muted-foreground">{readableText(change.rationale)}</p>}
           </div>
         </div>
       )}
@@ -81,7 +81,7 @@ function ChangeCard({ change, wide, onWide }: { change: PendingChange; wide: boo
         </button>
         <span className="flex-1" />
         {!failed && (
-          <Button size="sm" variant="ghost" className="h-7 text-rose-700 dark:text-rose-300" disabled={deciding !== null} onClick={() => void decide("reject")} data-testid="change-reject">
+          <Button size="sm" variant="ghost" className="h-7 text-amber-700 dark:text-amber-300" disabled={deciding !== null} onClick={() => void decide("reject")} data-testid="change-reject">
             {deciding === "reject" ? <Loader2 className="animate-spin" /> : <X />}
             Reject
           </Button>

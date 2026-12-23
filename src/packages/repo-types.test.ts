@@ -154,6 +154,14 @@ for (const tb of testBackends()) describe(`a repo's graph types, on ${tb.name}`,
     assert.deepEqual((await json("/packages/repos/acme/canvas/diff"))["files"], [], "committed: nothing left to write");
   });
 
+  it("a proposal to add fields to a type the package keeps names the package on its card; a type of no package names none", async () => {
+    const { default: createSchema } = await import("../steps/lib/graph/create-schema.js");
+    const card = async (type: string) => (await createSchema.describe!(createSchema.input.parse({ type, attributes: { call_job: "?string" } }), { services: strut.services } as never))?.fields?.find((f) => f.label === "Package")?.value;
+    assert.equal(await card("Story"), "acme/canvas");
+    await step("graph/create-schema", { type: "Elsewhere", attributes: { name: "string" } });
+    assert.equal(await card("Elsewhere"), undefined);
+  });
+
   it("a Pull of a type file that gained an attribute adds it to this graph's type, and a node with it writes", async () => {
     const story = (calls: string) => backend.nodes.write({ type: "Story", data: { name: `s-${randomUUID().slice(0, 6)}`, call_lines: calls } }, "create");
     await assert.rejects(story("12-14"), /not declared on the schema/);

@@ -1,7 +1,6 @@
 -- Customers as a Workers app keeps them: the columns strut's task store had
 -- (2026-12-01 until strut stopped shipping its Workers app), and a task
--- type's customer in a table of its own. A boot copies strut's rows in once
--- (src/apps/workers-app.ts `takeCustomers`).
+-- type's customer in a table of its own.
 CREATE TABLE customers (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,

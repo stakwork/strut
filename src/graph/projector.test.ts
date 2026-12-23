@@ -17,6 +17,7 @@ import { seedStrutDomain } from "./schema-seed.js";
 import { edgeCount, nodeCount, rawWrite, seedConceptSchema, testBackends } from "./test-util.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
 import {
+  backfillPeople,
   conversationNode,
   jobNode,
   messageText,
@@ -31,11 +32,13 @@ import {
   projectRunEvents,
   projectRunOnce,
   projectRuns,
+  personOf,
   replyText,
   runRef,
   runsThatRead,
   spawnedRunIds,
   wholeText,
+  writeJobAboutOf,
 } from "./projector.js";
 import { TEXT_MAX_CHARS, WORKFLOW_USAGE_FIELDS } from "./strut-schemas.js";
 import type { JobView } from "../job-index.js";
@@ -430,11 +433,28 @@ for (const tb of testBackends()) describe(`projector on ${tb.name}`, { skip: tb.
     );
     assert.equal(await count("StrutRun"), 1);
     assert.equal(await edges("EXECUTED"), 1);
-    assert.equal(await edgeCount(backend), 3, "VERSION_OF + ACTIVE_VERSION from the publish, EXECUTED from the projection — nothing else");
+    assert.equal(await edgeCount(backend), 4, "VERSION_OF + ACTIVE_VERSION + FIRST_STEP from the publish, EXECUTED from the projection — nothing else");
     const chats = new MemoryChatStore();
     await chats.createChat({ id: "c1", title: "Deliver", model: "claude" });
     await chats.appendMessages("c1", [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }]);
     assert.deepEqual((await projectChats(backend, chats)).chats, 0);
+  });
+
+  it("a secret a step made for the run's launcher (StepDef.secretOutput) reads blanked in the graph, wherever the run copied it", async () => {
+    const hash = (await ws.getWorkflowHash(WF))!;
+    const secret = `tok-${"f".repeat(32)}`;
+    for (const e of [
+      ev(0, "run.start", WF, { input: {}, workflowHash: hash }),
+      ev(1, "step.start", `${WF}/mint`, { stepType: "test/mint", input: {} }),
+      ev(2, "step.end", `${WF}/mint`, { stepType: "test/mint", output: { token: secret }, secretOutput: ["token"] }),
+      ev(3, "run.end", WF, { output: { link: `https://x.example/?t=${secret}` } }),
+    ]) await store.append(WF, RUN, e);
+    await store.finalize(WF, RUN, {
+      runId: RUN, workflow: WF, startedAt: ts(0), finishedAt: ts(3), durationMs: 3000, status: "success", input: {}, output: { link: `https://x.example/?t=${secret}` },
+    });
+    assert.equal((await projectRuns(backend, store, { workflows: [WF] })).runs, 1);
+    const rows = await backend.query(`MATCH ${d().node("r", "StrutRun")} RETURN r.output_preview AS o`);
+    assert.equal(rows[0]?.["o"], '{"link":"https://x.example/?t=[secret]"}');
   });
 
   it("projects runs into StrutRun / StrutAgentSession / StrutToolCall with IN_RUN, IN_SESSION, EXECUTED edges", neoOnly("agent sessions, tool calls and ACCESSED are not in the file"), async () => {
@@ -1218,6 +1238,58 @@ for (const tb of testBackends()) describe(`projector on ${tb.name}`, { skip: tb.
     assert.equal(await edges("DERIVED_FROM"), 1);
   });
 
+  it("a job's links: an ABOUT edge to each linked node the graph holds, set again at each turn's end; about/link's path writes them at once", async () => {
+    await seedConceptSchema(backend);
+    const [passkey, billing] = await backend.nodes.writeMany([{ type: "Concept", data: { name: "Passkey login" } }, { type: "Concept", data: { name: "Billing" } }], "create");
+    const gone = "00000000-0000-4000-8000-00000000dead";
+    const link = (node: string) => ({ node, by: "ann", at: ts(0) });
+    const [view] = await twoTurns();
+    let current: JobView = { ...view!, about: [link(passkey!.ref_id), link(gone)] };
+    const jobs = { get: async () => current };
+    const about = async () =>
+      (await backend.query(`MATCH ${d().node("j", "StrutJob")}-[r:ABOUT]->${d().node("c", "Concept")} WHERE ${d().edgeLive("r")} RETURN c.name AS name ORDER BY name`)).map((r) => r["name"]);
+    await projectRun(backend, store, WF, RUN, undefined, jobs);
+    assert.deepEqual(await about(), ["Passkey login"], "a node the graph does not hold gets no edge");
+    await projectRun(backend, store, WF, RUN, undefined, jobs);
+    assert.deepEqual(await about(), ["Passkey login"], "a re-projection adds none");
+    current = { ...view!, about: [link(billing!.ref_id)] };
+    await projectRun(backend, store, WF, RUN, undefined, jobs);
+    assert.deepEqual(await about(), ["Billing"], "a link removed loses its edge");
+    // about/link and about/unlink: by the job's id, at once.
+    assert.deepEqual(await writeJobAboutOf(backend, "j-a", [passkey!.ref_id, billing!.ref_id]), { written: 1, removed: 0 });
+    assert.deepEqual(await about(), ["Billing", "Passkey login"]);
+    assert.equal(await writeJobAboutOf(backend, "no-such-job", [passkey!.ref_id]), null, "no node for the job yet: its first run's end writes it");
+  });
+
+  it("a job's plan: the end of a top-level run writes its plan.md's items as a Plan and PlanSteps; an item's job is linked, written from the index when the graph has none", async () => {
+    const [view] = await twoTurns();
+    const file = "---\nitems:\n  - id: a\n    title: Order page\n    state: done\n    job: j-item\n  - id: b\n    title: A text for each order\n    after: [a]\n---\n# Cakes\n";
+    const reads: string[] = [];
+    const jobs = {
+      get: async (id: string) => (id === "j-a" ? { ...view!, files: ["plan.md", "notes.md"] } : { ...view!, job: id, title: "Item", artifacts: [], runs: [], files: [] }),
+      read: async (_job: string, path: string) => (reads.push(path), path === "plan.md" ? { path, kind: "markdown", text: file } : null),
+    };
+    const report = await projectRuns(backend, store, { workflows: [WF], jobs: jobs as never });
+    assert.equal(report.plans, 1);
+    assert.deepEqual(reads, ["plan.md"]);
+    assert.equal(await count("Plan"), 1);
+    assert.equal(await count("PlanStep"), 2);
+    assert.equal(await count("StrutJob"), 2, "the item's job, written from the index");
+    const [linked] = await backend.query(
+      `MATCH ${d().node("s", "PlanStep", { item_id: "$id" })}-[:IN_JOB]->${d().node("j", "StrutJob")} RETURN j.job_id AS job`,
+      { id: "a" },
+    );
+    assert.equal(linked?.["job"], "j-item");
+    const [plan] = await backend.query(`MATCH ${d().node("p", "Plan")}-[:IN_JOB]->${d().node("j", "StrutJob")} RETURN p.title AS title, j.job_id AS job`);
+    assert.deepEqual([plan?.["title"], plan?.["job"]], ["Cakes", "j-a"], "the file's heading, the job that keeps it");
+
+    // A job with no plan.md reads nothing.
+    reads.length = 0;
+    const none = { get: async (id: string) => ({ ...view!, job: id }), read: jobs.read };
+    assert.equal((await projectRuns(backend, store, { workflows: [WF], jobs: none as never, skipSettled: false })).plans, 0);
+    assert.deepEqual(reads, []);
+  });
+
   it("proposals: a StrutProposal per gated call — written when made, IN_RUN once the run is projected, moved by each decision; an applied one is ACCESSED to the nodes it wrote the graph holds", async () => {
     await seedConceptSchema(backend);
     const [rule] = await backend.nodes.writeMany([{ type: "Concept", data: { name: "Rate limits", description: "How the API limits callers" } }], "create");
@@ -1236,7 +1308,7 @@ for (const tb of testBackends()) describe(`projector on ${tb.name}`, { skip: tb.
       // The run ends: its projection links each of its proposals.
       const hash = (await ws.getWorkflowHash(WF))!;
       for (const e of sampleEvents(hash)) await store.append(WF, RUN, e);
-      const report = { runs: 0, sessions: 0, toolCalls: 0, chats: 0, turns: 0, edges: 0, accessed: 0, unresolved: 0, skipped: 0, jobs: 0, proposals: 0, workflowUsage: 0 };
+      const report = { runs: 0, sessions: 0, toolCalls: 0, chats: 0, turns: 0, edges: 0, accessed: 0, unresolved: 0, skipped: 0, jobs: 0, plans: 0, proposals: 0, workflowUsage: 0 };
       assert.ok(await projectRun(backend, store, WF, RUN, report, undefined, undefined, cap));
       assert.equal(report.proposals, 2);
       const inRun = async () =>
@@ -1322,129 +1394,230 @@ for (const tb of testBackends()) describe(`projector on ${tb.name}`, { skip: tb.
       await rm(dataDir, { recursive: true, force: true });
     }
   });
+
+  // ── Who launched a run: Person -LAUNCHED-> StrutRun ──
+
+  /** A run of `workflow` with `start` on its `run.start`, ended. */
+  const launch = async (runId: string, start: Partial<RunEvent>, workflow = WF) => {
+    const at = (i: number, type: RunEvent["type"], extra: Partial<RunEvent> = {}): RunEvent => ({ ...ev(i, type, workflow, extra), runId });
+    for (const e of [at(0, "run.start", { input: {}, ...start }), at(1, "run.end")]) await store.append(workflow, runId, e);
+  };
+  const names = (known: Record<string, string>) => ({
+    names: async (actors: readonly string[]) => Object.fromEntries(actors.map((a) => [a, known[a] ? { name: known[a] } : {}])),
+  });
+  const people = async () =>
+    (await backend.query(`MATCH ${d().node("p", "Person")} WHERE ${d().live("p")} RETURN p.ref_id AS ref, p.name AS name, p.actor AS actor ORDER BY actor`)).map((r) => ({
+      ref: r["ref"] as string,
+      name: r["name"],
+      actor: r["actor"],
+    }));
+  const launched = async () =>
+    (await backend.query(`MATCH ${d().node("p", "Person")}-[:LAUNCHED]->${d().node("r", "StrutRun")} RETURN p.actor AS actor, r.run_id AS run ORDER BY run`)).map((r) => [r["actor"], r["run"]]);
+
+  it("links the Person who launched a run to it, made once and named as this strut names them", async () => {
+    await launch("101", { actor: "ada-c1" });
+    await launch("102", { actor: "ada-c1", origin: "app" });
+    await launch("103", { actor: "ben-c2", origin: "host", host: "sphinx" });
+    await projectRuns(backend, store, { workflows: [WF], people: names({ "ada-c1": "Ada Park" }) });
+    assert.deepEqual((await people()).map((p) => [p.name, p.actor]), [["Ada Park", "ada-c1"], ["ben-c2", "ben-c2"]], "no name known: named by the actor");
+    assert.deepEqual(await launched(), [["ada-c1", "101"], ["ada-c1", "102"], ["ben-c2", "103"]]);
+
+    // Projected again: nothing new.
+    await projectRuns(backend, store, { workflows: [WF], skipSettled: false, people: names({ "ada-c1": "Ada Park" }) });
+    assert.equal(await count("Person"), 2);
+    assert.equal(await edges("LAUNCHED"), 3);
+  });
+
+  it("links no one to a run a schedule, another run or a stranger started", async () => {
+    await launch("101", { actor: "ada-c1", origin: "schedule", automation: { id: "a1" } });
+    await launch("102", { actor: "ada-c1", parentRunId: "100" });
+    await launch("103", { origin: "public" });
+    await launch("104", {});
+    const report = await projectRuns(backend, store, { workflows: [WF] });
+    assert.equal(report.runs, 4);
+    assert.equal(await count("Person"), 0);
+    assert.equal(await edges("LAUNCHED"), 0);
+  });
+
+  it("names a Person still named by their actor once a name is known, and keeps a name the graph gave them since", async () => {
+    await launch("101", { actor: "ada-c1" });
+    await projectRuns(backend, store, { workflows: [WF] });
+    assert.deepEqual((await people()).map((p) => p.name), ["ada-c1"]);
+
+    await launch("102", { actor: "ada-c1" });
+    await projectRuns(backend, store, { workflows: [WF], people: names({ "ada-c1": "Ada" }) });
+    const [ada] = await people();
+    assert.equal(ada!.name, "Ada");
+
+    // Memory learned her full name: the next run keeps it.
+    await backend.nodes.update(ada!.ref, { set: { name: "Ada Park-Lee" } });
+    await launch("103", { actor: "ada-c1" });
+    await projectRuns(backend, store, { workflows: [WF], people: names({ "ada-c1": "Ada" }) });
+    assert.deepEqual((await people()).map((p) => [p.ref, p.name]), [[ada!.ref, "Ada Park-Lee"]]);
+    assert.equal(await edges("LAUNCHED"), 3);
+  });
+
+  it("makes one Person when two of their runs end at once", async () => {
+    await launch("101", { actor: "ada-c1" });
+    await launch("102", { actor: "ada-c1" });
+    await Promise.all([projectRunOnce(backend, store, WF, "101"), projectRunOnce(backend, store, WF, "102")]);
+    assert.equal(await count("Person"), 1);
+    assert.equal(await edges("LAUNCHED"), 2);
+  });
+
+  it("links whoever started a job to it, wherever it was started", async () => {
+    // Ada's Jamie turn started the job: its run is not her own launch, but the job is hers.
+    await launch("101", { actor: "ada-c1", job: "j-a", startedBy: { workflow: "orchestrator", runId: "100" } } as Partial<RunEvent>);
+    // Ben took a turn in it himself.
+    await launch("102", { actor: "ben-c2", job: "j-a" });
+    const view = {
+      job: "j-a", title: "Landing page", usedAt: ts(9), holds: [], repos: [], files: [], sessions: [], artifacts: [], createdBy: "ada-c1",
+      runs: ["101", "102"].map((r) => ({ workflow: WF, runId: r, at: ts(0), status: "success" as const })),
+    } as unknown as JobView;
+    const jobs = { get: async (id: string) => (id === "j-a" ? view : null) };
+    await projectRuns(backend, store, { workflows: [WF], jobs });
+    const started = await backend.query(`MATCH ${d().node("p", "Person")}-[:STARTED]->${d().node("j", "StrutJob")} RETURN p.actor AS actor, j.job_id AS job`);
+    assert.deepEqual(started.map((r) => [r["actor"], r["job"]]), [["ada-c1", "j-a"]]);
+    assert.deepEqual(await launched(), [["ben-c2", "102"]]);
+    assert.equal(await edges("STARTED"), 1, "one edge, however many of its runs are projected");
+  });
+
+  // The graph as an older strut left it: the run and job nodes, no people.
+  const strip = (n: NodeInput): NodeInput => (neo ? n : { ...n, data: Object.fromEntries(Object.entries(n.data).filter(([k]) => k !== "unique_source_id")) });
+  const oldProjection = async (runId: string, workflow = WF) => {
+    const p = projectRunEvents(workflow, runId, await store.getRunEvents(workflow, runId), null)!;
+    await backend.nodes.writeMany([p.run, ...(neo ? p.sessions : [])].map(strip), "upsert");
+  };
+  const jobView = (job: string, createdBy: string, runs: string[]) =>
+    ({
+      job, title: job, usedAt: ts(9), holds: [], repos: [], files: [], sessions: [], artifacts: [], createdBy,
+      runs: runs.map((r) => ({ workflow: WF, runId: r, at: ts(0), status: "success" as const })),
+    }) as unknown as JobView;
+
+  it("backfills, once, the people of the runs and jobs the graph held before", async () => {
+    await launch("101", { actor: "ada-c1" });
+    await launch("102", { actor: "ada-c1", origin: "schedule", automation: { id: "a1" } });
+    await launch("103", { actor: "ben-c2", job: "j-a" });
+    await launch("104", {});
+    for (const id of ["101", "102", "103", "104"]) await oldProjection(id);
+    const view = jobView("j-a", "cleo-c3", ["103"]);
+    await backend.nodes.writeMany([strip(jobNode(view))], "upsert");
+    assert.equal(await count("Person"), 0);
+
+    const jobs = { get: async (id: string) => (id === "j-a" ? view : null) };
+    const r = await backfillPeople(backend, store, { jobs, people: names({ "ada-c1": "Ada" }) });
+    assert.deepEqual([r.status, r.runs, r.jobs, r.edges], ["done", 2, 1, 3]);
+    assert.deepEqual(await launched(), [["ada-c1", "101"], ["ben-c2", "103"]], "not the schedule's run, nor a run with no actor");
+    const started = await backend.query(`MATCH ${d().node("p", "Person")}-[:STARTED]->${d().node("j", "StrutJob")} RETURN p.actor AS actor, j.job_id AS job`);
+    assert.deepEqual(started.map((s) => [s["actor"], s["job"]]), [["cleo-c3", "j-a"]]);
+    assert.deepEqual((await people()).map((p) => [p.name, p.actor]), [["Ada", "ada-c1"], ["ben-c2", "ben-c2"], ["cleo-c3", "cleo-c3"]]);
+
+    // Once per graph: stamped, so the next boot reads nothing.
+    assert.equal((await backfillPeople(backend, store, { jobs })).status, "already_done");
+    // A run the projector links later is no second edge.
+    await projectRuns(backend, store, { workflows: [WF], skipSettled: false, jobs });
+    assert.equal(await edges("LAUNCHED"), 2);
+    assert.equal(await edges("STARTED"), 1);
+  });
+
+  it("a close ends the backfill between pages, unstamped, and the next one does it all", async () => {
+    await launch("101", { actor: "ada-c1" });
+    await oldProjection("101");
+    assert.equal((await backfillPeople(backend, store, { stopped: () => true })).status, "stopped");
+    assert.equal(await edges("LAUNCHED"), 0);
+    assert.equal((await backfillPeople(backend, store)).status, "done");
+    assert.deepEqual(await launched(), [["ada-c1", "101"]]);
+  });
+
+  it("backfills a Jamie turn's SENT", neoOnly("agent sessions are not in the file"), async () => {
+    const turn = (i: number, type: RunEvent["type"], path: string, extra: Partial<RunEvent> = {}): RunEvent => ({ ...ev(i, type, path, extra), runId: "201" });
+    for (const e of [
+      turn(0, "run.start", "orchestrator", { input: {}, actor: "ada-c1" }),
+      turn(1, "step.start", "orchestrator/turn", { stepType: "agent", input: { prompt: "hello" } }),
+      turn(2, "step.end", "orchestrator/turn", { stepType: "agent", output: "hi" }),
+      turn(3, "run.end", "orchestrator"),
+    ]) await store.append("orchestrator", "201", e);
+    await oldProjection("201", "orchestrator");
+    await backfillPeople(backend, store);
+    const sent = await backend.query(`MATCH ${d().node("p", "Person")}-[:SENT]->${d().node("s", "StrutAgentSession")} RETURN p.actor AS actor, s.path AS path`);
+    assert.deepEqual(sent.map((r) => [r["actor"], r["path"]]), [["ada-c1", "orchestrator/turn"]]);
+  });
+
+  it("refuses a second Person with the same actor", async () => {
+    await backend.nodes.write({ type: "Person", data: { name: "Ada", actor: "ada-c1" } }, "create");
+    await assert.rejects(backend.nodes.write({ type: "Person", data: { name: "Ada again", actor: "ada-c1" } }, "create"), /an identifier names one node/);
+  });
+
+  it("a Jamie turn: its Person -SENT-> the turn's session too", neoOnly("agent sessions are not in the file"), async () => {
+    const turn = (i: number, type: RunEvent["type"], path: string, extra: Partial<RunEvent> = {}): RunEvent => ({ ...ev(i, type, path, extra), runId: "201" });
+    for (const e of [
+      turn(0, "run.start", "orchestrator", { input: {}, actor: "ada-c1" }),
+      turn(1, "step.start", "orchestrator/turn", { stepType: "agent", input: { prompt: "hello" } }),
+      turn(2, "step.end", "orchestrator/turn", { stepType: "agent", output: "hi" }),
+      turn(3, "run.end", "orchestrator"),
+    ]) await store.append("orchestrator", "201", e);
+    await projectRun(backend, store, "orchestrator", "201");
+    assert.deepEqual(await launched(), [["ada-c1", "201"]]);
+    const sent = await backend.query(`MATCH ${d().node("p", "Person")}-[:SENT]->${d().node("s", "StrutAgentSession")} RETURN p.actor AS actor, s.path AS path`);
+    assert.deepEqual(sent.map((r) => [r["actor"], r["path"]]), [["ada-c1", "orchestrator/turn"]]);
+  });
 });
 
-// ── Who sent an orchestrator turn: HiveWorkspaceMember -SENT-> StrutAgentSession ──
-
-describe("orchestrator speaker (SENT edge)", () => {
-  const UID = "cmdopiegj0000jo04u4kcc9q6";
-  const ACTOR = `pitoi-${UID}`;
-  const turnEvents = (start: Partial<RunEvent>, prompt = "hello"): RunEvent[] => [
-    ev(0, "run.start", "orchestrator", start),
-    ev(1, "step.start", "orchestrator/turn", { stepType: "agent", input: { prompt } }),
-    ev(2, "step.end", "orchestrator/turn", { stepType: "agent", output: "ok" }),
-    ev(3, "run.end", "orchestrator", {}),
-  ];
-
-  it("pure: speaker is the id after the last hyphen of the actor, for the orchestrator turn only", () => {
-    const p = projectRunEvents("orchestrator", "1", turnEvents({ actor: ACTOR }), null)!;
-    assert.deepEqual(p.speaker, { userId: UID, actor: ACTOR, sessionPath: "orchestrator/turn" });
-    // a hyphenated github handle still splits on the LAST hyphen
-    assert.equal(projectRunEvents("orchestrator", "1", turnEvents({ actor: `a-b-${UID}` }), null)!.speaker?.userId, UID);
-    // a bare id is accepted
-    assert.equal(projectRunEvents("orchestrator", "1", turnEvents({ actor: UID }), null)!.speaker?.userId, UID);
-    // the summary's actor is the fallback
-    const summary = { runId: "1", workflow: "orchestrator", startedAt: ts(0), finishedAt: ts(3), durationMs: 3, status: "success", input: {}, actor: ACTOR } as RunSummary;
-    assert.equal(projectRunEvents("orchestrator", "1", turnEvents({}), summary)!.speaker?.userId, UID);
-  });
-
-  it("pure: no actor, no hyphen/handle, empty id, non-person launches, other workflows → no speaker", () => {
-    for (const start of [{}, { actor: "pitoi" }, { actor: "pitoi-" }, { actor: "-" }, { actor: "   " }, { actor: ACTOR, origin: "schedule" as const }, { actor: ACTOR, origin: "verify" as const }, { actor: ACTOR, origin: "peer" as const }]) {
-      assert.equal(projectRunEvents("orchestrator", "1", turnEvents(start), null)!.speaker, undefined, JSON.stringify(start));
+describe("personOf: who launched a run themself", () => {
+  const start = (extra: Partial<RunEvent>) => ev(0, "run.start", WF, extra);
+  it("a person's own launch: no origin, an app's, a host's as them, a peer's on their credential", () => {
+    for (const s of [{ actor: "ada-c1" }, { actor: "ada-c1", origin: "app" as const }, { actor: "ada-c1", origin: "host" as const, host: "sphinx" }, { actor: "ada-c1", origin: "peer" as const, peerPerson: true as const }]) {
+      assert.equal(personOf(start(s)), "ada-c1", JSON.stringify(s));
     }
-    assert.equal(projectRunEvents("orchestrator", "1", turnEvents({ actor: ACTOR, origin: "peer", peerPerson: true }), null)!.speaker?.userId, UID);
-    // A host's turn is the person it named speaking (plans/jamie-in-tribes.md §5.1).
-    assert.equal(projectRunEvents("orchestrator", "1", turnEvents({ actor: ACTOR, origin: "host", host: "sphinx" }), null)!.speaker?.userId, UID);
-    assert.equal(projectRunEvents("some-workflow", "1", turnEvents({ actor: ACTOR }).map((e) => ({ ...e, path: e.path.replace("orchestrator", "some-workflow") })), null)!.speaker, undefined);
-    // an orchestrator run without a turn session has nobody to attach to
-    assert.equal(projectRunEvents("orchestrator", "1", [ev(0, "run.start", "orchestrator", { actor: ACTOR })], null)!.speaker, undefined);
   });
-
-  it("pure: the prompt never names the speaker", () => {
-    const p = projectRunEvents("orchestrator", "1", turnEvents({}, `@someone-${UID} please`), null)!;
-    assert.equal(p.speaker, undefined);
-    const q = projectRunEvents("orchestrator", "1", turnEvents({ actor: ACTOR }, "@someone-cxxxxxxxxxxxxxxxxxxxxxxxx hi"), null)!;
-    assert.equal(q.speaker?.userId, UID);
+  it("nobody: no actor, a run another run started, a schedule's, an `on:`, a check, a trial, a stranger's, another strut's", () => {
+    const others = [
+      {},
+      { actor: "  " },
+      { actor: "ada-c1", parentRunId: "1" },
+      { actor: "ada-c1", startedBy: { workflow: "orchestrator", runId: "1" } },
+      { actor: "ada-c1", wake: { job: "j", runId: "1" } },
+      { actor: "ada-c1", origin: "schedule", automation: { id: "a" } },
+      { actor: "ada-c1", onWrite: { type: "T" } },
+      { actor: "ada-c1", origin: "verify", verify: { checkId: "c", subject: "s", sourceRunId: "1" } },
+      { actor: "ada-c1", trial: { claim: "c" } },
+      { actor: "ada-c1", origin: "public" },
+      { actor: "ada-c1", origin: "peer" },
+    ] as unknown as Partial<RunEvent>[];
+    for (const s of others) assert.equal(personOf(start(s)), undefined, JSON.stringify(s));
+    assert.equal(personOf(undefined), undefined);
   });
-
-  // An in-memory backend: members by user_id, edges deduped per (src, type, tgt)
-  // like the real edge writer.
-  function fake(members: Array<{ ref_id: string; user_id: string }>, opts: { failEdge?: string } = {}) {
-    const nodes = new Map<string, NodeInput>();
-    const edges = new Map<string, EdgeInput>();
-    const memberQueries: unknown[] = [];
+  it("a graph whose Person is not strut's (a box's own, keyed by its name, no actor) gets none, and the run is projected", async () => {
+    const nodes: NodeInput[] = [];
+    const edges: EdgeInput[] = [];
     const backend = {
-      kind: "ladybug",
+      kind: "neo4j",
       namespace: "default",
       dialect: NEO4J_DIALECT,
-      schemaSource: { registry: undefined },
+      schemaSource: {},
+      schemas: { schema: async (t: string) => (t === "Person" ? { type: "Person", key_spec: "person-name", attributes: { name: "string" } } : null) },
       nodes: {
         async writeMany(ns: NodeInput[]) {
-          return ns.map((n) => {
-            const key = `${n.type}:${n.data["unique_source_id"]}`;
-            nodes.set(key, n);
-            return { ref_id: `ref:${key}` };
-          });
+          nodes.push(...ns);
+          return ns.map((_, i) => ({ ref_id: `r${nodes.length + i}` }));
+        },
+        async write(n: NodeInput) {
+          nodes.push(n);
+          return { ref_id: "person" };
         },
       },
       edges: {
         async writeMany(es: EdgeInput[]) {
-          if (opts.failEdge && es.some((e) => e.edge === opts.failEdge)) throw new Error("no edge schema");
-          for (const e of es) edges.set(`${e.source_ref_id}|${e.edge}|${e.target_ref_id}`, e);
+          edges.push(...es);
           return [];
         },
       },
-      async query(cypher: string, params: Record<string, unknown>) {
-        if (cypher.includes("HiveWorkspaceMember")) {
-          memberQueries.push(params);
-          return members.filter((m) => m.user_id === params["uid"]).map((m) => ({ ref_id: m.ref_id }));
-        }
-        return [];
-      },
+      query: async () => [],
     } as unknown as GraphBackend;
-    return { backend, nodes, edges, memberQueries };
-  }
-  const sent = (edges: Map<string, EdgeInput>) => [...edges.values()].filter((e) => e.edge === "SENT");
-  const seedRun = async (events: RunEvent[]) => {
     const store = new MemoryRunStore();
-    for (const e of events) await store.append("orchestrator", "1", e);
-    return store;
-  };
-
-  it("projectRun: SENT from the existing member to the turn's session; reprojecting adds none and creates no nodes", async () => {
-    const f = fake([{ ref_id: "member-1", user_id: UID }, { ref_id: "member-2", user_id: UID }, { ref_id: "other", user_id: "c99999999999999999999999999" }]);
-    const store = await seedRun(turnEvents({ actor: ACTOR }, "@someone"));
-    const report = { runs: 0, sessions: 0, toolCalls: 0, chats: 0, turns: 0, edges: 0, accessed: 0, unresolved: 0, skipped: 0, jobs: 0, proposals: 0, workflowUsage: 0 };
-    await projectRun(f.backend, store, "orchestrator", "1", report);
-    const session = "ref:StrutAgentSession:strutagentsession:1:orchestrator/turn";
-    assert.deepEqual(sent(f.edges).map((e) => [e.source_ref_id, e.target_ref_id]).sort(), [["member-1", session], ["member-2", session]]);
-    const nodesAfter = f.nodes.size;
-    await projectRun(f.backend, store, "orchestrator", "1");
-    assert.equal(sent(f.edges).length, 2, "no duplicate edge");
-    assert.equal(f.nodes.size, nodesAfter, "no node created (member or Person)");
-    assert.ok([...f.nodes.values()].every((n) => n.type.startsWith("Strut")));
-  });
-
-  it("projectRun: no member found, no actor, bare handle, other workflow → no SENT edge, no extra nodes", async () => {
-    for (const [members, start] of [[[], { actor: ACTOR }], [[{ ref_id: "m", user_id: UID }], {}], [[{ ref_id: "m", user_id: UID }], { actor: "pitoi" }]] as const) {
-      const f = fake([...members]);
-      await projectRun(f.backend, await seedRun(turnEvents(start)), "orchestrator", "1");
-      assert.equal(sent(f.edges).length, 0);
-      assert.deepEqual([...f.nodes.keys()].map((k) => k.split(":")[0]).sort(), ["StrutAgentSession", "StrutRun"]);
-    }
-    const f = fake([{ ref_id: "m", user_id: UID }]);
-    const events = turnEvents({ actor: ACTOR }).map((e) => ({ ...e, path: e.path.replace("orchestrator", "other") }));
-    const store = new MemoryRunStore();
-    for (const e of events) await store.append("other", "1", e);
-    await projectRun(f.backend, store, "other", "1");
-    assert.equal(sent(f.edges).length, 0);
-    assert.equal(f.memberQueries.length, 0);
-  });
-
-  it("projectRun: a graph that refuses the SENT edge never fails the projection", async () => {
-    const f = fake([{ ref_id: "m", user_id: UID }], { failEdge: "SENT" });
-    const ref = await projectRun(f.backend, await seedRun(turnEvents({ actor: ACTOR })), "orchestrator", "1");
-    assert.ok(ref);
-    assert.ok([...f.edges.values()].some((e) => e.edge === "IN_RUN"));
+    for (const e of [ev(0, "run.start", WF, { actor: "ada-c1" }), ev(1, "run.end", WF)]) await store.append(WF, RUN, e);
+    assert.ok(await projectRun(backend, store, WF, RUN));
+    assert.deepEqual(nodes.map((n) => n.type), ["StrutRun"]);
+    assert.equal(edges.filter((e) => e.edge === "LAUNCHED").length, 0);
   });
 });

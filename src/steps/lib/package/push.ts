@@ -1,9 +1,8 @@
 import { z } from "zod";
-import type { CardField } from "../../../core.js";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { PACKAGE_NAME } from "../../../packages/format.js";
-import { PUSH_REPLACES } from "./_shared.js";
+import { describeSend } from "./_shared.js";
 
 /**
  * An AGENT asks to PUSH a package to the box the person is linked to; the
@@ -46,35 +45,8 @@ export default defineStep({
   output: z.any(),
   approver: "admin",
   async describe(cfg, ctx: StepContext<StrutCapabilities>) {
-    const title = `Push ${cfg.package} to ${cfg.peer}`;
     const plan = await ctx.services?.packages?.pushPlan?.(cfg.package, cfg.peer, ctx.actor).catch(() => undefined);
-    if (!plan) return { title, summary: `Builds ${cfg.package} as it is here and sends it to ${cfg.peer}.` };
-    const onto = !plan.reachable
-      ? `${cfg.peer} did not answer just now, so what it does with the push is not known`
-      : plan.membersPush === "on"
-        ? `it goes straight onto the team's latest on ${cfg.peer}, where every teammate's machine takes it at its next sync`
-        : plan.membersPush === "review"
-          ? `it waits on ${cfg.peer} for an admin there to review and merge it`
-          : `${cfg.peer} takes no pushes from its members now, so it will be refused until an admin there turns that on`;
-    const from = plan.base ? `${plan.base.version ?? plan.base.digest.slice(7, 19)}` : "nothing: a first push";
-    const named = (change: string) => plan.changes.filter((c) => c.change === change).map((c) => c.name);
-    const sent = [...named("edited"), ...named("new")];
-    const changed = sent.length ? sent.join(", ") : "nothing yet";
-    const replaces = plan.changes.filter((c) => c.replaces).map((c) => c.name);
-    const aside = named("set-aside");
-    const fields: CardField[] = [
-      { label: "Package", value: `${cfg.package}${cfg.version ? ` ${cfg.version}` : ""}`, kind: "ref" },
-      { label: "Goes to", value: cfg.peer },
-      { label: "Builds on", value: from },
-      { label: "Changed here", value: changed },
-      ...(replaces.length ? [{ label: PUSH_REPLACES, value: replaces.join(", "), danger: true }] : []),
-      ...(aside.length ? [{ label: "Set aside, not sent", value: aside.join(", ") }] : []),
-    ];
-    const summary =
-      `Builds ${cfg.package} as it is here and sends it to ${cfg.peer}: ${onto}. Changed here since ${plan.base ? `${from}` : "it was made"}: ${changed}.` +
-      (replaces.length ? ` Locked here, and the team changed ${replaces.length === 1 ? "it" : "them"} since: ${replaces.join(", ")}. This push replaces the team's change.` : "") +
-      (aside.length ? ` Not sent: the team changed ${aside.join(", ")}, and the edit here was set aside in its history.` : "");
-    return { title, summary, fields, actions: { accept: "Push", reject: "Don't push" } };
+    return describeSend(cfg.package, cfg.peer, plan, { title: `Push ${cfg.package} to ${cfg.peer}`, verb: "push", ...(cfg.version ? { version: cfg.version } : {}), accept: "Push", reject: "Don't push" });
   },
   outcome(out: { package?: string; version?: string; state?: string; caughtUp?: boolean }) {
     if (!out?.version) return "Pushed.";

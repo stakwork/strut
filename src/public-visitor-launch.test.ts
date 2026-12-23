@@ -11,7 +11,7 @@
  */
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -27,6 +27,7 @@ import { createRegistry } from "./steps/registry.js";
 import { FakeWallet } from "./payments/fake-wallet.js";
 import { lightningCapability } from "./payments/lightning.js";
 import { visitorOfVisit, VISIT_HEADER } from "./public-surface.js";
+import { appendUploadPart, UPLOADS_DIR } from "./ai/attachments.js";
 import type { ExchangeRate } from "./payments/rate.js";
 
 const KEY = "public-visitor-launch-key";
@@ -291,6 +292,12 @@ describe("a visitor's app page launches a runnable workflow (plans/paid-runs.md 
     assert.match((await call("run/launch", { workflow: "free-out", input: { text: "x" }, attachments: tiny }, { visit: VISIT })).error!, /takes no files from a public launch/);
     assert.match((await call("run/launch", { workflow: "takes-files", input: { text: "x" }, attachments: Array(11).fill(tiny[0]) }, { visit: VISIT })).error!, /at most 10 attachments/);
     assert.match((await call("run/launch", { workflow: "takes-files", input: { text: "x" }, attachments: [{ name: "a.txt", data: "not base64!" }] }, { visit: VISIT })).error!, /not base64/);
+    // A file sent in parts counts toward the same 15 MB a stranger's launch
+    // carries, never the 200 MB a member's does.
+    const { upload } = await appendUploadPart(undefined, 0, Buffer.from("%PDF"));
+    await truncate(join(UPLOADS_DIR, upload), 16 * 1024 * 1024);
+    const scan = [{ name: "scan.pdf", upload }];
+    assert.match((await call("run/launch", { workflow: "takes-files", input: { text: "x" }, attachments: scan }, { visit: VISIT })).error!, /total more than 15\.0 MB/);
     const listed = (await (await strut.app.request("/public")).json()) as { runnable: Array<{ name: string; attachments?: true }> };
     assert.deepEqual(listed.runnable.filter((r) => r.attachments).map((r) => r.name), ["takes-files"]);
   });

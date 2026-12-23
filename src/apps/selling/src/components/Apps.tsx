@@ -152,7 +152,7 @@ function AddApp(props: { choices: AppChoice[]; onAdd: (needs: SellingAppNeeds) =
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
-          {error && <p className="px-3 pt-1 text-sm text-destructive">{error}</p>}
+          {error && <p className="px-3 pt-1 text-sm text-warning">{error}</p>}
           {shown.length === 0 && <p className="px-3 pt-2 text-sm text-muted-foreground">{props.choices.length ? "No app matches." : "Every app here is public already."}</p>}
           {shown.map((c) => (
             <div key={c.name} className="flex items-start justify-between gap-3 rounded-md px-3 py-2 hover:bg-muted/60">

@@ -4,12 +4,12 @@
 // composer's "/Concept" trigger and its model picker. Nothing here imports
 // React or the kit.
 
-import type { AccountLinks, AgentList, AgentModelList, ConversationListItem, ModelCatalog, TurnDetails } from "./types";
+import type { AccountLinks, AgentList, AgentModelList, ConversationListItem, ConversationTurn, ModelCatalog, PromptCacheMode, PromptCachePolicy, WakeMark } from "./types";
 
 /** Where this conversation is read, as the orchestrator's `context.where`
  *  says it (plans/jamie-app.md §1.3): what the person sees beside the reply. */
 export const WHERE =
-  "In the assistant app: your reply is read in full, and each job you start shows under it as a card the person opens — its reply, what it made, its checks. A secret your question names (`ask.secret`) gets a masked box under it. ";
+  "In the assistant app: your reply is read in full, and each job you start shows under it as a card the person opens — its reply, what it made, its checks, and any question it stopped on (`Asks:`). When a job stops for the person's answer, its card already shows the question: stay silent with `[silent]` unless you have something new to add beyond its card, and never repeat its question in `ask` or `text`. A secret your question names (`ask.secret`) gets a masked box under it. ";
 
 /** "Wed 4 Nov 2026, 14:02, Europe/London. ": the time where the person is,
  *  as Hive writes it (`orchestratorContextLine`) — UTC when the zone is
@@ -197,6 +197,14 @@ export function signInOf(error: string | undefined): { agent: string; command?: 
   return { agent: m[1]!, ...(command ? { command } : {}) };
 }
 
+/** Each job's newest card in a thread (turns oldest first): the job's run
+ *  that card shows, by job. */
+export function newestJobCards(turns: ReadonlyArray<Pick<ConversationTurn, "jobs">>): Map<string, string> {
+  const cards = new Map<string, string>();
+  for (const t of turns) for (const j of t.jobs) cards.set(j.job, j.runId);
+  return cards;
+}
+
 /** A turn still going: no settled status yet. */
 export function inFlight(status: string | undefined): boolean {
   return status === "running" || status === "paused" || status === "pending" || status === "cancelling";
@@ -205,6 +213,25 @@ export function inFlight(status: string | undefined): boolean {
 /** A wake turn the orchestrator answered with `[silent]`: nothing to show. */
 export function silentReply(text: string | undefined): boolean {
   return (text ?? "").trim() === "[silent]";
+}
+
+/** Every job a wake woke on has its card in the thread, whose pill already
+ *  says it ended; a decided proposal's card is in the thread, saying so. */
+export function wakeCarded(wake: WakeMark | true, carded: ReadonlySet<string>): boolean {
+  return wake !== true && [wake, ...(wake.also ?? [])].every((w) => w.proposal !== undefined || (w.job !== undefined && carded.has(w.job)));
+}
+
+/** A wake turn whose woken job(s) all stopped with a question and already
+ *  have a JobCard in the thread (and the wake neither continued/started a job
+ *  nor proposed anything): the job card owns the questions, so Jamie hides
+ *  any repetitive wake summary or duplicate ask box beneath it. */
+export function wakeOwnedByCard(
+  turn: Pick<ConversationTurn, "wake" | "wakeAsked" | "jobs" | "proposals">,
+  carded: ReadonlySet<string>,
+): boolean {
+  if (!turn.wake || !turn.wakeAsked) return false;
+  if (turn.jobs.length > 0 || turn.proposals.length > 0) return false;
+  return wakeCarded(turn.wake, carded);
 }
 
 // ── the composer's "/Concept" ──────────────────────────────────────────────
@@ -353,14 +380,31 @@ export function sentModel(pick: string, catalog: ModelCatalog | undefined): stri
 }
 
 /** What a turn the page launches carries: `{ params: { model, reasoning }
- *  }`, each when set — no model for Default, and an effort only on a
- *  conversation's first message (`effortLocked`). A person's message and the
+ *  }`, each when set — no model for Default, and an effort whenever effort
+ *  is unlocked (`resolveEffortState`). A person's message and the
  *  job turns the cards send (Fix, a captcha's answer, a stored secret) alike
  *  — and the jobs a message starts get its model from strut — so a
  *  conversation and its jobs run on one model. */
 export function modelParams(model: string, effort = ""): { params?: { model?: string; reasoning?: string } } {
   const params = { ...(model ? { model } : {}), ...(effort ? { reasoning: effort } : {}) };
   return Object.keys(params).length ? { params } : {};
+}
+
+/** Canonical `<provider>/<modelId>` the composer names: a model pick as it
+ *  is, `""` for Default and for a coding agent's pick (where the Effort chip
+ *  is hidden). Default is not the catalog's default: a turn on Default sends
+ *  no `params.model`, so it runs on its workflow's own `params.model`, which
+ *  only strut knows. Its lock is the conversation's (`cacheModel`,
+ *  `cacheMode`, `cacheExpiresAt`), as strut keeps it. */
+export function selectedModelName(pick: string): string {
+  return pickedAgent(pick) ? "" : pick;
+}
+
+/** Prompt cache policy for a canonical model name from `llm/models`, or
+ *  undefined when the catalog has not loaded or omits `cache`. */
+export function modelCachePolicy(model: string, catalog: ModelCatalog | undefined): PromptCachePolicy | undefined {
+  if (!model || !catalog) return undefined;
+  return catalog.models.find((m) => m.name === model)?.cache;
 }
 
 // ── the composer's effort picker ───────────────────────────────────────────
@@ -377,12 +421,85 @@ export const EFFORTS: ReadonlyArray<{ value: string; name: string }> = [
 /** A new conversation's, and the one a conversation from before efforts runs at. */
 export const DEFAULT_EFFORT = "medium";
 
-/** The effort is a conversation's, chosen with its first message and held
- *  while its prompt cache is warm (strut holds it to that too): locked once
- *  it has a turn, and while an open conversation is still being read, until
- *  the cache ran out (`cacheExpired`). */
-export function effortLocked(draft: boolean, turns: number | undefined, cacheExpired = false): boolean {
-  return !draft && turns !== 0 && !cacheExpired;
+/** A remembered effort pick, kept when it is still one of `EFFORTS`, else `DEFAULT_EFFORT`. */
+export function validEffort(pick: unknown): string {
+  return typeof pick === "string" && EFFORTS.some((e) => e.value === pick) ? pick : DEFAULT_EFFORT;
+}
+
+/** What effort the composer shows and sends:
+ *  - a new chat (`draft`), a conversation with no turns yet (`turns === 0`),
+ *    or a draft just sent before its view loads (`!loaded`): an explicit pick
+ *    for this chat (`override`) if any, else the viewer's remembered default;
+ *  - a started conversation locked to its held effort (`fixed`): what the
+ *    conversation holds (`held`, else `DEFAULT_EFFORT` for one from before efforts);
+ *  - an unlocked started conversation (`!fixed` — best-effort/no-cache model,
+ *    model switched, or timed cache expired): an explicit pick for this chat
+ *    (`override`), else what the conversation currently holds. */
+export function turnEffort(
+  remembered: unknown,
+  opts: { draft: boolean; fixed: boolean; loaded: boolean; turns?: number; held?: string; override?: string | null },
+): string {
+  const fallback = validEffort(remembered);
+  if (opts.draft || !opts.loaded || opts.turns === 0) return opts.override ? validEffort(opts.override) : fallback;
+  const conv = opts.held ? validEffort(opts.held) : DEFAULT_EFFORT;
+  if (opts.fixed) return conv;
+  return opts.override ? validEffort(opts.override) : conv;
+}
+
+/** Why the effort control is locked. */
+export type EffortLockReason = "loading" | "running" | "cache";
+
+export interface EffortControlState {
+  locked: boolean;
+  lockReason?: EffortLockReason;
+  /** Active timed-cache expiry to count down in the tooltip; set only when
+   *  locked by a live warm cache for the currently selected model. */
+  cacheExpiresAt?: string;
+  /** Selected model's cache mode, used for the unlocked tooltip copy. */
+  cacheMode?: PromptCacheMode;
+}
+
+/** Resolve the Effort chip's lock state, active countdown, and cache mode from
+ *  the conversation state and the composer's currently selected model
+ *  (`selectedModel`, `""` for Default, which then follows the conversation's
+ *  own cache, and `cacheMode`, that model's or on Default the conversation's):
+ *  - Draft or 0-turn conversations: unlocked.
+ *  - Loading (`!loaded`) or in-flight turn (`running`): locked with no countdown.
+ *  - Warm guaranteed timed cache (`cacheExpiresAt` in the future, selected
+ *    model is timed, and matches `cacheModel` or legacy record without
+ *    `cacheModel`): locked with live countdown.
+ *  - Best-effort (`implicit`), no-cache (`none`), expired timed cache, or
+ *    switched to a different model: unlocked with no countdown. */
+export function resolveEffortState(opts: {
+  draft: boolean;
+  loaded: boolean;
+  turns?: number;
+  running?: boolean;
+  cacheModel?: string;
+  cacheExpiresAt?: string;
+  cacheExpired?: boolean;
+  selectedModel?: string;
+  cacheMode?: PromptCacheMode;
+}): EffortControlState {
+  const cacheMode = opts.cacheMode;
+  if (opts.draft) return { locked: false, ...(cacheMode ? { cacheMode } : {}) };
+  if (!opts.loaded) return { locked: true, lockReason: "loading", ...(cacheMode ? { cacheMode } : {}) };
+  if (opts.turns === 0) return { locked: false, ...(cacheMode ? { cacheMode } : {}) };
+  if (opts.running) return { locked: true, lockReason: "running", ...(cacheMode ? { cacheMode } : {}) };
+
+  const hasWarmExpiry = !!opts.cacheExpiresAt && !Number.isNaN(Date.parse(opts.cacheExpiresAt)) && !opts.cacheExpired;
+  const isTimedModel = cacheMode !== "implicit" && cacheMode !== "none";
+  const sameModel = !opts.selectedModel || !opts.cacheModel || opts.selectedModel === opts.cacheModel;
+
+  if (hasWarmExpiry && isTimedModel && sameModel) {
+    return {
+      locked: true,
+      lockReason: "cache",
+      cacheExpiresAt: opts.cacheExpiresAt,
+      ...(cacheMode ? { cacheMode } : {}),
+    };
+  }
+  return { locked: false, ...(cacheMode ? { cacheMode } : {}) };
 }
 
 /** Has the conversation's prompt cache run out (its `cacheExpiresAt`) by
@@ -392,15 +509,35 @@ export function cacheExpired(expiresAt: string | undefined, now: number): boolea
   return !Number.isNaN(at) && at <= now;
 }
 
-/** What is left of the prompt cache, as the details show it: "Cache 42:07",
- *  "Cache 1:00:00", or "Cache expired". */
-export function cacheCountdown(expiresAt: string, now: number): string {
+/** What is left of the prompt cache, as a countdown: "42:07", "1:00:00", or
+ *  undefined once it has run out or when none is set. */
+export function cacheCountdown(expiresAt: string | undefined, now: number): string | undefined {
+  if (!expiresAt) return undefined;
   const left = Math.ceil((Date.parse(expiresAt) - now) / 1000);
-  if (!(left > 0)) return "Cache expired";
+  if (!(left > 0)) return undefined;
   const h = Math.floor(left / 3600);
   const m = Math.floor((left % 3600) / 60);
   const s = String(left % 60).padStart(2, "0");
-  return `Cache ${h ? `${h}:${String(m).padStart(2, "0")}` : m}:${s}`;
+  return `${h ? `${h}:${String(m).padStart(2, "0")}` : m}:${s}`;
+}
+
+/** Tooltip for the locked effort chip: explains why effort is held and, while
+ *  locked by a live timed prompt cache, counts down to when it opens. */
+export function effortLockedTooltip(expiresAt: string | undefined, now: number, reason: EffortLockReason = "cache"): string {
+  if (reason === "running") return "Effort is held while this turn is running";
+  if (reason === "loading") return "Effort is held while the conversation loads";
+  const left = cacheCountdown(expiresAt, now);
+  return left
+    ? `Effort is held while the prompt cache is warm (expires in ${left})`
+    : "Effort is held while the conversation's prompt cache is warm";
+}
+
+/** Tooltip for the unlocked effort chip, tailored to the selected model's
+ *  prompt cache behavior. */
+export function effortUnlockedTooltip(mode: PromptCacheMode | undefined): string {
+  if (mode === "timed") return "Effort: how hard Jamie thinks. Held while the prompt cache is warm.";
+  if (mode === "implicit") return "Effort: how hard Jamie thinks. Changing effort mid-chat clears the prompt cache.";
+  return "Effort: how hard Jamie thinks.";
 }
 
 /** Where a host's conversation is continued, as a person reads it: a Sphinx
@@ -409,48 +546,23 @@ export function hostPlace(host: string): string {
   return host === "sphinx" ? "a Sphinx tribe" : host;
 }
 
-/** A turn's details as the short parts of one muted line: when it started
- *  (in the viewer's zone; UTC for a bad one), its model (without the provider) and effort, how
- *  long it took, its tokens and its cost. Its tool calls are `toolCalls`'. */
-export function detailParts(d: TurnDetails, timeZone?: string): string[] {
-  const parts: string[] = [];
-  const at = new Date(d.startedAt);
-  if (!Number.isNaN(at.getTime())) {
-    const format = (tz?: string) => new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", ...(tz ? { timeZone: tz } : {}) }).format(at);
-    try {
-      parts.push(format(timeZone?.trim() || undefined));
-    } catch {
-      parts.push(format("UTC"));
-    }
-  }
-  if (d.model) parts.push(d.model.split("/").pop()!);
-  if (d.reasoning) parts.push(d.reasoning);
-  parts.push(duration(d.durationMs));
-  if (d.tokens) parts.push(`${d.tokens >= 1000 ? `${(d.tokens / 1000).toFixed(1)}k` : d.tokens} tokens`);
-  if (d.cost !== undefined) parts.push(d.cost > 0 && d.cost < 0.01 ? "<$0.01" : `$${d.cost.toFixed(2)}`);
-  return parts;
-}
-
-/** "4.2s", "3m 07s". */
-function duration(ms: number): string {
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  const s = Math.round(ms / 1000);
-  return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
-}
-
-/** A turn's tool calls: "3 tool calls", and by tool (most first) for its
- *  hover. None: undefined. */
-export function toolCalls(tools: Record<string, number> | undefined): { label: string; byTool: string } | undefined {
-  const rows = Object.entries(tools ?? {}).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  const total = rows.reduce((sum, [, n]) => sum + n, 0);
-  if (!total) return undefined;
-  return { label: `${total} tool call${total === 1 ? "" : "s"}`, byTool: rows.map(([tool, n]) => `${tool} ×${n}`).join("\n") };
-}
-
 /** Whether the list offers Connect: once `account/links` has answered, and
  *  unless it says the host links Peel in its own settings
  *  (`"jamieConnect": false`). Nothing before the answer, so the icon never
  *  shows and then goes. */
 export function offersConnect(answer: Pick<AccountLinks, "jamieConnect"> | undefined): boolean {
   return answer !== undefined && answer.jamieConnect !== false;
+}
+
+/** Whether pressing Enter in the composer sends the message (desktop) or
+ *  inserts a newline (Shift+Enter, IME composition, or a coarse-pointer /
+ *  touch device where the person taps Send). */
+export function enterSends(e: { key: string; shiftKey: boolean; isComposing?: boolean }, touch: boolean): boolean {
+  return e.key === "Enter" && !e.shiftKey && !e.isComposing && !touch;
+}
+
+/** The textarea's `enterKeyHint`: "enter" on touch screens so mobile keyboards
+ *  label the Return key for a newline, "send" on desktop where Enter sends. */
+export function composerEnterKeyHint(touch: boolean): "enter" | "send" {
+  return touch ? "enter" : "send";
 }

@@ -556,8 +556,12 @@ controller on a parked outcome: cancelling, the run finalizes `cancelled`
 (`run.cancelled`, never `run.waiting`), and its teardown carries what the
 parked branches waited on (`RunEndInfo { status: "cancelled", waitingOn }`)
 so each target's source is told (`cancelled(on)`), as for a cancel of a
-waiting run: the `task` source closes the run's open tasks. (A cancel after
-every branch FINISHED still ends `success`: the work was done.)
+waiting run: the `task` source closes the run's open tasks. A cancel that
+stops a branch still running beside parked ones (a `human` step beside a
+watch loop; a `foreach` iteration after one that parked) is the same: the
+flow's outcome is cancelled, and the CancelledError carries the parked
+branches' targets to the teardown. (A cancel after every branch FINISHED
+still ends `success`: the work was done.)
 
 **Where a park fails the step instead** (`park_refused:`, an ordinary
 error) — wherever nothing could wake the run: a prefix no source
@@ -569,9 +573,9 @@ of that prefix, or undefined (the `human` step makes no task, SPEC §4.1.9).
 
 **The wake.** A source registers under its prefix in the process
 (`strut.parking.register(prefix, { settled(on), cancelled?(on, run) })`)
-and gets `{ wake(workflow, runId) }`. strut's own is the task store,
-`task` (the `human` step, SPEC §4.1.9): a task that leaves `open` wakes
-its run, and a cancel of the run cancels the task. A wake is the durable resume of §5
+and gets `{ wake(workflow, runId) }`. The package that answers the `human`
+step is one, `human` (SPEC §4.1.9): its own step wakes the run when an ask
+leaves `open`, and a cancel of the run tells its `cancel` step. A wake is the durable resume of §5
 on the run's own version, its `run.resumed` marked `woken: true`:
 - **Coalesced:** wakes for one run within `wakeDelayMs` (1 s) are one
   resume.

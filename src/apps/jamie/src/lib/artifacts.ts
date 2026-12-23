@@ -1,13 +1,16 @@
 // Where a deliverable shows (plans/jamie-app.md §4): what `strut/views`
-// draws — markdown, text, an HTML page from its safe elements, an image, a
-// table, a recording's frames, a Google Sheet — inline in the thread, read
-// through `run/files` (or `sheets/get-values`); the rest — a PDF, a video, a
-// page whose scripts should run, an app, another workspace's file — handed
-// to the HOST as a strut deep link (`?artifact=<served path>`, `?app=<key>`),
-// which opens it beside the app (the host's panel) or in its own page. Pure;
-// tested by src/apps/jamie.test.ts.
+// draws better in the thread than the host's viewer — an image, a table, a
+// recording's frames, a Google Sheet, a Requirements card, a document's HTML
+// rendition, words the entry carries — in place, read through `run/files`
+// (or `sheets/get-values`); every other file — a page, markdown, text, a
+// PDF, a video — an app and another workspace's file are handed to the HOST
+// as a strut deep link (`?artifact=<served path>`, `?app=<key>`) on the
+// first click, which opens it beside the app (the host's panel: a page with
+// its styles and scripts, a file whole) or in its own page. Pure; tested by
+// src/apps/jamie.test.ts.
 
 import { artifactKind, peerArtifactPath } from "@strut/kit/folds";
+import { prKey, prOf } from "./pr";
 import type { ArtifactRef, ConversationTurn } from "./types";
 
 /** A run whose files a served path is read through (`run/files`). */
@@ -16,7 +19,9 @@ export interface FileRun {
   runId: string;
 }
 
-export type InlineKind = "markdown" | "html" | "text" | "image" | "table" | "walkthrough";
+/** What a served file draws as in place: `html` only for a document's
+ *  rendition (`render`, a docx's), never an agent's page. */
+export type InlineKind = "html" | "image" | "table" | "walkthrough";
 
 export type ArtifactPlace =
   /** Read through `run/files` — `run` when the turn knows one, else the
@@ -28,11 +33,16 @@ export type ArtifactPlace =
   | { show: "sheet"; spreadsheet: string }
   /** A captcha a person answers (src/browser/captcha.ts's manifest). */
   | { show: "captcha"; job: string; path: string; run?: FileRun }
+  /** A Requirements card a person answers (`prd.json`, plans/requirements-card.md). */
+  | { show: "prd"; job: string; path: string; run?: FileRun }
   /** An app's claims, its journeys (plans/journey-claims.md), or a node's
    *  that a package keeps, a workspace's (`<Type>/<name>`,
    *  plans/workspace-journey-claims.md): drawn by AppClaims. */
   | { show: "claims"; app: string }
   | { show: "claims"; node: string }
+  /** A test of a change to a page (knowledge/test): drawn by TestCard,
+   *  read live from what was judged. */
+  | { show: "test"; test: string; concept: string }
   /** The host opens it: a strut deep link, or a link out. */
   | { show: "link"; href: string; external: boolean; what: string }
   | { show: "missing"; text: string };
@@ -53,26 +63,19 @@ export function servedFile(url: string): { job: string; rel: string } | { runId:
   return null;
 }
 
-/** What a file reads as inline, or null for one the host shows: the kind
+/** What a file draws as in place, or null for one the host shows: the kind
  *  the entry declares where it says more than the extension (a recording,
  *  a table), else the extension's. A table is drawn from CSV, TSV or JSON
- *  only: a spreadsheet file (`.xlsx`) goes to the host. */
-export function inlineKind(path: string, kind?: string): InlineKind | null {
-  if (kind === "captcha") return null;
+ *  only: a spreadsheet file (`.xlsx`) goes to the host. A page, markdown or
+ *  text goes there too: in place it would be a stripped copy (no styles, no
+ *  scripts) cut at `run/files`' 2 MB. */
+export function inlineKind(path: string, kind?: string): Exclude<InlineKind, "html"> | null {
+  if (kind === "captcha" || kind === "prd") return null;
   if (/\.(csv|tsv)$/i.test(path)) return "table";
   if (kind === "table") return /\.json$/i.test(path) ? "table" : null;
   if (kind === "walkthrough") return "walkthrough";
   const k = artifactKind(path);
-  switch (k) {
-    case "markdown":
-    case "html":
-    case "text":
-    case "image":
-    case "walkthrough":
-      return k;
-    default:
-      return null;
-  }
+  return k === "image" || k === "walkthrough" ? k : null;
 }
 
 /** An app version's document as strut serves it: `/apps/<name>/<vN>/files/…`. */
@@ -90,11 +93,11 @@ export function appKey(ref: ArtifactRef): string | null {
 }
 
 /** A deliverable that opens something: a link, words, an app, a node's
- *  claims, or another workspace's file. One with none of them — a copy that
+ *  claims, a test, or another workspace's file. One with none of them — a copy that
  *  kept only a title, a file that is not there — is no card among a reply's
  *  own. */
 export function openable(ref: ArtifactRef): boolean {
-  return !!ref.url || ref.content !== undefined || !!ref.app || !!ref.node || !!(ref.peer && ref.path);
+  return !!ref.url || ref.content !== undefined || !!ref.app || !!ref.node || !!(ref.test && ref.concept) || !!(ref.peer && ref.path);
 }
 
 /** A JOB's deliverable has a card even when strut could not resolve it: it
@@ -118,13 +121,47 @@ export function cardWord(ref: Pick<ArtifactRef, "kind" | "label">, path = ""): s
 
 const KIND_WORDS: Record<string, string> = {
   markdown: "", text: "", html: "page", image: "image", video: "video", audio: "audio", pdf: "PDF",
-  walkthrough: "recording", table: "table", sheet: "sheet", docx: "document", redline: "redline", claims: "tests",
-  code: "code", diff: "diff", log: "log", json: "JSON", app: "app", captcha: "captcha", pull_request: "pull request",
+  walkthrough: "recording", table: "table", sheet: "sheet", docx: "document", redline: "redline", claims: "tests", test: "test",
+  code: "code", diff: "diff", log: "log", json: "JSON", app: "app", captcha: "captcha", pull_request: "pull request", prd: "requirements",
 };
 
-/** Two entries for the same thing: one id, one link, or one app. */
+/** Two app entries targeting the same app with the same deep-link input. */
+function sameApp(a: NonNullable<ArtifactRef["app"]>, b: NonNullable<ArtifactRef["app"]>): boolean {
+  if (a.name !== b.name) return false;
+  const ai = a.input ?? {};
+  const bi = b.input ?? {};
+  const ak = Object.keys(ai);
+  const bk = Object.keys(bi);
+  return ak.length === bk.length && ak.every((k) => ai[k] === bi[k]);
+}
+
+/** Two entries for the same thing: one id, one link, or one app (with the same input). */
 function same(a: ArtifactRef, b: ArtifactRef): boolean {
-  return a.id === b.id || (!!a.url && !!b.url && pathOf(a.url) === pathOf(b.url)) || (!!a.app && !!b.app && a.app.name === b.app.name);
+  if (a.id === b.id) return true;
+  if (a.app && b.app) return sameApp(a.app, b.app);
+  return !!a.url && !!b.url && pathOf(a.url) === pathOf(b.url);
+}
+
+/** What the thread shows ONE card of, in the newest turn naming it: a pull
+ *  request (by repository and number), a Requirements card (by its file: the
+ *  job's, whose newer versions keep its path). Null for the rest, which show
+ *  where each turn lists them. */
+export function threadCardKey(ref: ArtifactRef): string | null {
+  const pr = prOf(ref);
+  if (pr) return prKey(pr);
+  return ref.kind === "prd" && ref.url && servedFile(ref.url) ? `prd:${pathOf(ref.url)}` : null;
+}
+
+/** Each thread card's turn (its newest mention) and how many turns named
+ *  it — a Requirements card's version, the how-manieth its job delivered. */
+export function threadCards(turns: ReadonlyArray<Pick<ConversationTurn, "runId" | "artifacts" | "delivered">>): Map<string, { runId: string; count: number }> {
+  const cards = new Map<string, { runId: string; count: number }>();
+  for (const t of turns) {
+    const { delivered, own } = turnDeliverables(t);
+    const keys = new Set([...delivered, ...own].map(({ artifact }) => threadCardKey(artifact)).filter((k): k is string => !!k));
+    for (const k of keys) cards.set(k, { runId: t.runId, count: (cards.get(k)?.count ?? 0) + 1 });
+  }
+  return cards;
 }
 
 /** A card, and the job it came from when known (a pull request's Fix asks it). */
@@ -145,9 +182,134 @@ export function turnDeliverables(turn: Pick<ConversationTurn, "artifacts" | "del
   return { delivered, own };
 }
 
+/** One served image in a gallery passed to the host's side viewer (`?gallery=`). */
+export interface GalleryLinkItem {
+  path: string;
+  title?: string;
+}
+
+/** A served path without its query, when `url` is a file strut serves. */
+export function servedPathOf(url: string | undefined): string | null {
+  if (!url) return null;
+  return servedFile(url) ? pathOf(url) : null;
+}
+
+/** One candidate image in a screenshot group (a turn's strip or the artifacts panel). */
+export interface GalleryEntry {
+  key: string;
+  path?: string;
+  title: string;
+}
+
+export interface GalleryPosition {
+  index: number;
+  count: number;
+  prevKey?: string;
+  nextKey?: string;
+  links: GalleryLinkItem[];
+}
+
+/** Navigation state for `activeKey` inside an ordered list of images; null
+ *  when there is only one image or `activeKey` is not among them. */
+export function galleryPosition(entries: readonly GalleryEntry[], activeKey: string): GalleryPosition | null {
+  if (entries.length <= 1) return null;
+  const index = entries.findIndex((e) => e.key === activeKey);
+  if (index < 0) return null;
+  const prev = index > 0 ? entries[index - 1] : undefined;
+  const next = index < entries.length - 1 ? entries[index + 1] : undefined;
+  const links: GalleryLinkItem[] = [];
+  for (const e of entries) {
+    if (e.path) links.push(e.title.trim() ? { path: e.path, title: e.title.trim() } : { path: e.path });
+  }
+  return {
+    index,
+    count: entries.length,
+    ...(prev ? { prevKey: prev.key } : {}),
+    ...(next ? { nextKey: next.key } : {}),
+    links,
+  };
+}
+
 /** A deep link the host follows (`ui/open-link`), relative to strut's UI. */
-export const artifactLink = (servedPath: string) => `?artifact=${encodeURIComponent(servedPath)}`;
-export const appLink = (key: string) => `?app=${encodeURIComponent(key)}`;
+export const artifactLink = (servedPath: string, title?: string, gallery?: readonly GalleryLinkItem[]) => {
+  const q = new URLSearchParams({ artifact: servedPath });
+  if (title?.trim()) q.set("title", title.trim());
+  if (gallery && gallery.length > 1) {
+    q.set("gallery", JSON.stringify(gallery.map((g) => (g.title?.trim() ? { p: g.path, t: g.title.trim() } : { p: g.path }))));
+  }
+  return `?${q}`;
+};
+/** A deep link the host follows (`ui/open-link`) to download a served file directly. */
+export const artifactDownloadLink = (servedPath: string) =>
+  `?${new URLSearchParams({ artifact: servedPath, open: "download" })}`;
+
+/** The served file path to download for `ref`, or null for non-file artifacts
+ *  (apps, links out, claims, tests, PRs, inline-only words, folders, recordings). */
+export function downloadableFile(ref: ArtifactRef): string | null {
+  if (ref.kind === "app" || ref.app || ref.kind === "claims" || ref.kind === "test" || ref.kind === "captcha" || ref.kind === "prd" || ref.kind === "directory" || ref.kind === "walkthrough" || prOf(ref)) return null;
+  if (ref.peer) {
+    const through = peerArtifactPath(ref);
+    return through && !through.endsWith("/") && artifactKind(through) !== "walkthrough" ? through : null;
+  }
+  if (!ref.url) return null;
+  const served = servedFile(ref.url);
+  if (!served || served.rel.endsWith("/") || artifactKind(served.rel) === "walkthrough") return null;
+  return pathOf(ref.url);
+}
+
+function soloArtifactUrl(uiBase: string | undefined, servedPath: string, title?: string): string | null {
+  if (!uiBase) return null;
+  try {
+    const url = new URL(uiBase);
+    const page = new URL(url.pathname, url.origin);
+    page.searchParams.set("artifact", servedPath);
+    if (title?.trim()) page.searchParams.set("title", title.trim());
+    page.searchParams.set("solo", "1");
+    return page.href;
+  } catch {
+    return null;
+  }
+}
+
+/** Standalone URL that opens just `ref` itself (without the sidebar or chat):
+ *  a served file (`?artifact=<path>&solo=1`), an app (`?app=<key>&solo=1`), or
+ *  an external http(s) URL; null when `ref` has no standalone URL or `uiBase`
+ *  is absent for strut-served items. */
+export function artifactShareUrl(ref: ArtifactRef, uiBase?: string): string | null {
+  if (ref.kind === "claims" || ref.kind === "test" || ref.kind === "captcha" || ref.kind === "prd" || prOf(ref)) return null;
+  if (ref.kind === "app" || ref.app) {
+    const key = appKey(ref);
+    if (!key || !uiBase) return null;
+    try {
+      const url = new URL(uiBase);
+      const page = new URL(url.pathname, url.origin);
+      page.searchParams.set("app", key);
+      const inner = new URLSearchParams(ref.app?.input).toString();
+      if (inner) page.searchParams.set("input", inner);
+      page.searchParams.set("solo", "1");
+      return page.href;
+    } catch {
+      return null;
+    }
+  }
+  if (ref.peer) {
+    const through = peerArtifactPath(ref);
+    if (through) return soloArtifactUrl(uiBase, through, ref.title);
+    return ref.url && /^https?:\/\//i.test(ref.url) ? ref.url : null;
+  }
+  if (!ref.url) return null;
+  if (/^https?:\/\//i.test(ref.url)) return ref.url;
+  if (!servedFile(ref.url)) return null;
+  return soloArtifactUrl(uiBase, pathOf(ref.url), ref.title);
+}
+/** The same link @strut/kit's `appLink` builds (kit/src/links.ts): `input`
+ *  as a query string the host hands the app as its tool-input. */
+export function appLink(key: string, input?: Record<string, string>): string {
+  const q = new URLSearchParams({ app: key });
+  const inner = new URLSearchParams(input).toString();
+  if (inner) q.set("input", inner);
+  return `?${q}`;
+}
 
 /**
  * Where `ref` shows. `runs` are the runs the turn knows, by job and by run
@@ -160,14 +322,15 @@ export function placeArtifact(
 ): ArtifactPlace {
   if (ref.kind === "claims" && ref.app?.name) return { show: "claims", app: ref.app.name };
   if (ref.kind === "claims" && ref.node) return { show: "claims", node: ref.node };
+  if (ref.kind === "test" && ref.test && ref.concept) return { show: "test", test: ref.test, concept: ref.concept };
   if (ref.kind === "app" || ref.app) {
     const key = appKey(ref);
-    return key ? { show: "link", href: appLink(key), external: false, what: "app" } : { show: "missing", text: ref.error ?? "This app is not published here." };
+    return key ? { show: "link", href: appLink(key, ref.app?.input), external: false, what: ref.label || "app" } : { show: "missing", text: ref.error ?? "This app is not published here." };
   }
   // Another workspace's: its path is THAT strut's, opened through this one's read-through.
   if (ref.peer) {
     const through = peerArtifactPath(ref);
-    if (through) return { show: "link", href: artifactLink(through), external: false, what: `@${ref.peer}` };
+    if (through) return { show: "link", href: artifactLink(through, ref.title), external: false, what: `@${ref.peer}` };
     if (ref.url && /^https?:\/\//i.test(ref.url)) return { show: "link", href: ref.url, external: true, what: `@${ref.peer}` };
     return { show: "missing", text: `In @${ref.peer}: ${ref.error ?? "nothing to open here"}` };
   }
@@ -187,6 +350,7 @@ export function placeArtifact(
   const run = "job" in served ? runs.byJob.get(served.job) : runs.byRun.get(served.runId);
   const job = "job" in served ? served.job : undefined;
   if (ref.kind === "captcha" && job) return { show: "captcha", job, path: served.rel, ...(run ? { run } : {}) };
+  if (ref.kind === "prd" && job) return { show: "prd", job, path: served.rel, ...(run ? { run } : {}) };
   // A document's rendition (`render`: the HTML strut made of a docx or a
   // redline) is what draws inline; the file itself still opens beside.
   const rendition = ref.render ? servedFile(ref.render) : null;
@@ -197,8 +361,9 @@ export function placeArtifact(
   const rel = ref.kind === "walkthrough" && !served.rel.endsWith("walkthrough.json") ? `${served.rel.replace(/\/+$/, "")}/walkthrough.json` : served.rel;
   const kind = inlineKind(rel, ref.kind);
   // A served file the page cannot read without a run (an `/artifacts/` path
-  // of a run the turn does not know) or cannot draw: the host shows it.
-  if (!kind || (!run && !job)) return { show: "link", href: artifactLink(pathOf(url)), external: false, what: cardWord(ref, served.rel) };
+  // of a run the turn does not know) or does not draw in place (a page,
+  // markdown, text, a PDF, a video): the host shows it, on the first click.
+  if (!kind || (!run && !job)) return { show: "link", href: artifactLink(pathOf(url), ref.title), external: false, what: cardWord(ref, served.rel) };
   return { show: "file", kind, path: rel, ...(run ? { run } : {}), ...(job ? { job } : {}) };
 }
 
@@ -225,7 +390,8 @@ const FOLDED_KINDS = new Set(["log", "json", "code", "diff", "yaml"]);
 export function placementOf(ref: Pick<ArtifactRef, "kind" | "url">, place: ArtifactPlace): Placement {
   if (place.show === "file" && (place.kind === "image" || place.kind === "walkthrough")) return "thumb";
   if (place.show === "link" && !place.external && (ref.kind === "video" || artifactKind(pathOf(ref.url ?? "")) === "video")) return "thumb";
-  if ((place.show === "file" || place.show === "content") && place.kind === "text" && FOLDED_KINDS.has(ref.kind)) return "folded";
+  // Reference material: its words carried in place, or its file opening beside the chat.
+  if (FOLDED_KINDS.has(ref.kind) && ((place.show === "content" && place.kind === "text") || (place.show === "link" && !place.external))) return "folded";
   return "row";
 }
 

@@ -172,11 +172,11 @@ async function browserKey(make = true): Promise<CryptoKeyPair | undefined> {
   return made;
 }
 
-export async function signInWithKey(from?: string): Promise<VisitorSession> {
+export async function signInWithKey(from?: string, inviteCode?: string): Promise<VisitorSession> {
   const [c, key] = await Promise.all([challenge(from), browserKey()]);
   const pub = await crypto.subtle.exportKey("raw", key.publicKey);
   const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.privateKey, new TextEncoder().encode(c));
-  return (await postSession(JSON.stringify({ challenge: c, method: "key", key: hex(pub), sig: hex(sig) }), {}, from)) as VisitorSession;
+  return (await postSession(JSON.stringify({ challenge: c, method: "key", key: hex(pub), sig: hex(sig), ...(inviteCode ? { inviteCode } : {}) }), {}, from)) as VisitorSession;
 }
 
 // ── A withdrawal, signed by this browser's key (plans/browser-workers.md) ──
@@ -202,7 +202,7 @@ export function payoutMessage(challenge: string, to: PayoutDestination): string 
   return "invoice" in to ? `strut-payout:${challenge}:${to.invoice}` : `strut-payout:${challenge}:${to.address}:${to.msat}`;
 }
 
-/** What the seller answers a withdrawal: `task/withdraw`'s answer. */
+/** What the seller answers a withdrawal: `<package>/withdraw`'s answer. */
 export interface WithdrawAnswer {
   state: "settled" | "pending" | "failed";
   key: string;

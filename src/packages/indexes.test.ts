@@ -218,21 +218,34 @@ describe("following a package index", () => {
     assert.match(((await res.json()) as { error: string }).error, /follows no index/);
   });
 
-  it("searches the indexes and the peers' installs, and the step reads the same", async () => {
+  it("searches the indexes and what each peer keeps on its latest, and the step reads the same", async () => {
     let found = await search(client, "linear");
     assert.deepEqual(found.packages.map((h) => [h.package, h.index, h.version]), [["acme/linear", "public", "1.0.0"]]);
     assert.deepEqual(found.errors, []);
     assert.deepEqual((await search(client, "pages")).packages, [], "the private package is not in the index");
 
-    // The publisher follows no index but knows the client as a peer: it sees what the client installed.
+    // A peer's hits are what it KEEPS on its latest (its catalog's `main`),
+    // never what it installed (package-homes Decided 27). The publisher
+    // knows the client as a peer: the client published nothing, so what it
+    // installed is no hit, and no error.
     assert.equal((await install(client, { ref: "acme/linear" })).status, 201);
     const clientUrl = `http://127.0.0.1:${await client.listen(0, "127.0.0.1")}`;
     assert.equal((await publisher.app.request("/peers/client", json({ baseUrl: clientUrl, token: PEER_KEY }, "PUT"))).status, 200);
     found = await search(publisher, "linear");
     assert.deepEqual(found.packages, []);
-    const peerHits = found.peers.filter((p) => p.peer === "client");
-    assert.deepEqual(peerHits.map((p) => [p.package, p.digest]), [["acme/linear", linearDigest]]);
+    assert.deepEqual(found.peers.filter((p) => p.peer === "client"), []);
     assert.ok(found.errors.every((e) => e.peer !== "client"), JSON.stringify(found.errors));
+    // The client knows the publisher as a peer: what the publisher keeps on its latest.
+    assert.equal((await publisher.app.request("/packages/channels/main", json({ package: "acme/linear", digest: linearDigest }, "PUT"))).status, 200);
+    assert.equal((await client.app.request("/peers/pub", json({ baseUrl: publisherUrl, token: PEER_KEY }, "PUT"))).status, 200);
+    try {
+      const kept = await search(client, "linear");
+      assert.deepEqual(kept.peers, [{ peer: "pub", package: "acme/linear", version: "1.0.0", digest: linearDigest, description: "Linear issues" }]);
+      assert.deepEqual((await search(client, "notion")).peers, [], "published, and on no latest: not kept there");
+    } finally {
+      await client.app.request("/peers/pub", { method: "DELETE", headers: auth });
+      await publisher.app.request("/packages/channels/main", json({ package: "acme/linear", digest: null }, "PUT"));
+    }
 
     // A peer asking gets the indexes' answer alone.
     const asPeer = (await (await client.app.request("/packages/search?q=linear", { headers: { authorization: `Bearer ${PEER_KEY}` } })).json()) as PackageSearch;

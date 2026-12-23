@@ -105,6 +105,9 @@ export interface PeerStore {
   setPerson(id: string, actor: string, token: string): Promise<boolean>;
   /** True if they had one. */
   deletePerson(id: string, actor: string): Promise<boolean>;
+  /** Whether the person has a token of their own for a peer on file: a
+   *  request of theirs to it carries theirs, never the box's. */
+  hasPerson(id: string, actor: string): Promise<boolean>;
   /** The peer as `principal` reaches it (their token, else the box's), or
    *  undefined: no record, or neither token. No principal: the box's. */
   reach(id: string, principal?: string): Promise<ReachedPeer | undefined>;
@@ -293,6 +296,10 @@ export function peerStore(secrets: SecretStore): PeerStore {
     async deletePerson(id, actor) {
       if (peerIdProblem(id) || personProblem(actor)) return false;
       return secrets.delete(personKey(id, actor));
+    },
+    async hasPerson(id, actor) {
+      if (peerIdProblem(id) || personProblem(actor) || !(await read(id))) return false;
+      return !!(await secrets.get(personKey(id, actor)));
     },
     async reach(id, principal) {
       if (peerIdProblem(id)) return undefined;

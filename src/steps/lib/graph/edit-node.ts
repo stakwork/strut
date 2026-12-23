@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { objectFields } from "../../../proposal-card.js";
+import { formatDiff, objectFields } from "../../../proposal-card.js";
 import type { CardField } from "../../../core.js";
 import { defineStep, type StepContext, withAccessedNodes } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
@@ -58,9 +58,14 @@ export default defineStep({
   async describe(cfg, ctx) {
     const names = await namesOf(ctx, [cfg.ref_id]);
     const fields: CardField[] = objectFields(cfg.node_data ?? {});
-    for (const e of cfg.edits ?? []) fields.push({ label: `Change ${e.property || "docs"}`, value: `${lines("- ", e.old)}\n${lines("+ ", e.new)}`, kind: "code" });
+    for (const e of cfg.edits ?? []) {
+      const diff = formatDiff(e.old, e.new);
+      fields.push({ label: `Change ${e.property || "docs"}`, value: diff || `${lines("- ", e.old)}\n${lines("+ ", e.new)}`, kind: "diff" });
+    }
     if (cfg.properties_to_be_deleted?.length) fields.push({ label: "Delete keys", value: cfg.properties_to_be_deleted.join(", "), danger: true });
-    return { title: `Edit node ${names.get(cfg.ref_id) ?? cfg.ref_id}`, fields };
+    // What it changes, in a line: the values themselves are under Details.
+    const changed = [...new Set([...Object.keys(cfg.node_data ?? {}), ...(cfg.edits ?? []).map((e) => e.property || "docs")])];
+    return { title: `Edit node ${names.get(cfg.ref_id) ?? cfg.ref_id}`, ...(changed.length ? { summary: `Changes its ${changed.join(", ")}` } : {}), fields };
   },
   // Under review: an edit that would be refused, or of a page from git, is
   // answered now, never proposed (StepDef.answerGated).

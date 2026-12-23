@@ -20,10 +20,21 @@ name: tests
 # neo4j:5.19.0, what the swarms run — a newer 5.x accepts Cypher 5.19 refuses.
 # It runs the Neo4j half only (`STRUT_TEST_LADYBUG=off`): every graph file's
 # Ladybug half is the unit job's already, and run twice it was 8 of the job's
-# 21 minutes. The rest is split over three jobs (`STRUT_TEST_SHARD`, node's
+# 21 minutes. The rest is split over five jobs (`STRUT_TEST_SHARD`, node's
 # --test-shard: files round-robin), each with a Neo4j of its own since every
-# suite wipes it: ~5 min each where one job took 22. Same install. The STT
+# suite wipes it, keeping every shard well under the 15 min ceiling as new
+# graph suites land. Same install. The STT
 # suite needs a model download and stays opt-in (see docs/running.md).
+#
+# Pull requests that only touch seeded Concepts (`src/concepts/**` and
+# `src/concept-seed.test.ts`) take a fast path: `changes` detects them and
+# skips the 4 `test` + 5 `graph` shards in favor of the single `concepts` job
+# (targeted Concept-seeding suites on LadybugDB and Neo4j plus
+# `npm run build:engine`). Pushes to `main`, `workflow_dispatch`, and any PR
+# touching files outside seeded Concepts still run the full 9-shard matrix.
+# No `paths:` filter is placed on `pull_request` so the workflow always runs;
+# `all-tests` provides a single non-matrix check for branch protection because
+# GitHub skips a matrix job before expanding its shards.
 
 on:
   pull_request:
@@ -33,25 +44,135 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: tests-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      concepts_only: ${{ steps.filter.outputs.concepts_only }}
+    steps:
+      - name: Detect seeded-Concepts-only PR
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "concepts_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$CHANGED_FILES" ] || [ "$CHANGED_FILES" -eq 0 ] || [ "$CHANGED_FILES" -gt 3000 ]; then
+            echo "concepts_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files" \
+            --jq '.[] | .filename, (.previous_filename // empty)')
+          count=0
+          concepts_only=true
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            count=$((count + 1))
+            case "$f" in
+              src/concepts/* | src/concept-seed.test.ts) ;;
+              *) concepts_only=false; break ;;
+            esac
+          done <<< "$files"
+          if [ "$count" -eq 0 ]; then
+            concepts_only=false
+          fi
+          echo "concepts_only=${concepts_only}" >> "$GITHUB_OUTPUT"
+
+  concepts:
+    name: concepts (LadybugDB + Neo4j)
+    needs: changes
+    if: needs.changes.outputs.concepts_only == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      neo4j:
+        image: neo4j:5.19.0
+        env:
+          NEO4J_AUTH: neo4j/struttest
+        ports:
+          - 7687:7687
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p struttest 'RETURN 1'"
+          --health-interval 5s
+          --health-timeout 15s
+          --health-retries 30
+          --health-start-period 10s
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.1"
+          cache: yarn
+          cache-dependency-path: |
+            yarn.lock
+            kit/yarn.lock
+
+      - name: Install
+        run: yarn install --frozen-lockfile --ignore-scripts
+
+      - name: Install the kit
+        run: yarn --cwd kit install --frozen-lockfile --ignore-scripts
+
+      - name: Test seeded Concepts (LadybugDB)
+        run: >-
+          ./node_modules/.bin/tsx --test --test-timeout=120000 --test-force-exit
+          src/concept-seed.test.ts
+          src/graph/seed-types.test.ts
+          src/packages/install.test.ts
+          src/graph/dream.test.ts
+          src/graph/branch-merge.test.ts
+          src/job-seed.test.ts
+          src/ai/prompts.test.ts
+        env:
+          STRUT_PACKAGE_INDEXES: "[]"
+
+      - name: Test seeded Concepts (Neo4j)
+        run: >-
+          npm run test:graph --
+          src/concept-seed.test.ts
+          src/graph/seed-types.test.ts
+          src/packages/install.test.ts
+          src/graph/dream.test.ts
+          src/graph/branch-merge.test.ts
+        env:
+          STRUT_TEST_NEO4J_URI: bolt://localhost:7687
+          STRUT_TEST_NEO4J_PASSWORD: struttest
+          STRUT_TEST_LADYBUG: "off"
+
+      - name: Build engine
+        run: npm run build:engine
+
   # Sharded like `graph` (`STRUT_TEST_SHARD`, read by `npm test`: node's
   # --test-shard must come before the file globs, and after them it is
   # silently ignored). In one job the suite grew from 6.5 min (3,777 tests,
   # 11-06) to 9–15 min (4,807 tests, 11-13): most new tests boot a whole
-  # strut on a Ladybug file, and the runner alone swings a run ~1.6×.
+  # strut on a Ladybug file, and the runner alone swings a run ~1.6×. Four
+  # shards: at three, one took 13.5 of its 15 min (12-10).
   test:
-    name: test (${{ matrix.shard }}/3)
+    name: test (${{ matrix.shard }}/4)
+    needs: changes
+    if: needs.changes.outputs.concepts_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
 
@@ -72,7 +193,7 @@ jobs:
       - name: Test
         run: npm test
         env:
-          STRUT_TEST_SHARD: ${{ matrix.shard }}/3
+          STRUT_TEST_SHARD: ${{ matrix.shard }}/4
 
       # The npm package `aieo` (aieo/, built from src/aieo for Hive and
       # staklink; published by hand): built and imported once, so a release
@@ -83,14 +204,24 @@ jobs:
           npm run build:aieo
           node --input-type=module -e "const m = await import('./aieo/dist/index.js'); if (m.canonicalModelName('sonnet').provider !== 'anthropic') process.exit(1)"
 
+      # strut/jamie and the strut/views sources it imports, on the kit's own
+      # TypeScript: the app build (esbuild) checks no types, so nothing else
+      # would catch an error there (#1425 landed 24). Under a second.
+      - name: Type-check the Jamie app
+        if: matrix.shard == 1
+        working-directory: kit
+        run: npx tsc -p tsconfig.jamie.json
+
   graph:
-    name: graph (${{ matrix.shard }}/3)
+    name: graph (${{ matrix.shard }}/6)
+    needs: changes
+    if: needs.changes.outputs.concepts_only != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5, 6]
     services:
       neo4j:
         image: neo4j:5.19.0
@@ -127,4 +258,35 @@ jobs:
           STRUT_TEST_NEO4J_URI: bolt://localhost:7687
           STRUT_TEST_NEO4J_PASSWORD: struttest
           STRUT_TEST_LADYBUG: "off"
-          STRUT_TEST_SHARD: ${{ matrix.shard }}/3
+          STRUT_TEST_SHARD: ${{ matrix.shard }}/6
+
+  # Single non-matrix check for GitHub branch protection. Skipping a matrix job
+  # (`test`, `graph`) via top-level `if:` skips it before matrix expansion, so
+  # requiring an individual shard check like `test (1/4)` would stay pending on
+  # Concept-only PRs. Require `all-tests` instead if branch protection is enabled.
+  all-tests:
+    name: all-tests
+    needs: [changes, test, graph, concepts]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check results
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          TEST: ${{ needs.test.result }}
+          GRAPH: ${{ needs.graph.result }}
+          CONCEPTS: ${{ needs.concepts.result }}
+          CONCEPTS_ONLY: ${{ needs.changes.outputs.concepts_only }}
+        run: |
+          set -euo pipefail
+          if [ "$CHANGES" != "success" ]; then
+            echo "changes job failed ($CHANGES)"
+            exit 1
+          fi
+          if [ "$CONCEPTS_ONLY" = "true" ]; then
+            [ "$CONCEPTS" = "success" ] || { echo "concepts job did not succeed ($CONCEPTS)"; exit 1; }
+          else
+            [ "$TEST" = "success" ] || { echo "test job did not succeed ($TEST)"; exit 1; }
+            [ "$GRAPH" = "success" ] || { echo "graph job did not succeed ($GRAPH)"; exit 1; }
+          fi

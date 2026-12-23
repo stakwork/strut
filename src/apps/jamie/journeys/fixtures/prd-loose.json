@@ -1,0 +1,24 @@
+{
+  "title": "Custom cake orders",
+  "why": "You take cake orders by phone and messages, and details get lost.",
+  "requirements": [
+    "Customers order a cake on your website",
+    { "text": "You get a text within a minute of each order", "status": "accepted" }
+  ],
+  "decisions": [
+    {
+      "question": "What should the order page be called?",
+      "options": [
+        { "text": "Order a cake", "pros": ["Says what it does", "Short", "Easy to find"], "cons": ["Plain"] },
+        "Cake shop",
+        "Custom cakes",
+        "Bake to order",
+        { "label": "Keep the old name", "cons": "Says nothing about cakes" }
+      ],
+      "suggestion": "Order a cake"
+    },
+    { "question": "What do you call a rush order?", "suggested": "Express" }
+  ],
+  "values": [{ "question": "How many days' notice do you need?", "type": "number", "default": 3, "unit": "days" }],
+  "leftOut": ["Delivery"]
+}

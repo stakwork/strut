@@ -29,6 +29,7 @@ import { addUsage, emptyUsage } from "./pricing.js";
 import { executedWorkflowHash } from "./journal.js";
 import { RunController, isCancelledError } from "./run-control.js";
 import { budgetSpentMessage, type JobsCapability } from "./jobs.js";
+import { jobsAsOf } from "./job-case.js";
 import { mcpOrigins } from "./mcp-servers.js";
 import { resolveSettings } from "./extensions.js";
 import { reachPolicyOf, withinReach } from "./reach.js";
@@ -36,11 +37,13 @@ import { appSessionId, hostSessionId, peerSessionId, publicSessionId, type Sessi
 import { bindGraph } from "./graph-writes.js";
 import { bindNodeFiles } from "./node-files.js";
 import { bindBranch, branchOfServices, type BranchesCapability } from "./branches.js";
+import { withEval } from "./graph/scope.js";
+import type { GraphBackend } from "./graph/backend.js";
 import { outputTooBig } from "./output-cap.js";
 import { guardEscapes } from "./escaped-errors.js";
 import { shellCapability } from "./capabilities.js";
 import type { RunSandbox, SandboxFor, StartProgram } from "./shell.js";
-import { ParkedError, isParkedError, mergeParked, parkPrefix, type ParkingCapability } from "./park.js";
+import { ParkedError, cancelWithParked, isParkedError, mergeParked, parkPrefix, parkTargets, type ParkingCapability } from "./park.js";
 
 type JobsRecordRun = JobsCapability["recordRun"];
 /** The bag's jobs capability, or undefined on a bag with none. */
@@ -125,6 +128,9 @@ export interface RunOptions<TServices = unknown> {
    *  §5.1). Its sessions open under `host/<host>/` (`bindHost`). Recorded on
    *  `run.start`. */
   host?: string;
+  /** Launched by a WORKFLOW key (src/workflow-keys.ts): the key's id.
+   *  Recorded on `run.start`, what lets that key read the run back. */
+  workflowKey?: string;
   /** The automation firing this run — recorded on `run.start` and on the
    *  summary (see `RunSummary.automation`), handed to every step as
    *  `ctx.automation`. The scheduler's launch is the one site that sets it. */
@@ -135,7 +141,7 @@ export interface RunOptions<TServices = unknown> {
    *  past the chain's end. strut's dispatch is the one site that sets it. */
   onWrite?: OnWriteMark;
   /** Recorded on a check run's `run.start` (see `RunEvent.verify`). */
-  verify?: { checkId: string; subject: string; sourceRunId: string };
+  verify?: NonNullable<RunEvent["verify"]>;
   /** The run is the AI's whatever its workflow (src/reach.ts): the meta
    *  surface's single-step runs, whose config a model wrote. */
   aiAuthored?: boolean;
@@ -330,8 +336,7 @@ export function bindPrincipal<TServices>(services: TServices, principal: string 
   let bound = false;
   // `remote`: a launch's `signIn` signs in at a seller as this person (src/remote.ts).
   // `peers`: this person's own token for a peer, else the box's (src/peers.ts).
-  // `taskTypes`: a customer's own task types alone (src/tasks/set-type.ts).
-  for (const name of ["secrets", "llm", "remote", "peers", "taskTypes"]) {
+  for (const name of ["secrets", "llm", "remote", "peers"]) {
     const cap = view[name] as { forPrincipal?: (p: string, budgetJob?: string) => unknown } | undefined;
     if (typeof cap?.forPrincipal !== "function") continue;
     // A grant made in a run that spends a job's budget is held to it (src/mothership.ts).
@@ -538,17 +543,16 @@ interface Exec {
 /** Why `ctx.park(on)` would fail the step in one run, or undefined when
  *  something here can wake the run: a park nobody could wake would leave
  *  the run waiting for good. */
-function parkRefusalFor(services: unknown, opts: Pick<RunOptions, "noPark" | "origin" | "credit"> | undefined): (on: string) => string | undefined {
+function parkRefusalFor(services: unknown, opts: Pick<RunOptions, "noPark" | "origin"> | undefined): (on: string) => string | undefined {
   return (on: string) => {
     const parking = (services as { parking?: ParkingCapability } | null | undefined)?.parking;
     return parkPrefix(on) === null
       ? `"${String(on).slice(0, 80)}" is not a park target (<prefix>:<id>, the prefix lowercase letters)`
       : opts?.noPark
         ? opts.noPark
-        : // A public run waits only when its launcher paid for it: it holds
-          // credit, set aside before it started (plans/visitor-tasks.md §2).
-          opts?.origin === "public" && !opts.credit
-          ? "a free public run cannot wait"
+        : // A run anyone may start never waits: nobody is there to come back to it.
+          opts?.origin === "public"
+          ? "a run anyone may start (a public run) cannot wait"
           : !parking
             ? "nothing on this server wakes a parked run"
             : !parking.accepts(on)
@@ -559,17 +563,31 @@ function parkRefusalFor(services: unknown, opts: Pick<RunOptions, "noPark" | "or
 
 
 /** A trial schedules nothing (`RunTrial`, src/trials.ts): an automation's
- *  fires are runs of their own, outside it. The consumer's bag is never
- *  mutated. What else a trial holds (a job, a proposal, a run on another
- *  strut) its steps hold themselves, from `ctx.trial`. */
-function bindTrial<TServices>(services: TServices, trial: RunTrial | undefined): TServices {
-  if (!trial || services == null || typeof services !== "object") return services;
-  const automations = (services as { automations?: { api?: Record<string, unknown> } }).automations;
-  if (!automations?.api) return services;
-  const refuse = async () => {
-    throw new Error(`${TRIAL_HELD} — nothing was scheduled`);
-  };
-  return { ...services, automations: { ...automations, api: { ...automations.api, create: refuse, update: refuse, fire: refuse } } };
+ *  fires are runs of their own, outside it. And a run that is part of an
+ *  eval — a trial's (the solver), or a run of a job that runs trials (the
+ *  trials capability's `isEvalJob`, asked at each query) — reads its graph
+ *  with raw queries off (graph/scope.ts `withEval`). The consumer's bag is
+ *  never mutated. What else a trial holds (a job, a proposal, a run on
+ *  another strut) its steps hold themselves, from `ctx.trial`. */
+function bindTrial<TServices>(services: TServices, trial: RunTrial | undefined, job?: string): TServices {
+  if (services == null || typeof services !== "object") return services;
+  const bag = services as { automations?: { api?: Record<string, unknown> }; graph?: GraphBackend; trials?: { isEvalJob?(job: string): boolean }; jobs?: JobsCapability };
+  const trials = bag.trials;
+  const evalRun = trial ? () => true : job && typeof trials?.isEvalJob === "function" ? () => trials.isEvalJob!(job) : undefined;
+  if (!trial && !evalRun) return services;
+  const out: Record<string, unknown> = { ...(services as object) };
+  if (evalRun && bag.graph) out["graph"] = withEval(bag.graph, evalRun);
+  // A past job's case: its job lookups see the server as it was at the cut,
+  // with this run's own job (src/job-case.ts).
+  if (trial?.cut && bag.jobs) out["jobs"] = jobsAsOf(bag.jobs, trial.cut, job);
+  const automations = bag.automations;
+  if (trial && automations?.api) {
+    const refuse = async () => {
+      throw new Error(`${TRIAL_HELD} — nothing was scheduled`);
+    };
+    out["automations"] = { ...automations, api: { ...automations.api, create: refuse, update: refuse, fire: refuse } };
+  }
+  return out as TServices;
 }
 /** `ctx.park` for one run: a `ParkedError` when something here can wake
  *  the run, else an ordinary error that fails the step. */
@@ -751,7 +769,7 @@ async function executeRun<TServices = unknown>(
         opts?.continues,
       ),
       branch,
-    ), opts?.trial), runId),
+    ), opts?.trial, opts?.job), runId),
     {
       runId,
       ...(opts?.job ? { job: opts.job } : {}),
@@ -815,9 +833,13 @@ async function executeRun<TServices = unknown>(
       const budget = await jobsOf(opts?.services)?.budget?.(budgetJob).catch(() => undefined);
       if (budget && budget.leftUsd <= 0) throw new Error(budgetSpentMessage(budgetJob, budget));
     }
+    // The job's files are on this disk before any step runs (src/jobs.ts
+    // `openJobFiles`): the archive may have taken an idle job's, and every
+    // run under a job — a resume, a check of it, a child — passes here.
+    if (opts?.job) await jobsOf(opts?.services)?.open?.(opts.job);
     parsedInput = workflow.input.parse(input);
   } catch (err) {
-    const branchErr = err instanceof Error && /^(branch_fixed|no_branch|job_budget_spent):/.test(err.message);
+    const branchErr = err instanceof Error && /^(branch_fixed|no_branch|job_budget_spent|job_files):/.test(err.message);
     const error = {
       message: branchErr ? (err as Error).message : `Input validation failed: ${err instanceof Error ? err.message : String(err)}`,
       stack: err instanceof Error ? err.stack : undefined,
@@ -869,6 +891,7 @@ async function executeRun<TServices = unknown>(
       ...(opts?.origin ? { origin: opts.origin } : {}),
       ...(opts?.origin === "peer" && opts.peerPerson ? { peerPerson: true as const } : {}),
       ...(opts?.origin === "host" && opts.host ? { host: opts.host } : {}),
+      ...(opts?.workflowKey ? { workflowKey: opts.workflowKey } : {}),
       ...(opts?.continues ? { continues: opts.continues } : {}),
       ...(opts?.automation ? { automation: opts.automation } : {}),
       ...(opts?.onWrite ? { onWrite: opts.onWrite } : {}),
@@ -1000,8 +1023,10 @@ async function executeRun<TServices = unknown>(
     // wake resumes it from its journal under the same id. Unless it is being
     // cancelled: a cancel that came after the last checkpoint any branch
     // reached would be lost, so the run ends cancelled, and what it parked
-    // on is told so (`RunEndInfo.waitingOn` with `status: "cancelled"`).
-    if (isParkedError(err) && opts?.controller?.state === "cancelling") parkedOn = err.on;
+    // on is told so (`RunEndInfo.waitingOn` with `status: "cancelled"`). So
+    // is what a cancel carries of the branches beside it that parked.
+    if (isCancelledError(err) && parkTargets(err).length) parkedOn = parkTargets(err);
+    else if (isParkedError(err) && opts?.controller?.state === "cancelling") parkedOn = err.on;
     else if (isParkedError(err)) {
       parkedOn = err.on;
       const finishedAt = new Date().toISOString();
@@ -1024,9 +1049,13 @@ async function executeRun<TServices = unknown>(
     // A sandbox that could not start is the run's error, whatever stopped it.
     const failed = sandboxFailure ?? err;
     const cancelled = !sandboxFailure && (parkedOn !== undefined || isCancelledError(err));
+    // A budget's refusal (src/pulse.ts `budgetRefusal`) keeps its name, so
+    // a single step's caller (an app's `step_run`) reads it, not the words.
+    const budget = (failed as { budget?: unknown } | undefined)?.budget;
     const error = {
       message: failed instanceof Error ? failed.message : String(failed),
       stack: failed instanceof Error ? failed.stack : undefined,
+      ...(typeof budget === "string" ? { budget } : {}),
     };
     const finishedAt = new Date().toISOString();
     // Cancellation is a DISTINCT outcome, never conflated with error
@@ -1280,11 +1309,12 @@ async function executeFlow(
     // The worst branch decides: a REAL failure over a CancelledError (so a
     // genuine error isn't masked when cancellation raced in behind it), and
     // either over a park — the flow parks only when every branch that did
-    // not finish parked, waiting on all of their targets (src/park.ts).
+    // not finish parked, waiting on all of their targets (src/park.ts). A
+    // cancel carries the targets of the branches beside it that parked.
     const real = rejections.find((r) => !isCancelledError(r.reason) && !isParkedError(r.reason));
     if (real) throw real.reason;
     const cancelled = rejections.find((r) => isCancelledError(r.reason));
-    if (cancelled) throw cancelled.reason;
+    if (cancelled) throw cancelWithParked(cancelled.reason, rejections.map((r) => r.reason));
     throw mergeParked(rejections.map((r) => r.reason));
   }
 
@@ -1412,6 +1442,7 @@ async function executeStep(
         path,
         stepType: baseType(step.type),
         output,
+        ...secretOutputOf(exec, step.type),
         durationMs,
         ...markers,
         ...(failedSpend ? addSpend(failedSpend, markers) : {}),
@@ -1698,6 +1729,7 @@ async function executeLoop(
       path: iterPath,
       stepType: baseType(rawBody.type),
       output: current,
+      ...secretOutputOf(exec, rawBody.type),
       durationMs: Date.now() - startTime,
       iteration: i,
       ...markersOf(current),
@@ -1839,6 +1871,7 @@ async function executeForeach(
       path: iterPath,
       stepType: baseType(rawBody.type),
       output,
+      ...secretOutputOf(exec, rawBody.type),
       durationMs: Date.now() - startTime,
       iteration: i,
       ...markersOf(output),
@@ -1856,7 +1889,7 @@ async function executeForeach(
       try {
         await runIteration(i);
       } catch (err) {
-        if (!isParkedError(err)) throw err;
+        if (!isParkedError(err)) throw cancelWithParked(err, parked);
         parked.push(err);
       }
     }
@@ -1893,7 +1926,7 @@ async function executeForeach(
   );
   if (failures.length > 0) {
     const cancelled = failures.find((f) => isCancelledError(f.err));
-    if (cancelled) throw cancelled.err;
+    if (cancelled) throw cancelWithParked(cancelled.err, parked);
     failures.sort((a, b) => a.i - b.i);
     throw failures[0]!.err;
   }
@@ -1913,6 +1946,13 @@ async function parkedIteration(exec: Exec, iterPath: string, body: Step, iterati
     }
     throw err;
   }
+}
+
+/** The output fields a step's type declares a secret for whoever started
+ *  the run (`StepDef.secretOutput`), for its `step.end`: by name alone. */
+function secretOutputOf(exec: Exec, type: string): { secretOutput?: readonly string[] } {
+  const fields = exec.registry[baseType(type)]?.secretOutput;
+  return fields?.length ? { secretOutput: fields } : {};
 }
 
 /** A step's input as its run events keep it: the fields its def names in

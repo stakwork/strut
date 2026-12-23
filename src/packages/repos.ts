@@ -287,8 +287,9 @@ export interface Repos {
   commit(pkg: string, input: CommitInput): Promise<CommitResult>;
   /** Save the commit message for the edits not yet committed; blank clears
    *  it. A package installed here and not opened keeps it too, for the
-   *  first Commit once it is moved to a repo. */
-  setMessage(pkg: string, message: string): Promise<void>;
+   *  first Commit once it is moved to a repo. `kept`: the package is kept
+   *  on this box (package-homes §2.2), and its Commit… releases it here. */
+  setMessage(pkg: string, message: string, opts?: { kept?: boolean }): Promise<void>;
   /** The message saved for a package not opened here (`setMessage`). */
   pendingMessage(pkg: string): Promise<string | undefined>;
   pull(pkg: string, opts?: { actor?: string }): Promise<PullResult>;
@@ -561,14 +562,17 @@ export function createRepos(deps: ReposDeps): Repos {
       if (!inCommit.has(`${item.kind}:${item.name}`)) added.push(item);
       else if (!atCommit(version)) forked.push(item);
     };
-    for (const w of await workspace.listWorkflows()) {
-      if (!w.name.startsWith(prefix)) continue;
-      const meta = await workspace.getWorkflowMetadata(w.name);
-      sort({ kind: "workflow", name: w.name }, meta?.versions[meta.active]);
+    // One read each, never one per item (see listInstalledPackages).
+    const workflows = await workspace.listWorkflowMetadata();
+    for (const name of Object.keys(workflows).sort()) {
+      if (!name.startsWith(prefix)) continue;
+      const meta = workflows[name]!;
+      sort({ kind: "workflow", name }, meta.versions[meta.active]);
     }
+    const steps = await workspace.listStepMetadata();
     for (const type of Object.keys(await workspace.getActiveStepHashes())) {
       if (!type.startsWith(prefix)) continue;
-      const meta = await workspace.getStepMetadata(type);
+      const meta = steps[type];
       sort({ kind: "step", name: type }, meta?.versions[meta.active]);
     }
     for (const a of await workspace.listApps()) {
@@ -1059,9 +1063,11 @@ export function createRepos(deps: ReposDeps): Repos {
       return { ...opened, seeded };
     },
 
-    async setMessage(pkg, message) {
+    async setMessage(pkg, message, opts = {}) {
       const text = message.trim();
       const rec = (await readAll()).find((r) => r.package === pkg);
+      // Kept here: the message waits for the Commit… that releases it here.
+      if (!rec && opts.kept) return writeMessage(pkg, text || undefined);
       if (!rec) {
         // Not opened: kept for the first Commit once it is moved to a repo.
         const here = (await listInstalledPackages(deps.files)).find((p) => p.package === pkg);

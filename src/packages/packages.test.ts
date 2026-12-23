@@ -338,7 +338,7 @@ describe("the archive route and fetchArchive", () => {
       fetch: (async (u: string | URL | Request, init?: RequestInit) => (String(u).startsWith("http://down.test") ? Promise.reject(new Error("ECONNREFUSED")) : network()(u, init))) as typeof fetch,
     }).catch((e: Error) => e);
     assert.ok(err instanceof Error);
-    assert.match(err.message, /^package_fetch_failed: sha256:d+: http:\/\/down\.test\/x: ECONNREFUSED; http:\/\/a\.test\/packages\/acme\/linear\/archive: HTTP 404; not a url: /);
+    assert.match(err.message, /^package_fetch_failed: sha256:d+: http:\/\/down\.test\/x: ECONNREFUSED; http:\/\/a\.test\/packages\/acme\/linear\/archive: HTTP 404: no package acme\/linear at sha256:d+ here; not a url: /);
     assert.doesNotMatch(err.message, /secret-token/);
     await assert.rejects(fetchArchive({ urls: [], digest, cache: packageCache(b.dataDir) }), /no URL to fetch it from/);
   });

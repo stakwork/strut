@@ -99,6 +99,8 @@ export interface BuildInfo {
   /** Where the visitor's account widget sits by default (`app.yaml`'s
    *  `account:`), read by a visitor's host like `wallet`. */
   account?: AppManifest["account"];
+  /** The package whose worker steps answer the page (`app.yaml`'s `worker:`). */
+  worker?: string;
   /** The browser features the version's frame is granted beyond every
    *  app's (`app.yaml`'s `permissions:`, manifest.ts `DECLARED_PERMISSIONS`:
    *  motion, camera, geolocation, live-video): a host reads them, with the version's
@@ -322,14 +324,44 @@ export function withoutTokenMeta(html: string, name?: string): string {
   return html.replace(TOKEN_PLACEHOLDER, nameMeta(name));
 }
 
-function document(title: string, csp: string, css: string, js: string): string {
+/** The `<meta name>` naming where this server's file links are
+ *  (`<base>/public/files/`): the kit's `fileLinkUrl` makes a step's link
+ *  whole against it. */
+export const FILES_META = "strut-files";
+
+/** The document as served from `base` (where people reach the server): its `<img>`
+ *  may load this server's file links (src/file-links.ts) and nothing more,
+ *  and the meta tells the kit where they are. A document whose policy is
+ *  not one this build wrote stays as it is: the kit then reads files as
+ *  before. */
+export function withFileLinks(html: string, base: string): string {
+  let files: string;
+  try {
+    // Its mount path kept (mcp's `/lab`).
+    const u = new URL(base);
+    files = `${u.origin}${u.pathname.replace(/\/+$/, "")}/public/files/`;
+  } catch {
+    return html;
+  }
+  // Nothing in it that could end the policy's source list.
+  if (!/^https?:\/\/[a-z0-9.:[\]-]+(\/[a-z0-9._~-]+)*\/public\/files\/$/i.test(files)) return html;
+  return html.replace(/(<meta http-equiv="Content-Security-Policy" content="[^"]*?img-src data: blob:)([^"]*">)/, `$1 ${files}$2<meta name="${FILES_META}" content="${files}">`);
+}
+
+/** The `<meta name>` carrying a page's `worker:` (the package whose worker
+ *  steps answer it) into its document: the kit's worker hooks and the host's
+ *  account widget read it (@strut/kit's `WORKER_META`). */
+export const WORKER_META = "strut-worker";
+
+function document(title: string, csp: string, css: string, js: string, worker?: string): string {
   // A `</script` or `</style` inside the bundle would end its element early;
   // `<\/` reads the same inside a JS string, a regex or a CSS string.
   const script = js.replace(/<\/script/gi, "<\\/script").replace(/<!--/g, "<\\!--");
   const style = css.replace(/<\/style/gi, "<\\/style");
+  const workerMeta = worker ? `<meta name="${WORKER_META}" content="${escapeHtml(worker)}">` : "";
   return (
     `<!doctype html>\n<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
-    `<meta http-equiv="Content-Security-Policy" content="${csp}">${TOKEN_PLACEHOLDER}<title>${escapeHtml(title)}</title>` +
+    `<meta http-equiv="Content-Security-Policy" content="${csp}">${workerMeta}${TOKEN_PLACEHOLDER}<title>${escapeHtml(title)}</title>` +
     `<style>${style}</style></head><body><div id="root"></div><script type="module">${script}</script></body></html>\n`
   );
 }
@@ -510,7 +542,7 @@ export async function buildApp(dir: string, deps: BuildDeps = {}): Promise<Build
     const pkg = deps.name ? packagePrefixOf(deps.name) : undefined;
     const exists = async (wf: string) => (pkg && !wf.startsWith(`${pkg}/`) && (await deps.workflowExists!(`${pkg}/${wf}`))) || (await deps.workflowExists!(wf));
     for (const key of ["workflows", "automations"] as const) {
-      for (const wf of manifest.grants[key]) if (!(await exists(wf))) errors.push(`grants.${key}: no workflow "${wf}" — publish it first, or drop the grant`);
+      for (const wf of manifest.grants[key]) if (!(key === "automations" && wf.includes("*")) && !(await exists(wf))) errors.push(`grants.${key}: no workflow "${wf}" — publish it first, or drop the grant`);
     }
   }
   // Screenshots are files here, within the size a store serves.
@@ -794,7 +826,7 @@ export async function buildApp(dir: string, deps: BuildDeps = {}): Promise<Build
     return { ok: false, errors: [`styles: ${e instanceof Error ? e.message : String(e)}`], warnings };
   }
 
-  const html = document(manifest.title, cspFor(manifest.csp?.resourceDomains ?? [], !!manifest.permissions?.includes("live-video")), css, js);
+  const html = document(manifest.title, cspFor(manifest.csp?.resourceDomains ?? [], !!manifest.permissions?.includes("live-video")), css, js, manifest.worker);
   const bytes = Buffer.byteLength(html, "utf8");
   if (bytes > LARGE_DOCUMENT_BYTES) {
     const fromPublic = publicBytes ? `, ${(publicBytes / 1e6).toFixed(1)} MB of it the files of ${PUBLIC_DIR}/ (all of them ship: keep only what the page reads)` : "";
@@ -816,6 +848,7 @@ export async function buildApp(dir: string, deps: BuildDeps = {}): Promise<Build
     title: manifest.title,
     ...(manifest.wallet ? { wallet: manifest.wallet } : {}),
     ...(manifest.account ? { account: manifest.account } : {}),
+    ...(manifest.worker ? { worker: manifest.worker } : {}),
     ...(manifest.permissions?.length ? { permissions: manifest.permissions } : {}),
     ...(manifest.csp?.resourceDomains?.length ? { resourceDomains: manifest.csp.resourceDomains } : {}),
   };

@@ -16,6 +16,7 @@ import type { JobLaunch, JobsCapability } from "./jobs.js";
 import { jobFileUrl } from "./artifact-refs.js";
 import jobStart from "./steps/lib/job/start.js";
 import jobContinue from "./steps/lib/job/continue.js";
+import jobCancel from "./steps/lib/job/cancel.js";
 import { standInMcp } from "./test-util/mcp-server.js";
 
 // job/start and job/continue through a whole strut: an orchestrator
@@ -421,6 +422,21 @@ describe("job/start and job/continue", () => {
     assert.equal(posts.filter((p) => p.workflow === "builder").length, 0, "the builder workflow never ran");
   });
 
+  it("a card's next turn (run/launch with `job`) carries the job's kind and coding agent from its newest turn, as continue does; what it names stands", async () => {
+    const { strut, store, settle } = await boot();
+    const runs = strut.services.runs!;
+    const by = { actor: "owner" };
+    const sent = async (input: Record<string, unknown>, title?: string) => {
+      const { runId } = await runs.launch({ workflow: "job", job: "card-job", ...(title ? { title } : {}), input }, by);
+      await settle("job", runId);
+      const start = (await store.getRunStart("job", runId)) as { input?: Record<string, unknown> } | null;
+      return start?.input;
+    };
+    assert.deepEqual(await sent({ prompt: "plan it", kind: "Plan", agent: "claude", model: "opus" }, "Plan"), { prompt: "plan it", kind: "Plan", agent: "claude", model: "opus" });
+    assert.deepEqual(await sent({ prompt: "[prd] Go on" }), { prompt: "[prd] Go on", kind: "Plan", agent: "claude", model: "opus" }, "the card's Go on: the job's kind, agent and model");
+    assert.deepEqual(await sent({ prompt: "build it", kind: "Code Change" }), { prompt: "build it", kind: "Code Change", agent: "claude", model: "opus" }, "a kind it names replaces the job's");
+  });
+
   it("model: a job runs on the model its turn picked — start and continue alike, a new pick reaching the job's next turn; a turn with no pick leaves the job on its own", async () => {
     const { launch, settle, until, toolOutput, store } = await boot();
     const ends = async (n: number) =>
@@ -523,7 +539,7 @@ describe("job/start and job/continue", () => {
     const run = await launch({ prompt: "build one" });
     await settle("orch", run);
     assert.ok(seen.orch.at(-1)!.includes('no_workflow: this strut server has no \\"builder\\" workflow'), seen.orch.at(-1));
-    assert.deepEqual(await jobs.list!(), [], "no record was written");
+    assert.deepEqual((await jobs.list!()).jobs, [], "no record was written");
   });
 
   it("the caller's MCP servers reach the turn's agent and the job it starts; the logs name them by origin only", async () => {
@@ -861,5 +877,162 @@ describe("job/start and job/continue on a resume", () => {
     again.ctx.app = app;
     await jobContinue.run({ job: started.job, prompt: "p" } as any, again.ctx);
     assert.equal(again.launched[0]!.job, started.job, "the app's own id as it is");
+  });
+});
+
+describe("job/cancel", () => {
+  let tmp: string;
+  beforeEach(async () => {
+    tmp = join(tmpdir(), `strut-job-cancel-${randomUUID()}`);
+    await mkdir(tmp, { recursive: true });
+  });
+  afterEach(async () => {
+    await rm(tmp, { recursive: true, force: true });
+  });
+
+  const waitFor = async <T>(fn: () => Promise<T | undefined>, ms = 5000): Promise<T> => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      const v = await fn();
+      if (v !== undefined) return v;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    throw new Error("timed out waiting");
+  };
+
+  it("cancels a live running job cooperatively and refuses idle, unknown, other-caller, and self-cancel", async () => {
+    let entered!: () => void;
+    const inStep = new Promise<void>((r) => (entered = r));
+    const slow = defineStep({
+      type: "test/slow-job",
+      input: z.object({}),
+      output: z.any(),
+      async run(_cfg, ctx) {
+        entered();
+        while (ctx.control?.state !== "cancelling") {
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        await ctx.control?.checkpoint();
+        return { done: true };
+      },
+    });
+    const workspace = new WorkspaceManager(join(tmp, "ws"));
+    const store = new MemoryRunStore();
+    const strut = await createStrut({
+      workspace,
+      store,
+      dataDir: tmp,
+      resolveActor: (c) => c.req.header("x-strut-actor") ?? undefined,
+      registry: await createRegistry([slow]),
+      job: false,
+      orchestrator: false,
+      builder: false,
+    });
+    await workspace.createWorkflow("job", `name: job\nsteps:\n  - id: wait\n    type: test/slow-job\n    config: {}\n`);
+
+    const launch = await strut.app.request("/workflows/job/run", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-strut-actor": "alice" },
+      body: JSON.stringify({ job: "j-live", input: {} }),
+    });
+    assert.equal(launch.status, 202);
+    const { runId } = (await launch.json()) as { runId: string };
+    await inStep;
+
+    const jobsCap = (strut.services as { jobs: JobsCapability }).jobs;
+    const baseCtx = { runId: "orch-1", workflow: "orchestrator", path: "orch/cancel", services: strut.services } as unknown as StepContext;
+
+    // Refused for unknown job
+    await assert.rejects(jobCancel.run({ job: "no-such-job" }, { ...baseCtx, actor: "alice" }), /job "no-such-job" has no run to stop/);
+
+    // Refused for another caller
+    await assert.rejects(jobCancel.run({ job: "j-live" }, { ...baseCtx, actor: "bob" }), /started by someone else/);
+
+    // Refused for self-cancel
+    await assert.rejects(jobCancel.run({ job: "j-live" }, { ...baseCtx, actor: "alice", job: "j-live" }), /Cannot cancel your own job/);
+
+    // Trial holds without cancelling
+    const held = await jobCancel.run({ job: "j-live" }, { ...baseCtx, actor: "alice", trial: { batch: "b1", caseId: "c1" } });
+    assert.equal(held.held, true);
+    assert.equal(await store.getRunSummary("job", runId), null, "trial did not cancel the live run");
+
+    // Same caller cancels the live job
+    const res = await jobCancel.run({ job: "j-live" }, { ...baseCtx, actor: "alice" });
+    assert.equal(res.ok, true);
+    assert.equal(res.job, "j-live");
+    assert.equal(res.workflow, "job");
+    assert.equal(res.runId, runId);
+
+    const summary = await waitFor(async () => (await store.getRunSummary("job", runId)) ?? undefined);
+    assert.equal(summary.status, "cancelled");
+
+    // Refused once no longer in flight
+    await assert.rejects(jobCancel.run({ job: "j-live" }, { ...baseCtx, actor: "alice" }), /already terminal \(cancelled\)/);
+    assert.ok(jobsCap.cancel);
+  });
+
+  it("force: true abandons a stuck job step that never returns", async () => {
+    let entered!: () => void;
+    const inStep = new Promise<void>((r) => (entered = r));
+    const hang = defineStep({
+      type: "test/hang-job",
+      input: z.object({}),
+      output: z.any(),
+      async run() {
+        entered();
+        await new Promise(() => {});
+        return {};
+      },
+    });
+    const workspace = new WorkspaceManager(join(tmp, "ws"));
+    const store = new MemoryRunStore();
+    const strut = await createStrut({
+      workspace,
+      store,
+      dataDir: tmp,
+      registry: await createRegistry([hang]),
+      job: false,
+      orchestrator: false,
+      builder: false,
+    });
+    await workspace.createWorkflow("job", `name: job\nsteps:\n  - id: hang\n    type: test/hang-job\n    config: {}\n`);
+
+    const launch = await strut.app.request("/workflows/job/run", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ job: "j-stuck", input: {} }),
+    });
+    const { runId } = (await launch.json()) as { runId: string };
+    await inStep;
+
+    const ctx = { runId: "orch-2", workflow: "orchestrator", path: "orch/cancel", services: strut.services } as unknown as StepContext;
+    // A run nobody launched by name is not anybody's to stop.
+    await assert.rejects(jobCancel.run({ job: "j-stuck" }, { ...ctx, actor: "mallory" }), /started by someone else/);
+    const res = await jobCancel.run({ job: "j-stuck", force: true }, ctx);
+    assert.equal(res.ok, true);
+    assert.equal(res.runId, runId);
+
+    const summary = await waitFor(async () => (await store.getRunSummary("job", runId)) ?? undefined);
+    assert.equal(summary.status, "cancelled");
+  });
+
+  it("scopes job id to the app namespace for non-first-party apps", async () => {
+    const seen: string[] = [];
+    const ctx = {
+      runId: "r1",
+      workflow: "wf",
+      path: "wf/cancel",
+      app: { name: "canvas", version: "v1" },
+      services: {
+        jobs: {
+          cancel: async (opts: { job: string }) => {
+            seen.push(opts.job);
+            return { ok: true as const, job: opts.job, workflow: "job", runId: "r2", state: "cancelling" };
+          },
+        },
+      },
+    } as unknown as StepContext;
+    await jobCancel.run({ job: "elsewhere" }, ctx);
+    assert.deepEqual(seen, ["app/canvas/elsewhere"]);
   });
 });

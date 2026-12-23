@@ -251,6 +251,31 @@ export function FileIcon({ size = 14, ...rest }: IconProps) {
   );
 }
 
+export function ConceptNodeIcon({ size = 14, ...rest }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      {...rest}
+    >
+      <circle cx="12" cy="11.5" r="3.25" />
+      <circle cx="19" cy="5" r="2" />
+      <circle cx="4.5" cy="7.5" r="2" />
+      <circle cx="11.5" cy="20" r="2" />
+      <path d="M14.38 9.29 17.53 6.36" />
+      <path d="M9.13 9.97 6.26 8.44" />
+      <path d="M11.81 14.74 11.62 18" />
+    </svg>
+  );
+}
+
 // ── Run overview: the kinds of work in a run's timeline, and artifact kinds ──
 
 function Outline({ size, rest, children }: { size: number; rest: JSX.SVGAttributes<SVGSVGElement>; children: ComponentChildren }) {
@@ -374,6 +399,10 @@ export function SearchIcon({ size = 14, ...rest }: IconProps) {
   return <Outline size={size} rest={rest}><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></Outline>;
 }
 
+export function ChevronLeftIcon({ size = 14, ...rest }: IconProps) {
+  return <Outline size={size} rest={rest}><path d="M15 6l-6 6 6 6" /></Outline>;
+}
+
 export function ChevronRightIcon({ size = 14, ...rest }: IconProps) {
   return <Outline size={size} rest={rest}><path d="M9 6l6 6-6 6" /></Outline>;
 }
@@ -390,6 +419,19 @@ export function LockIcon({ size = 12, ...rest }: IconProps) {
 /** A padlock, open: an edit that can be locked. */
 export function UnlockIcon({ size = 12, ...rest }: IconProps) {
   return <Outline size={size} rest={rest}><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 7.6-1.7" /></Outline>;
+}
+
+/** Three connected nodes: share a standalone link. */
+export function ShareIcon({ size = 13, ...rest }: IconProps) {
+  return (
+    <Outline size={size} rest={rest}>
+      <circle cx="18" cy="5" r="3" />
+      <circle cx="6" cy="12" r="3" />
+      <circle cx="18" cy="19" r="3" />
+      <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
+      <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
+    </Outline>
+  );
 }
 
 /** A circular arrow: load the page again (the hold panel's Reload). */

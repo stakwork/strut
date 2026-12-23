@@ -37,6 +37,55 @@ export function statusUpdate(input: unknown, runId: string | undefined): JobUpda
   };
 }
 
+/** A checklist's state for each of an ACP plan entry's. */
+const PLAN_STATES: Record<string, "todo" | "doing" | "done"> = { pending: "todo", in_progress: "doing", completed: "done" };
+
+/**
+ * The update a coding agent's plan makes: ACP's `plan` session update
+ * (agentclientprotocol.com, "Agent Plan"), its to-do list, which Claude
+ * Code's task tools and any ACP agent's plan arrive as and acp/prompt reads.
+ * Its entries are the checklist and the step in progress (else the next,
+ * else the last) is the line. A plan comes whole each time, as `items` is
+ * sent. One longer than `items` takes is the 8 entries from the one before
+ * the first that is not done. Undefined for a plan with no entries.
+ *
+ * `earlier`: the texts of the plan an earlier turn of the same thread left
+ * (`planTexts`). An agent that keeps its list across turns (Claude Code)
+ * sends those steps again; each one is marked `earlier: true`, first, and
+ * left out of the 8 (the last EARLIER_MAX of them are kept). A plan with no
+ * step of its own is sent as it is, unmarked.
+ */
+export function planUpdate(entries: unknown, runId: string | undefined, earlier?: ReadonlySet<string>): JobUpdateInput | undefined {
+  const all = planItems(entries);
+  if (!all.length) return undefined;
+  const old = earlier?.size ? all.filter((i) => earlier.has(i.text)) : [];
+  const own = old.length && old.length < all.length ? all.filter((i) => !earlier!.has(i.text)) : all;
+  const next = own.findIndex((i) => i.state !== "done");
+  const from = Math.max(0, Math.min((next < 0 ? own.length : next) - 1, own.length - 8));
+  const title = (own.find((i) => i.state === "doing") ?? own.find((i) => i.state === "todo") ?? own.at(-1)!).text;
+  const update = statusUpdate({ title, items: own.slice(from, from + 8) }, runId);
+  if (!update || own === all) return update;
+  const items = [...old.slice(-EARLIER_MAX).map((i) => ({ ...i, earlier: true })), ...(update.detail!["items"] as unknown[])];
+  return { ...update, detail: { ...update.detail, items } };
+}
+
+/** At most this many steps of earlier turns ride along on a plan. */
+export const EARLIER_MAX = 20;
+
+/** The texts of a plan's entries, all of them, as `planUpdate` reads them: what a turn leaves for the next one's `earlier`. */
+export function planTexts(entries: unknown): string[] {
+  return planItems(entries).map((i) => i.text);
+}
+
+function planItems(entries: unknown): Array<{ text: string; state: "todo" | "doing" | "done" }> {
+  if (!Array.isArray(entries)) return [];
+  return entries.flatMap((e: { content?: unknown; status?: unknown } | null) => {
+    const text = typeof e?.content === "string" ? e.content.trim().slice(0, 200) : "";
+    const state = PLAN_STATES[String(e?.status)];
+    return text && state ? [{ text, state }] : [];
+  });
+}
+
 /**
  * Progress (plans/live-feeds.md §4): `job.update { kind: "status", id:
  * <runId>, title, detail? }` to the run's JOB — its host's callback and
@@ -45,8 +94,9 @@ export function statusUpdate(input: unknown, runId: string | undefined): JobUpda
  * replaces it. With `items`, it carries the turn's checklist too
  * (`detail.items`), sent whole each time, as a to-do list is rewritten: no
  * item ids to keep straight. A workflow writes it between its steps; the
- * job and builder agents are granted it to narrate a long turn. Nothing
- * without a job.
+ * job and builder agents are granted it to narrate a long turn. A turn on a
+ * coding agent over ACP has its agent's own plan as the list too
+ * (`planUpdate`). Nothing without a job.
  */
 export default defineStep({
   type: "job/status",

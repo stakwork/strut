@@ -69,7 +69,7 @@ export function CreateDialog(props: {
           <textarea value={yamlStr} onInput={(e) => { setYamlStr((e.target as HTMLTextAreaElement).value); setError(""); }} rows={16} />
           <div class="dialog-hint">Define a name and a steps list of tools. Tools: http, log, if, loop, subflow, llm. Use depends: to set DAG edges.</div>
         </div>
-        {error && <div style="color:var(--danger);font-size:12px;margin-bottom:8px;">{error}</div>}
+        {error && <div style="color:var(--warning);font-size:12px;margin-bottom:8px;">{error}</div>}
         <div class="dialog-actions">
           <button class="btn" onClick={props.onClose}>Cancel</button>
           <button class="btn btn-primary" onClick={handleSubmit}>Create</button>

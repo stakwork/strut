@@ -9,14 +9,14 @@ import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
 import { editPrFixes, jobRoot, jobsCapability, readJobRecord } from "./jobs.js";
 import { PR_FIXES_MAX, STRUT_SENT, checksFixPrompt, createPrChecks, failedAt, outcomeOf, prOf, type PrChecksDeps } from "./pr-checks.js";
-import type { PrStatus } from "./steps/lib/github/pr-status.js";
+import type { PullRequestStatus as PrStatus } from "./steps/lib/git/_forge.js";
 import prChecksStep from "./steps/lib/job/pr-checks.js";
 import { fixPrompt } from "./apps/jamie/src/lib/pr.js";
 
 // A job's pull request fails its checks: strut sends the job one turn to fix
 // it (plans/pr-checks.md). The pure parts, the pass with every outside thing
 // stubbed, the step, and the whole path through a strut with GitHub's API
-// answered in-process.
+// answered in-process (another forge's is src/packages/forge.test.ts).
 
 const PR = "https://github.com/acme/app/pull/7";
 const PR2 = "https://github.com/acme/app/pull/8";
@@ -47,12 +47,13 @@ function prStatus(url: string, checks: Check[], state: PrStatus["state"] = "open
 }
 
 describe("pull request checks: the pure parts", () => {
-  it("prOf: a pull_request artifact's GitHub link, from its url or its content; anything else is none", () => {
-    assert.deepEqual(prOf({ kind: "pull_request", url: `${PR}/files` }), { url: PR, owner: "acme", repo: "app", number: 7 });
+  it("prOf: a pull_request artifact's link on any forge, from its url or its content; anything else is none", () => {
+    assert.deepEqual(prOf({ kind: "pull_request", url: `${PR}/files` }), { url: PR, repo: "acme/app", number: 7 });
     assert.equal(prOf({ kind: "pull_request", content: JSON.stringify({ url: PR }) })?.url, PR);
     assert.equal(prOf({ kind: "pull_request", content: PR })?.url, PR);
     assert.equal(prOf({ kind: "url", url: PR }), null, "only a pull request");
-    assert.equal(prOf({ kind: "pull_request", url: "https://gitlab.com/acme/app/-/merge_requests/7" }), null, "GitHub's alone");
+    assert.deepEqual(prOf({ kind: "pull_request", url: "https://gitlab.com/acme/app/-/merge_requests/7" }), { url: "https://gitlab.com/acme/app/-/merge_requests/7", repo: "acme/app", number: 7 });
+    assert.equal(prOf({ kind: "pull_request", url: "http://git.acme.test/acme/app/pulls/7" }), null, "never over plain http to another machine");
   });
 
   it("outcomeOf: merged or closed is over; a running check waits; failed only once none runs", () => {
@@ -88,9 +89,10 @@ describe("pull request checks: a pass", () => {
   });
 
   /** A job on file, and a pass over it with everything outside stubbed:
-   *  each pull request's state is `states[url]`, read as anyone with a
-   *  token. `launch` records each turn, or throws while `refuse` is set. */
-  async function harness(o: { prs?: string[]; reporter?: PrChecksDeps["reporter"]; token?: PrChecksDeps["token"]; now?: () => number } = {}) {
+   *  each pull request's state is `states[url]`, read as anyone (`read`
+   *  stands in for one that throws). `launch` records each turn, or throws
+   *  while `refuse` is set. */
+  async function harness(o: { prs?: string[]; reporter?: PrChecksDeps["reporter"]; read?: PrChecksDeps["read"]; now?: () => number } = {}) {
     await jobsCapability(dir).recordRun("j-1", { workflow: "job", runId: "r-1", actor: "alice" });
     const states: Record<string, PrStatus> = {};
     const reads: string[] = [];
@@ -101,10 +103,9 @@ describe("pull request checks: a pass", () => {
       dataDir: dir,
       artifacts: async () => (o.prs ?? [PR]).map((url) => ({ kind: "pull_request", url, runId: "r-1" })),
       reporter: o.reporter ?? (async () => ({ conversation: "alice/c-1", actor: "alice", principal: "alice", model: "claude-sonnet-5-5" })),
-      token: o.token ?? (async (principal) => (principal ? "tok" : undefined)),
-      read: async (_token, pr) => {
+      read: async (pr, who) => {
         reads.push(pr.url);
-        return states[pr.url]!;
+        return o.read ? o.read(pr, who) : states[pr.url]!;
       },
       busy: () => flags.busy,
       launch: async (l) => {
@@ -244,14 +245,20 @@ describe("pull request checks: a pass", () => {
     assert.deepEqual(Object.keys((await h.fixes()) ?? {}).sort(), [PR, PR2]);
   });
 
-  it("no token, or a turn that woke no conversation: not read, nothing sent; a missing token is warned once", async () => {
-    const noToken = await harness({ token: async () => undefined });
-    noToken.states[PR] = prStatus(PR, [["build", "failed"]]);
+  it("a read the forge refuses (no token for the person), or a turn that woke no conversation: nothing sent; a refused read is warned once", async () => {
+    const asWho: string[] = [];
+    const noToken = await harness({
+      read: async (_pr, who) => {
+        asWho.push(who.principal ?? "");
+        throw new Error("github_unauthorized: no token");
+      },
+    });
     await noToken.checks.check();
     await noToken.checks.check();
-    assert.equal(noToken.reads.length, 0);
+    assert.deepEqual(asWho, ["alice", "alice"], "read as the turn's person");
     assert.equal(noToken.launches.length, 0);
     assert.equal(noToken.warnings.length, 1, "once per process");
+    assert.match(noToken.warnings[0]!, /not read for alice: github_unauthorized/);
 
     await rm(dir, { recursive: true, force: true });
     const nowhere = await harness({ reporter: async () => ({ actor: "alice", principal: "alice" }) });
@@ -267,13 +274,13 @@ describe("pull request checks: a pass", () => {
     assert.equal(h.reads.length, 0);
   });
 
-  it("with a url, that PR alone; a url that is no GitHub PR is refused", async () => {
+  it("with a url, that PR alone; a url that is no pull request is refused", async () => {
     const h = await harness({ prs: [PR, PR2] });
     h.states[PR] = prStatus(PR, [["build", "passed"]]);
     h.states[PR2] = prStatus(PR2, [["build", "passed"]]);
     await h.checks.check({ url: `${PR2}/checks` });
     assert.deepEqual(h.reads, [PR2]);
-    await assert.rejects(h.checks.check({ url: "https://example.com/pr/1" }), /not a GitHub pull request's URL/);
+    await assert.rejects(h.checks.check({ url: "https://example.com/pr/1" }), /not a pull request's URL/);
   });
 
   it("a call while a pass runs gets that pass and starts nothing", async () => {

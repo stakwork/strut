@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 
 import { createStrut, type Strut } from "./createStrut.js";
 import type { RunEvent, StepContext } from "./core.js";
+import type { RunsCapability } from "./runs.js";
 import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
 import { ORCHESTRATOR_WORKFLOW } from "./orchestrator-seed.js";
@@ -242,20 +243,37 @@ describe("conversation/start: a package starts a chat with the assistant", () =>
 
     const about = (await req("/conversations?about=ws-1", { actor: "bob" })).body.conversations as any[];
     assert.deepEqual(about.map((c) => c.id), [again.session, one.session], "the chats about ws-1, newest first");
-    assert.deepEqual([about[1].title, about[1].about, about[1].from, about[1].startedBy], ["Set up one", "ws-1", PKG, "bob"], "titled by its job; who started it is still the person");
+    assert.deepEqual([about[1].title, about[1].about, about[1].from, about[1].startedBy], ["Set up one", ["ws-1"], PKG, "bob"], "titled by its job; who started it is still the person");
     assert.equal((await req("/conversations?about=ws-1", { actor: "carol" })).body.conversations.length, 0, "the viewer's own");
     const all = (await req("/conversations", { actor: "bob" })).body.conversations as any[];
-    assert.ok(all.some((c) => c.id === other.session && c.about === "ws-2"));
+    assert.ok(all.some((c) => c.id === other.session && c.about?.join() === "ws-2"));
 
     // Archived, it is still the chat about the node.
     await req("/conversations/update", { method: "POST", body: { session: one.session, archived: true }, actor: "bob" });
     assert.deepEqual(((await req("/conversations?about=ws-1", { actor: "bob" })).body.conversations as any[]).map((c) => c.id), [again.session, one.session]);
 
-    // A package's page may ask it — about a node only.
+    // A package's page may ask it, and list its viewer's own chats (plans/work-about-a-node.md).
     const page = { app: { name: `${PKG}/app`, version: "v1" }, actor: "bob", services: strut.services, runId: "r-page", path: "step_run/conversation/list" } as unknown as StepContext;
     const listed = (await listStep.run({ about: "ws-2" }, page)) as { conversations: any[] };
     assert.deepEqual(listed.conversations.map((c) => c.id), [other.session]);
-    await assert.rejects(() => listStep.run({}, page) as Promise<unknown>, /not available to an app's page/);
+    assert.deepEqual(((await listStep.run({}, page)) as { conversations: any[] }).conversations.map((c) => c.id).sort(), [again.session, other.session].sort(), "its viewer's own, archived left out");
+    await assert.rejects(() => listStep.run({ everyone: true }, page) as Promise<unknown>, /an admin's/);
+    await assert.rejects(() => listStep.run({}, { ...page, actor: undefined } as unknown as StepContext) as Promise<unknown>, /not available to an app's page/);
+  });
+
+  it("a new chat's first turn carries its node (run/launch { about }): linked as the person when strut writes the chat", async () => {
+    const { strut, req, idle } = await boot();
+    const runs = (strut.services as { runs: RunsCapability }).runs;
+    const session = "bob/0123456789ab";
+    // Returned before the chat is on file: the link rides with the launch.
+    const jamie = { actor: "bob", app: { name: "strut/jamie", version: "v1", firstParty: true } };
+    await runs.launch({ workflow: ORCHESTRATOR_WORKFLOW, input: { prompt: "hi", session }, about: "ws-9" }, jamie);
+    await idle();
+    const row = ((await req("/conversations?about=ws-9", { actor: "bob" })).body.conversations as any[]).map((c) => [c.id, c.about]);
+    assert.deepEqual(row, [[session, ["ws-9"]]]);
+    const view = (await req(`/conversations/item?id=${encodeURIComponent(session)}`, { actor: "bob" })).body;
+    assert.deepEqual((view.about as any[]).map((l) => [l.node, l.by, !!l.auto]), [["ws-9", "bob", false]], "the person's link: no pass undoes their unlink");
+    await assert.rejects(() => runs.launch({ workflow: "job", input: { prompt: "x" }, about: "ws-9" }, jamie), /holds no chat/);
   });
 
   it("refuses with no person, inside a job's run and in a trial; a host's launch with `prepared` in its input is a model's turn", async () => {

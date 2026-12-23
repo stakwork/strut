@@ -12,11 +12,17 @@ export const TICKET_PARAM = "ticket";
  *  hash) without it — every other param exactly as it was written. Null
  *  when there is none. */
 export function takeTicket(href: string): { ticket: string; url: string } | null {
+  const taken = takeParam(href, TICKET_PARAM);
+  return taken && { ticket: taken.value, url: taken.url };
+}
+
+/** Param `name` of `href`, and the same URL without it, as `takeTicket`. */
+export function takeParam(href: string, name: string): { value: string; url: string } | null {
   const url = new URL(href);
-  const ticket = url.searchParams.get(TICKET_PARAM);
-  if (ticket === null) return null;
-  const kept = url.search.slice(1).split("&").filter((part) => part && paramName(part) !== TICKET_PARAM);
-  return { ticket, url: url.pathname + (kept.length ? `?${kept.join("&")}` : "") + url.hash };
+  const value = url.searchParams.get(name);
+  if (value === null) return null;
+  const kept = url.search.slice(1).split("&").filter((part) => part && paramName(part) !== name);
+  return { value, url: url.pathname + (kept.length ? `?${kept.join("&")}` : "") + url.hash };
 }
 
 /** A query part's name, decoded as URLSearchParams decodes it. */

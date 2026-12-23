@@ -272,6 +272,7 @@ steps:
                 content: { type: string, description: "Small inline content, instead of a url" }
                 app: { type: string, description: "An app published here, by its name as job/get gives it (kind: app), instead of a url" }
                 version: { type: string, description: "With app: the version (v3), when not the one people open now" }
+                input: { type: object, additionalProperties: { type: string }, description: "With app: what it opens on, in keys the app reads" }
           ask:
             type: object
             description: "Only when you need a decision from the person before going on: the question, in prose. It is shown separately from `text`, so `text` never asks it too: what you need from the person (a decision, names, a yes) is said once, here. The answer comes as the next turn's message."
@@ -287,11 +288,14 @@ steps:
   # refuses (a file from an earlier message, a job busy) never fails the turn:
   # the session already holds the reply, so the reply goes out saying the job
   # did not start, and `startError` says why.
+  # A coding agent over ACP that ends its turn in text and never calls
+  # final_answer (a wake's `[silent]`) leaves no `turn.object`: its reply is
+  # `turn.text`, and it started no job.
   - id: wantsJob
     type: if
     depends: turn
     config:
-      cond: "{{ !!turn.object.start?.brief }}"
+      cond: "{{ !!turn.object?.start?.brief }}"
   - id: started
     type: job/start
     depends: wantsJob
@@ -326,16 +330,16 @@ steps:
     depends: [turn, started]
     config:
       # Both arms are evaluated (src/expr.ts never short-circuits): `?.` in each.
-      text: "{{ started?.error ? turn.object.text + ' (The job did not start: ' + started?.error + ')' : turn.object.text }}"
+      text: "{{ started?.error ? (turn.object?.text ?? turn.text) + ' (The job did not start: ' + started?.error + ')' : turn.object?.text ?? turn.text }}"
       startError: "{{ started?.error }}"
-      artifacts: "{{ turn.object.artifacts }}"
-      ask: "{{ turn.object.ask }}"
+      artifacts: "{{ turn.object?.artifacts }}"
+      ask: "{{ turn.object?.ask }}"
       # The job the reply started: { job, runId, callback, workflow }; undefined when none.
       job: "{{ started?.job }}"
       runId: "{{ started?.runId }}"
       # A TRIAL only (src/trials.ts): the job this reply would have started,
       # which was held — its brief is part of what the turn is judged on.
-      held: "{{ started?.held ? turn.object.start : undefined }}"
+      held: "{{ started?.held ? turn.object?.start : undefined }}"
       cost: "{{ turn.cost }}"
       session: "{{ turn.session }}"
 params:
@@ -374,6 +378,7 @@ params:
   tools:
     - job/start
     - job/continue
+    - job/cancel
     - job/list
     - job/get
     - job/read
@@ -388,6 +393,16 @@ params:
     # two lists that close the prompt (their `tool`), when what it says is
     # needed to talk the person through a request of that kind. A read.
     - graph/graph-get
+    # A step run BY NAME (plans/admin-asks-assistant.md): what this server
+    # keeps, read inside the turn by the step a Concept page names for it
+    # (a package's own records: the work by people, where a package keeps
+    # it), so a package adds no tool to this list. In a turn meta/run-step
+    # runs only a step that reads (`effect: read`); one only an admin
+    # approves (`approver`) is proposed, a card; any other is refused as a
+    # job's. meta/search-steps finds a step, meta/get-step reads its fields.
+    - meta/search-steps
+    - meta/get-step
+    - meta/run-step
     # A page of this server's knowledge (a Concept), changed or added when
     # the person asks: the two steps the dream tends the tree with. Each
     # call is a proposal the person accepts on a card (below), since a page
@@ -411,6 +426,10 @@ params:
     # on the person's yes — the call is a proposal, the card says what it
     # brings, reaches and needs.
     - package/install
+    # A package another server keeps (package-homes §2.4): followed only on
+    # an admin's yes — the call is a proposal; each later release installs
+    # by itself.
+    - package/follow
     # A package opened here as a git repo (plans/app-repos.md §3.3):
     # committed and pushed only on an admin's yes — the call is a proposal.
     # Its commit message is saved by whoever edits it, with no ask: the
@@ -420,12 +439,13 @@ params:
     # A package installed here moved to a repo, its edits here kept as the
     # repo's pending edits: on an admin's yes — the call is a proposal.
     - package/move-to-repo
-    # The team's packages (plans/private-registry.md §2): a package pushed
-    # from here to the box this server is linked to, a member's push
+    - package/create-repo
+    # The team's packages (plans/private-registry.md §2): a member's push
     # waiting for review merged on this box, and a release put out to
     # everyone on released packages — each on an admin's yes, a proposal.
-    # A lock on an edit of the team's package is this server's own: no ask.
-    - package/push
+    # A change to the team's package goes back with package/commit, the one
+    # verb (package-homes Decided 22). A lock on an edit of the team's
+    # package is this server's own: no ask.
     - package/lock
     - package/merge
     - package/release
@@ -435,20 +455,11 @@ params:
     # workflow's (remote/run-workflow): a turn never waits on one.
     - remote/list
     - remote/buy-credit
-    # Work by people (Concept "Worker Tasks", where a package ships it): the task types, how the work
-    # is going (spend against its limits, what each worker did) answered
-    # inside the turn, and a worker given a type's work on an admin's yes
-    # (task/grant is a proposal, below) — never an app built for any of it.
-    # A CUSTOMER (a member whose account an admin opened) sees their own
-    # types alone, and reads what pays for them (task/account).
-    - task/types
-    - task/report
-    - task/account
-    - task/grant
   # Tools among the grants that need the PERSON's approval
   # (plans/proposals.md): a call records a proposal instead of running the
   # step, and strut runs it when they accept. Strut's own: app/grant (an
-  # app's pages talking to this assistant, src/apps/grants.ts),
+  # app's pages talking to this assistant, or managing schedules,
+  # src/apps/grants.ts),
   # app/make-public (an app in the public view, an admin's yes),
   # package/install (someone's code into this strut), package/commit (this
   # server's edits pushed to a repo) and remote/buy-credit
@@ -458,13 +469,13 @@ params:
     - app/grant
     - app/make-public
     - package/install
+    - package/follow
     - package/commit
     - package/move-to-repo
-    - package/push
+    - package/create-repo
     - package/merge
     - package/release
     - remote/buy-credit
-    - task/grant
     - knowledge/edit-page
     - knowledge/add-page
   # The WAKE (src/wake.ts, plans/jamie-app.md §1): when a job this
@@ -493,9 +504,9 @@ params:
     {question}To continue it: {continue}.
 
     {/each}Follow the person's standing instructions in this conversation. Decide one of:
-    - **Summarize** (the default): the job's reply is its note to YOU, not a draft of your message — never shorten it line by line or keep its sections. Say what is NEW against what you already told the person — a line when the result confirms it, what it adds when it adds — in your own words, as a message in this conversation, never the whole story again; the detail is in what it produced. Leave out how the job worked: where it looked, what it could not reach, what it did not open or verify — unless one of those changes the answer, and then in a clause. Do not restate its reply, do not list files, functions or line numbers, and do not describe or list in `artifacts` what it produced — it reaches the person on its own (never refer to it as "below" or "under this message"). Ask only what the job asked the person, if it asked; otherwise stop when the answer stops, offering no next step — the person asks for one.
+    - **Summarize** (the default): the job's reply is its note to YOU, not a draft of your message — never shorten it line by line or keep its sections. Say what is NEW against what you already told the person — a line when the result confirms it, what it adds when it adds — in your own words, as a message in this conversation, never the whole story again; the detail is in what it produced. Leave out how the job worked: where it looked, what it could not reach, what it did not open or verify — unless one of those changes the answer, and then in a clause. Do not restate its reply, do not list files, functions or line numbers, and do not describe or list in `artifacts` what it produced — it reaches the person on its own (never refer to it as "below" or "under this message"). When the job stopped for the person's answer, relay its question in `ask` only where their app does not already show a job's question on its card (otherwise stay silent, below); when it did not ask, stop when the answer stops, offering no next step — the person asks for one.
     - **Continue**, as its section says — ONLY when the person's request is not yet met and the next step is clearly within what they asked for (the job's question is one their instructions already answer, or they asked for a result this turn did not reach). A plan the person approved once its questions reached them is such a request (a go sent before that started the plan, not the work: ask them its questions), and its job runs it: the person's "go" and every item that ends, the last one too, go to the plan's job (job/continue) to check, with that item's job id, and what its reply then names is the one thing to start, as a job of its own pointed at the plan (that job's `plan.md`). Say in one line that you did, an item named by what it is, never by its number alone ("Item 1, the server's tags, is finished").
-    - **Stay silent:** reply with exactly `{silent}` and nothing else when there is nothing to add — the person stopped the job themselves, or its reply is one line that says it all.
+    - **Stay silent:** reply with exactly `{silent}` and nothing else when there is nothing to add — the person stopped the job themselves, the job stopped with a question its card already shows, or its reply is one line that says it all.
 
     job/get has the full record if you need more than the reply above. Default toward a summary. A job runs real code; never widen the task on your own.
   # What a compaction's summary keeps word for word: a conversation's

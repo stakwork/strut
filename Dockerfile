@@ -105,7 +105,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.12.1 /uv /uvx /usr/local/bin/
 # (stakwork/stakgraph), one per arch, pinned by version: a bump is the line
 # below. Here with the other pinned tools, above the source, so the layer is
 # the same from one image to the next and a box pulls it once.
-ARG STAKGRAPH_VERSION=0.4.425
+ARG STAKGRAPH_VERSION=0.4.426
 RUN curl -fsSL "https://github.com/stakwork/stakgraph/releases/download/v${STAKGRAPH_VERSION}/stakgraph-$(uname -m)-unknown-linux-musl.tar.gz" \
     | tar xz --no-same-owner -C /usr/local/bin stakgraph
 
@@ -184,6 +184,14 @@ ENV STRUT_WORKSPACE_BACKEND=fs \
     STRUT_WORKSPACE=/data/workspace \
     STRUT_MODEL_DIR=/data/models \
     NODE_ENV=production
+
+# strut's heap may grow to half the memory it has: the container's limit, or
+# the machine's without one. Node's own default is about 4 GB however large
+# the box (a 16 GB box: 4 GB, now 8; a 64 GB box: 4, now 32); the other half
+# is left to the stack beside it (Neo4j, voice) and to memory outside the heap.
+# A box sets its own NODE_OPTIONS to change it. A program strut starts gets
+# none of it: shell.ts hands a child PATH, HOME and the like alone.
+ENV NODE_OPTIONS=--max-old-space-size-percentage=50
 
 # The commit this image is built from (publish-image.yml passes it; unset,
 # package.json's version): `strut move` only moves between equal builds.

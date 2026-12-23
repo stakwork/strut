@@ -205,7 +205,12 @@ grant's spend is outside the run's own cap. Tests: `src/mothership.test.ts`
   `pricing` (USD per million tokens) only where strut knows the model's own
   rate (today Maple's, Numes' and Token Factory's; aieo's flat per-provider rate is not a price, and
   prices and windows are to come from bifrost's datasheet:
-  plans/aieo-in-strut.md §6–7), and whether it is `available`: listed in
+  plans/aieo-in-strut.md §6–7), its prompt-cache policy `cache` (`promptCachePolicy`,
+  `src/aieo/cache.ts`: `mode: "timed" | "implicit" | "none"`, guaranteed `ttlMs`
+  for Anthropic 5m/1h and OpenAI GPT-5.6+ 30m, `effortInvalidates` — best-effort
+  providers Google Gemini 4, xAI, older OpenAI, OpenRouter non-Anthropic, Maple,
+  Numes and Token Factory are `"implicit"`, while `openrouter/anthropic/*` and
+  custom/gateway-only providers are `"none"`), and whether it is `available`: listed in
   `STRUT_MODELS` when the host sets it (`listed: true`; the pickers then
   show only those), else its provider has a key (never values); plus the
   default. The step editor offers the same catalog as a datalist on
@@ -319,6 +324,81 @@ grant's spend is outside the run's own cap. Tests: `src/mothership.test.ts`
   A 5 MB (2600×2600) JPEG edits on xAI, OpenRouter (FLUX.2 klein) and OpenAI,
   direct and through the gateway: no downscale.
 
+- **`decide` core step** (`src/steps/core/decide.ts`, specs/SPEC.md §4.1.6b).
+  Typed questions about one state, answered by a DECISION model:
+  `{ state, questions: { <name>: { type: boolean | choice | score,
+  instructions, criteria? } }, attachments?, model?, provider? }` →
+  `{ answers, model, usage, cost, unseen? }`, each answer `{ type: boolean, probability }`, `{ type:
+  choice, choice, probabilities? }` or `{ type: score, score,
+  probabilities? }`. No text is written: it is the judgment in a workflow's
+  control flow (route, gate, rank), branched on with an `if`. It is the AI
+  SDK's `experimental_decide` through `src/evaluate.ts` (`modelEvaluate`),
+  the decider `graph/walk` already used, on the model
+  `resolveEvaluationModel` (llm.ts) picks: a decision model aieo knows
+  (`isDecisionModel`: Gemini Decision, `google/gemini-decision-2`) through
+  `resolveMediaModel("decision", …)`; TypeSafe's `jev`; else any language
+  model wrapped in the SDK's `DecisionLanguageModel` (one structured-output
+  call, no probabilities for choice or score).
+
+  **Files** (`attachments`, as the agent step's: default `true`, the files
+  the run was launched with — a screenshot a person attached in a chat that
+  started the job — `false` none, a list those files of the run; here and in
+  `graph/walk`, whose every hop shows them): read by `attachedFiles`
+  (src/ai/attachments.ts), turned into parts after the state by
+  `decisionParts` (src/evaluate.ts), each named `[attachment] <name>
+  (<type>)` and then shown as a file when the resolved model takes its type
+  (`ResolvedEvaluationModel.media`: Gemini Decision directly images, PDFs,
+  audio and video, aieo `decisionMedia`; through a gateway png, jpeg, webp
+  and gif, the only file the OpenAI-compatible client sends being an image
+  URL; jev png and jpeg; the language-model adapter images), else as its
+  text (text, Word), else named in `unseen` and left out — a person's PDF
+  never fails a walk on a gateway that cannot carry it. Live 2026-12-18: a
+  checkout screenshot ("Payment failed, card declined") beside "why does
+  this keep happening?" moved "is it Billing?" from 0.32 to 0.99 and the
+  walk's start from Auth to Billing, for ~1,100 more input tokens
+  ($0.0001), directly and through the Mothership alike. `decisionState`
+  sends a JSON list as one value: the SDK reads a bare array as parts.
+
+  No model (here, in
+  `graph/walk` and the builder's walk tool): `DEFAULT_DECISION_MODEL`,
+  Gemini Decision, where Google can answer (`googleReachable`: a gateway
+  hook on the call, or a Google key in the secret store or env, and never
+  when the host's `STRUT_MODELS` names no `google/` model, which stadeum
+  writes only for the providers its gateway has a key for); else jev when
+  its key is set; else the deployment's language model. Through a stadeum
+  gateway whose admin has saved a model list, each person's virtual key
+  allows only the listed models, and that list comes from
+  `GET /llm/models`, which has no decision model: the call is refused
+  ("not allowed for virtual key") until stadeum allows it. Not in
+  `GET /llm/models` (chat models). Spends like `llm`: `SPENDING_STEPS`,
+  `PAID_OR_SHELL`, `PAID_OR_SHELL_STEPS`, verify's paid steps,
+  `ALWAYS_IN_REACH`.
+
+  **Gemini Decision** (released 2026-12-15): Gemini's Decisions API,
+  `POST /v1beta/decisions` with the Gemini key, not `generateContent`; a
+  question's type is `noul` (boolean), `choice` or `score`; 2 to 255 options
+  or levels; questions are answered in parallel against the shared input,
+  which is billed once: $0.10 per million input tokens, no output tokens
+  (`GEMINI_DECISION_PRICES` in aieo until the datasheet has the row; the
+  Mothership's datasheet has had `gemini/gemini-decision-2` at `1e-7` per
+  token, `mode: decisions`, since its 2026-12-07 image). `@ai-sdk/google`
+  ≥ 4.0.141 calls it natively (`decisionModel`); before that its
+  `evaluationModel` was a structured-output wrapper. A reply whose answers
+  are not exactly the questions asked fails the call, and a refusal of any
+  one question fails all of them (`Experimental_DecisionRefusalError`).
+  **Through the gateway** a grant sends it to the OpenAI-compatible route's
+  OpenAI Decisions API, `<gateway>/openai/v1/decisions`, the model named
+  `gemini/gemini-decision-2` (`@ai-sdk/openai`'s `decisionModel`); Bifrost
+  (core v1.16, transports v2.6.0) hands it to its gemini provider, which
+  calls `/v1beta/decisions`. Probed live 2026-12-18 against
+  `ghcr.io/stakwork/mothership:stable`: 200 in ~200 ms, the gateway's log
+  priced the call as strut did, but the Mothership's own budget hook counted
+  it as $0 (`callUsageOf` in its `internal/hooks/llm_posthook.go` reads
+  only chat, responses and image results), so a decision call is not yet
+  held to a person's cap. A virtual key needs `key_ids: ["*"]` on its
+  gemini entry, as Stadeum writes it, or the gateway answers
+  `no_key_supports_model`.
+
 ## Files
 
 What each file and folder in this area is, in the order of the tree.
@@ -329,11 +409,11 @@ the npm package `aieo` (plans/aieo-in-strut.md), built from `src/aieo/` for the 
 
 ### `src/aieo/`
 
-aieo, the model layer (moved from stakwork/stakgraph's mcp/src/aieo, history kept): model names → a working AI SDK client (resolve.ts: aliases, `provider/id`, the OpenRouter prefix trap; provider.ts: keys and their companion headers, each provider's client and quirks — thinking rules, Maple's reasoning efforts, gateway paths — output caps, context windows, prices, `computeSessionCost`; the MODEL CATALOG, bifrost's datasheet as data — `loadModelCatalog`, the gateway's key rule, `getModelPrice`, consulted after Maple's and Numes' own tables and before the hand-kept ones, and an image model's prices (`getImagePrice`: image tokens or per image, never OpenRouter's rows, which are not what it charges; `computeImageCost`); `STRUT_MODEL_CATALOG`; MEDIA MODELS — `getMediaModel(kind, provider)` / resolve.ts `resolveMediaModel`: one `connect` (key, gateway, headers, fetch) shared with `getModel`, and one table, `MEDIA_MODELS`, of which providers make each kind (`image`: openai, google, xai, openrouter) and how each rides a gateway's OpenAI-compatible route — openrouter as the gateway's `openrouter-images` custom provider, Bifrost's own having no image generation — and which of them the gateway also EDITS for (`routedEdits`: openai, google); `mediaProviders(kind, edit?)`; a response's reported cost (`usage.cost`, xAI's ticks) put on the call's provider metadata, `mediaCostOf`; a kind is one more key in the table), the web tools (search.ts: native Anthropic or Exa; fetch.ts: native or a guarded HTTP fetch, citations), usage, and the helpers its npm users call (`callModel`, `ConversationStorage`). Strut imports it only through `loadAieo()` (llm.ts), lazily: its index loads every provider SDK. Its own env reads go through `env.ts` (`useEnv`), the one file env.test.ts lets read `process.env`. Its five suites sit beside the sources; the npm package is `aieo/` at the root
+aieo, the model layer (moved from stakwork/stakgraph's mcp/src/aieo, history kept): model names → a working AI SDK client (resolve.ts: aliases, `provider/id`, the OpenRouter prefix trap; cache.ts: pure, zero-dependency `promptCachePolicy(provider, modelId, requestedTtl?)` and `splitCanonicalModel` — single source of truth for per-provider prompt-cache behavior: Anthropic timed 5m/1h, OpenAI GPT-5.6+ timed 30m, Google/xAI/pre-5.6 OpenAI/OpenRouter non-Anthropic/Maple/Numes/Token Factory implicit best-effort, `openrouter/anthropic/*` and custom/gateway providers/ACP none — re-exported from provider.ts and index.ts; provider.ts: keys and their companion headers, each provider's client and quirks — thinking rules, Maple's reasoning efforts, gateway paths — output caps, context windows, prices, `computeSessionCost`; the MODEL CATALOG, bifrost's datasheet as data — `loadModelCatalog`, the gateway's key rule, `getModelPrice`, consulted after Maple's and Numes' own tables and before the hand-kept ones, and an image model's prices (`getImagePrice`: image tokens or per image, never OpenRouter's rows, which are not what it charges; `computeImageCost`); `STRUT_MODEL_CATALOG`; MEDIA MODELS — `getMediaModel(kind, provider)` / resolve.ts `resolveMediaModel`: one `connect` (key, gateway, headers, fetch) shared with `getModel`, and one table, `MEDIA_MODELS`, of which providers make each kind (`image`: openai, google, xai, openrouter; `decision`: google, Gemini Decision, with `isDecisionModel` saying which names are one) and how each rides a gateway's OpenAI-compatible route — openrouter as the gateway's `openrouter-images` custom provider, Bifrost's own having no image generation — and which of them the gateway also EDITS for (`routedEdits`: openai, google); `mediaProviders(kind, edit?)`; a response's reported cost (`usage.cost`, xAI's ticks) put on the call's provider metadata, `mediaCostOf`; a kind is one more key in the table), the web tools (search.ts: native Anthropic or Exa; fetch.ts: native or a guarded HTTP fetch, citations), usage, and the helpers its npm users call (`callModel`, `ConversationStorage`). Strut imports it only through `loadAieo()` (llm.ts), lazily: its index loads every provider SDK (`src/aieo/cache.ts` alone has zero dependencies so strut can import it synchronously). Its own env reads go through `env.ts` (`useEnv`), the one file env.test.ts lets read `process.env`. Its six suites sit beside the sources; the npm package is `aieo/` at the root
 
 ### `src/llm.ts`
 
-resolveModel()/listModelOptions()/loadAieo(): strut's glue over aieo's resolve.ts (src/aieo/) — the chat, agent + llm steps resolve model NAME → provider/id/LanguageModel/output cap here; keys via ctx.services.secrets (store → env); backs GET /llm/models. Also the `llmAuth` seam (plans/mothership-cost-control.md §1): a host hook that returns {apiKey, baseUrl, headers} per call, consulted before the client is built; `stepAuth(ctx)` builds a step's call context. `resolveMediaModel(kind, opts)`: the same for a media model (the `image` step) — the grant's gateway when it routes that kind for the provider (for an `edit`, edits it), else direct only where the grant allows (`direct`), else refused before anything is sent
+resolveModel()/resolveCanonicalModel()/listModelOptions()/loadAieo(): strut's glue over aieo's resolve.ts (src/aieo/) — the chat, agent + llm steps resolve model NAME → provider/id/LanguageModel/output cap here; keys via ctx.services.secrets (store → env); backs GET /llm/models (each `ModelOption` carries `cache` from `promptCachePolicy`). `resolveCanonicalModel` is the keyless canonical resolver (built-in providers/aliases, `STRUT_PROVIDERS`, gateway-only `STRUT_MODELS`) used for conversation launch effort-lock checks. Also the `llmAuth` seam (plans/mothership-cost-control.md §1): a host hook that returns {apiKey, baseUrl, headers} per call, consulted before the client is built; `stepAuth(ctx)` builds a step's call context. `resolveMediaModel(kind, opts)`: the same for a media model (the `image` step, a decision model) — the grant's gateway when it routes that kind for the provider (for an `edit`, edits it), else direct only where the grant allows (`direct`), else refused before anything is sent
 
 ### `src/media.ts`
 

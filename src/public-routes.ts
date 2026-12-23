@@ -35,31 +35,36 @@
 import { INVITE_PREVIEW_HEADERS, PEEL_ICON, PEEL_ICON_PATH, invitePreviewPage } from "./invite-preview.js";
 import type { Context, Hono } from "hono";
 import type { Flow, RunEvent, StepRegistry } from "./core.js";
+import { RunArchiveError } from "./run-archive.js";
 import type { RunStore } from "./store.js";
 import { summarizeFromEvents } from "./store.js";
 import type { WorkspaceStore } from "./workspace.js";
 import type { ArtifactsCapability } from "./capabilities.js";
-import type { BuildInfo } from "./apps/build.js";
+import { withFileLinks, type BuildInfo } from "./apps/build.js";
 import { artifactIdOf } from "./artifact-refs.js";
 import type { PublicSurfaceService } from "./public-surface.js";
 import type { ListedRunnable, PublicSales } from "./public-runnable.js";
 import { appOfDomain, declaredPaths, outputOnlySummary as outputOnly, publicEvent, publicSummary, relativeFile, stepHelpers } from "./public-surface.js";
 import { runsPage } from "./runs.js";
+import { blankSecrets, runSecrets } from "./run-secrets.js";
 import { searchWorkflows } from "./search.js";
 import { resolveStep } from "./steps/registry.js";
 import { zodToFields } from "./ai/schemaHelpers.js";
-import { isPublicRunToken, presentedRunToken, publicRunToken, VISITOR_HEADER, visitorOf } from "./auth.js";
+import { fileLinkOf, FILE_LINK_PREFIX, isPublicRunToken, presentedRunToken, publicRunToken, VISITOR_HEADER, visitorOf } from "./auth.js";
+import { smallPicture } from "./file-links.js";
 import { isPriced, runnableReserve } from "./public-runnable.js";
 import { parseAuthorization, tokenRefusal, type VerifiedToken } from "./l402.js";
 import { CREDIT_PURCHASE_MAX_USD, CREDIT_PURCHASE_MIN_USD, type Credit, type CreditRefusal } from "./public-credit.js";
 import { microsToUsd, priceOf, usdToMicros, type Micros } from "./payments/ledger.js";
-import { PUBLIC_LAUNCHES_PER_MINUTE, PUBLIC_RUN_BODY_MAX_BYTES, PUBLIC_RUN_FILES_BODY_MAX_BYTES, PUBLIC_RUN_KEY_MAX, PUBLIC_RUN_WAIT_MAX_S, type PublicRuns } from "./public-runs.js";
+import { PUBLIC_LAUNCHES_PER_MINUTE, PUBLIC_RUN_BODY_MAX_BYTES, PUBLIC_RUN_FILES_BODY_MAX_BYTES, PUBLIC_RUN_FILES_MAX_BYTES, PUBLIC_RUN_KEY_MAX, PUBLIC_RUN_WAIT_MAX_S, type PublicRuns } from "./public-runs.js";
 import { parseAttachments, type Attachment } from "./ai/attachments.js";
 import type { PublicTools } from "./public-tools.js";
 import { defaultVisitorAddress } from "./visitor-address.js";
 import { JOIN_EXPIRED_HEADERS, JOIN_HEADERS, joinClaimedPage, joinExpiredPage, joinLang, joinPage, joinQrScript } from "./public-join.js";
 import type { ShortInviteResolution } from "./payments/invites.js";
 import { renamedApp } from "./apps/renamed.js";
+import { budgetRefusal, type BudgetRefusal } from "./pulse.js";
+import { TEST_HEADER } from "./tests.js";
 
 export interface PublicRouteDeps {
   surface: PublicSurfaceService;
@@ -77,16 +82,14 @@ export interface PublicRouteDeps {
   liveStatus: (workflow: string, runId: string) => string;
   /** Requests per visitor address per minute (`PUBLIC_REQUESTS_PER_MINUTE`). */
   ratePerMinute?: number;
-  /** Whose budget a request counts against when it is not its address's:
-   *  a key and that key's limit a minute. createStrut's counts a request
-   *  carrying an ACTIVE worker's visitor session under that worker
-   *  (plans/human-steps.md §5.2, `TASK_REQUESTS_PER_MINUTE`), so a room of
-   *  workers behind one address is not one budget. Undefined: the address's. */
-  budgetKey?: (c: Context) => { key: string; limit: number } | undefined;
   /** Who a request is from (src/visitor-address.ts): the socket's peer, or
    *  `x-forwarded-for` read through the TRUSTED proxies createStrut was
    *  booted with. Absent: the default set. */
   visitorAddress?: (c: Context) => string;
+  /** Does this request carry a live load test's token from that test's
+   *  address (src/tests.ts `passes`)? Then the per-address budgets do not
+   *  hold for it. Absent: none does. */
+  passes?: (c: Context) => boolean;
   /** This server's base as the request reached it (an origin plus any
    *  mount path), for the apps' share links. Absent: the request's origin. */
   baseOf?: (c: Context) => string;
@@ -99,6 +102,15 @@ export interface PublicRouteDeps {
   };
   /** The headers an app's document is served with (it runs: it is the app). */
   documentHeaders?: (path: string) => Record<string, string>;
+  /** The app that opens in place of `name` while `name` is not in the public
+   *  view: for `strut/tasks`, the box's worker page (src/apps/tasks-link.ts
+   *  `boxWorkerPage`). Null or left out: none. */
+  standIn?: (name: string) => Promise<string | null | undefined>;
+  /** A LINKED BOX's page in the public view (`PublicApp.peer`,
+   *  plans/peer-work-pages.md): copy the version that peer has live, when
+   *  it is new, before the page is listed or served
+   *  (src/apps/peer-pages.ts `ensure`). Never throws. */
+  copyPeerPage?: (name: string, peer: string) => Promise<void>;
   /** A worker invite's short link (`GET /public/i/:code`): active with its full join link, claimed when already used, or expired otherwise. */
   inviteLink?: (short: string, base: string) => Promise<ShortInviteResolution | undefined>;
   /** The server's name (its brand's, src/brand.ts), for the invite page. */
@@ -163,6 +175,9 @@ export interface PublicLaunchRequest {
   /** The caller's address (`visitorAddress`): the launch budget and the
    *  challenge's allowance. */
   who: string;
+  /** A live load test's token from its own address (`passes`): the
+   *  address's launch budget does not hold. */
+  pass?: boolean;
   /** `Authorization` as sent: a credit token as `L402 <macaroon>:<preimage>`. */
   authorization?: string | undefined;
   /** The body (`{ input?, key? }`, and `attachments` for an item that takes
@@ -195,6 +210,9 @@ export interface PublicCallRequest {
   type: string;
   /** The caller's address: the calls' budget, its share of calls in flight. */
   who: string;
+  /** A live load test's token from its own address (`passes`): neither
+   *  holds. */
+  pass?: boolean;
   /** `Authorization` as sent: a credit token as `L402 <macaroon>:<preimage>`. */
   authorization?: string | undefined;
   /** The body (`{ config }` and nothing else), read only once the budget,
@@ -233,9 +251,11 @@ export interface PublicDoors {
   /** `GET /public` itself: everything the public view shows. */
   listing(): Promise<PublicListing>;
   /** Count one request against `who`'s `/public` budget (1200 a minute):
-   *  true when it is over — for a read served outside the prefix
-   *  (`GET /llms.txt`). */
-  overBudget(who: string): boolean;
+   *  its refusal (`address.requests`, counted) when it is over, else null —
+   *  for a request served outside the prefix (`GET /llms.txt`, the sign-in
+   *  routes). `pass`: a live load test's token from its address, never
+   *  over. */
+  overBudget(who: string, pass?: boolean): BudgetRefusal | null;
 }
 
 /** `GET /public`: what the public view shows, and what anyone may run. */
@@ -314,6 +334,10 @@ export const PUBLIC_REQUESTS_PER_MINUTE = 1200;
 /** Tool calls one visitor address may make in a minute (beside launches'
  *  60): a call answers at once, and a priced one's 402 round trip counts. */
 export const PUBLIC_TOOL_CALLS_PER_MINUTE = 120;
+/** Reads of one run's files by link (`/public/files/`) in a minute, all
+ *  links together: their own budget, never a visitor's or a worker's, so a
+ *  scan's 600 thumbnails cost the worker none of their calls. */
+export const FILE_LINK_READS_PER_MINUTE = 2400;
 
 /** A credit refusal as the route answers it: its status, `code`, and a
  *  `Retry-After` when it says one. A 401 names the scheme. */
@@ -391,18 +415,22 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
         // `x-strut-visitor`: a signed-in visitor's token beside a credit
         // token (plans/app-repos.md §5.2). `mcp-method` / `mcp-name`: what
         // an MCP client may send beside a request whose envelope names a
-        // newer protocol version.
-        "access-control-allow-headers": "content-type, accept, authorization, mcp-protocol-version, mcp-method, mcp-name, x-strut-visit, x-strut-visitor",
+        // newer protocol version. `x-strut-test`: a load test's token
+        // (src/tests.ts), which lifts the address's budgets.
+        "access-control-allow-headers": `content-type, accept, authorization, mcp-protocol-version, mcp-method, mcp-name, x-strut-visit, x-strut-visitor, ${TEST_HEADER}`,
         "access-control-max-age": "600",
       });
     }
     // Reads, a visitor's page calling its app (`POST /public/mcp`), and a
     // launch and its cancel (plans/paid-runs.md §3).
     if (method !== "GET" && method !== "HEAD" && !(method === "POST" && PUBLIC_POST.test(c.req.path))) return next();
-    // An active worker's own budget (a key no address can be), else the address's.
-    const own = deps.budgetKey?.(c);
-    if (own ? overRequestBudget(`\0${own.key}`, own.limit) : overRequestBudget(visitorAddress(c))) {
-      return c.json({ error: `too many requests: ${own?.limit ?? limit} a minute` }, 429, { "access-control-allow-origin": "*", "retry-after": "60" });
+    // A file link's read counts against its run's link budget (a key no
+    // address can be), else the address's, which a load test's token from
+    // its address skips.
+    const linked = fileLinkOf(c);
+    const own = linked ? { key: `files:${linked.runId}`, limit: FILE_LINK_READS_PER_MINUTE } : undefined;
+    if (own ? overRequestBudget(`\0${own.key}`, own.limit) : !deps.passes?.(c) && overRequestBudget(visitorAddress(c))) {
+      return c.json(budgetRefusal(own ? "file-link.requests" : "address.requests", `too many requests: ${own?.limit ?? limit} a minute`), 429, { "access-control-allow-origin": "*", "retry-after": "60" });
     }
     c.header("access-control-allow-origin", "*");
     // A browser's L402 client reads the challenge's header.
@@ -446,6 +474,12 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
       const forwardLang = Boolean(rawLang);
       const url = `${base.replace(/\/+$/, "")}/public/i/${c.req.param("code")}${forwardLang ? `?lang=${encodeURIComponent(lang)}` : ""}`;
       return c.body(invitePreviewPage({ link: resolved.link, url, base, siteName, lang, forwardLang }), 200, { ...INVITE_PREVIEW_HEADERS });
+    }
+    // A no-Peel invite's: straight on to its app, signed in by the ticket the link carries.
+    if (resolved?.status === "signIn") {
+      c.header("cache-control", "no-store");
+      c.header("referrer-policy", "no-referrer");
+      return c.redirect(resolved.link, 302);
     }
     if (resolved?.status === "claimed") {
       return c.body(joinClaimedPage(siteName, lang, resolved.peelLink), 410, { ...JOIN_EXPIRED_HEADERS });
@@ -575,10 +609,18 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   const baseOf = (c: Context): string => deps.baseOf?.(c) ?? new URL(c.req.url).origin;
   const withLinks = (info: PublicAppInfo, c?: Context): PublicAppInfo => (c ? { ...info, ...publicAppLinks(baseOf(c), info.name) } : info);
 
+  /** A linked box's page: its copy as fresh as `copyPeerPage` keeps it. */
+  const freshCopy = async (name: string): Promise<void> => {
+    const peer = (await surface.get()).apps.find((a) => a.name === name)?.peer;
+    if (peer && deps.copyPeerPage) await deps.copyPeerPage(name, peer);
+  };
+
   const listedApps = async (c?: Context): Promise<PublicAppInfo[]> => {
     if (!deps.apps) return [];
     const out: PublicAppInfo[] = [];
-    for (const a of (await surface.get()).apps) {
+    const listed = (await surface.get()).apps;
+    await Promise.all(listed.filter((a) => a.peer).map((a) => freshCopy(a.name)));
+    for (const a of listed) {
       const info = await deps.apps.info(a.name).catch(() => null);
       if (info) out.push(withLinks(info, c));
     }
@@ -599,22 +641,35 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     return c.json({ app: name }, 200, { "cache-control": "no-store" });
   });
 
+  /** The app a name opens: its new name when it was renamed
+   *  (src/apps/renamed.ts), and for one out of the public view, the app that
+   *  stands in for it (`standIn`: Tasks, the box's worker page). The
+   *  answer's `name` is the app's own, which the visitor's host hosts. */
+  const opened = async (asked: string): Promise<string> => {
+    const name = renamedApp(asked);
+    if (!deps.standIn || (await surface.get()).apps.some((a) => a.name === name)) return name;
+    return (await deps.standIn(name).catch(() => null)) ?? name;
+  };
+
   // The page itself: the document of the version the public view serves,
   // carrying the PUBLIC identity (it opens `POST /public/mcp` for this app
   // and nothing else) and `<meta name="strut-public-view">`, which the kit
-  // reads as `useHost().public`. An app's old name (src/apps/renamed.ts)
-  // answers for its new one, here and below.
+  // reads as `useHost().public`. An app's old name (src/apps/renamed.ts),
+  // or one an app stands in for (`opened`), answers for it, here and below.
   app.get("/public/apps/:name{.+}/document", async (c) => {
-    const name = renamedApp(c.req.param("name"));
+    const name = await opened(c.req.param("name"));
     if (!deps.apps || !(await surface.get()).apps.some((a) => a.name === name)) return notPublic(c, `app "${name}"`);
+    await freshCopy(name);
     const doc = await deps.apps.document(name).catch(() => null);
     if (!doc) return notPublic(c, `app "${name}"`);
-    return c.body(doc.html, 200, { ...(deps.documentHeaders?.("dist/index.html") ?? { "content-type": "text/html; charset=utf-8" }), "cache-control": "no-cache" });
+    // Its pictures by link (src/file-links.ts), from the server it came from.
+    return c.body(withFileLinks(doc.html, baseOf(c)), 200, { ...(deps.documentHeaders?.("dist/index.html") ?? { "content-type": "text/html; charset=utf-8" }), "cache-control": "no-cache" });
   });
 
   app.get("/public/apps/:name{.+}", async (c) => {
-    const name = renamedApp(c.req.param("name"));
+    const name = await opened(c.req.param("name"));
     if (!deps.apps || !(await surface.get()).apps.some((a) => a.name === name)) return notPublic(c, `app "${name}"`);
+    await freshCopy(name);
     const info = await deps.apps.info(name).catch(() => null);
     return info ? c.json(withLinks(info, c)) : notPublic(c, `app "${name}"`);
   });
@@ -683,7 +738,8 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     const page = runsPage(await store.listRuns(got.name), { limit: c.req.query("limit"), before: c.req.query("before") });
     const runs = await Promise.all(page.map(async (runId) => {
       const summary = await store.getRunSummary(got.name, runId);
-      return summary ? publicSummary(summary) : { runId, workflow: got.name, status: deps.liveStatus(got.name, runId) };
+      if (!summary) return { runId, workflow: got.name, status: deps.liveStatus(got.name, runId) };
+      return blankSecrets(publicSummary(summary), runSecrets(await store.getRunEvents(got.name, runId), deps.registry()));
     }));
     return c.json(runs);
   });
@@ -692,10 +748,12 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     const got = await publicRun(c);
     if (got instanceof Response) return got;
     if (got.launcher) return launcherView(c, got);
+    // Anyone but its launcher reads a secret a step made blanked (src/run-secrets.ts).
+    const secrets = runSecrets(got.events, deps.registry());
     const summary = await store.getRunSummary(got.name, got.runId);
-    if (summary) return c.json(publicSummary(summary));
+    if (summary) return c.json(blankSecrets(publicSummary(summary), secrets));
     const partial = summarizeFromEvents(got.name, got.runId, got.events, deps.liveStatus(got.name, got.runId));
-    return partial ? c.json(publicSummary(partial as unknown as Record<string, unknown>)) : c.json({ error: `no run "${got.runId}"` }, 404);
+    return partial ? c.json(blankSecrets(publicSummary(partial as unknown as Record<string, unknown>), secrets)) : c.json({ error: `no run "${got.runId}"` }, 404);
   });
 
   /** The launcher's view (plans/paid-runs.md §3): the run's status, input,
@@ -756,7 +814,8 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   app.get("/public/workflows/:name/runs/:runId/events", async (c) => {
     const got = await wholeRun(c);
     if (got instanceof Response) return got;
-    return c.json(got.events.map((e: RunEvent) => publicEvent(e, (path) => publicTranscriptUrl(got.name, got.runId, path))));
+    const events = got.events.map((e: RunEvent) => publicEvent(e, (path) => publicTranscriptUrl(got.name, got.runId, path)));
+    return c.json(got.launcher ? events : blankSecrets(events, runSecrets(got.events, deps.registry())));
   });
 
   // One agent session by step path. Never `?full=1`: a thread's earlier
@@ -766,7 +825,8 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     if (got instanceof Response) return got;
     const path = c.req.param("path");
     const end = got.events.filter((e) => e.type === "step.end" && e.path === path && e.messages).pop();
-    return end ? c.json(end.messages) : c.json({ error: `No transcript at "${path}" in run "${got.runId}"` }, 404);
+    if (!end) return c.json({ error: `No transcript at "${path}" in run "${got.runId}"` }, 404);
+    return c.json(got.launcher ? end.messages : blankSecrets(end.messages, runSecrets(got.events, deps.registry())));
   });
 
   // The run's own files (its artifacts directory). A job run's files live in
@@ -798,8 +858,32 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
       return c.body(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, 200, deps.fileHeaders(relPath));
     } catch (err: any) {
       if (err?.code === "ENOENT" || err?.code === "EISDIR") return c.json({ error: `file not found: ${relPath}` }, 404);
+      // In the bucket, which did not give it back: its name is not a visitor's to read.
+      if (err instanceof RunArchiveError) return c.json({ error: "this file cannot be read just now" }, 503);
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
+  });
+
+  // A file link (auth.ts `fileLink`, src/file-links.ts): the one file of a
+  // run its token opens, until it runs out, with no key and no sign-in — a
+  // worker's page photo in their page's `<img>`. Kept by the phone until the
+  // link runs out. `?size=small`: a picture's small copy.
+  app.get(`${FILE_LINK_PREFIX}*`, async (c) => {
+    const linked = fileLinkOf(c);
+    if (!linked || !deps.artifacts) return c.json({ error: "this link opens no file: it may have run out" }, 404);
+    let bytes: Uint8Array;
+    try {
+      bytes = await deps.artifacts.read(linked.runId, linked.path);
+    } catch (err: any) {
+      if (err?.code === "ENOENT" || err?.code === "EISDIR") return c.json({ error: "that file is no longer there" }, 404);
+      if (err instanceof RunArchiveError) return c.json({ error: "this file cannot be read just now" }, 503);
+      return c.json({ error: "that file cannot be read" }, 400);
+    }
+    const left = Math.max(0, Number(c.req.query("u")) - Math.floor(Date.now() / 1000));
+    const kept = { "cache-control": `private, max-age=${left}` };
+    const small = c.req.query("size") === "small" ? await smallPicture(bytes) : null;
+    if (small) return c.body(new Uint8Array(small), 200, { ...deps.fileHeaders("small.jpg"), ...kept });
+    return c.body(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, 200, { ...deps.fileHeaders(linked.path), ...kept });
   });
 
   // ── Launching (plans/paid-runs.md §3) ───────────────────────────────────
@@ -840,7 +924,9 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     const launches = deps.launches;
     const { name, who } = r;
     const refuse = (status: PublicLaunchOutcome["status"], error: string, headers?: Record<string, string>): PublicLaunchOutcome => ({ status, body: { error }, ...(headers ? { headers } : {}) });
-    if (overLaunchBudget(who)) return refuse(429, `too many launches: ${launchLimit} a minute`, { "retry-after": "60" });
+    if (!r.pass && overLaunchBudget(who)) {
+      return { status: 429, body: { ...budgetRefusal("address.launches", `too many launches: ${launchLimit} a minute`) }, headers: { "retry-after": "60" } };
+    }
     const item = launches ? await surface.runnable("workflow", name) : undefined;
     const flow = item ? await workspace.getWorkflow(name).catch(() => null) : null;
     if (!launches || !item || !flow || flow.sealed) return refuse(404, `workflow "${name}" is not open to anyone to run on this strut server`);
@@ -849,7 +935,8 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
 
     // The body: `input` and `key`, validated against the `input:` block, and
     // files only where the item takes them (`attachments: true`, the chat's
-    // caps). Nothing a stranger sends picks the version, the knobs, a job or
+    // caps, `PUBLIC_RUN_FILES_MAX_BYTES` together, inline or sent in parts).
+    // Nothing a stranger sends picks the version, the knobs, a job or
     // a callback.
     const takesFiles = item.kind === "workflow" && item.attachments === true;
     const read = await r.readBody(takesFiles ? PUBLIC_RUN_FILES_BODY_MAX_BYTES : PUBLIC_RUN_BODY_MAX_BYTES);
@@ -863,7 +950,7 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     if (extra.length) return refuse(400, `a public launch runs the workflow as published and takes { input, key${takesFiles ? ", attachments" : ""} } alone — drop ${extra.join(", ")}`);
     let files: Attachment[] = [];
     try {
-      files = parseAttachments(sentFiles);
+      files = parseAttachments(sentFiles, PUBLIC_RUN_FILES_MAX_BYTES);
     } catch (err) {
       return refuse(400, `attachments: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -925,7 +1012,9 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
       ...(typeof key === "string" ? { key, scope: presented ? `token:${presented.tokenId}` : (r.scope ?? (r.actor ? `actor:${r.actor}` : who)) } : {}),
     });
     if (admitted.ok === "existing") return { status: 202, body: { runId: admitted.runId, token: publicRunToken(name, admitted.runId), existing: true } };
-    if (!admitted.ok) return refuse(admitted.status as PublicLaunchOutcome["status"], admitted.error, { "retry-after": String(admitted.retryAfter) });
+    if (!admitted.ok) {
+      return { status: admitted.status, body: { error: admitted.error, ...(admitted.budget ? { budget: admitted.budget } : {}) }, headers: { "retry-after": String(admitted.retryAfter) } };
+    }
 
     // The price (§3 step 4, §4, §5). No token, or one that cannot cover the
     // reserve, is a 402: a new macaroon and an invoice for what is missing
@@ -1009,6 +1098,7 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     const out = await launch({
       name: c.req.param("name"),
       who: visitorAddress(c),
+      pass: deps.passes?.(c) === true,
       ...(signedIn ? { actor: signedIn } : {}),
       authorization: c.req.header("authorization"),
       // Read only once the cheaper refusals have answered.
@@ -1065,7 +1155,9 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   const callTool: PublicDoors["call"] = async (r) => {
     const tools = deps.tools;
     const { type, who } = r;
-    if (overCallBudget(who)) return { status: 429, body: { error: `too many calls: ${callLimit} a minute` }, headers: { "retry-after": "60" } };
+    if (!r.pass && overCallBudget(who)) {
+      return { status: 429, body: { ...budgetRefusal("address.calls", `too many calls: ${callLimit} a minute`) }, headers: { "retry-after": "60" } };
+    }
     if (!tools) return { status: 404, body: { error: `step "${type}" is not open to anyone to call on this strut server` } };
     const draining = tools.draining();
     if (draining) return { status: 503, body: { error: draining }, headers: { "retry-after": "60" } };
@@ -1077,11 +1169,11 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     const extra = Object.keys(body).filter((k) => k !== "config");
     if (extra.length) return { status: 400, body: { error: `a public call takes { config } alone — drop ${extra.join(", ")}` } };
     const presented = parseAuthorization(r.authorization);
-    const a = await tools.call({ type, config: body["config"], ...(presented ? { presented } : {}), address: who });
+    const a = await tools.call({ type, config: body["config"], ...(presented ? { presented } : {}), address: who, ...(r.pass ? { pass: true } : {}) });
     return { status: a.status, body: a.body as unknown as Record<string, unknown>, ...(a.headers ? { headers: a.headers } : {}) };
   };
   app.post("/public/steps/:type{.+}/run", async (c) => {
-    const a = await callTool({ type: c.req.param("type"), who: visitorAddress(c), authorization: c.req.header("authorization"), readBody: () => readJsonBody(c) });
+    const a = await callTool({ type: c.req.param("type"), who: visitorAddress(c), pass: deps.passes?.(c) === true, authorization: c.req.header("authorization"), readBody: () => readJsonBody(c) });
     return c.json(a.body, a.status as 200, a.headers);
   });
 
@@ -1336,5 +1428,5 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     return c.json({ ref_id: node.ref_id, node_type: node.node_type ?? null, name: node.name ?? null, title: node.title ?? null, properties: node.properties });
   });
 
-  return { launch, call: callTool, run: runByToken, credit: creditView, claim: claimCredit, runnable: async () => (await deps.runnable?.()) ?? [], listing, overBudget: (who) => overRequestBudget(who) };
+  return { launch, call: callTool, run: runByToken, credit: creditView, claim: claimCredit, runnable: async () => (await deps.runnable?.()) ?? [], listing, overBudget: (who, pass) => (!pass && overRequestBudget(who) ? budgetRefusal("address.requests", `too many requests: ${limit} a minute`) : null) };
 }

@@ -1,9 +1,10 @@
 import type { ConnectionRequest } from "@strut/kit/wallet";
 import { fileScopeOf, isPeerPath, type AccessedNode, type RunApp, type TokenUsage, type WorkersView } from "@strut/kit/folds";
+import { hostSignIn } from "./host-signin";
 import { takeTicket } from "./ticket";
 import { vouchedEmbedOrigin } from "./embed";
 import { claimAnswerOf, type ClaimAnswer } from "./visitor-pay";
-import { setVisitorSession } from "./visitor-signin";
+import { setVisitorSession, signInWithKey, visitorSession } from "./visitor-signin";
 
 // Mount-path-agnostic API base. Derived at runtime from the app's own
 // script URL so the UI works whether strut is served at the root (`/`) or
@@ -40,11 +41,14 @@ export { isArtifactPath, fileScopeOf } from "@strut/kit/folds";
  *  gets the bare path: no token minted here opens the read-through, the
  *  listing's is the peer's, and the key never rides there — the viewer
  *  shows such a file from its bytes (`useFileBlob`). */
-export function artifactUrl(path: string, token = ""): string {
+export function artifactUrl(path: string, token = "", bust?: string | number): string {
   if (isPeerPath(path)) return `${BASE}${path}`;
   const key = token ? "" : getApiKey();
-  const q = token ? `?t=${encodeURIComponent(token)}` : key ? `?key=${encodeURIComponent(key)}` : "";
-  return `${BASE}${path}${q}`;
+  const params: string[] = [];
+  if (token) params.push(`t=${encodeURIComponent(token)}`);
+  else if (key) params.push(`key=${encodeURIComponent(key)}`);
+  if (bust !== undefined && bust !== "") params.push(`_r=${encodeURIComponent(String(bust))}`);
+  return params.length ? `${BASE}${path}?${params.join("&")}` : `${BASE}${path}`;
 }
 
 /** A scope's listing: the files under it, as the listing route spells them
@@ -60,13 +64,14 @@ const fileScopes = new Map<string, Promise<FileScope>>();
 /** The listing of the scope a served-file path (or the scope itself)
  *  belongs to. Rejects for a path that is not a served file, and when the
  *  listing cannot be read — on an open server the bare URL still works, on
- *  a gated one the 401 opens Settings. */
-export function fileScope(path: string): Promise<FileScope> {
+ *  a gated one the 401 opens Settings. Pass `{ fresh: true }` to bypass the
+ *  in-memory and HTTP caches (e.g. when the viewer reloads). */
+export function fileScope(path: string, opts?: { fresh?: boolean }): Promise<FileScope> {
   const scope = fileScopeOf(path);
   if (!scope) return Promise.reject(new Error(`not a served file: ${path}`));
-  let p = fileScopes.get(scope);
+  let p = opts?.fresh ? undefined : fileScopes.get(scope);
   if (!p) {
-    p = apiFetch(scope).then(async (res) => {
+    p = apiFetch(scope, opts?.fresh ? { cache: "no-store" } : undefined).then(async (res) => {
       if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
       const body = (await res.json()) as { files?: unknown; token?: unknown };
       return {
@@ -74,7 +79,7 @@ export function fileScope(path: string): Promise<FileScope> {
         token: typeof body.token === "string" ? body.token : "",
       };
     });
-    p.catch(() => fileScopes.delete(scope));
+    p.catch(() => { if (fileScopes.get(scope) === p) fileScopes.delete(scope); });
     fileScopes.set(scope, p);
   }
   return p;
@@ -99,23 +104,27 @@ export async function fetchArtifactText(path: string, init?: RequestInit): Promi
 /** An artifact's bytes, read with the UI's own credential — for a peer's
  *  file (`isPeerPath`), which no `?t=` link opens. `type`, when given, is
  *  the type they are kept as: a PDF a frame renders must be one. */
-export async function fetchArtifactBlob(path: string, type?: string): Promise<Blob> {
-  const res = await apiFetch(path);
+export async function fetchArtifactBlob(path: string, type?: string, init?: RequestInit): Promise<Blob> {
+  const res = await apiFetch(path, init);
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
   const blob = await res.blob();
   return type ? new Blob([blob], { type }) : blob;
 }
 
-/** Save an artifact: its bytes read with the UI's credential, handed to the
- *  browser as a download named after the file. A peer's file opens no other
- *  way from here. */
+/** Save an artifact as a file named after it. This server's own file is a
+ *  LINK the browser follows (`artifactUrl`, the scope's read token on it):
+ *  the browser writes it to disk as it arrives and shows how far it is,
+ *  whatever its size. A PEER's file opens no such link (`isPeerPath`): its
+ *  bytes are read with the UI's credential, so all of it is held in memory
+ *  before the browser is handed it. */
 export async function downloadArtifact(path: string): Promise<void> {
-  const url = URL.createObjectURL(await fetchArtifactBlob(path));
+  const peer = isPeerPath(path);
+  const url = peer ? URL.createObjectURL(await fetchArtifactBlob(path)) : artifactUrl(path, await fileToken(path));
   const a = document.createElement("a");
   a.href = url;
   try { a.download = decodeURIComponent(path.split("/").pop() || "file"); } catch { a.download = "file"; }
   a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  if (peer) setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 // ── API key ────────────────────────────────────────────────────────────────
@@ -279,6 +288,8 @@ export function apiHeaders(): Record<string, string> {
 // The server refused the key (or the lack of one). The app is told once per
 // key — every poll would say it again — and opens Settings → Connection.
 let refused = false;
+/** No session answered for this page when it loaded, and it came with no ticket. */
+let openedSignedOut = false;
 let onRefused: (() => void) | null = null;
 export function onUnauthorized(fn: (() => void) | null): void {
   onRefused = fn;
@@ -299,6 +310,15 @@ function noteRefusal(res: Response): Response {
   if (res.status === 401 && !refused) {
     refused = true;
     setSession(null); // a session the server refused has run out
+    // The shell, opened with no session (or a key that no longer works): the
+    // host signs the person in and sends them back (./host-signin). Not a
+    // page whose session ran out while it was open, which may hold unsaved
+    // work, nor one that just came back with a ticket: asking would loop.
+    const away = openedSignedOut && onRefused ? hostSignIn() : null;
+    if (away) {
+      location.replace(away);
+      return res;
+    }
     // A person a host signed in has no key to paste: their host signs them in again.
     if (signedInByHost()) onHostSignInEnded?.();
     else onRefused?.();
@@ -420,8 +440,39 @@ function takeTicketFromUrl(): string | null {
 }
 
 const hostTicket = takeTicketFromUrl();
-/** The host's sign-in, started as this module loads. */
-export const ticketSignIn: Promise<TicketSignIn> = hostTicket === null ? Promise.resolve("none") : tradeTicket(hostTicket);
+
+// A NO-PEEL invite's short link (src/payments/invites.ts) lands on a public
+// app with `invite_code=<its short code>`. This browser keeps the code for
+// that app and signs in automatically with its own P-256 key
+// (`POST /visitors/session { method: "key", inviteCode }`). The link is the
+// person's key: every browser signs in as the invite's one person (the
+// invited name, task type grants, balance, withdrawals), and signs in again
+// from the stored code whenever its 30-day session ends. The code stays in
+// the address bar, so the page a person bookmarks or copies is their key too;
+// while it is there, every load signs in by it.
+const INVITE_CODE_KEY = "strut.inviteCode:";
+async function signInByInvite(): Promise<TicketSignIn> {
+  let app: string | null = null;
+  try {
+    const params = new URLSearchParams(location.search);
+    app = params.get("app");
+    if (!app || params.get("public") !== "1") return "none";
+    const inUrl = params.get("invite_code");
+    if (inUrl) localStorage.setItem(INVITE_CODE_KEY + app, inUrl);
+    const code = inUrl ?? localStorage.getItem(INVITE_CODE_KEY + app);
+    if (!code || (!inUrl && visitorSession())) return "none";
+    await signInWithKey(undefined, code);
+    return "signed-in";
+  } catch {
+    try {
+      if (app) localStorage.removeItem(INVITE_CODE_KEY + app);
+    } catch {}
+    return "none";
+  }
+}
+
+/** The host's sign-in (or a no-Peel invite's browser-key sign-in), started as this module loads. */
+export const ticketSignIn: Promise<TicketSignIn> = hostTicket !== null ? tradeTicket(hostTicket) : signInByInvite();
 
 /** A served box's page that is not `?shell=1` (./page `pickPage`): its app
  *  as a visitor's whatever the session, so there is none to ask about. */
@@ -441,6 +492,12 @@ function servedVisit(): boolean {
  * with no session; the marker follows the answer.
  */
 export const pageSession: Promise<SessionInfo | null> = ticketSignIn.then(async (signedIn) => {
+  const session = await askSession(signedIn);
+  openedSignedOut = !session && signedIn === "none";
+  return session;
+});
+
+async function askSession(signedIn: TicketSignIn): Promise<SessionInfo | null> {
   if (signedIn === "refused" || servedVisit()) return null;
   if (!getSession() && getApiKey()) return null;
   try {
@@ -454,7 +511,7 @@ export const pageSession: Promise<SessionInfo | null> = ticketSignIn.then(async 
   } catch {
     return null;
   }
-});
+}
 
 // ── Speech-to-text (src/audio) ─────────────────────────────────────────────
 
@@ -2078,7 +2135,7 @@ export type ProposalStatus = "pending" | "accepted" | "rejected" | "applied" | "
 export interface CardField {
   label: string;
   value: string;
-  kind?: "text" | "code" | "markdown" | "ref";
+  kind?: "text" | "code" | "markdown" | "ref" | "diff";
   danger?: boolean;
   /** Folded under "Details": a setting most people need not read. */
   detail?: boolean;
@@ -2411,6 +2468,9 @@ export function appDocumentPath(name: string, version: string, peer?: string): s
  *  cannot be read — a frame then gets what every app gets. */
 export interface AppBuildInfo {
   title?: string;
+  builtAt?: string;
+  hash?: string;
+  imports?: Array<{ name: string; version: string; hash: string }>;
   wallet?: ConnectionRequest;
   account?: { corner?: string; style?: string };
   permissions?: string[];
@@ -2486,6 +2546,12 @@ export interface PackageRequires {
   optional?: string[];
   /** Its steps read the person's token for a repository's host themselves. */
   git?: true;
+  /** Its steps record what people earn here (`ctx.services.pay`). */
+  pay?: true;
+  /** Its steps invite people to its pages (`ctx.services.invites`). */
+  invites?: true;
+  /** Its steps send messages as Support. */
+  sphinx?: true;
   binaries?: string[];
   runtimes?: Array<{ name: string; image?: string; binaries?: string[] }>;
   packages?: Array<{ package: string; digest: string; source: string }>;
@@ -2538,6 +2604,26 @@ export interface PublisherInfo {
   public?: string;
   /** The channels in the public catalog; every other channel is the fleet's alone. */
   publicChannels: string[];
+}
+
+/** A load test on this box (src/tests.ts `TestRecord`, specs/API.md §8.4). */
+export interface LoadTest {
+  id: string;
+  by: string;
+  address?: string;
+  /** ISO time it ends. */
+  until: string;
+  createdAt: string;
+  people: string[];
+}
+
+/** `GET /tests`: the load tests on this box, live or ended; null when it is
+ *  refused (an admin's read). Any other failure throws. */
+export async function listTests(): Promise<LoadTest[] | null> {
+  const res = await apiFetch("/tests");
+  if (res.status === 401 || res.status === 403) return null;
+  if (!res.ok) throw new Error(`GET /tests: ${res.status}`);
+  return ((await res.json()) as { tests: LoadTest[] }).tests;
 }
 
 export async function getPublisher(): Promise<PublisherInfo | null> {
@@ -2930,10 +3016,11 @@ export const listPackageIndexes = () =>
   fetchJSON<{ indexes: PackageIndexInfo[] }>("/packages/indexes").then((r) => r.indexes);
 
 /** `GET /packages/search?q=`: the indexes' packages (unsigned — installing
- *  one goes by its name, through the index's card) and the peers' installs. */
+ *  one goes by its name, through the index's card) and what each peer keeps
+ *  on its latest (its catalog). */
 export interface PackageSearch {
   packages: Array<{ package: string; publisher: string; key: string; version: string; digest: string; description?: string; license?: string; index: string; detail?: DetailSummary }>;
-  peers: Array<{ peer: string; package: string; version?: string; digest?: string }>;
+  peers: Array<{ peer: string; package: string; version: string; digest: string; description?: string }>;
   errors: Array<{ index?: string; peer?: string; error: string }>;
 }
 
@@ -3033,14 +3120,18 @@ export interface PendingListing {
   id: string;
   prefix: string;
   key: string;
-  base: string;
-  host: string;
+  /** Where the server is, and its host: none for a kept listing. */
+  base?: string;
+  host?: string;
+  /** A kept listing (plans/store-keeps-the-file.md): this index keeps what the publisher sends. */
+  keep?: true;
   reason: "host" | "second name" | "same host" | "move" | "takeover" | "live row";
   description?: string;
   url?: string;
   live?: boolean;
   receivedAt: string;
-  catalog: { seq: number; digest: string; packages: string[] };
+  /** What the index read at the base; none for a kept listing. */
+  catalog?: { seq: number; digest: string; packages: string[] };
   /** What the server's public view showed, when the name is used by the view alone. */
   view?: { apps: number; workflows: number; steps: number; concepts: number; runnable: number };
   heldBy?: string;
@@ -3074,6 +3165,8 @@ export interface IndexOperatorInfo {
   publishers: Record<string, { key: string; urls: string[]; description?: string; url?: string; repos?: Record<string, string> }>;
   crawled: Array<{ prefix: string; key: string; accepted?: { seq: number; digest: string; at: string; url: string }; checkedAt?: string; error?: string; packages?: number }>;
   live: Record<string, { url: string; description?: string }>;
+  /** The kept store: a key's space, and the bytes each kept key's tars use. */
+  kept?: { limit: number; used: Record<string, number> };
 }
 
 export async function getIndexInfo(): Promise<IndexOperatorInfo | null> {
@@ -3088,6 +3181,54 @@ export const setIndexRow = (prefix: string, row: { key: string; urls: string[]; 
   fetchJSON<IndexOperatorInfo>(`/index/${encodeURIComponent(prefix)}`, { method: "PUT", body: JSON.stringify(row) });
 
 export const removeIndexRow = (prefix: string) => fetchJSON<unknown>(`/index/${encodeURIComponent(prefix)}`, { method: "DELETE" });
+
+// ── Reports and takedowns (plans/store-keeps-the-file.md, item 2) ─────────
+
+/** A report waiting for the store's owner: a package, the release seen, why. */
+export interface IndexReport {
+  id: string;
+  package: string;
+  key: string;
+  digest?: string;
+  reason: string;
+  at: string;
+}
+
+/** What the owner took down: a publisher (its key alone), a package, or a release. */
+export interface IndexTakedown {
+  key: string;
+  package?: string;
+  digest?: string;
+  reason: string;
+  at: string;
+  by?: string;
+  /** When its kept files are deleted, and when they were. */
+  until: string;
+  deletedAt?: string;
+}
+
+export interface IndexReports {
+  reports: IndexReport[];
+  takedowns: IndexTakedown[];
+  days: number;
+}
+
+/** `GET /index/reports`; null when this strut is no index. */
+export async function listIndexReports(): Promise<IndexReports | null> {
+  const res = await apiFetch("/index/reports");
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  return res.json() as Promise<IndexReports>;
+}
+
+export const dismissIndexReport = (id: string) => fetchJSON<unknown>(`/index/reports/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+/** `POST /index/kept/:key/takedown`: no package for the whole publisher, a digest for one release. */
+export const takeDownOnIndex = (key: string, body: { package?: string; digest?: string; reason: string }) =>
+  fetchJSON<IndexTakedown>(`/index/kept/${encodeURIComponent(key)}/takedown`, { method: "POST", body: JSON.stringify(body) });
+
+export const restoreOnIndex = (key: string, body: { package?: string; digest?: string }) =>
+  fetchJSON<IndexTakedown>(`/index/kept/${encodeURIComponent(key)}/restore`, { method: "POST", body: JSON.stringify(body) });
 
 // ── The store front (plans/marketplace.md §7; src/packages/index.ts) ───────
 //
@@ -3114,7 +3255,7 @@ export interface AppDetail {
   description?: string;
   icon?: string;
   screenshots?: AppScreenshot[];
-  grants: { workflows: string[]; steps: string[] };
+  grants: { workflows: string[]; steps: string[]; automations?: string[] };
   can: PackageCan;
   files: number;
 }
@@ -3276,6 +3417,18 @@ async function storeJSON<T>(path: string): Promise<T> {
   return res.json() as Promise<T>;
 }
 export const storeCatalog = () => storeJSON<IndexCard>("/index/catalog");
+/** `POST /index/reports`: anyone's report of a package, for the store's owner. No credential. */
+export async function reportPackage(pkg: string, reason: string, digest?: string): Promise<void> {
+  const res = await fetch(`${BASE}/index/reports`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ package: pkg, reason, ...(digest ? { digest } : {}) }) });
+  if (!res.ok) {
+    let msg = `${res.status} ${res.statusText}`;
+    try {
+      const body = await res.json();
+      if (body?.error) msg = body.error;
+    } catch {}
+    throw new Error(msg);
+  }
+}
 export const storeSearch = (q = "", limit = 200) => storeJSON<{ packages: StoreHit[] }>(`/index/packages?q=${encodeURIComponent(q)}&limit=${limit}`).then((r) => r.packages);
 /** A package's page, without its Concept pages' text (`docs=0`): the tree is
  *  drawn from names, and a page's docs are `storeConcept`'s. */

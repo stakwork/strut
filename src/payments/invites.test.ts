@@ -1,9 +1,9 @@
 /**
- * Worker invites (plans/human-steps.md §5.8): the join link's shape, the
- * service's rules over a stand-in payer, the `/tasks/invites` routes and the
- * `staff/*` steps on a server whose wallet is the stand-in Sphinx daemon
- * (scripts/fake-sphinx-daemon.ts) over HTTP, and `/public/join` — the page
- * without a key, and its script run against a stand-in browser.
+ * Invites (src/payments/invites.ts): the join link's shape, the service's
+ * rules over a stand-in payer, and `/public/join` — the page without a key,
+ * and its script run against a stand-in browser. A package's door onto the
+ * service is package-invites.test.ts's; invites made before strut stopped
+ * keeping a task store are old-invites.test.ts's.
  */
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -15,22 +15,16 @@ import { runInNewContext } from "node:vm";
 import { createStrut } from "../createStrut.js";
 import { WorkspaceManager } from "../workspace.js";
 import { MemoryRunStore } from "../store.js";
-import { inProcessRequest, inviteOf, inviteToken, signInTicket } from "../auth.js";
-import { inProcessDoor, STAFF_ROUTES } from "../steps/lib/_admin-door.js";
+import { inviteOf } from "../auth.js";
 
 import { setEnv } from "../test-util/public-door.js";
-import { INVITE_PRICE_SATS, startFakeSphinxDaemon, type FakeSphinxDaemon } from "../../scripts/fake-sphinx-daemon.js";
-import { INVITE_PREVIEW_WORDS } from "../invite-preview.js";
-import inviteStep from "../steps/lib/staff/invite.js";
-import invitesStep from "../steps/lib/staff/invites.js";
-import cancelInviteStep from "../steps/lib/staff/cancel-invite.js";
 import { LANGS, LANG_LABELS, langOf } from "@strut/kit/folds";
 import { JOIN_EXPIRED_HEADERS, JOIN_HEADERS, JOIN_LANGS, JOIN_LANG_LABELS, JOIN_PAGE, JOIN_SCRIPT, joinClaimedPage, joinExpiredPage, joinLang, joinPage, PEEL_ANDROID_RELEASES, PEEL_IOS_TESTFLIGHT } from "../public-join.js";
 import { LightningError } from "./lightning.js";
-import { NO_INVITES, SphinxDaemonPayer, type Payer, type WalletInvite } from "./payer.js";
-import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX, INVITE_TOKEN_DAYS, InviteError, joinLink, memoryInviteNotes } from "./invites.js";
+import { NO_INVITES, type Payer, type WalletInvite } from "./payer.js";
+import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX, INVITE_TOKEN_DAYS, InviteError, joinLink, memoryInviteNotes, SIGN_IN_KEYS_MAX } from "./invites.js";
 import { publicAppLinks } from "../public-routes.js";
-import { TASKS_APP } from "../apps/tasks-seed.js";
+import { TASKS_APP } from "../apps/tasks-link.js";
 
 /** A worker app's share link: what `a=` opens. */
 const workerAppUrl = (base: string, app: string) => publicAppLinks(base, app).link;
@@ -115,7 +109,7 @@ describe("createInvites (§5.8)", () => {
   const deps = (o: { online?: string[]; payer?: Payer | null } = {}) => {
     const online = o.online ?? [TASKS_APP, "court"];
     const apps: Record<string, string> = { pets: TASKS_APP, "court-work": "court", drafts: "drafts" };
-    return { inviteSats: async () => 100, publicApps: async () => online, typeApp: async (name: string) => apps[name], ...(o.payer !== undefined ? { payer: async () => o.payer! } : {}) };
+    return { inviteSats: async () => 100, publicApps: async () => online, ...(o.payer !== undefined ? { payer: async () => o.payer! } : {}) };
   };
 
   it("an invite: the settings' sats when it names none; its link opens Tasks, its token naming no work (open work alone)", async () => {
@@ -131,56 +125,9 @@ describe("createInvites (§5.8)", () => {
     assert.deepEqual(asked, [100, 2_500], "nothing refused reached the wallet");
   });
 
-  it("an invite for a kind of work: Tasks opens it, and the token gives it — whichever app draws it", async () => {
-    const { payer } = invitePayer();
-    const invites = createInvites({ ...deps(), payer: async () => payer });
-    for (const type of ["pets", "court-work"]) {
-      const made = await invites.create({ base: BASE, type });
-      assert.equal(made.type, type);
-      assert.deepEqual(made.types, [type]);
-      assert.deepEqual(opened(made.link!, BASE), { invite: { code: made.code, app: TASKS_APP, types: [type] }, type });
-    }
-  });
-
-  it("an invite for multiple kinds of work: token gives all of them, Tasks opens the dashboard (no single type=), deduplicates, and stays backwards compatible with single/empty types", async () => {
-    const { payer, asked } = invitePayer();
-    const notes = memoryInviteNotes();
-    const invites = createInvites({ ...deps(), payer: async () => payer, notes });
-
-    const multi = await invites.create({ base: BASE, types: ["pets", "court-work", "pets"] });
-    assert.equal(multi.type, undefined, "no single type when several are selected");
-    assert.deepEqual(multi.types, ["pets", "court-work"]);
-    assert.deepEqual(opened(multi.link!, BASE), { invite: { code: multi.code, app: TASKS_APP, types: ["pets", "court-work"] }, type: null });
-
-    const one = await invites.create({ base: BASE, types: ["court-work"] });
-    assert.equal(one.type, "court-work");
-    assert.deepEqual(one.types, ["court-work"]);
-    assert.deepEqual(opened(one.link!, BASE), { invite: { code: one.code, app: TASKS_APP, types: ["court-work"] }, type: "court-work" });
-
-    const empty = await invites.create({ base: BASE, types: [] });
-    assert.equal(empty.type, undefined);
-    assert.equal(empty.types, undefined);
-    assert.deepEqual(opened(empty.link!, BASE), { invite: { code: empty.code, app: TASKS_APP, types: [] }, type: null });
-
-    const listed = (await invites.list({ base: BASE })).invites;
-    assert.deepEqual(listed.find((i) => i.code === multi.code)?.types, ["pets", "court-work"]);
-    assert.equal(listed.find((i) => i.code === multi.code)?.type, undefined);
-    assert.equal(listed.find((i) => i.code === multi.code)?.link, multi.link);
-
-    const beforeBad = asked.length;
-    await assert.rejects(invites.create({ base: BASE, type: "pets", types: ["court-work"] }), refused("bad_request", 400));
-    await assert.rejects(invites.create({ base: BASE, types: [""] }), refused("bad_request", 400));
-    await assert.rejects(invites.create({ base: BASE, types: ["pets", "nope"] }), (err) => refused("bad_request", 400)(err) && /no task type nope/.test(String(err)));
-    await assert.rejects(invites.create({ base: BASE, types: ["pets", "drafts"] }), (err) => refused("not_online", 409)(err) && /drafts is answered in drafts/.test(String(err)));
-    assert.equal(asked.length, beforeBad, "nothing refused reached the wallet");
-  });
-
-  it("Tasks offline, no such type, the type's app offline — each refused before the wallet is asked", async () => {
+  it("Tasks offline: refused before the wallet is asked", async () => {
     const { payer, asked } = invitePayer();
     await assert.rejects(createInvites({ ...deps({ online: ["court"] }), payer: async () => payer }).create({ base: BASE }), refused("no_worker_app", 409));
-    const invites = createInvites({ ...deps(), payer: async () => payer });
-    await assert.rejects(invites.create({ base: BASE, type: "nope" }), (err) => refused("bad_request", 400)(err) && /no task type nope/.test(String(err)));
-    await assert.rejects(invites.create({ base: BASE, type: "drafts" }), (err) => refused("not_online", 409)(err) && /drafts is answered in drafts/.test(String(err)));
     assert.deepEqual(asked, []);
   });
 
@@ -194,13 +141,16 @@ describe("createInvites (§5.8)", () => {
     }
   });
 
-  it("the list: newest first, each with the link it was sent with and its work; one made before invites named their work gives what it gave; Tasks offline, no links; a cancel; an unknown code", async () => {
+  it("the list: newest first, each with the link it was sent with; an old one keeps the work its note names; Tasks offline, no links; a cancel; an unknown code", async () => {
     const { payer, made } = invitePayer();
     let online = [TASKS_APP, "court"];
     const notes = memoryInviteNotes();
     const invites = createInvites({ ...deps(), publicApps: async () => online, payer: async () => payer, notes });
     const first = await invites.create({ base: BASE });
-    const second = await invites.create({ base: BASE, type: "court-work" });
+    const made2 = await invites.create({ base: BASE });
+    // One made while strut kept a task store: its note names the work it was for.
+    await notes.set(made2.code, { ...(await notes.all())[made2.code], type: "court-work", types: ["court-work"] });
+    const second = (await invites.list({ base: BASE })).invites.find((i) => i.code === made2.code)!;
     // An invite the daemon keeps that strut noted nothing of: made before.
     made.push({ code: "f".repeat(64), link: `${INVITE}9`, sats: 100, status: "ready", createdAt: "2026-11-01T00:00:00.000Z" });
     const all = await invites.list({ base: BASE });
@@ -215,32 +165,10 @@ describe("createInvites (§5.8)", () => {
     await assert.rejects(invites.cancel("../balance"), refused("bad_request", 400));
   });
 
-  it("the list: an invite that made a grant is used, takenBy its worker, whatever the daemon says (ready, sending, cancelled); used, failed and the untaken keep theirs", async () => {
+  it("resolveShort: distinguishes active, claimed (daemon used, or taken), and expired/cancelled/failed/unknown", async () => {
     const { payer, made } = invitePayer();
-    const taken: Record<string, string> = {};
-    const invites = createInvites({ ...deps(), payer: async () => payer, takenBy: async (code) => taken[code] });
-    const a = await invites.create({ base: BASE });
-    const b = await invites.create({ base: BASE });
-    const c = await invites.create({ base: BASE });
-    for (const [code, status] of [["u", "used"], ["f", "failed"], ["x", "cancelled"], ["s", "sending"]] as const) {
-      made.push({ code: code.repeat(64), link: `${INVITE}${code}`, sats: 100, status, createdAt: "2026-11-01T00:00:00.000Z" });
-    }
-    await invites.cancel(c.code);
-    Object.assign(taken, { [a.code]: "secp:ann", [c.code]: "secp:cy", ["x".repeat(64)]: "secp:xi", ["s".repeat(64)]: "secp:si", ["u".repeat(64)]: "secp:no", ["f".repeat(64)]: "secp:no" });
-    const by = Object.fromEntries((await invites.list({ base: BASE })).invites.map((i) => [i.code, [i.status, i.takenBy]]));
-    assert.deepEqual(by[a.code], ["used", "secp:ann"]);
-    assert.deepEqual(by[b.code], ["ready", undefined], "no taker: as the daemon says");
-    assert.deepEqual(by[c.code], ["used", "secp:cy"], "cancelled by strut after the grant");
-    assert.deepEqual(by["x".repeat(64)], ["used", "secp:xi"]);
-    assert.deepEqual(by["s".repeat(64)], ["used", "secp:si"]);
-    assert.deepEqual(by["u".repeat(64)], ["used", undefined], "the daemon's used is left alone");
-    assert.deepEqual(by["f".repeat(64)], ["failed", undefined]);
-  });
-
-  it("resolveShort: distinguishes active, claimed (daemon used or takenBy), and expired/cancelled/failed/unknown", async () => {
-    const { payer, made } = invitePayer();
-    const taken: Record<string, string> = {};
-    const invites = createInvites({ ...deps(), payer: async () => payer, takenBy: async (code) => taken[code] });
+    const notes = memoryInviteNotes();
+    const invites = createInvites({ ...deps(), payer: async () => payer, notes });
     const peelLink = publicAppLinks(BASE, TASKS_APP).peelLink;
 
     const active = await invites.create({ base: BASE });
@@ -260,8 +188,8 @@ describe("createInvites (§5.8)", () => {
     made.find((i) => i.code === usedByDaemon.code)!.status = "used";
     assert.deepEqual(await invites.resolveShort(shortOf(usedByDaemon), BASE), { status: "claimed", peelLink });
 
-    // Taken by an existing Peel account (via takenBy) → claimed, even if daemon still says ready or cancelled.
-    taken[takenExisting.code] = "secp:existing";
+    // Taken by an existing Peel account (its note says who) → claimed, even if daemon still says ready or cancelled.
+    await notes.set(takenExisting.code, { ...(await notes.all())[takenExisting.code], takenBy: "secp:existing" });
     assert.deepEqual(await invites.resolveShort(shortOf(takenExisting), BASE), { status: "claimed", peelLink });
 
     // Cancelled (untaken), failed, expired, unknown, and malformed → expired.
@@ -298,6 +226,119 @@ describe("createInvites (§5.8)", () => {
     assert.equal(listed.filter((i) => i.label === undefined).length, 1);
   });
 
+  it("a no-Peel invite: no wallet, no sats, a note; its link signs every browser in as one person until revoked, and never expires", async () => {
+    const named: Array<[string, string]> = [];
+    const notesOf = memoryInviteNotes();
+    const invites = createInvites({ ...deps(), payer: async () => null, notes: notesOf, setName: async (actor, name) => void named.push([actor, name]) });
+    await assert.rejects(invites.create({ base: BASE, peel: false, name: "x".repeat(81) }), refused("bad_request", 400));
+    await assert.rejects(invites.create({ base: BASE, peel: false, name: "Ana\nBo" }), refused("bad_request", 400));
+    await assert.rejects(invites.create({ base: BASE, app: "court", name: "Ana" }), refused("bad_request", 400));
+    await assert.rejects(invites.create({ base: BASE, peel: false, name: "Ana", app: "drafts" }), refused("no_worker_app", 409));
+    await assert.rejects(invites.create({ base: BASE, peel: false, name: "Ana", note: "x".repeat(201) }), refused("bad_request", 400));
+    await assert.rejects(invites.create({ base: BASE, note: "a Sphinx invite takes none" }), refused("bad_request", 400));
+    // Unnamed no-Peel invite: name is optional and not stored; claimKey does not call setName.
+    const unnamed = await invites.create({ base: BASE, peel: false, app: "court" });
+    assert.equal(unnamed.peel, false);
+    assert.equal(unnamed.name, undefined);
+    assert.equal("name" in unnamed, false);
+    assert.equal((await notesOf.all())[unnamed.code]!.signIn!.name, undefined);
+    assert.equal("name" in (await notesOf.all())[unnamed.code]!.signIn!, false);
+    const unnamedShort = unnamed.shortLink!.split("/").pop()!;
+    const unnamedBrowser = `p256:02${"aa".repeat(32)}`;
+    assert.deepEqual(await invites.claimKey(unnamedShort, unnamedBrowser), { ok: true, person: unnamedBrowser });
+    assert.deepEqual(named, [], "claiming an unnamed invite does not call setName");
+    const unnamedListed = (await invites.list({ base: BASE })).invites.find((i) => i.code === unnamed.code)!;
+    assert.equal(unnamedListed.name, undefined);
+    assert.equal("name" in unnamedListed, false);
+    assert.equal(unnamedListed.status, "active");
+    assert.equal(unnamedListed.takenBy, unnamedBrowser);
+    // Named no-Peel invite (existing or explicitly named): still stores and applies name.
+    const made = await invites.create({ base: BASE, peel: false, name: " Ana ", app: "court", by: "secp:abc", note: " Night shift " });
+    assert.equal(made.types, undefined);
+    assert.equal(made.type, undefined);
+    assert.equal(made.note, "Night shift");
+    assert.equal(made.expiresAt, undefined);
+    assert.ok(made.code.startsWith(GRANT_LINK_PREFIX), made.code);
+    assert.equal(made.peel, false);
+    assert.equal(made.name, "Ana");
+    assert.equal(made.app, "court");
+    assert.equal(made.sats, 0);
+    assert.equal(made.status, "unused");
+    assert.match(made.shortLink!, /^https:\/\/s\.example\/public\/i\/[A-Za-z0-9_-]{11}$/);
+    assert.equal(made.link, made.shortLink);
+    assert.deepEqual(named, [], "name is bound to the first browser's key on claim");
+    // Listed with no wallet behind it.
+    const listed = await invites.list({ base: BASE });
+    assert.equal(listed.why, "no_pay_credential");
+    assert.deepEqual(listed.invites.map((i) => i.code).sort(), [made.code, unnamed.code].sort());
+    // Its short link: the app's single-app link and the short code (no token, no ticket).
+    const short = made.shortLink!.split("/").pop()!;
+    const r = await invites.resolveShort(short, BASE);
+    assert.equal(r.status, "signIn");
+    const url = new URL((r as { link: string }).link);
+    assert.equal(url.searchParams.get("app"), "court");
+    assert.equal(url.searchParams.get("solo"), "1");
+    assert.equal(url.searchParams.get("public"), "1");
+    assert.equal(url.searchParams.get("invite_code"), short);
+    assert.equal(url.searchParams.get("ticket"), null);
+    assert.equal(url.searchParams.get("input"), null, "no token: the link is the person's key");
+    // An old one whose note names one kind of work: the page opens it.
+    const one = await invites.create({ base: BASE, peel: false, name: "Bo", app: "court" });
+    await notesOf.set(one.code, { ...(await notesOf.all())[one.code], type: "court-work", types: ["court-work"] });
+    const oneUrl = new URL(((await invites.resolveShort(one.shortLink!.split("/").pop()!, BASE)) as { link: string }).link);
+    assert.equal(oneUrl.searchParams.get("input"), "type=court-work");
+    // Resolving the short link is not a use (chat previews follow links): claiming with a browser key is.
+    assert.equal((await invites.list({ base: BASE })).invites.find((i) => i.code === made.code)!.status, "unused");
+    assert.equal((await invites.list({ base: BASE })).invites.find((i) => i.code === made.code)!.takenBy, undefined, "no person before a browser signs in");
+    const browser1 = `p256:02${"11".repeat(32)}`;
+    const browser2 = `p256:02${"22".repeat(32)}`;
+    assert.deepEqual(await invites.claimKey(short, browser1), { ok: true, person: browser1 });
+    assert.deepEqual(named, [[browser1, "Ana"]]);
+    const active = (await invites.list({ base: BASE })).invites.find((i) => i.code === made.code)!;
+    assert.equal(active.status, "active");
+    assert.equal(active.takenBy, browser1, "the person it signs in");
+    assert.ok(Date.parse(active.firstUsedAt!) > 0);
+    // Same browser key can sign in again and keeps firstUsedAt.
+    assert.deepEqual(await invites.claimKey(short, browser1), { ok: true, person: browser1 });
+    assert.equal((await invites.list({ base: BASE })).invites.find((i) => i.code === made.code)!.firstUsedAt, active.firstUsedAt, "the first use is kept");
+    // The link is the person's key: a second browser signs in as the same person, and its key signs for them.
+    assert.equal(await invites.holdsKey(browser1, browser2), false);
+    assert.deepEqual(await invites.claimKey(short, browser2), { ok: true, person: browser1 });
+    assert.deepEqual(named.at(-1), [browser1, "Ana"], "the person is named, never the second key");
+    assert.equal(await invites.holdsKey(browser1, browser2), true);
+    assert.equal(await invites.holdsKey(browser2, browser1), false, "the second key is no person of its own");
+    assert.deepEqual((await notesOf.all())[made.code]!.signIn!.keys, [browser2]);
+    assert.deepEqual(await invites.claimKey(short, browser2), { ok: true, person: browser1 });
+    assert.deepEqual((await notesOf.all())[made.code]!.signIn!.keys, [browser2], "a key is kept once");
+    assert.equal((await invites.list({ base: BASE })).invites.find((i) => i.code === made.code)!.firstUsedAt, active.firstUsedAt);
+    // At most SIGN_IN_KEYS_MAX other keys: the newest.
+    const many = Array.from({ length: SIGN_IN_KEYS_MAX + 1 }, (_, i) => `p256:03${i.toString(16).padStart(64, "0")}`);
+    for (const k of many) await invites.claimKey(short, k);
+    assert.deepEqual((await notesOf.all())[made.code]!.signIn!.keys, many.slice(1));
+    assert.equal(await invites.holdsKey(browser1, browser2), false, "the oldest key dropped: it signs in again to sign for them");
+    assert.deepEqual(await invites.claimKey(short, browser2), { ok: true, person: browser1 });
+    // No expiry: a year on, it still resolves and signs the person in.
+    const note = (await notesOf.all())[made.code]!;
+    await notesOf.set(made.code, { ...note, createdAt: new Date(Date.now() - 400 * 86_400_000).toISOString() });
+    assert.equal((await invites.resolveShort(short, BASE)).status, "signIn");
+    assert.deepEqual(await invites.claimKey(short, browser1), { ok: true, person: browser1 });
+    // Revoked: the link, key claim, other browsers' keys and grant (`live`) all stop.
+    assert.equal(await invites.linkLive(made.code), true);
+    assert.deepEqual(await invites.cancel(made.code), { code: made.code, status: "revoked" });
+    assert.equal(await invites.linkLive(made.code), false);
+    assert.deepEqual(await invites.resolveShort(short, BASE), { status: "expired" });
+    assert.equal((await invites.claimKey(short, browser1)).ok, false);
+    assert.equal((await invites.claimKey(short, browser2)).ok, false);
+    assert.equal(await invites.holdsKey(browser1, browser2), false);
+    const revoked = (await invites.list({ base: BASE })).invites.find((i) => i.code === made.code)!;
+    assert.equal(revoked.status, "revoked");
+    assert.ok(Date.parse(revoked.revokedAt!) > 0);
+    assert.equal(revoked.firstUsedAt, active.firstUsedAt);
+    await assert.rejects(invites.cancel(`${GRANT_LINK_PREFIX}nope`), refused("unknown_invite", 404));
+    // A grant link made before notes stays live.
+    assert.equal(await invites.linkLive(`${GRANT_LINK_PREFIX}old`), true);
+  });
+
   it("the notes on disk: written one after another, read back by the next process", async () => {
     const dir = await mkdtemp(join(tmpdir(), "strut-invite-notes-"));
     try {
@@ -312,358 +353,32 @@ describe("createInvites (§5.8)", () => {
   });
 });
 
-describe("worker invites on a server (§5.8)", () => {
+describe("the join page on a server", () => {
   const KEY = "invites-key";
-  const PAY = "invites-pay";
   let dir: string;
   let restoreEnv: () => void;
-  let daemon: FakeSphinxDaemon;
   let strut: Awaited<ReturnType<typeof createStrut>>;
-  const json = { "content-type": "application/json" };
-  const keyed = { authorization: `Bearer ${KEY}`, ...json };
 
   before(async () => {
     dir = await mkdtemp(join(tmpdir(), "strut-invites-"));
     restoreEnv = setEnv({ STRUT_API_KEY: KEY, STRUT_PUBLIC_URL: undefined, LIGHTNING_DAEMON_URL: undefined, LIGHTNING_DAEMON_TOKEN: undefined, LIGHTNING_DAEMON_PAY_TOKEN: undefined, NWC_URL: undefined });
-    daemon = await startFakeSphinxDaemon({ port: 0, token: "invites-receive", payToken: PAY, settleAfterMs: 0, startSats: 10_000 });
     strut = await createStrut({
       workspace: new WorkspaceManager(join(dir, "ws")),
       store: new MemoryRunStore(),
       webDist: join(dir, "dist"),
       scheduler: false,
       autoResume: false,
-      payments: { rate: async () => ({ usdPerBtc: 100_000, at: new Date().toISOString(), source: "test" }), payer: new SphinxDaemonPayer({ url: daemon.url, payToken: PAY }) },
       views: false, jamie: false, knowledge: false, job: false, orchestrator: false, builder: false,
       browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false,
     });
   });
   after(async () => {
     await strut?.close?.().catch(() => {});
-    await daemon?.close();
     restoreEnv?.();
     await rm(dir, { recursive: true, force: true });
   });
 
   const req = (path: string, init: RequestInit = {}) => strut.app.request(`http://strut.test${path}`, init);
-  const daemonBalance = async () => ((await (await fetch(`${daemon.url}/balance`, { headers: { authorization: `Bearer ${PAY}` } })).json()) as { msat: number }).msat;
-  const session = async (role: "admin" | "member") => {
-    const { ticket } = signInTicket(`${role}-1`, role)!;
-    const traded = await req("/auth/session", { method: "POST", headers: { ...json, "x-strut-ui": "1" }, body: JSON.stringify({ ticket }) });
-    return { cookie: traded.headers.get("set-cookie")!.split(";")[0]!, "x-strut-ui": "1", ...json };
-  };
-  /** The staff's door as the app door hands it to the Workers app (a package's). */
-  const staffCtx = () => ({
-    app: { name: "acme/staff/workers", version: "v1", packageAdmin: true, admin: true },
-    actor: "admin-1",
-    services: { staffAdmin: inProcessDoor((r, a) => Promise.resolve(strut.app.fetch(inProcessRequest(r, a))), STAFF_ROUTES, "staff") },
-  });
-  it("the routes are full scope only; with Tasks not public an invite is refused before the wallet pays", async () => {
-    const member = await session("member");
-    for (const [method, path, body] of [["POST", "/tasks/invites", {}], ["GET", "/tasks/invites"], ["POST", `/tasks/invites/${"a".repeat(64)}/cancel`], ["POST", "/tasks/online", {}]] as const) {
-      for (const headers of [json, member]) {
-        const res = await req(path, { method, headers, ...(body ? { body: JSON.stringify(body) } : {}) });
-        assert.ok(res.status === 401 || res.status === 403, `${method} ${path}: ${res.status}`);
-      }
-    }
-    const before = await daemonBalance();
-    const none = await req("/tasks/invites", { method: "POST", headers: keyed, body: "{}" });
-    assert.equal(none.status, 409);
-    assert.equal(((await none.json()) as { code: string }).code, "no_worker_app");
-    assert.equal(await daemonBalance(), before);
-    const extra = await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ sats: 10, app: "workers" }) });
-    assert.equal(extra.status, 400, "an invite names its work, never an app");
-    // The grant link's maker is gone: an invite works for someone who has Peel too.
-    assert.equal((await req("/tasks/invites/link", { method: "POST", headers: keyed, body: "{}" })).status, 404);
-  });
-
-  it("an invite through the routes: its link on the request's base (a proxy's headers honored), opening Tasks on its work; the settings' sats; listed with its work; cancelled", async () => {
-    assert.equal((await req("/tasks/types/pets", { method: "PUT", headers: keyed, body: JSON.stringify({ app: TASKS_APP, answer: { type: "boolean" } }) })).status, 200);
-    // A type whose app is not in the public view.
-    assert.equal((await req("/tasks/types/drafts", { method: "PUT", headers: keyed, body: JSON.stringify({ app: "drafts", answer: { type: "boolean" } }) })).status, 200);
-    const view = await req("/public-view", { method: "PUT", headers: keyed, body: JSON.stringify({ apps: [{ name: TASKS_APP }] }) });
-    assert.equal(view.status, 200, await view.clone().text());
-
-    const before = await daemonBalance();
-    const res = await req("/tasks/invites", { method: "POST", headers: keyed, body: "{}" });
-    assert.equal(res.status, 200, await res.clone().text());
-    const made = (await res.json()) as { code: string; link: string; sats: number; status: string; type?: string };
-    assert.deepEqual([made.sats, made.status, made.type], [100, "ready", undefined]);
-    assert.match(made.link, /^http:\/\/strut\.test\/public\/join#action=i&d=[A-Za-z0-9_-]+=*&a=/);
-    assert.deepEqual(opened(made.link, "http://strut.test"), { invite: { code: made.code, app: TASKS_APP, types: [] }, type: null });
-    assert.equal(await daemonBalance(), before - (100 + INVITE_PRICE_SATS) * 1000);
-
-    // Behind a proxy, for one kind of work: the public host it names, and type=.
-    const proxied = await req("/tasks/invites", { method: "POST", headers: { ...keyed, "x-forwarded-proto": "https", "x-forwarded-host": "stadeum.example" }, body: JSON.stringify({ sats: 42, type: "pets" }) });
-    const p = (await proxied.json()) as { code: string; link: string; sats: number; type: string };
-    assert.deepEqual([p.sats, p.type], [42, "pets"]);
-    assert.ok(p.link.startsWith("https://stadeum.example/public/join#action=i&"), p.link);
-    assert.deepEqual(opened(p.link, "https://stadeum.example"), { invite: { code: p.code, app: TASKS_APP, types: ["pets"] }, type: "pets" });
-    // Refused before anything is paid: work answered in an app nobody put online; no such work.
-    const paid = await daemonBalance();
-    const drafts = await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ type: "drafts" }) });
-    assert.deepEqual([drafts.status, ((await drafts.json()) as { code: string }).code], [409, "not_online"]);
-    assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ type: "nope" }) })).status, 400);
-    assert.equal(await daemonBalance(), paid);
-
-    // The money settings' default.
-    const settings = await req("/tasks/payouts/settings", { method: "PUT", headers: keyed, body: JSON.stringify({ on: false, minSats: 1_000, workerDaySats: 1_000_000, serverDaySats: 10_000_000, inviteSats: 250 }) });
-    assert.equal(settings.status, 200, await settings.clone().text());
-    assert.equal(((await settings.json()) as { settings: { inviteSats: number } }).settings.inviteSats, 250);
-    const third = (await (await req("/tasks/invites", { method: "POST", headers: keyed, body: "{}" })).json()) as { code: string; sats: number };
-    assert.equal(third.sats, 250);
-
-    const list = (await (await req("/tasks/invites", { headers: keyed })).json()) as { invites: Array<{ code: string; status: string; link?: string; type?: string }>; sats: number };
-    assert.equal(list.sats, 250);
-    assert.equal(list.invites.length, 3);
-    assert.deepEqual(list.invites.find((i) => i.code === p.code)?.type, "pets");
-    assert.ok([made.code, third.code].every((code) => list.invites.some((i) => i.code === code && i.type === undefined)));
-    assert.ok(list.invites.every((i) => i.link?.startsWith("http://strut.test/public/join#action=i&")));
-
-    const beforeCancel = await daemonBalance();
-    const cancel = await req(`/tasks/invites/${made.code}/cancel`, { method: "POST", headers: keyed });
-    assert.deepEqual(await cancel.json(), { code: made.code, status: "cancelled" });
-    assert.equal(await daemonBalance(), beforeCancel + (100 + INVITE_PRICE_SATS) * 1000);
-    const unknown = await req(`/tasks/invites/${"e".repeat(64)}/cancel`, { method: "POST", headers: keyed });
-    assert.equal(unknown.status, 404);
-  });
-
-  it("the staff/* steps through the staff door: the link on the base the share links use (where the page came, a mount path kept), with its QR code; an invite for work", async () => {
-    const ctx = staffCtx();
-    // The page's own request, from outside behind mcp's /lab: the base the
-    // door's in-process requests (http://strut.invalid) take.
-    const page = await req("/health", { headers: { "x-forwarded-proto": "https", "x-forwarded-host": "stadeum.example", "x-forwarded-prefix": "/lab" } });
-    assert.equal(page.status, 200);
-    const made = (await inviteStep.run({ sats: 21 }, ctx as never)) as { code: string; link: string; qrSvg: string; sats: number };
-    assert.equal(made.sats, 21);
-    assert.ok(made.link.startsWith("https://stadeum.example/lab/public/join#action=i&d="), made.link);
-    assert.equal(opened(made.link, "https://stadeum.example/lab").invite?.code, made.code);
-    assert.match(made.qrSvg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" /);
-    const listed = (await invitesStep.run({}, ctx as never)) as { invites: Array<{ code: string; link: string }> };
-    assert.equal(listed.invites.find((i) => i.code === made.code)?.link, made.link);
-    assert.deepEqual(await cancelInviteStep.run({ code: made.code }, ctx as never), { code: made.code, status: "cancelled" });
-    const pets = (await inviteStep.run({ type: "pets" }, ctx as never)) as { code: string; link: string; type: string };
-    assert.equal(pets.type, "pets");
-    assert.equal(opened(pets.link, "https://stadeum.example/lab").type, "pets");
-    // The step refuses a page that is not strut's Workers app shown to an admin.
-    await assert.rejects(inviteStep.run({}, { ...ctx, app: { name: "mine", version: "v1" } } as never), /is an admin's/);
-  });
-
-  it("what an invite gives: its invite-only work to its first worker and nobody after, whichever app draws it; open work, no grant; a link sent before invites named their work, what it gave then", async () => {
-    assert.equal((await req("/tasks/types/court-work", { method: "PUT", headers: keyed, body: JSON.stringify({ app: "court", answer: { type: "boolean" }, open: false }) })).status, 200);
-    assert.equal((await req("/tasks/types/court-other", { method: "PUT", headers: keyed, body: JSON.stringify({ app: "court", answer: { type: "boolean" }, open: false }) })).status, 200);
-    assert.equal((await req("/public-view", { method: "PUT", headers: keyed, body: JSON.stringify({ apps: [{ name: TASKS_APP }, { name: "court" }] }) })).status, 200);
-    const worker = strut.tasks.worker;
-    // Tasks' dashboard: every app of the public view, the invite read for Tasks.
-    const tasksMe = (actor: string, invite: string) => worker.me(actor, { apps: [TASKS_APP, "court"], inviteApp: TASKS_APP, invite });
-    const tokenOf = (link: string) => new URLSearchParams(decodeURIComponent(decodeURIComponent(link.slice(link.indexOf("&a=") + 3)).split("&input=")[1]!)).get("invite")!;
-
-    const made = (await (await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ type: "court-work" }) })).json()) as { link: string };
-    const first = await tasksMe("pip", tokenOf(made.link));
-    assert.deepEqual(first.types.filter((t) => t.app === "court").map((t) => t.name), ["court-work"], "the work it names, and no other invite-only work");
-    const second = await tasksMe("quin", tokenOf(made.link));
-    assert.ok(!second.types.some((t) => t.name === "court-work"), "one person per invite");
-
-    const open = (await (await req("/tasks/invites", { method: "POST", headers: keyed, body: "{}" })).json()) as { link: string };
-    const rae = await tasksMe("rae", tokenOf(open.link));
-    assert.ok(!rae.types.some((t) => t.app === "court"), "an invite for open work grants nothing");
-
-    // A grant link sent before (its code strut's own, its token naming an app and no work).
-    const old = inviteToken(`${GRANT_LINK_PREFIX}0123456789abcdef01`, "court", Date.now() + 86_400_000)!;
-    const sam = await worker.me("sam", { app: "court", invite: old });
-    assert.deepEqual(sam.types.map((t) => t.name).sort(), ["court-other", "court-work"], "every invite-only type of its app, as then");
-
-    // Multi-type invite via POST /tasks/invites and staff/invite: grants all named invite-only types to the first worker and nobody after.
-    const multiRes = await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ types: ["court-work", "court-other"] }) });
-    assert.equal(multiRes.status, 200);
-    const multi = (await multiRes.json()) as { code: string; link: string; type?: string; types?: string[] };
-    assert.equal(multi.type, undefined);
-    assert.deepEqual(multi.types, ["court-work", "court-other"]);
-    const listedMulti = ((await (await req("/tasks/invites", { headers: keyed })).json()) as { invites: Array<{ code: string; type?: string; types?: string[] }> }).invites.find((i) => i.code === multi.code);
-    assert.equal(listedMulti?.type, undefined);
-    assert.deepEqual(listedMulti?.types, ["court-work", "court-other"]);
-    const tina = await tasksMe("tina", tokenOf(multi.link));
-    assert.deepEqual(tina.types.filter((t) => t.app === "court").map((t) => t.name).sort(), ["court-other", "court-work"]);
-    const uma = await tasksMe("uma", tokenOf(multi.link));
-    assert.deepEqual(uma.types.filter((t) => t.app === "court"), [], "one person per multi-type invite");
-
-    // staff/invite step with types
-    const ctx = staffCtx();
-    const stepMulti = (await inviteStep.run({ types: ["court-work", "court-other"] }, ctx as never)) as { code: string; link: string; type?: string; types?: string[]; qrSvg: string };
-    assert.equal(stepMulti.type, undefined);
-    assert.deepEqual(stepMulti.types, ["court-work", "court-other"]);
-    assert.match(stepMulti.qrSvg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" /);
-    assert.deepEqual(opened(stepMulti.link, "http://strut.test"), { invite: { code: stepMulti.code, app: TASKS_APP, types: ["court-work", "court-other"] }, type: null });
-
-    // Route rejects passing both type and types, or malformed types.
-    assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ type: "court-work", types: ["court-other"] }) })).status, 400);
-    assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ types: [""] }) })).status, 400);
-    assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ types: "court-work" }) })).status, 400);
-  });
-
-  it("POST /tasks/online refuses where there is no Tasks to put online", async () => {
-    // This server seeds no strut/tasks (no kit to build it): the route says so, and nothing is saved.
-    const before = ((await (await req("/public-view", { headers: keyed })).json()) as { surface: { apps: unknown[] } }).surface;
-    const res = await req("/tasks/online", { method: "POST", headers: keyed, body: "{}" });
-    if (res.status === 200) return; // a machine that built it: tasks.test.ts covers the rest
-    assert.equal(res.status, 400, await res.clone().text());
-    assert.deepEqual(((await (await req("/public-view", { headers: keyed })).json()) as { surface: { apps: unknown[] } }).surface.apps, before.apps);
-  });
-
-  it("a short link: /public/i/<code> answers a preview page (Open Graph tags, a refresh to the full link with its #fragment) while the invite is open; unknown, malformed and cancelled are 404; the QR is of the short link", async () => {
-    const ctx = staffCtx();
-    const made = (await inviteStep.run({ sats: 21, label: "Class A" }, ctx as never)) as { code: string; link: string; shortLink: string; qrSvg: string };
-    assert.match(made.shortLink, /^http:\/\/strut\.test\/public\/i\/[A-Za-z0-9_-]{11}$/);
-    assert.ok(made.shortLink.length < made.link.length / 4, "far shorter than the join link");
-    assert.notEqual(made.qrSvg, (await import("../move/link.js")).qrSvg(made.link), "the QR is of the short link");
-    const code = made.shortLink.split("/").pop()!;
-    const hit = await req(`/public/i/${code}`, { redirect: "manual" });
-    assert.equal(hit.status, 200, "no key needed; a page for a chat app's preview, not a bare redirect");
-    assert.equal(hit.headers.get("cache-control"), "no-store");
-    // Among others: the compress middleware adds Accept-Encoding to a page it may compress.
-    assert.match(hit.headers.get("vary") ?? "", /(^|,)\s*Accept-Language\s*(,|$)/);
-    assert.equal(hit.headers.get("referrer-policy"), "no-referrer");
-    const html = await hit.text();
-    const tag = (p: string) => new RegExp(`<meta property="${p}" content="([^"]*)">`).exec(html)?.[1];
-    assert.match(html, /<html lang="en">/);
-    assert.equal(tag("og:title"), INVITE_PREVIEW_WORDS.en.title);
-    assert.equal(tag("og:description"), INVITE_PREVIEW_WORDS.en.description);
-    assert.equal(tag("og:url"), made.shortLink);
-    assert.equal(tag("og:image"), "http://strut.test/public/join/peel.png");
-    assert.ok(html.includes('<meta name="twitter:card" content="summary">'));
-    // A browser goes on to the whole link, `#action=…` included (a refresh and a visible link, no script).
-    const decode = (s: string) => s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-    const u = new URL(made.link);
-    assert.equal(decode(/http-equiv="refresh" content="0;url=([^"]*)"/.exec(html)![1]!), `${u.pathname}${u.search}${u.hash}`, "origin-relative: it resolves on the origin the page came from");
-    assert.equal(decode(/<a href="([^"]*)"/.exec(html)![1]!), `${u.pathname}${u.search}${u.hash}`);
-    assert.ok(u.hash.startsWith("#action=i&"));
-    assert.ok(!/<script/i.test(html));
-    assert.ok(!html.includes(made.code), "the Sphinx invite's code is in no tag");
-    const icon = await req("/public/join/peel.png");
-    assert.equal(icon.status, 200);
-    assert.equal(icon.headers.get("content-type"), "image/png");
-    assert.deepEqual([...new Uint8Array(await icon.arrayBuffer()).slice(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
-    // The list carries it too; an invite made with no short code (before) has none.
-    const listed = (await invitesStep.run({}, ctx as never)) as { invites: Array<{ code: string; shortLink?: string; label?: string }> };
-    assert.equal(listed.invites.find((i) => i.code === made.code)?.shortLink, made.shortLink);
-    assert.equal(listed.invites.find((i) => i.code === made.code)?.label, "Class A");
-    for (const bad of ["nope", "AAAAAAAAAAA", "a".repeat(40), "..%2Fbalance"]) assert.equal((await req(`/public/i/${bad}`, { redirect: "manual" })).status, 404, bad);
-    await cancelInviteStep.run({ code: made.code }, ctx as never);
-    const expired = await req(`/public/i/${code}`, { redirect: "manual" });
-    assert.equal(expired.status, 404, "cancelled: the short link stops with the invite");
-    assert.equal(expired.headers.get("content-type"), JOIN_EXPIRED_HEADERS["content-type"]);
-    assert.equal(expired.headers.get("cache-control"), "no-store");
-    assert.equal(expired.headers.get("content-security-policy"), JOIN_EXPIRED_HEADERS["content-security-policy"]);
-    const expiredHtml = await expired.text();
-    assert.equal(expiredHtml, joinExpiredPage());
-    assert.ok(!/<script/i.test(expiredHtml));
-    const expiredEs = await req(`/public/i/${code}?lang=es`, { redirect: "manual" });
-    assert.equal(expiredEs.status, 404);
-    assert.equal(await expiredEs.text(), joinExpiredPage(undefined, "es"));
-  });
-
-  it("a claimed short link: /public/i/<code> answers 410 with the localized 'Invite already claimed' page and an Open Peel button (both daemon-used and takenBy)", async () => {
-    const ctx = staffCtx();
-    const peelLink = publicAppLinks("http://strut.test", TASKS_APP).peelLink;
-
-    // 1) Claimed by a new Peel account (daemon marks it used).
-    const used = (await inviteStep.run({ sats: 21 }, ctx as never)) as { code: string; shortLink: string };
-    const usedShort = used.shortLink.split("/").pop()!;
-    const markUsed = await fetch(`${daemon.url}/use-invite/${used.code}`, { method: "POST" });
-    assert.equal(markUsed.status, 200);
-
-    const claimed = await req(`/public/i/${usedShort}`, { redirect: "manual" });
-    assert.equal(claimed.status, 410);
-    assert.equal(claimed.headers.get("content-type"), JOIN_EXPIRED_HEADERS["content-type"]);
-    assert.equal(claimed.headers.get("cache-control"), "no-store");
-    assert.equal(claimed.headers.get("content-security-policy"), JOIN_EXPIRED_HEADERS["content-security-policy"]);
-    const claimedHtml = await claimed.text();
-    assert.equal(claimedHtml, joinClaimedPage(undefined, "en", peelLink));
-    assert.ok(!/<script/i.test(claimedHtml));
-    assert.match(claimedHtml, /<h1>Invite already claimed<\/h1>/);
-    assert.match(claimedHtml, />Open Peel<\/a>/);
-    assert.ok(claimedHtml.includes(`href="${peelLink.replace(/&/g, "&amp;")}"`));
-
-    const claimedEs = await req(`/public/i/${usedShort}?lang=es`, { redirect: "manual" });
-    assert.equal(claimedEs.status, 410);
-    const claimedEsHtml = await claimedEs.text();
-    assert.equal(claimedEsHtml, joinClaimedPage(undefined, "es", peelLink));
-    assert.match(claimedEsHtml, /<h1>Invitación ya reclamada<\/h1>/);
-    assert.match(claimedEsHtml, />Abrir Peel<\/a>/);
-
-    // 2) Claimed by an existing Peel account (Tasks grants invite-only work via takenBy).
-    const existing = (await inviteStep.run({ type: "court-work" }, ctx as never)) as { code: string; link: string; shortLink: string };
-    const existingShort = existing.shortLink.split("/").pop()!;
-    const token = new URLSearchParams(decodeURIComponent(decodeURIComponent(existing.link.slice(existing.link.indexOf("&a=") + 3)).split("&input=")[1]!)).get("invite")!;
-    await strut.tasks.worker.me("zoe", { apps: [TASKS_APP, "court"], inviteApp: TASKS_APP, invite: token });
-
-    const claimedExisting = await req(`/public/i/${existingShort}`, { redirect: "manual" });
-    assert.equal(claimedExisting.status, 410);
-    assert.equal(await claimedExisting.text(), joinClaimedPage(undefined, "en", peelLink));
-  });
-
-  it("short-link preview (/public/i/:code) localizes all 5 languages, emits Vary: Accept-Language, forwards explicit ?lang=, and supports optional lang on POST /tasks/invites & staff/invite", async () => {
-    const ctx = staffCtx();
-    const decode = (s: string) => s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-    const metaOf = (html: string, p: string) => new RegExp(`<meta property="${p}" content="([^"]*)">`).exec(html)?.[1];
-
-    // 1. Optional lang on POST /tasks/invites & staff/invite: shortLink carries ?lang=<lang> and qrSvg encodes it.
-    const madeDe = (await inviteStep.run({ sats: 21, label: "DE", lang: "de" }, ctx as never)) as { code: string; link: string; shortLink: string; lang?: string; qrSvg: string };
-    assert.equal(madeDe.lang, "de");
-    assert.match(madeDe.shortLink, /^http:\/\/strut\.test\/public\/i\/[A-Za-z0-9_-]{11}\?lang=de$/);
-    assert.equal(madeDe.qrSvg, (await import("../move/link.js")).qrSvg(madeDe.shortLink), "qrSvg is generated from shortLink with ?lang=");
-    const listed = (await invitesStep.run({}, ctx as never)) as { invites: Array<{ code: string; shortLink?: string; lang?: string }> };
-    const found = listed.invites.find((i) => i.code === madeDe.code);
-    assert.equal(found?.shortLink, madeDe.shortLink);
-    assert.equal(found?.lang, "de");
-
-    // Invalid lang rejected with 400 on POST /tasks/invites.
-    assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ lang: "fr" }) })).status, 400);
-    assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ lang: 123 }) })).status, 400);
-
-    // 2. All 5 languages via ?lang=<lang>: localized title/description/continue, <html lang>, og:url, Vary, and ?lang= forwarded to /public/join?lang=<lang>#…
-    const shortCode = new URL(madeDe.shortLink).pathname.split("/").pop()!;
-    const fullU = new URL(madeDe.link);
-    for (const lang of JOIN_LANGS) {
-      const res = await req(`/public/i/${shortCode}?lang=${lang}`, { redirect: "manual" });
-      assert.equal(res.status, 200, lang);
-      assert.match(res.headers.get("vary") ?? "", /(^|,)\s*Accept-Language\s*(,|$)/, lang);
-      const html = await res.text();
-      const w = INVITE_PREVIEW_WORDS[lang];
-      assert.match(html, new RegExp(`<html lang="${lang}">`), lang);
-      assert.equal(metaOf(html, "og:title"), w.title, lang);
-      assert.equal(metaOf(html, "og:description"), w.description, lang);
-      assert.equal(metaOf(html, "og:url"), `http://strut.test/public/i/${shortCode}?lang=${lang}`, lang);
-      assert.ok(html.includes(`<a href="`) && html.includes(`>${w.continue}</a>`), lang);
-      const expectedTo = `${fullU.pathname}?lang=${lang}${fullU.hash}`;
-      assert.equal(decode(/http-equiv="refresh" content="0;url=([^"]*)"/.exec(html)![1]!), expectedTo, `${lang} meta-refresh forwards ?lang=`);
-      assert.equal(decode(/<a href="([^"]*)"/.exec(html)![1]!), expectedTo, `${lang} anchor forwards ?lang=`);
-    }
-
-    // 3. Accept-Language & cookie fallback when ?lang= is omitted: localized preview without forcing ?lang= on redirect.
-    for (const [accept, want] of [
-      ["es-MX,es;q=0.9", "es"],
-      ["de-DE,de;q=0.9", "de"],
-      ["zh-CN,zh;q=0.9", "zh-Hans"],
-      ["zh-TW,zh;q=0.9", "zh-Hant"],
-    ] as const) {
-      const res = await req(`/public/i/${shortCode}`, { redirect: "manual", headers: { "accept-language": accept } });
-      assert.equal(res.status, 200, accept);
-      assert.match(res.headers.get("vary") ?? "", /(^|,)\s*Accept-Language\s*(,|$)/, accept);
-      const html = await res.text();
-      assert.match(html, new RegExp(`<html lang="${want}">`), accept);
-      assert.equal(metaOf(html, "og:title"), INVITE_PREVIEW_WORDS[want].title, accept);
-      assert.equal(metaOf(html, "og:description"), INVITE_PREVIEW_WORDS[want].description, accept);
-      assert.equal(metaOf(html, "og:url"), `http://strut.test/public/i/${shortCode}`, accept);
-      assert.equal(decode(/http-equiv="refresh" content="0;url=([^"]*)"/.exec(html)![1]!), `${fullU.pathname}${fullU.search}${fullU.hash}`, `${accept} no explicit ?lang=`);
-    }
-    const viaCookie = await req(`/public/i/${shortCode}`, { redirect: "manual", headers: { cookie: "join_lang=zh-Hant", "accept-language": "en-US" } });
-    const cookieHtml = await viaCookie.text();
-    assert.match(cookieHtml, /<html lang="zh-Hant">/);
-    assert.equal(metaOf(cookieHtml, "og:title"), INVITE_PREVIEW_WORDS["zh-Hant"].title);
-
-    await cancelInviteStep.run({ code: madeDe.code }, ctx as never);
-  });
-
   it("GET /public/join answers without the key: the static page, its script pinned by hash; the QR library beside it", async () => {
     const page = await req("/public/join");
     assert.equal(page.status, 200);

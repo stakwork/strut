@@ -27,7 +27,7 @@ const TYPE_VAR: Record<string, string> = {
   Evidence: "--walk-evidence",
 };
 const colorOf = (n: WalkNode) =>
-  n.verdict === "refutes" ? "var(--danger)" : n.verdict === "supports" ? "var(--ok)" : `var(${TYPE_VAR[n.type] ?? "--walk-other"})`;
+  n.verdict === "refutes" ? "var(--warning)" : n.verdict === "supports" ? "var(--ok)" : `var(${TYPE_VAR[n.type] ?? "--walk-other"})`;
 const radiusOf = (n: WalkNode) => (n.relevance === undefined ? 4 : 3 + 5 * n.relevance);
 /** Kept nodes labeled at rest, most relevant first — the flyout is narrow. */
 const LABELS = 8;

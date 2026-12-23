@@ -3,7 +3,7 @@ import type { CardField } from "../../../core.js";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { PACKAGE_NAME } from "../../../packages/format.js";
-import { notOpened } from "./_shared.js";
+import { itemNames, notOpened, repoName } from "./_shared.js";
 
 /**
  * MOVE TO A REPO (src/packages/repos.ts `adopt`): an AGENT asks to open a
@@ -54,18 +54,19 @@ export default defineStep({
     // A followed package is never moved (the server refuses it): say where its change goes.
     if (here.door === "distro") return { title, summary: notOpened(cfg.package, here) };
     const where = `${cfg.url}${cfg.ref ? ` (${cfg.ref})` : ""}${cfg.path ? `#${cfg.path}` : ""}`;
-    const kept = here.edited.map((i) => i.name);
-    const lines = [
-      `Opens ${where} as the home of ${cfg.package}${here.version ? ` ${here.version}` : ""}${here.source ? `, installed from ${here.source}` : ""}, in place: nothing is uninstalled.`,
-      "The repository must hold the package as installed here; an empty one gets it as its first commit, pushed as the person who accepts.",
-      kept.length ? `The edits made here stay, as the repo's pending edits for the first Commit: ${kept.join(", ")}.` : "Nothing was edited here: the repo starts clean.",
-    ];
     const fields: CardField[] = [
-      { label: "Package", value: `${cfg.package}${here.version ? ` ${here.version}` : ""}` },
       { label: "Repository", value: where, kind: "ref" },
-      { label: "Edits kept", value: kept.length ? kept.join(", ") : "none" },
+      { label: "Installed", value: `${here.version ?? "its version here"}${here.source ? `, from ${here.source}` : ""}` },
+      { label: "The repository", value: "must hold the package as installed here; an empty one gets it as its first commit, pushed as whoever accepts" },
+      { label: "Edits kept for the first Commit", value: itemNames(cfg.package, here.edited.map((i) => i.name)) },
     ];
-    return { title, summary: lines.join(" "), fields, actions: { accept: "Move to the repo", reject: "Don't move" }, full: true };
+    return {
+      title: `Move ${cfg.package} to ${repoName(cfg.url)}`,
+      summary: "Opened there in place: nothing is uninstalled, and the edits made here stay.",
+      fields,
+      actions: { accept: "Move to the repo", reject: "Don't move" },
+      full: true,
+    };
   },
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     if (!ctx.proposal) {

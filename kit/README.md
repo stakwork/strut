@@ -92,7 +92,9 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   of the app's jobs, `files` the run's attachments — `useUpload(job)` →
   `{ upload(file), remove(path) }` (`job/upload`, `job/delete-upload`: files
   into the app's job, §12; `fileData` turns a `File` into what a step
-  takes), `useCancel`, `useWorkflow` (`run/workflow`), `useStep(type)` →
+  takes — given the client, a file over `FILE_PART_BYTES` (10 MB) is sent
+  in parts first, `app/upload`, and named by its `upload`; `filesData` for
+  one call's files), `useCancel`, `useWorkflow` (`run/workflow`), `useStep(type)` →
   `run(config, input)`, `useToolInput`, `useAppLink`, `useShareLink` (the
   address to paste: the host's page, `strut/page` in its context, with
   `?input=`; undefined with none), `useHost` (theme,
@@ -108,10 +110,11 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   minutes); a host that cannot pay leaves a `{ payment_required }` result,
   which `useLaunch` throws as a `payment_required: …` error, never a launch;
   `paymentRequiredOf` reads one),
-  `useAppState(key, initial)` → `[value, set, { loaded, error }]` (`app/state`:
+  `useAppState(key, initial)` → `[value, set, { loaded, error, flush }]` (`app/state`:
   what this viewer's page remembers across visits — the page has no browser
   storage; writes go out within `APP_STATE_WRITE_MS`, every key set meanwhile
-  in one call), `useSql(sql, params?, { maxRows?, refetchInterval? })` →
+  in one call, or right away with `flush()`; becoming visible again re-reads
+  server state), `useSql(sql, params?, { maxRows?, refetchInterval? })` →
   `{ columns, rows, truncated }` and `useSqlMutation()` → `{ exec(sql,
   params?), batch(statements) }` (`sqlite/query`, `sqlite/exec`,
   `sqlite/batch`: the app's own tables, made by its `db/*.sql` migrations,
@@ -125,8 +128,10 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   dependencies of the reads that show those types). Grant the step in
   `grants.steps`. A WORKER's page (`plans/human-steps.md` §5.3: a person
   answering a workflow's `human` step), the worker always the page's
-  signed-in viewer: `useTask(type?)` → `{ task, submit(answer), skip(reason?),
-  status, empty, error }` (`task/next` one at a time and none while the page
+  signed-in viewer, its steps those of the package its `app.yaml` names
+  (`worker: <publisher>/<name>`; the hooks refuse without it):
+  `useTask(type?)` → `{ task, submit(answer), skip(reason?),
+  status, empty, error }` (`<package>/next` one at a time and none while the page
   is hidden: the first answered at once, `empty` once it says there is
   none — until then the page is loading — the rest held on the server
   (`wait`); `task` is `{ lease, type, show, files,
@@ -134,7 +139,7 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   the answer earns, locked when it was taken; dropped when its lease runs
   out or the server says it is gone, and the next asked for; `submit` and
   `skip` read `useWorker()` and `useTaskHistory()` again),
-  `useOpenTasks(type?)` (`task/list`: `{ tasks: [{ task, type, show,
+  `useOpenTasks(type?)` (`<package>/list`: `{ tasks: [{ task, type, show,
   payMsat }], more? }`, the tasks the viewer may pick from, of the app's
   task types saved `pick: true` — each with what it asks, `OpenTask`; a type
   not saved `pick` lists nothing) and `useTask(type, { task })`, which takes
@@ -158,10 +163,10 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   answer or the one given; `discard` deletes one in progress.
   `useKeptTask(lease)` is one kept task with every file in order (`{
   answer?, files }`, shown anew after each `save` with no second read), each
-  file drawn with `useTaskFileUrl({ lease }, file.path)`. Grant `task/next`,
-  `task/save`, `task/submit`, `task/skip`, `task/file` and `task/history`.
+  file drawn with `useTaskFileUrl({ lease }, file.path)`. Grant `<package>/next`,
+  `<package>/save`, `<package>/submit`, `<package>/skip`, `<package>/file` and `<package>/history`.
   `useWorker()`
-  (`task/me`: `status`, the `types` held in this app, each with its
+  (`<package>/me`: `status`, the `types` held in this app, each with its
   `payMsat`, `standing` and `waiting` — how many wait that they could take —
   `holding`, the task in their hand, and `balance` — `{ heldMsat,
   withdrawableMsat, totalMsat, nextReleaseAt? }`, what the worker is owed
@@ -170,17 +175,20 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   is paid, `fiatOfMsat(msat, rate, "EUR")` what to show beside them;
   `useWorker({ all: true })` lists every app's types
   the viewer can open here, each with its `app`), `useTaskHistory()`
-  (`task/history`, `{ all }` likewise: their own
+  (`<package>/history`, `{ all }` likewise: their own
   newest tasks here, each with its `ask`, how it ended and what it earned,
-  the group the workflow put it in (`group`, `task/reply`'s) and staff's
+  the group the workflow put it in (`group`, `<package>/reply`'s) and staff's
   verdict (`review { verdict, why?, at }`: a rejection's `why` is what to
   fix), `WorkerHistoryItem`; `{ group }` every answer of theirs in one
   group, `{ groups: true }` also their groups, `WorkerTaskGroup`, each with
   its answers, `ok`, `rejected`, `unreviewed` and the `status` staff set
-  (`open` or `done`, with `statusAt` and `why`); grant `task/history`) and
-  `useTaskFile(task, path)` / `useTaskFileUrl` (`task/file`: one of
-  `task.files`, `run/files`' shape and a `blob:` URL); grant `task/next`,
-  `task/submit`, `task/skip`, `task/file`, `task/me`. SQL and automation
+  (`open` or `done`, with `statusAt` and `why`); grant `<package>/history`) and
+  `useTaskFile(task, path)` / `useTaskFileUrl(task, path, { small? })`
+  (`<package>/file`: one of `task.files`, `run/files`' shape; the URL is the
+  file's own link where the server hands them out — kept by the phone,
+  `small` a picture's 360 px copy, `fileLinkUrl(link)` for a link a step
+  handed out otherwise — else a `blob:` URL); grant `<package>/next`,
+  `<package>/submit`, `<package>/skip`, `<package>/file`, `<package>/me`. SQL and automation
   hooks are later work items.
 - **`src/channel-hooks.ts`** — `useChannel(name, { onMessage?, enabled? })`
   → `{ available, ready, client, members, states, events, error, send(data,
@@ -240,19 +248,39 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   its data URL and anything else goes to the real `fetch`. `appFileUrl(path)`
   (`/x`, `x` or `./x`; a query or hash ignored) is the data URL for what does
   not fetch.
+- **`src/pdf.ts`** (`@strut/kit/pdf`, an app's only: the vendor layer has it,
+  the npm build does not) — `openPdf(file)` → `{ count, page(n), close() }`, a
+  PDF's pages as JPEG `File`s drawn in the page one at a time, so a document
+  scanned elsewhere arrives like photos. pdf.js's `legacy` build runs on the
+  page's thread (the frame may start no Worker) and its WebAssembly decoders
+  are imported, so the app build inlines them; `src/pdf-modules.d.ts` types
+  those imports. Only an app that imports it carries it (~2.2 MB).
 - **`src/links.ts`** — `appLink(name, input?, options?)`: a deep link to an app,
   `?app=<name>&input=<input as a query string>` (plans/apps.md §7.1). A host
   follows it and hands `input` back as `tool-input`, flat strings. Strut's
   UI opens a link to ANOTHER app beside the page, in its side panel;
   `{ open: "page" }` (`&open=page`) opens it as the page instead, and a host
   that frames the page is asked to (`strut:open`, strut `specs/API.md`
-  §14.3).
+  §14.3); `{ open: "tab" }` (`&open=tab`) opens it as the page of a new
+  browser tab, the one the person is on left as it is.
+- **`src/worker-gate.ts`** — THE WORKER GATE, around every app: in a page
+  whose `app.yaml` names a `worker:` package, once its viewer is signed in
+  (a member's page always is; a visitor once `useVisitor()` has an actor), it
+  asks `<package>/me` as `useWorker()` does, with the page's invite. When none
+  of the page's work is theirs to take (`types` naming this page as their
+  `app`, or naming none) and nothing of it is in hand (`holding`, work saved
+  as it goes, an answer waiting on its check or sent back), the page shows a
+  standard screen in the app's place, "Not open to you yet" with Check again;
+  suspended or banned, "No work for you here". Before sign-in, and when
+  `me` fails, the app shows. A page that shows its own screen for this
+  (strut/views' `WorkerPage`) calls `useOwnAccessScreen()`, and the gate
+  stands down. `noWorkHere(me, page)` is the rule.
 - **`src/bootstrap.ts`** (`@strut/kit/bootstrap`) — §2.4: connects the MCP Apps
   client (`@modelcontextprotocol/ext-apps`, never a hand-rolled postMessage),
   which sends `ui/initialize`; applies the host context to the document; reads
   the file token off `<meta name="strut-app-token">` (written by the file route
   as the document is served, never at build); mounts
-  `<StrutProvider><ErrorBoundary><App/></ErrorBoundary></StrutProvider>`;
+  `<StrutProvider><ErrorBoundary><WorkerGate><App/></WorkerGate></ErrorBoundary></StrutProvider>`;
   reports its size (`ui/notifications/size-changed`); turns render failures and
   `window.onerror` into `app/report-error { message, stack?, componentStack? }`,
   once per distinct error. First, when its module is evaluated (before the

@@ -63,7 +63,8 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
     const { tools, system } = paramsOf(text);
     const approve = (yaml.load(text) as { params: { approve: string[] } }).params.approve;
     // What the `builder` workflow grants on top of a job's own (§3).
-    for (const t of [...GLOBS, "graph/query", "task/types", "task/set-type", "task/report"]) assert.ok(tools.includes(t), t);
+    for (const t of [...GLOBS, "graph/query"]) assert.ok(tools.includes(t), t);
+    assert.ok(!tools.some((t) => t.startsWith("task/")), "strut keeps no task store: no task tools");
     assert.deepEqual(tools.filter((t) => t.startsWith("meta/") || t.startsWith("app/")), GLOBS, "the globs alone: no twin named beside them");
     // Every call the builder asks a person before, the job asks before too.
     const builder = (yaml.load(await builderWorkflowYaml()) as { params: { tools: string[]; approve: string[] } }).params;
@@ -158,7 +159,6 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
         jamie: false,
         knowledge: false,
         earnings: false,
-        tasksApp: false,
         ...quiet,
       });
       const app = join(dir, "trials-src");
@@ -186,6 +186,63 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
       const look = out["look"] as { name: string; version: string; rendered: boolean };
       assert.deepEqual([look.name, look.version, look.rendered], ["trials", "v1", true]);
       assert.equal(mediaOf(look)?.[0]?.mediaType, "image/png", "the agent SEES the shot");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a job's publish refused a new grants.automations asks with app/grant: an admin's card, whose yes lets the next publish through", async () => {
+    // Gonza's Cybersecurity app, 2026-12-14: with no card for it, the job wrote
+    // a snippet for him to paste in his browser's console to POST /apps.
+    const dir = await mkdtemp(join(tmpdir(), "job-seed-automations-"));
+    try {
+      type Tool = { execute: (input: unknown) => Promise<unknown> };
+      const out: Array<Record<string, unknown>> = [];
+      const fakeAgent = defineStep({
+        type: "agent",
+        input: z.object({ agentTools: z.array(z.string()), approve: z.array(z.string()) }).passthrough(),
+        output: z.any(),
+        async run(cfg, ctx) {
+          const tools = buildRegistryTools(cfg.agentTools, ctx.registry, ctx, (d: unknown) => d, { approve: new Set(cfg.approve), session: ctx.job }) as Record<string, Tool>;
+          const turn: Record<string, unknown> = {};
+          if (!out.length) {
+            const { path } = (await tools["app_checkout"]!.execute({ name: "ops", path: "ops" })) as { path: string };
+            await writeFile(join(path, "app.yaml"), "title: Ops\ngrants:\n  automations: [acme/a, acme/b]\n");
+            turn["refused"] = await tools["app_publish"]!.execute({ name: "ops", path: "ops" });
+            turn["asked"] = await tools["app_grant"]!.execute({ name: "ops", automations: ["acme/b"], rationale: "The rebuild schedules acme/b too." });
+          } else {
+            turn["published"] = await tools["app_publish"]!.execute({ name: "ops", path: "ops" });
+          }
+          out.push(turn);
+          return { result: "ok", object: { text: "ok", artifacts: [] }, steps: 1, usage: {}, cost: 0 };
+        },
+      });
+      const strut = await createStrut({ workspace: new WorkspaceManager(join(dir, "ws")), registry: await createRegistry([fakeAgent]), kit: await kitForTests(), views: false, jamie: false, knowledge: false, earnings: false, ...quiet });
+      for (const wf of ["acme/a", "acme/b"]) await strut.workspace.publishWorkflow(wf, "v1", { steps: [{ id: "a", type: "log", config: { message: "x" } }] });
+      const app = join(dir, "ops-src");
+      await mkdir(join(app, "src"), { recursive: true });
+      await writeFile(join(app, "app.yaml"), "title: Ops\ngrants:\n  automations: [acme/a]\n");
+      await writeFile(join(app, "src", "App.tsx"), "export default function App() { return <p>ops</p>; }\n");
+      assert.ok((await strut.apps.publish(app, "ops", { surface: "person", actor: "gonza" })).ok, "a person published acme/a");
+
+      const job = "job-automations";
+      assert.equal((await strut.run(JOB_WORKFLOW, { prompt: "Rebuild the ops app." }, { job, actor: "gonza" })).status, "success");
+      const refused = out[0]!["refused"] as { ok: boolean; errors: string[] };
+      assert.equal(refused.ok, false);
+      assert.match(refused.errors.join("\n"), /grants\.automations: "acme\/b" — .*app\/grant \{ name: "ops", automations: \["acme\/b"\] \}/, "acme/a, which the live version holds, is not named");
+      assert.equal((out[0]!["asked"] as { status: string }).status, "pending", "a card, not a grant");
+      assert.deepEqual(await strut.apps.grantsOf("ops"), []);
+
+      const listed = (await (await strut.app.request("/proposals?status=pending")).json()) as { proposals: Array<{ id: string; step: string; title: string; approver?: string; by: { job?: string; actor?: string } }> };
+      assert.deepEqual(listed.proposals.map((p) => [p.step, p.title, p.approver, p.by.job, p.by.actor]), [["app/grant", "Let app ops manage the schedules of acme/b", "admin", job, "gonza"]]);
+      const decided = await strut.app.request(`/proposals/${listed.proposals[0]!.id}/decide`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "accept" }) });
+      assert.equal(decided.status, 200, await decided.clone().text());
+      assert.deepEqual((await strut.apps.grantsOf("ops")).map((g) => [g.workflow, g.kind]), [["acme/b", "automations"]]);
+
+      assert.equal((await strut.run(JOB_WORKFLOW, { prompt: "Approved: publish again." }, { job, actor: "gonza" })).status, "success");
+      const published = out[1]!["published"] as { ok: boolean; version: string };
+      assert.deepEqual([published.ok, published.version], [true, "v2"]);
+      assert.deepEqual((await strut.workspace.getApp("ops"))?.manifest.grants.automations, ["acme/a", "acme/b"]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -241,8 +298,10 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
       "a page: browser/verify (browser/walkthrough for a flow, a frame per step)",
       "an endpoint: http/verify",
       'exec with `cwd: "{{ input.dir }}"`',
-      "an external check ({ description })",
+      "A check runs on its own; never one that waits on the person's look.",
+      "When it still cannot be checked, write no claim for it",
       "Never a check that reads your own diff or code",
+      "Never one on a repository's CI, nor waiting for it",
       "hang your check on their claim rather than writing a second",
       "call meta/verify-job",
       "Refuted means not done — fix the work (or a wrong check, meta/edit-check), verify again, and only then answer.",

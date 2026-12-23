@@ -1,6 +1,6 @@
 {
   "name": "@strut/kit",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "The app kit for strut apps (plans/apps.md §3): the frozen vendor layer every app build resolves against, the base stylesheet, the bootstrap and the hooks over one tool, step_run.",
   "type": "module",
   "sideEffects": [
@@ -138,6 +138,7 @@
     "mathjs": "15.2.0",
     "motion": "14.5.0",
     "papaparse": "5.7.0",
+    "pdfjs-dist": "6.5.438",
     "postprocessing": "6.39.6",
     "radix-ui": "1.8.1",
     "react": "19.3.1",

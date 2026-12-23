@@ -8,8 +8,14 @@
 // camera on, no blink), and each shot shrinks into a page-shaped card that
 // flies to the bar's right-hand corner, where the last few lie in a pile.
 //
+// The shutter never waits for a photo to reach the page. A shot's JPEG is
+// still being made when the next page is under the camera (seconds, on an
+// Android phone), and the page asks for the next photo only once it has the
+// last; the shutter used to stay grey through all of it. Now each shot waits
+// in `handover` and goes to the page's next ask, oldest first.
+//
 // The pure parts, here so they are tested without Preact: when the sheet
-// stays up, the card's crop, and the flight's start.
+// stays up, the shots on their way, the card's crop, and the flight's start.
 
 /** A box on screen, as `getBoundingClientRect` gives it. */
 export interface Box {
@@ -36,10 +42,143 @@ export const CARD_WIDTH = 300;
 export const CARD_HEIGHT = 400;
 
 /** Whether the sheet stays up after this answer: a photo the shutter handed
- *  over at once (`review: false`), the next one likely asked for at once.
- *  Never after a cancel, an action's tap, a code read, or a reviewed photo. */
+ *  over at once (`review: false`), or an undo-last signal (`{ undoLast: true }`),
+ *  the next ask coming right after. Never after a cancel, an action's tap, a
+ *  code read, or a reviewed photo. */
 export function staysOpen(capture: { review: boolean }, answer: unknown): boolean {
-  return !capture.review && typeof answer === "object" && answer !== null && typeof (answer as { data?: unknown }).data === "string";
+  if (capture.review || typeof answer !== "object" || answer === null) return false;
+  const a = answer as { data?: unknown; undoLast?: unknown };
+  return typeof a.data === "string" || a.undoLast === true;
+}
+
+/** One card in the bottom-right pile: newest last, `fly` while landing. */
+export interface PileCard {
+  id: number;
+  src: string;
+  fly: { x: number; y: number; s: number } | null;
+}
+
+/** Pure state for tapping the pile to preview & optionally delete the single
+ *  most recent shot (`pileReview: true`). */
+export interface PilePreviewState {
+  /** The card currently shown in the full-screen preview overlay, or null. */
+  previewing: PileCard | null;
+  /** True after a new shot lands on the pile; becomes false once that last shot
+   *  is deleted so earlier shots in the pile cannot be deleted until another
+   *  shot is taken. */
+  canUndoLast: boolean;
+}
+
+export function initialPilePreview(): PilePreviewState {
+  return { previewing: null, canUndoLast: false };
+}
+
+/** A new shot was added to the pile: the newest card can now be previewed/deleted. */
+export function onPileShotAdded(state: PilePreviewState): PilePreviewState {
+  return state.canUndoLast ? state : { ...state, canUndoLast: true };
+}
+
+/** Whether the bottom-right pile is tappable right now. */
+export function canOpenPilePreview(enabled: boolean, pile: readonly PileCard[], state: PilePreviewState): boolean {
+  return enabled && pile.length > 0 && state.canUndoLast && !state.previewing;
+}
+
+/** Tap the pile: open the full-screen preview of the single most recent shot. */
+export function openPilePreview(pile: readonly PileCard[], state: PilePreviewState): PilePreviewState {
+  if (!pile.length || !state.canUndoLast || state.previewing) return state;
+  return { ...state, previewing: pile[pile.length - 1]! };
+}
+
+/** Tap Keep (or Escape / disable): close the preview, keeping `canUndoLast` intact. */
+export function keepPilePreview(state: PilePreviewState): PilePreviewState {
+  return state.previewing ? { ...state, previewing: null } : state;
+}
+
+/** Tap Delete: close the preview, pop the last card off the pile, and disallow
+ *  deleting earlier shots until another shot is taken. */
+export function deletePilePreview(pile: readonly PileCard[], state: PilePreviewState): { pile: PileCard[]; state: PilePreviewState; deleted: boolean } {
+  if (!state.previewing || !state.canUndoLast || !pile.length) {
+    return { pile: [...pile], state, deleted: false };
+  }
+  return {
+    pile: pile.slice(0, -1),
+    state: { previewing: null, canUndoLast: false },
+    deleted: true,
+  };
+}
+
+/** How many shots may be on their way to the page at once. Past it the
+ *  shutter waits too: a phone slower than the person never holds more than
+ *  a few full-size frames. */
+export const CAMERA_SHOTS_AHEAD = 4;
+
+/** What the sheet hands the page, one per ask, oldest first. */
+export interface Handover<T> {
+  /** Taken (or tapped): handed to the page's open ask, else to its next. */
+  add(item: T): void;
+  /** The page asked (again): the oldest waiting goes to it. */
+  asked(): void;
+  /** Answers the open ask some other way (a code read): false when it is
+   *  answered already or something is waiting to go to it. */
+  claim(): boolean;
+  /** The ask is open and nothing waits for it. */
+  readonly idle: boolean;
+  /** Taken and not yet handed over, the one going now included. */
+  readonly waiting: number;
+}
+
+/**
+ * The shots on their way: `hand` gives the page one item (a photo once its
+ * JPEG is made, an action) and the page's next ask, `asked`, opens the way
+ * for the next. One that cannot be handed (`hand` threw) is dropped, told to
+ * `failed`, and the next goes to the same ask. `changed` hears `waiting`.
+ */
+export function handover<T>(hand: (item: T) => Promise<void>, failed: (err: unknown) => void, changed: (waiting: number) => void = () => undefined): Handover<T> {
+  const items: T[] = [];
+  let answered = false;
+  let going = 0;
+  const count = () => items.length + going;
+  const next = () => {
+    if (answered || !items.length) return;
+    answered = true;
+    going = 1;
+    const item = items.shift()!;
+    Promise.resolve(item).then(hand).then(
+      () => {
+        going = 0;
+        changed(count());
+      },
+      (err: unknown) => {
+        going = 0;
+        answered = false;
+        failed(err);
+        changed(count());
+        next();
+      },
+    );
+  };
+  return {
+    add(item) {
+      items.push(item);
+      changed(count());
+      next();
+    },
+    asked() {
+      answered = false;
+      next();
+    },
+    claim() {
+      if (answered || items.length) return false;
+      answered = true;
+      return true;
+    },
+    get idle() {
+      return !answered && !items.length;
+    },
+    get waiting() {
+      return count();
+    },
+  };
 }
 
 /** The part of a `width` × `height` shot a card shows: the middle, cut to

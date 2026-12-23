@@ -543,6 +543,11 @@ describe("a public app, for a visitor (plans/public-surface.md §5)", () => {
     assert.equal(doc.status, 200);
     const html = await doc.text();
     assert.match(html, /<meta name="strut-public-view" content="1">/);
+    // Its pictures by link (src/file-links.ts): from the server it came from, and nothing else widened.
+    assert.match(html, /img-src data: blob: http:\/\/localhost\/public\/files\/;/);
+    assert.match(html, /<meta name="strut-files" content="http:\/\/localhost\/public\/files\/">/);
+    const behind = await (await strut.app.request("/public/apps/bench/document", { headers: { "x-forwarded-prefix": "/lab", "x-forwarded-host": "box.example", "x-forwarded-proto": "https" } })).text();
+    assert.match(behind, /img-src data: blob: https:\/\/box\.example\/lab\/public\/files\/;/);
     const identity = html.match(/<meta name="strut-app-token" content="([^"]+)">/)![1]!.replace(/&amp;/g, "&");
     assert.deepEqual(publicAppOfIdentity(identity), { name: "bench", version: "v1" });
     assert.equal(appOfIdentity(identity), undefined, "the visitor's identity opens no private door");

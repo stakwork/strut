@@ -17,7 +17,7 @@ index. A change in this area updates this file, not AGENTS.md.
   It builds a configured instance — Hono `app`, `workspace`, `store`,
   `services`, plus `run()`/`listen()`/`rebuildRegistry()` helpers — and
   mounts every route (`/workflows`, `/steps`, `/secrets`, `/chat` +
-  `/chats`, `/health`, static UI). Everything is injectable via
+  `/chats`, `/health`, `/health/pulse`, static UI). Everything is injectable via
   `StrutOptions`: pass your own `workspace` (any `WorkspaceStore`),
   `registry` (disables step discovery + publishing), `store` (e.g.
   `MemoryRunStore`), `chatStore`, `secretStore`, `services` bag,
@@ -38,7 +38,13 @@ index. A change in this area updates this file, not AGENTS.md.
   `GraphBackend` — Neo4j, or a LadybugDB file (plans/ladybug-backend.md) —
   keeps workflows/steps as `StrutWorkflow`/`StrutWorkflowVersion`/`StrutStep`/
   `StrutStepVersion` nodes (content-addressed versions; soft deletes;
-  `USES_STEP`/`DEPENDS_ON` edges) through a dozen pattern-level statements
+  `USES_STEP`/`DEPENDS_ON` edges) and each version's steps as
+  `StrutWorkflowStep` nodes (`collectStepRefs`, keyed by workflow, hash and
+  path: `FIRST_STEP` from the version, `NEXT` along `depends`,
+  `HAS_CHILD_STEP` to a nested body or `onError` step, `STEP_TYPE` to the
+  type's `StrutStep`; a node per built-in step type is seeded at boot with
+  `tier: core | lib`, which the custom-step reads skip, and the steps of
+  versions published before are backfilled once, detached) through a dozen pattern-level statements
   written with the backend's dialect helpers, and passes the same
   conformance suite on both (`npm test` on a Ladybug file, `npm run
   test:graph` live on Neo4j). It is the default server's workspace
@@ -86,7 +92,26 @@ index. A change in this area updates this file, not AGENTS.md.
   `actor`, `principal`, `parent_run_id`, `app` + `app_version`), what its
   model calls spent (`cost_usd`, `model_calls`, `input_tokens`,
   `output_tokens`, from `RunSummary.totals`, else summed from the log) and,
-  when it failed, `failed_step` (the run overview's rule). Then the
+  when it failed, `failed_step` (the run overview's rule). WHO: a run a
+  person launched themself (`personOf`: no `parentRunId`, `startedBy`,
+  `wake`, `onWrite`, `automation`, `verify` or `trial`, and a person's
+  origin — none, `app`, `host`, or `peer` on a person's credential) gets
+  `Person -LAUNCHED->` from the `Person` with that `actor`, and a Jamie
+  turn `Person -SENT->` its session (Neo4j); a job gets `Person -STARTED->`
+  from its record's `createdBy`, wherever it started. The Person is made
+  the first time (`personNode`, one at a time per actor), named by
+  `people.db`'s name, else the actor; a name still the bare actor takes
+  the person's name once one is known, and one the graph gave them since
+  is kept. A graph whose `Person` is not strut's (a box's own, keyed by
+  its name, with no `actor`) gets none. `people.db` stays the record of who
+  someone is (docs/security.md "People"). What the graph held before
+  these links gets them ONCE PER GRAPH at boot (`backfillPeople`,
+  detached): every live `StrutRun` with an `actor` (its `run.start` read
+  for `personOf`), a Jamie turn's session, and every `StrutJob` from its
+  record, a page of 500 at a time, stamped `strut_people_backfill_v1` in
+  the migration ledger when done; a close ends it between pages,
+  unstamped, and the next boot starts over (the edge writer keeps one
+  edge per source, type and target). Then the
   workflow's RUN COUNTS are
   recounted onto its `StrutWorkflow` (`refreshWorkflowUsage`, one at a time
   per workflow): `usage_count`, `usage_count_30d`, `success_count`,
@@ -173,6 +198,12 @@ index. A change in this area updates this file, not AGENTS.md.
   header any strut sets. Not durable: a room with no socket open queues
   the newest 1 000 in memory. `strut/run-workflow { room: true }` asks a
   peer for one (`specs/CALLBACKS.md` §8).
+  **Inbox** (`src/inbox.ts`): what a workflow tells a person (the `deliver`
+  core step), kept in `<dataDir>/inbox.db` because it lives nowhere else.
+  Each message also goes to the person's room as `inbox.message`; a client
+  that was away catches up on `GET /inbox/changes` from its cursor, which
+  survives a restart. Only for messages that are their own record: a
+  proposal, a job or a run is read from its own feed, never copied here.
 
 - **The caller's MCP servers — a host's way back into itself**
   (`src/mcp-servers.ts`). The pull-direction twin of `callback`: `POST
@@ -315,9 +346,17 @@ host callbacks, shared by `POST …/run { callback }` and `POST /chat { callback
 
 ROOMS (plans/chained-orchestrators.md §3): the callback contract over a socket the CLIENT holds open — a room per ACTOR, every open socket gets each `run.end` / `job.update`, none open → a bounded in-memory queue (1 000) flushed in order on the next join, a 30 s ping; `roomsFor(dataDir)` (one registry per data directory: the job callbacks' deliverer finds it from the job's root). createStrut's `GET /rooms` + `strut.upgrade(req, socket, head, { basePath })` run the upgrade through the app's own gate and hooks (`env.incoming` = the Node request, as on HTTP), so a standalone strut (`listen()` hooks it) and a host that owns the server (mcp routes `/lab/rooms`) decide the room the same way; only a `full` or `peer:person` request with an actor joins
 
+### `src/inbox.ts`
+
+INBOX: a durable per-person message store (`node:sqlite`, `<dataDir>/inbox.db`, opened on the first write; `INBOX_IN_MEMORY` where the run store is in memory) behind the `deliver` core step and `ctx.services.inbox`. A message is `{ title, summary?, kind, severity, pointer?, dedupeKey?, origin?, sender? }`; one sequence number across all people (`inbox_meta.seq`) orders every write, and a `dedupeKey` write updates that person's message in place (same `id` and `createdAt`, a new `seq`). `list` reads newest first; `changes` reads after a cursor, oldest first, and long-polls on a `LiveFeed` (src/live-feed.ts) used only as the doorbell: the table is the record, so a woken read reads it again. A person keeps their newest `INBOX_KEEP` (1 000); `dropped:<actor>` in `inbox_meta` is the newest seq dropped, and a cursor before it reads from the start with `reset: true`. Opening a store drops, once (`proposal-copies-dropped` in `inbox_meta`), the proposal copies strut#1435 wrote (kind `proposal`, key `proposal:<id>`, no sender). createStrut pushes each write to the person's room (`inbox.message`) and serves `GET /inbox` and `GET /inbox/changes` to a `full` or `peer:person` request with an actor
+
 ### `src/drain.ts`
 
 the DRAIN (`GET`/`PUT`/`DELETE /drain`, specs/API.md §8.1): what an updater or a backup turns on before restarting the process — every new ROOT run is refused with a `draining:` error (createStrut's `trackRun`, where every launch path registers, throws `DrainingError` for a run with no live parent; the HTTP launch routes, `POST /chat` and elicitation answers answer 503 + `Retry-After` first; a step run over HTTP that declares `effect: "read"` still answers), a schedule's fire is held, a wake turn stays queued on disk (launched when the drain lifts or at boot), and what is running finishes — a run a run in flight launches still starts. `idle` = no run executing (a paused one is not waited on) and no builder chat turn running and no public tool call in flight (src/public-tools.ts). In memory: a restart starts undrained; `minutes` lifts it by itself
+
+### `src/pulse.ts`
+
+the PULSE (`GET /health/pulse?since=<ms>`, specs/API.md §8.3; plans/scale-tests.md item 1): the box's health every second, the last 10 minutes in a ring in memory (none on disk: a restart starts it empty), behind the one gate — the key, a person's session or a peer's credential (`/health` alone stays open). One per PROCESS (`pulse`, a `createPulse()`): each createStrut `watch`es it with what only it knows — its runs in flight (paused ones not counted), its public runs against `STRUT_PUBLIC_RUNS_MAX` (past it a launch is refused, not queued: counted in `refused`), the wakes waiting (`Wakes.waiting()`), its data dir for `disk` — and unwatches at `close()`; the first watch starts the sampler (an unref'd 1 s timer, `monitorEventLoopDelay` at 10 ms, a `gc` PerformanceObserver), the last one gone stops it, and every hook is a no-op while nobody watches. A sample: `loop` (event-loop delay p50/p99/max beyond the 10 ms timer), `memory` (heap used, heap limit, RSS, GC pause in the second), `cpu` (% of one core), `http` (in flight, done by status class, p95: createStrut's first middleware), `runs`, `waits`, `graph`, `refused`, `models` (in flight, done, p95: `resolveModel` wraps every model it hands out, `counted` in src/llm.ts, a stream ending at its last part, error or cancel), `disk` (free bytes under the data dir). The code being measured reports with plain calls: **graph statements** are timed where the driver runs them — `Bolt.run` and `txRows` (src/graph/bolt.ts; the Neo4j engine's transactions pass their `Bolt`), every LadybugDB connection's statements (`timed`, src/graph/ladybug/db.ts, the model's read-only ones too) and the model's Neo4j Cypher (src/graph/query.ts) — grouped by FINGERPRINT (`fingerprint`: literals stripped), the top 10 a second by time and the 3 slowest statements in full; one over 200 ms is EXPLAINed once per fingerprint (`Bolt.explain`; on a Ladybug file the read connection, reads only: a write's EXPLAIN there takes a write transaction, refused beside an open one) and flagged `readsEvery` when its plan scans a whole label (`NodeByLabelScan`, `AllNodesScan`; Ladybug's `SCAN_NODE_TABLE`, where every node is one table, as against `PRIMARY_KEY_SCAN_NODE_TABLE`). **Waits are named** — `waited(name, ms)` from every place that makes people queue, a wait under 1 ms not counted: `package-writes` (createStrut's package `oneAtATime`), `projector` (graph/projector.ts `oneAtATime`), `public-runs` and `public-tools` (their admissions, one at a time), `wake` (from a conversation's first queued end until its wake turn launches: src/wake.ts), `ladybug-writes` (the file's write queue). A new queue reports too: that is the convention. **Refusals** — `refused(kind)` where a budget says no: `address.requests`, `address.launches`, `address.calls`, `file-link.requests` (src/public-routes.ts), `person.day` (src/visitors.ts `createVisitorBudget`), `public-runs.full`, `public-tools.full`, `public-tools.address`, `item.day` (an item's daily cap: src/public-runs.ts, src/public-tools.ts)
 
 ### `src/events-sink.ts`
 
@@ -333,4 +372,4 @@ What an agent's READ tools show of a peer: `peer` on the meta reads and on graph
 
 ### `src/steps/lib/strut/`
 
-strut/list-peers: `self` (this workspace, when set) and the peers on file as an agent chooses one — { self?, peers: [{ id, label?, description?, repos? }] } (what the host said each workspace holds), never a token or URL. strut/run-workflow: dispatch-through (plans/federation.md §2.2) — run a workflow on a PEER and return { peer, workflow, runId, status, output?, error?, durationMs }; waits on the peer's tail, cancel of this run cancels the peer's, `wait: false` returns the handle, `job` is explicit (never this run's own: no shared directory across struts); grantable to an agent as `agentTools: ["strut/*"]`. Four things ride on the tail it reads anyway: the peer run's `step.end.nodes` are folded onto THIS step's `step.end`, each tagged `peer: <id>` (a ref is only meaningful against the graph that recorded it — the projector skips a tagged ref, the flyout badges it, nothing here opens it); each entry of the peer output's `artifacts` comes back tagged `peer` + `job` — the job the peer's `run.start` recorded (`peer/<job>` on its peer key), so a `path` stays the peer's and artifact-refs.ts leaves it alone (an entry already tagged — the peer got it from a third strut — is re-tagged as the NEXT HOP, `{ peer: <this peer>, via: <the third>, job: <the third's> }`, opened through the peer's read-through, plans/chained-orchestrators.md §5; in the plain output, so the builder's pack carries it); the handle is journaled at launch as a synthetic `step.end` at `<path>#launch` (no stepType) so a resumed caller REATTACHES to the same peer run instead of launching a second one — the child did not die with the caller; and each `job/status` call on the peer run (`STATUS_STEP_TYPES`, its input checked by `statusUpdate`) is notified on this run's job as this run's own status line, marked `peer` — the feed only, never this log; a reattach reads the tail from its start, so the newest line comes back once (one per run, keyed by the run). Only when this run has a job and the peer's run has one (it said the line to no one otherwise). A peer run that died there and was not resumed is `peer_run_stale:` (its tail ends with `done { status: "stale" }`, retried with backoff first)
+strut/list-peers: `self` (this workspace, when set) and the peers on file as an agent chooses one — { self?, peers: [{ id, label?, description?, repos? }] } (what the host said each workspace holds), never a token or URL. strut/run-workflow: dispatch-through (plans/federation.md §2.2) — run a workflow on a PEER and return { peer, workflow, runId, status, output?, error?, durationMs }; waits on the peer's tail, cancel of this run cancels the peer's, `wait: false` returns the handle, `job` is explicit (never this run's own: no shared directory across struts); grantable to an agent as `agentTools: ["strut/*"]`. Gated by a host, its card is its own `describe`: "Ask the assistant on @<peer>" for the `orchestrator`, else "Run <workflow> on @<peer>", with the first line of the input's `prompt` under it (before 2026-12-17 the card was the tool description's first sentence). Four things ride on the tail it reads anyway: the peer run's `step.end.nodes` are folded onto THIS step's `step.end`, each tagged `peer: <id>` (a ref is only meaningful against the graph that recorded it — the projector skips a tagged ref, the flyout badges it, nothing here opens it); each entry of the peer output's `artifacts` comes back tagged `peer` + `job` — the job the peer's `run.start` recorded (`peer/<job>` on its peer key), so a `path` stays the peer's and artifact-refs.ts leaves it alone (an entry already tagged — the peer got it from a third strut — is re-tagged as the NEXT HOP, `{ peer: <this peer>, via: <the third>, job: <the third's> }`, opened through the peer's read-through, plans/chained-orchestrators.md §5; in the plain output, so the builder's pack carries it); the handle is journaled at launch as a synthetic `step.end` at `<path>#launch` (no stepType) so a resumed caller REATTACHES to the same peer run instead of launching a second one — the child did not die with the caller; and each `job/status` call on the peer run (`STATUS_STEP_TYPES`, its input checked by `statusUpdate`) is notified on this run's job as this run's own status line, marked `peer` — the feed only, never this log; a reattach reads the tail from its start, so the newest line comes back once (one per run, keyed by the run). Only when this run has a job and the peer's run has one (it said the line to no one otherwise). A peer run that died there and was not resumed is `peer_run_stale:` (its tail ends with `done { status: "stale" }`, retried with backoff first)

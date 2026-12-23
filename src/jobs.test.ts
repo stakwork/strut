@@ -11,9 +11,9 @@ import { runWorkflow } from "./runner.js";
 import { MemoryRunStore } from "./store.js";
 import { fileArtifactsCapability, shellCapability, standardServices, type StrutCapabilities } from "./capabilities.js";
 import { readRunStart } from "./journal.js";
-import { deleteJobUpload, holdJob, jobHolder, jobRoot, jobsCapability, listJobFiles, notifyJob, readJobRecord, releaseWith, saveJobUpload, setJobCallback, sweepJobs, touchJob, turnOf, JOB_WORKFLOWS } from "./jobs.js";
+import { deleteJobUpload, holdJob, jobHolder, jobRoot, jobsCapability, listJobFiles, notifyJob, readJobRecord, readJobUpdates, releaseWith, saveJobUpload, setJobCallback, sweepJobs, touchJob, turnOf, JOB_WORKFLOWS } from "./jobs.js";
 import { RunController } from "./run-control.js";
-import { artifactKind, jobFileUrl, liftedArtifacts, resolveArtifactRefs } from "./artifact-refs.js";
+import { artifactIdOf, artifactKind, jobFileUrl, liftedArtifacts, resolveArtifactRefs } from "./artifact-refs.js";
 import { productKind } from "@strut/kit/folds";
 import { captchaFiles } from "./browser/captcha.js";
 import { mediaOf } from "./core.js";
@@ -504,18 +504,18 @@ describe("jobs — artifact refs", () => {
       name === "visits" && (!version || version === "v2") ? { version: "v2", hash: "abc", builtAt: "2026-10-22T10:00:00.000Z" } : null;
     const output = { artifacts: [
       { id: "a", title: "Visits", kind: "app", app: "visits" },
-      { id: "b", title: "Visits v2", app: "visits", version: "v2" },
+      { id: "b", title: "Visits v2", app: "visits", version: "v2", input: { at: "ref-1", page: 2, draft: true, skip: null } },
       { id: "c", title: "Gone", app: "visits", version: "v9" },
       { id: "d", title: "Nope", kind: "app", app: "nope" },
-      { id: "e", title: "Far", app: "theirs", version: "v3", peer: "acme-web", job: "peer/j" },
+      { id: "e", title: "Far", app: "theirs", version: "v3", peer: "acme-web", job: "peer/j", input: { node: "n-1" } },
     ] };
     assert.deepEqual(await resolveArtifactRefs(output, { ...at("j-1"), appVersion }), [
       { id: "a", kind: "app", title: "Visits", url: "/apps/visits/v2/files/dist/index.html", app: { name: "visits", version: "v2", hash: "abc", builtAt: "2026-10-22T10:00:00.000Z" } },
-      { id: "b", kind: "app", title: "Visits v2", url: "/apps/visits/v2/files/dist/index.html", app: { name: "visits", version: "v2", hash: "abc", builtAt: "2026-10-22T10:00:00.000Z" } },
+      { id: "b", kind: "app", title: "Visits v2", url: "/apps/visits/v2/files/dist/index.html", app: { name: "visits", version: "v2", hash: "abc", builtAt: "2026-10-22T10:00:00.000Z", input: { at: "ref-1", page: "2", draft: "true" } } },
       { id: "c", kind: "app", title: "Gone", error: "no such app version: visits v9" },
       { id: "d", kind: "app", title: "Nope", error: "no such app: nope" },
       // A peer's: the name as given, resolved by nothing here.
-      { id: "e", kind: "app", title: "Far", peer: "acme-web", job: "peer/j", app: { name: "theirs", version: "v3" } },
+      { id: "e", kind: "app", title: "Far", peer: "acme-web", job: "peer/j", app: { name: "theirs", version: "v3", input: { node: "n-1" } } },
     ]);
     // An app's CLAIMS (its journeys) are named as an app is, and keep their kind.
     assert.deepEqual(await resolveArtifactRefs({ artifacts: [{ id: "t", title: "Journey tests", kind: "claims", app: "visits" }] }, { ...at("j-1"), appVersion }), [
@@ -529,6 +529,27 @@ describe("jobs — artifact refs", () => {
         { id: "v", kind: "claims", title: "Bad", error: `a node is named <Type>/<name> of a package's type, not "stadeum"` },
       ],
     );
+    // A test of a page change is kept as named too: strut's own app reads its result live.
+    assert.deepEqual(
+      await resolveArtifactRefs({ artifacts: [{ id: "t1", title: "Plan test", kind: "test", test: "t5774f7acc2", concept: "Plan" }, { id: "t2", title: "No page", test: "t1" }] }, at("j-1")),
+      [
+        { id: "t1", kind: "test", title: "Plan test", test: "t5774f7acc2", concept: "Plan" },
+        { id: "t2", kind: "url", title: "No page", error: `a test is handed over with the page it is on: { kind: "test", test, concept }` },
+      ],
+    );
+    // With no id, an app's entry is known by the app AND what it opens on: two
+    // links into one app are two entries, whatever order their keys came in.
+    assert.deepEqual(
+      (await resolveArtifactRefs({ artifacts: [
+        { title: "Visits", app: "visits" },
+        { title: "Visit 1", app: "visits", input: { at: "ref-1", page: 2 } },
+        { title: "Visit 1 again", app: "visits", input: { page: "2", at: "ref-1" } },
+        { title: "Visit 2", app: "visits", input: { at: "ref-2" } },
+      ] }, { ...at("j-1"), appVersion })).map((r) => r.id),
+      ["visits", "visits?at=ref-1&page=2", "visits?at=ref-1&page=2", "visits?at=ref-2"],
+    );
+    assert.equal(artifactIdOf({ title: "T", app: "a/b", input: { at: "x y&z" } }), "a/b?at=x+y%26z");
+    assert.equal(artifactIdOf({ title: "T", app: "a/b", input: { skip: null } }), "a/b", "no input kept, the app alone");
     // Without apps (a bare bag), an app entry says so.
     assert.deepEqual(await resolveArtifactRefs({ artifacts: [{ id: "a", title: "A", app: "visits" }] }, at()), [{ id: "a", kind: "app", title: "A", error: "no apps here" }]);
     assert.deepEqual(await resolveArtifactRefs({ artifacts: [{ id: "x", title: "X" }] }, at()), [{ id: "x", kind: "url", title: "X", error: "one of path, url, app or content is required" }]);
@@ -961,6 +982,33 @@ describe("jobs — over HTTP", () => {
     }
   });
 
+  it("an agent's usage is the feed's alone: kept for a reader, never posted to the job's host", async () => {
+    const posts: any[] = [];
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (d) => (body += d));
+      req.on("end", () => {
+        posts.push(JSON.parse(body));
+        res.writeHead(204).end();
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const root = jobRoot(tempDir, "j-usage");
+      await setJobCallback(root, `http://127.0.0.1:${(server.address() as { port: number }).port}/hook`);
+      const usage = { inputTokens: 5, cacheReadTokens: 900, cacheWriteTokens: 0, outputTokens: 40, totalTokens: 945 };
+      notifyJob(root, "j-usage", { kind: "usage", runId: "1000", id: "1000:job/agent", detail: usage });
+      notifyJob(root, "j-usage", { kind: "pod", id: "pod-1", state: "held" });
+      await until(() => posts.length === 1);
+      await new Promise((r) => setTimeout(r, 50));
+      assert.deepEqual(posts.map((p) => p.kind), ["pod"], "the host hears the hold, never the token count");
+      const read = await readJobUpdates(root, "j-usage");
+      assert.deepEqual(read.updates.map((u) => [u.kind, u.detail]), [["usage", usage], ["pod", undefined]], "the feed keeps both");
+    } finally {
+      server.close();
+    }
+  });
+
   it("a bad job id is a 400 and launches nothing; the file routes refuse escapes and unknown jobs", async () => {
     const { api, strut } = await boot();
     for (const job of ["", "/review", "a..b/", "has space", 42]) {
@@ -1050,6 +1098,55 @@ describe("jobs — over HTTP", () => {
     assert.equal(stale.updates.length, 3);
   });
 
+  it("a job's checklist settles when its run ends: all done on success; on a failure the step under way stops, nothing more is checked", async () => {
+    const { strut, api } = await boot();
+    const items = [
+      { text: "Read the repo", state: "done" },
+      { text: "Play one journey", state: "doing" },
+      { text: "Report", state: "todo" },
+    ];
+    await strut.workspace.publishWorkflow("halfway", "v1", { steps: [{ id: "s", type: "job/status", config: { title: "Playing one journey", items } }] });
+    await strut.workspace.publishWorkflow("halfway-fails", "v1", {
+      steps: [
+        { id: "s", type: "job/status", config: { title: "Playing one journey", items } },
+        { id: "boom", type: "fake/release", config: { podId: "p" }, depends: "s" },
+      ],
+    });
+    const settled = async (job: string, workflow: string) => {
+      const { runId } = (await api(`/workflows/${workflow}/run`, { body: { job, input: {} } })).json;
+      for (let i = 0; i < 100; i++) {
+        const status = (await api(`/workflows/${workflow}/runs/${runId}`)).json.status;
+        if (status === "success" || status === "error") break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      // The run's end hooks may come just after its summary: read until nothing is under way.
+      let statuses: any[] = [];
+      for (let i = 0; i < 40; i++) {
+        statuses = (await api(`/jobs/${job}/updates`)).json.updates.filter((u: any) => u.kind === "status" && u.runId === runId);
+        if (statuses.length && !statuses.some((u) => u.detail.items.some((it: any) => it.state === "doing"))) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.equal(statuses.length, 1, "one status line per run, the settled one replacing the agent's");
+      return statuses[0].detail.items.map((i: any) => i.state);
+    };
+    assert.deepEqual(await settled("j-settle", "halfway"), ["done", "done", "done"]);
+    releaseFails = true;
+    try {
+      assert.deepEqual(await settled("j-settle-fails", "halfway-fails"), ["done", "todo", "todo"]);
+    } finally {
+      releaseFails = false;
+    }
+  });
+
+  it("settledItems: success checks every step; an error or a cancel only stops the one under way", async () => {
+    const { settledItems } = await import("./jobs.js");
+    const items = [{ text: "a", state: "done" }, { text: "b", state: "doing" }, { text: "c", state: "todo" }];
+    assert.deepEqual(settledItems(items, "success").map((i) => i.state), ["done", "done", "done"]);
+    assert.deepEqual(settledItems(items, "error").map((i) => i.state), ["done", "todo", "todo"]);
+    assert.deepEqual(settledItems(items, "cancelled").map((i) => i.state), ["done", "todo", "todo"]);
+    assert.equal(settledItems(items, "success")[0], items[0], "a step already where it ends is the same step");
+  });
+
   it("job/status says nothing on a run with no job", async () => {
     const jobStatus = (await import("./steps/lib/job/status.js")).default;
     const told: unknown[] = [];
@@ -1074,6 +1171,61 @@ describe("jobs — over HTTP", () => {
     // A step's state is one of three; at most eight steps.
     assert.equal(jobStatus.input.safeParse({ title: "x", items: [{ text: "a", state: "started" }] }).success, false);
     assert.equal(jobStatus.input.safeParse({ title: "x", items: Array.from({ length: 9 }, (_, i) => ({ text: `s${i}`, state: "todo" })) }).success, false);
+  });
+
+  it("a coding agent's plan (ACP) is the checklist: its states as the list's, the step in progress as the line, eight entries around where it is", async () => {
+    const { planUpdate } = await import("./steps/lib/job/status.js");
+    const entries = [
+      { content: "Read the repo", priority: "high", status: "completed" },
+      { content: "Write the fix", priority: "high", status: "in_progress" },
+      { content: "Run the tests", priority: "medium", status: "pending" },
+    ];
+    assert.deepEqual(planUpdate(entries, "r"), {
+      kind: "status",
+      id: "r",
+      runId: "r",
+      title: "Write the fix",
+      detail: {
+        items: [
+          { text: "Read the repo", state: "done" },
+          { text: "Write the fix", state: "doing" },
+          { text: "Run the tests", state: "todo" },
+        ],
+      },
+    });
+    // Nothing in progress: the next step is the line; all done, the last.
+    const pending = entries.map((e) => ({ ...e, status: e.status === "in_progress" ? "pending" : e.status }));
+    assert.equal(planUpdate(pending, "r")?.title, "Write the fix");
+    assert.equal(planUpdate(entries.map((e) => ({ ...e, status: "completed" })), "r")?.title, "Run the tests");
+    // Twelve steps, on the tenth: eight from the one before it would run
+    // past the end, so it is the last eight (5–12).
+    const long = Array.from({ length: 12 }, (_, i) => ({ content: `s${i + 1}`, status: i < 9 ? "completed" : i === 9 ? "in_progress" : "pending" }));
+    assert.deepEqual(planUpdate(long, "r")?.detail?.["items"], long.slice(4).map((e, i) => ({ text: e.content, state: i < 5 ? "done" : i === 5 ? "doing" : "todo" })));
+    // On the second of twelve: the first eight.
+    const early = long.map((e, i) => ({ ...e, status: i === 0 ? "completed" : i === 1 ? "in_progress" : "pending" }));
+    assert.deepEqual((planUpdate(early, "r")?.detail?.["items"] as Array<{ text: string }>).map((i) => i.text), ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"]);
+    // An entry with no text or an unknown status is left out; an empty plan is no update.
+    assert.deepEqual(planUpdate([{ content: " ", status: "pending" }, { content: "x", status: "started" }, { content: "y", status: "pending" }], undefined), { kind: "status", title: "y", detail: { items: [{ text: "y", state: "todo" }] } });
+    assert.equal(planUpdate([], "r"), undefined);
+    assert.equal(planUpdate(undefined, "r"), undefined);
+  });
+
+  it("a plan's steps an earlier turn left come first, marked, and outside the eight", async () => {
+    const { planUpdate, planTexts, EARLIER_MAX } = await import("./steps/lib/job/status.js");
+    const old = Array.from({ length: 10 }, (_, i) => ({ content: `old ${i + 1}`, status: "completed" }));
+    const own = Array.from({ length: 8 }, (_, i) => ({ content: `new ${i + 1}`, status: i === 0 ? "in_progress" : "pending" }));
+    const earlier = new Set(planTexts(old));
+    const items = planUpdate([...old, ...own], "r", earlier)?.detail?.["items"] as Array<{ text: string; state: string; earlier?: boolean }>;
+    assert.deepEqual(items.filter((i) => i.earlier).map((i) => i.text), old.map((e) => e.content));
+    assert.deepEqual(items.filter((i) => !i.earlier).map((i) => i.text), own.map((e) => e.content), "all eight of this turn's steps");
+    assert.equal(planUpdate([...old, ...own], "r", earlier)?.title, "new 1");
+    // Only the last EARLIER_MAX of an earlier turn's ride along.
+    const many = Array.from({ length: EARLIER_MAX + 5 }, (_, i) => ({ content: `o${i}`, status: "completed" }));
+    const marked = (planUpdate([...many, own[0]!], "r", new Set(planTexts(many)))?.detail?.["items"] as Array<{ text: string; earlier?: boolean }>).filter((i) => i.earlier);
+    assert.equal(marked.length, EARLIER_MAX);
+    assert.equal(marked[0]!.text, "o5");
+    // A plan with nothing of its own is sent unmarked, as before.
+    assert.deepEqual(planUpdate(old, "r", earlier), planUpdate(old, "r"));
   });
 });
 
@@ -1260,6 +1412,43 @@ describe("jobs — the index (plans/job-index.md)", () => {
     assert.deepEqual([capped.threads.length, capped.omittedRuns], [1, 1]);
     assert.equal((await api("/jobs/nope")).status, 404);
     assert.equal((await api("/jobs/bad%20id")).status, 400);
+  });
+
+  it("GET /jobs/:id: each run carries the Concepts its log says it read, off the logs the threads fold reads", async () => {
+    const { strut, api, turn } = await boot();
+    const r1 = await turn("j-c", { name: "a.md", text: "a", reply: "ok" });
+    const log = (strut.store as MemoryRunStore).events.get(`turn/${r1}`)!;
+    log.splice(log.length - 1, 0, {
+      type: "step.end", path: "turn/read", stepType: "graph/graph-get-batched", ts: "2026-12-08T10:00:00.000Z",
+      nodes: [{ ref_id: "c-1", node_type: "Concept", name: "Plan" }, { ref_id: "f-1", node_type: "File", name: "a.ts" }],
+    } as unknown as RunEvent);
+    const plan = [{ ref_id: "c-1", name: "Plan", uses: ["opened"], at: "2026-12-08T10:00:00.000Z" }];
+    assert.deepEqual((await api("/jobs/j-c")).json.runs[0].concepts, plan);
+    assert.equal("concepts" in (await api("/jobs/j-c?threads=0")).json.runs[0], false, "no fold, no log read, no Concepts");
+    // job/get { concepts } without the threads: what a page polling the job asks.
+    const step = async () => (await api("/steps/job%2Fget/run", { body: { config: { job: "j-c", concepts: true } } })).json;
+    const first = await step();
+    assert.deepEqual(first.output.runs[0].concepts, plan, JSON.stringify(first));
+    assert.equal("threads" in first.output, false);
+    // A settled run's Concepts are read once: its log is not read again.
+    log.splice(log.length - 1, 0, { type: "step.end", path: "turn/more", stepType: "graph/graph-get", ts: "2026-12-08T10:00:01.000Z", nodes: [{ ref_id: "c-2", node_type: "Concept", name: "Pod" }] } as unknown as RunEvent);
+    assert.deepEqual((await step()).output.runs[0].concepts, plan);
+  });
+
+  it("GET /jobs/:id: a settled run carries its details off the same log read — the job's own model, spend and calls per tool, which the turn that started it never counts", async () => {
+    const { strut, api, turn } = await boot();
+    const r1 = await turn("j-d", { name: "a.md", text: "a", reply: "ok" });
+    const store = strut.store as MemoryRunStore;
+    // What a job's agent leaves: its model and effort on its start, its calls and spend on the summary.
+    store.events.get(`turn/${r1}`)!.splice(1, 0, { type: "step.start", path: "turn/work", stepType: "agent", ts: "2026-12-08T10:00:00.000Z", input: { model: "anthropic/claude-sonnet-5-5", reasoning: "medium" } } as unknown as RunEvent);
+    const summary = (await store.getRunSummary("turn", r1))!;
+    summary.stepCounts = { ...summary.stepCounts, "tool:bash": { success: 40, error: 2, lastAt: summary.finishedAt }, "tool:read": { success: 5, error: 0, lastAt: summary.finishedAt } };
+    summary.totals = { modelCalls: 12, usage: { inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 1_200_000 }, cost: 3.4 };
+    const want = { startedAt: summary.startedAt, finishedAt: summary.finishedAt, durationMs: summary.durationMs, model: "anthropic/claude-sonnet-5-5", reasoning: "medium", modelCalls: 12, tokens: 1_200_000, usage: summary.totals.usage, cost: 3.4, tools: { bash: 42, read: 5 } };
+    assert.deepEqual((await api("/jobs/j-d")).json.runs[0].details, want);
+    assert.equal("details" in (await api("/jobs/j-d?threads=0")).json.runs[0], false, "no log read, no details");
+    // job/get { concepts }, what Jamie's job card reads.
+    assert.deepEqual((await api("/steps/job%2Fget/run", { body: { config: { job: "j-d", concepts: true } } })).json.output.runs[0].details, want);
   });
 
   it("a job's threads are its record's: a commit notes its thread, and the server's sessions are listed once, never per read", async () => {

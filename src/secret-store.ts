@@ -165,8 +165,20 @@ function fresh(): SecretsFile {
   return { version: 1, salt: randomBytes(16).toString("base64"), secrets: {} };
 }
 
+/** Each salt's key, with the passphrase it came from. scrypt is slow on
+ *  purpose (tens of ms) and synchronous, so deriving it on every read
+ *  blocked the whole server: a page that read 80 secrets stalled for
+ *  seconds. A file's salt never changes, so its key is derived once. */
+const derived = new Map<string, { pass: string; key: Buffer }>();
+
 function deriveKey(salt: Buffer): Buffer {
-  return scryptSync(passphrase(), salt, 32);
+  const pass = passphrase();
+  const id = salt.toString("base64");
+  const known = derived.get(id);
+  if (known?.pass === pass) return known.key;
+  const key = scryptSync(pass, salt, 32);
+  derived.set(id, { pass, key });
+  return key;
 }
 
 function encrypt(value: string, salt: Buffer): { iv: string; tag: string; ct: string } {

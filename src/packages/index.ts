@@ -5,8 +5,14 @@
  * root for names — and the crawler behind it: the index strut FOLLOWS every
  * listed publisher's public catalog, verified against the row's key, and
  * serves search and package pages over them. The npm experience with no
- * accounts, no upload door and no bytes it alone holds: everything here is
- * derived, and an install re-verifies against the publisher's own catalog.
+ * accounts: everything here is derived, and an install re-verifies against
+ * the publisher's own catalog. A publisher no one can reach (a desktop)
+ * has its row KEPT (./index-kept.ts, plans/store-keeps-the-file.md): it
+ * sends its sealed public catalog and its tars here, and the row's `urls`
+ * name the copy this index serves — still sealed by the publisher, so the
+ * index can keep a file and never change one. What the owner TAKES DOWN
+ * (./index-takedowns.ts) is hidden from search, pages and Concept pages,
+ * and its kept files answer 410.
  *
  * The index key lives in `publisher.json` beside the publisher's keys
  * (`INDEX`), minted at the first row. The sealed index cards live under
@@ -34,6 +40,8 @@ import { CARD_VERSION, PUBLISHER_PREFIX, Z32_KEY, canonicalJson, keyFromSeed, re
 export type { IndexLiveRow, IndexRow } from "./card.js";
 import { derivePackageDetail, summarizeDetail, type ConceptDetail, type DetailSummary, type PackageDetail, type StepFacts } from "./detail.js";
 export type { AppDetail, AppScreenshotDetail, ConceptDetail, DetailSummary, PackageCan, PackageDetail, StepDetail, WorkflowDetail } from "./detail.js";
+import { KEEP_DEFAULTS, createKeptStore, isKeptRow, type KeepLimits, type KeptStore } from "./index-kept.js";
+import { TAKEDOWN_DAYS, createTakedowns, type Takedowns } from "./index-takedowns.js";
 import { fetchCatalog, releaseUrls, tarOf } from "./pk.js";
 import { CatalogStore, type CatalogFile } from "./publisher.js";
 
@@ -53,6 +61,9 @@ export interface IndexInfo {
   live: Record<string, IndexLiveRow>;
   /** Each live row's public view as last read. */
   liveCrawled: LiveStateBrief[];
+  /** The KEPT store (./index-kept.ts): each key's space limit, and the bytes
+   *  its tars use on disk, for every key that holds a kept row. */
+  kept: { limit: number; used: Record<string, number> };
 }
 
 /** A publisher server's public view as the crawl last read it
@@ -357,6 +368,12 @@ export interface IndexDeps {
   dataDir?: string;
   /** What git runs with (tests). */
   shell?: ShellCapability;
+  /** The KEPT store's limits (./index-kept.ts), over `KEEP_DEFAULTS`. */
+  keep?: Partial<KeepLimits>;
+  /** Free bytes on the kept store's disk (tests); default `statfs`. */
+  freeBytes?: (dir: string) => Promise<number>;
+  /** The days a takedown's kept files are kept (./index-takedowns.ts), default `TAKEDOWN_DAYS`. */
+  takedownDays?: number;
   fetch?: typeof fetch;
   now?: () => number;
 }
@@ -375,8 +392,9 @@ export interface PackageIndex {
   /** Add or change a row (the key minted first when there is none), re-seal the card, and read that publisher now —
    *  or, with `crawl: false`, at the caller's call (`crawl({ prefix })`). */
   setRow(prefix: string, row: IndexRow, opts?: { crawl?: boolean }): Promise<IndexInfo>;
-  /** Drop a row and re-seal; the crawl's state for it goes. */
-  removeRow(prefix: string): Promise<boolean>;
+  /** Drop a row and re-seal; the crawl's state for it goes. A kept row that
+   *  was its key's last takes the publisher down (./index-takedowns.ts), `by` the owner. */
+  removeRow(prefix: string, opts?: { by?: string }): Promise<boolean>;
   /** The current sealed card, or one by digest. */
   catalog(digest?: string): Promise<CatalogFile | undefined>;
   /** Read every listed publisher's public catalog — or the rows whose key is `key`. */
@@ -411,8 +429,16 @@ export interface PackageIndex {
   countInstall(ping: InstallPing): Promise<{ counted: boolean; reason?: string }>;
   /** A package's installs; zeros when none was counted. */
   installs(name: string): InstallStats;
-  /** Close the installs file. */
-  close(): void;
+  /** Wait for the takedowns' sweep, the kept store's sends under way and
+   *  the crawls in flight, start none after, and close the installs file:
+   *  nothing is written or deleted under the index's folder once it returns. */
+  close(): Promise<void>;
+  /** The KEPT store (./index-kept.ts): the catalogs and tars publishers with
+   *  a kept row send here, served at the address their row names. */
+  kept: KeptStore;
+  /** REPORTS AND TAKEDOWNS (./index-takedowns.ts): what anyone reports, and
+   *  what the owner takes down — hidden here, its kept files answered 410. */
+  takedowns: Takedowns;
 }
 
 interface IndexRecord {
@@ -478,6 +504,34 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
   const repoPagesDir = (prefix: string) => join(crawlDir, "repos", prefix);
   const repoPageFile = (prefix: string, name: string) => join(repoPagesDir(prefix), `${name.slice(prefix.length + 1)}.json`);
   const now = () => deps.now?.() ?? Date.now();
+
+  // The KEPT store (./index-kept.ts): what a publisher with a kept row sends
+  // here. The crawl reads a kept row's catalog and archives from it, never
+  // over the network: `crawlFetch` answers the store's own URLs from disk.
+  const kept = createKeptStore({
+    dir: join(deps.dir, "kept"),
+    limits: { ...KEEP_DEFAULTS, ...deps.keep },
+    prefixesOf: async (key) => Object.entries(await rows()).filter(([, row]) => row.key === key && isKeptRow(row)).map(([prefix]) => prefix),
+    onCurrent: (key) => void index.crawl({ key }).catch(() => undefined),
+    ...(deps.freeBytes ? { freeBytes: deps.freeBytes } : {}),
+    takenDown: () => takedowns.of(),
+  });
+  // What anyone reports and the owner takes down: only a package the store
+  // shows is reported, and only a key it lists or keeps files for is taken down.
+  const takedowns = createTakedowns({
+    dir: deps.dir,
+    days: deps.takedownDays ?? TAKEDOWN_DAYS,
+    keyOf: async (pkg, digest) => {
+      const page = await index.package(pkg);
+      return page && (!digest || page.releases.some((r) => r.digest === digest)) ? page.key : undefined;
+    },
+    known: async (key) => Object.values(await rows()).some((row) => row.key === key) || (await kept.usage(key)) !== undefined,
+    deleteFiles: (target) => kept.remove(target),
+    onRestore: (key) => void index.crawl({ key }).catch(() => undefined),
+    now,
+  });
+  const crawlFetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+    (await kept.local(String(input instanceof Request ? input.url : input))) ?? (deps.fetch ?? fetch)(input, init)) as typeof fetch;
 
   // The installs (./index-installs.ts): opened on the first ping; a read
   // before any ping reads zeros and makes no file.
@@ -602,7 +656,7 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
       }
       const page: PageFile = { package: pkg, digest: release.digest, version: release.version, derivedAt: new Date().toISOString() };
       try {
-        const info = await fetchArchive({ urls: releaseUrls(url, pkg, release), digest: release.digest, cache: deps.cache, package: pkg, ...tarOf(release), ...(deps.fetch ? { fetch: deps.fetch } : {}) });
+        const info = await fetchArchive({ urls: releaseUrls(url, pkg, release), digest: release.digest, cache: deps.cache, package: pkg, ...tarOf(release), fetch: crawlFetch });
         page.detail = await derivePackageDetail(info, { ...(deps.stepInfo ? { stepInfo: deps.stepInfo } : {}) });
         derived++;
       } catch (err) {
@@ -708,8 +762,8 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
     const failures: string[] = [];
     for (const url of row.urls) {
       try {
-        const { card, digest } = await fetchCatalog(row.key, url, { cache: deps.cache, ...(deps.fetch ? { fetch: deps.fetch } : {}) });
-        if (state.accepted?.digest !== digest) await writeFileAtomic(cardFile(prefix), canonicalJson(card));
+        const { card, digest } = await fetchCatalog(row.key, url, { cache: deps.cache, fetch: crawlFetch });
+        if (state.accepted?.digest !== digest || !existsSync(cardFile(prefix))) await writeFileAtomic(cardFile(prefix), canonicalJson(card));
         state.accepted = { seq: card.seq, digest, at, url };
         state.packages = Object.keys(card.packages).filter((pkg) => underPrefix(prefix, pkg)).length;
         delete state.error;
@@ -768,10 +822,13 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
     await rename(tmp, liveFile(prefix));
     return state;
   };
+  // Set by close(): no crawl starts after it, the one a kept catalog's change starts included.
+  let closed = false;
   const liveInFlight = new Map<string, Promise<LiveState>>();
   const crawlLive = (prefix: string, row: IndexLiveRow): Promise<LiveState> => {
     const running = liveInFlight.get(prefix);
     if (running) return running;
+    if (closed) return Promise.resolve({ prefix, url: row.url, checkedAt: "" });
     const p = crawlLiveOne(prefix, row).finally(() => liveInFlight.delete(prefix));
     liveInFlight.set(prefix, p);
     return p;
@@ -788,12 +845,25 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
     ...(concepts ? { concepts: concepts.length } : {}),
   });
 
-  // One crawl of a prefix at a time; a second call joins it.
+  // One crawl of a prefix at a time; a call arriving mid-crawl schedules one
+  // follow-up pass so a state change (restore, new kept catalog) is never lost.
   const inFlight = new Map<string, Promise<CrawlState>>();
+  const pendingCrawl = new Map<string, IndexRow>();
   const crawlPrefix = (prefix: string, row: IndexRow): Promise<CrawlState> => {
     const running = inFlight.get(prefix);
-    if (running) return running;
-    const p = crawlOne(prefix, row).finally(() => inFlight.delete(prefix));
+    if (running) {
+      pendingCrawl.set(prefix, row);
+      return running.then(() => inFlight.get(prefix) ?? running);
+    }
+    if (closed) return Promise.resolve({ prefix, key: row.key });
+    const p = crawlOne(prefix, row).finally(() => {
+      inFlight.delete(prefix);
+      const next = pendingCrawl.get(prefix);
+      if (next && !closed) {
+        pendingCrawl.delete(prefix);
+        void crawlPrefix(prefix, next).catch(() => undefined);
+      }
+    });
     inFlight.set(prefix, p);
     return p;
   };
@@ -807,6 +877,8 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
     if (!record) return undefined;
     const cur = (await cards.current())?.card as unknown as IndexCatalog | undefined;
     const publishers = cur?.publishers ?? {};
+    const used: Record<string, number> = {};
+    for (const row of Object.values(publishers)) if (isKeptRow(row)) used[row.key] = (await kept.usage(row.key)) ?? 0;
     return {
       key: record.key,
       createdAt: record.createdAt,
@@ -815,6 +887,7 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
       crawled: await states(publishers),
       live: cur?.live ?? {},
       liveCrawled: (await liveStates()).map(briefOf),
+      kept: { limit: { ...KEEP_DEFAULTS, ...deps.keep }.bytes, used },
     };
   };
 
@@ -830,8 +903,10 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
   };
   const hitsOf = async (): Promise<IndexHit[]> => {
     const out: IndexHit[] = [];
+    const down = await takedowns.of();
     for (const [prefix, row] of Object.entries(await rows())) {
       for (const page of await repoPagesOf(prefix, row)) {
+        if (down(row.key, page.package, page.digest)) continue;
         out.push({
           package: page.package,
           publisher: prefix,
@@ -856,7 +931,8 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
         // A name the row lists from git is read from git.
         if (row.repos && Object.hasOwn(row.repos, pkg)) continue;
         const release = releaseFor(card, pkg);
-        if (!release) continue;
+        // Hidden while the release it shows is taken down, or the package, or the publisher.
+        if (!release || down(row.key, pkg, release.digest)) continue;
         const page = await readPage(prefix, pkg);
         out.push({
           package: pkg,
@@ -877,15 +953,16 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
   /** Every derived page, at the release the catalog lists today. */
   const pagesOf = async (): Promise<Array<{ package: string; version: string; detail: PackageDetail }>> => {
     const out: Array<{ package: string; version: string; detail: PackageDetail }> = [];
+    const down = await takedowns.of();
     for (const [prefix, row] of Object.entries(await rows())) {
-      for (const page of await repoPagesOf(prefix, row)) if (page.detail) out.push({ package: page.package, version: page.version, detail: page.detail });
+      for (const page of await repoPagesOf(prefix, row)) if (page.detail && !down(row.key, page.package, page.digest)) out.push({ package: page.package, version: page.version, detail: page.detail });
       const card = await cardOf(prefix);
       if (!card) continue;
       for (const pkg of Object.keys(card.packages)) {
         if (!underPrefix(prefix, pkg)) continue;
         if (row.repos && Object.hasOwn(row.repos, pkg)) continue;
         const release = releaseFor(card, pkg);
-        const page = release ? await readPage(prefix, pkg) : undefined;
+        const page = release && !down(row.key, pkg, release.digest) ? await readPage(prefix, pkg) : undefined;
         if (page?.detail && page.digest === release!.digest) out.push(page as PageFile & { detail: PackageDetail });
       }
     }
@@ -942,6 +1019,8 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
 
   const index: PackageIndex = {
     info,
+    kept,
+    takedowns,
     async setRow(prefix, row, opts = {}) {
       const problem = indexRowProblem(prefix, row);
       if (problem) throw new Error(`index_row_invalid: ${problem}`);
@@ -961,12 +1040,19 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
       if (opts.crawl !== false) await crawlPrefix(prefix, clean);
       return (await info())!;
     },
-    async removeRow(prefix) {
+    async removeRow(prefix, opts = {}) {
       const card = await base();
       if (!Object.hasOwn(card.publishers, prefix)) return false;
-      const { [prefix]: _gone, ...rest } = card.publishers;
+      const { [prefix]: gone, ...rest } = card.publishers;
+      // A kept row delisted is its publisher taken down when it was the key's
+      // last: its kept files go after the takedown's days, not at once.
+      if (isKeptRow(gone!) && !Object.values(rest).some((row) => row.key === gone!.key && isKeptRow(row))) {
+        await takedowns.takeDown({ key: gone!.key, reason: "delisted", ...(opts.by ? { by: opts.by } : {}) });
+      }
       card.publishers = rest;
       await seal(card);
+      pendingCrawl.delete(prefix);
+      await inFlight.get(prefix)?.catch(() => undefined);
       await rm(stateFile(prefix), { force: true });
       await rm(cardFile(prefix), { force: true });
       await rm(pagesDir(prefix), { recursive: true, force: true });
@@ -1052,10 +1138,12 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
       const all = await rows();
       const row = Object.hasOwn(all, prefix) ? all[prefix] : undefined;
       if (!row) return undefined;
+      const down = await takedowns.of();
+      if (down(row.key, name)) return undefined;
       const repo = row.repos && Object.hasOwn(row.repos, name) ? row.repos[name] : undefined;
       if (repo !== undefined) {
         const page = await readRepoPage(prefix, name);
-        if (!page?.digest || !page.version || page.source !== repo) return undefined;
+        if (!page?.digest || !page.version || page.source !== repo || down(row.key, name, page.digest)) return undefined;
         return {
           package: name,
           publisher: prefix,
@@ -1077,9 +1165,12 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
       const card = await cardOf(prefix);
       const entry = card?.packages[name];
       if (!card || !entry || !state?.accepted) return undefined;
-      const channels: Record<string, string> = {};
-      for (const [ch, held] of Object.entries(card.channels ?? {})) if (held[name]) channels[ch] = held[name]!;
       const release = releaseFor(card, name);
+      // Hidden while the release it shows is taken down; an older one taken down leaves the page.
+      if (release && down(row.key, name, release.digest)) return undefined;
+      const shown = (digest: string) => !down(row.key, name, digest);
+      const channels: Record<string, string> = {};
+      for (const [ch, held] of Object.entries(card.channels ?? {})) if (held[name] && shown(held[name]!)) channels[ch] = held[name]!;
       const page = release ? await readPage(prefix, name) : undefined;
       const current = page && page.digest === release!.digest ? page : undefined;
       return {
@@ -1088,7 +1179,7 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
         key: row.key,
         urls: row.urls,
         ...(entry.description !== undefined ? { description: entry.description } : {}),
-        releases: entry.releases,
+        releases: entry.releases.filter((r) => shown(r.digest)),
         channels,
         readAt: state.accepted.at,
         ...(current?.detail ? { detail: current.detail } : {}),
@@ -1125,7 +1216,13 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
       const db = counts(false);
       return db ? db.stats(name, now()) : noInstalls();
     },
-    close() {
+    async close() {
+      closed = true;
+      // The takedowns' sweep first: it deletes through the kept store, which closes next.
+      await takedowns.close();
+      // The kept store's sends next: one that makes a catalog current asks for a crawl, which no longer starts.
+      await kept.close();
+      while (inFlight.size || liveInFlight.size) await Promise.allSettled([...inFlight.values(), ...liveInFlight.values()]);
       installsDb?.close();
       installsDb = undefined;
     },

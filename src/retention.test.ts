@@ -244,3 +244,21 @@ test("STRUT_RETENTION is the fleet default, STRUT_RUN_RETENTION its first name",
   }
   assert.match(String(warn.mock.calls[0]?.arguments[0]), /ignoring STRUT_RETENTION="soon"/);
 });
+
+test("the sweep runs the jobs' side after the runs', with no workflow policy too, and a jobs' failure is only said", async () => {
+  const calls: string[] = [];
+  const store = new MemoryRunStore();
+  await seed(store, "1", summary("1", 5));
+  const r = sweeper(store, "1h", undefined, { jobs: async () => void calls.push("jobs") });
+  assert.equal(await r.sweep(), 1);
+  assert.deepEqual(calls, ["jobs"]);
+  assert.equal(await sweeper(store, undefined, undefined, { jobs: async () => void calls.push("jobs") }).sweep(), 0);
+  assert.deepEqual(calls, ["jobs", "jobs"]);
+  const warn = mock.method(console, "warn", () => {});
+  try {
+    assert.equal(await sweeper(store, undefined, undefined, { jobs: async () => Promise.reject(new Error("tar exited 2")) }).sweep(), 0);
+  } finally {
+    warn.mock.restore();
+  }
+  assert.match(String(warn.mock.calls[0]?.arguments[0]), /the jobs' sweep failed/);
+});

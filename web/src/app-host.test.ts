@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { appKey, appMessage, appPageAddress, appToolInput, frameableHold, holdAddress, holdNavigation, isPreviewVersion, namesApp, pageOpen, panelTarget, parseAppKey, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink } from "./app-links";
+import { appKey, appMessage, appPageAddress, appToolInput, artifactDownload, artifactSoloAddress, frameableHold, holdAddress, holdNavigation, isPreviewVersion, isWithdrawal, namesApp, pageOpen, panelAppTabAddress, panelTarget, parseAppKey, parseArtifactGallery, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink, tabOpen, uiBaseAddress } from "./app-links";
+import { workerSteps } from "../../kit/src/folds/worker-steps";
 import { appLink } from "../../kit/src/links";
 
 /** The pure parts of the app host's relay (./app-links, what ./app-host
@@ -54,6 +55,35 @@ describe("the app host", () => {
     assert.equal(appPageAddress("https://swarm.test/lab/?wf=bench", "@peer/bench"), "https://swarm.test/lab/?app=%40peer%2Fbench");
   });
 
+  it("uiBaseAddress and artifactSoloAddress build standalone artifact URLs on this UI's origin and mount", () => {
+    assert.equal(uiBaseAddress("https://strut.test/?app=strut%2Fjamie&solo=1&embed_page=https%3A%2F%2Fstadeum.test%2F#x"), "https://strut.test/");
+    assert.equal(uiBaseAddress("https://swarm.test/lab/?wf=bench&run=1"), "https://swarm.test/lab/");
+    assert.equal(
+      artifactSoloAddress("https://strut.test/?app=strut%2Fjamie&input=session%3Dx", "/jobs/j1/files/plan.md", "My Plan"),
+      "https://strut.test/?artifact=%2Fjobs%2Fj1%2Ffiles%2Fplan.md&title=My+Plan&solo=1",
+    );
+    assert.equal(
+      artifactSoloAddress("https://swarm.test/lab/?wf=job", "/peers/acme/jobs/j2/files/out.html"),
+      "https://swarm.test/lab/?artifact=%2Fpeers%2Facme%2Fjobs%2Fj2%2Ffiles%2Fout.html&solo=1",
+    );
+  });
+
+  it("a side panel app's new-tab address opens it solo, keeping its version, input and theme and dropping the rest", () => {
+    const embedded = "https://strut.test/?app=strut%2Fjamie&solo=1&embed_page=https%3A%2F%2Fstadeum.test%2F&apps=1&chat=c1";
+    assert.equal(
+      panelAppTabAddress(embedded, { app: "product-design" }),
+      "https://strut.test/?app=product-design&solo=1",
+    );
+    assert.equal(
+      panelAppTabAddress(embedded, { app: "product-design@v2", input: "view=%2Fhistory" }, "light"),
+      "https://strut.test/?app=product-design%40v2&input=view%3D%252Fhistory&solo=1&theme=light",
+    );
+    assert.equal(
+      panelAppTabAddress("https://swarm.test/lab/?wf=bench", { app: "@acme/hive/ui@v3" }, "dark"),
+      "https://swarm.test/lab/?app=%40acme%2Fhive%2Fui%40v3&solo=1&theme=dark",
+    );
+  });
+
   it("a peer's page names apps on that peer; its other links are the peer's", () => {
     assert.deepEqual(peerAppLink({ app: "bench", input: "view=%2Fruns" }, "acme"), { app: "@acme/bench", input: "view=%2Fruns" });
     assert.deepEqual(peerAppLink({ app: "hive/ui" }, "acme"), { app: "@acme/hive/ui" });
@@ -74,6 +104,7 @@ describe("the app host", () => {
     const link = (url: string) => strutLink(url, here)!;
     // A served file: a job's, a run's, a peer's through the read-through.
     assert.deepEqual(panelTarget(link("?artifact=%2Fjobs%2Fj1%2Ffiles%2Freport.html"), [bench]), { artifact: "/jobs/j1/files/report.html" });
+    assert.deepEqual(panelTarget(link("?artifact=%2Fjobs%2Fj1%2Ffiles%2Freport.md&title=Q4+Report"), [bench]), { artifact: "/jobs/j1/files/report.md", title: "Q4 Report" });
     assert.deepEqual(panelTarget(link("?artifact=/artifacts/17/clip.mp4"), [bench]), { artifact: "/artifacts/17/clip.mp4" });
     assert.deepEqual(panelTarget(link("?artifact=/peers/acme/jobs/j1/files/a.pdf"), [bench]), { artifact: "/peers/acme/jobs/j1/files/a.pdf" });
     // Another app, here or a peer's, with what it is opened with.
@@ -113,6 +144,63 @@ describe("the app host", () => {
     assert.deepEqual(panelTarget({ artifact: "/artifacts/1/a.png", open: "page" }, [bench]), { artifact: "/artifacts/1/a.png" });
     // A peer's page asks the same of its apps.
     assert.deepEqual(peerAppLink({ app: "bench", open: "page" }, "acme"), { app: "@acme/bench", open: "page" });
+  });
+
+  it("an app link with open=tab opens in a new tab, never the panel or in place", () => {
+    const bench = { name: "bench", version: "v3" };
+    const params = strutLink(appLink("strut/knowledge", { node: "ref-1" }, { open: "tab" }), here)!;
+    assert.deepEqual(params, { app: "strut/knowledge", input: "node=ref-1", open: "tab" });
+    assert.equal(tabOpen(params), true);
+    assert.equal(panelTarget(params, [bench]), null);
+    assert.equal(pageOpen(params), null);
+    assert.equal(tabOpen({ app: "strut/knowledge" }), false);
+    assert.equal(tabOpen({ app: "strut/knowledge", open: "page" }), false);
+  });
+
+  it("an artifact link with open=download downloads the served file directly, never opening the panel", () => {
+    const bench = { name: "bench", version: "v3" };
+    const params = strutLink("?artifact=%2Fjobs%2Fj1%2Ffiles%2Fclip.mp4&open=download", here)!;
+    assert.deepEqual(params, { artifact: "/jobs/j1/files/clip.mp4", open: "download" });
+    assert.equal(artifactDownload(params), "/jobs/j1/files/clip.mp4");
+    assert.equal(panelTarget(params, [bench]), null);
+    assert.equal(artifactDownload({ artifact: "/artifacts/17/out.pdf", open: "download" }), "/artifacts/17/out.pdf");
+    assert.equal(artifactDownload({ artifact: "/peers/acme/jobs/j1/files/clip.mp4", open: "download" }), "/peers/acme/jobs/j1/files/clip.mp4");
+    assert.equal(artifactDownload({ artifact: "/jobs/j1/files/clip.mp4" }), null);
+    assert.equal(artifactDownload({ artifact: "/secrets", open: "download" }), null, "not a served file");
+    assert.equal(artifactDownload({ artifact: "/jobs/j1/files/../../secrets", open: "download" }), null);
+    assert.deepEqual(peerAppLink({ artifact: "/jobs/j1/files/clip.mp4", open: "download" }, "acme"), { artifact: "/peers/acme/jobs/j1/files/clip.mp4", open: "download" });
+  });
+
+  it("a gallery param on an artifact link validates served paths, rides into panelTarget, and rewrites for peer apps", () => {
+    const bench = { name: "bench", version: "v3" };
+    const raw = JSON.stringify([
+      { p: "/jobs/j1/files/shots/001.png", t: "Shot 1" },
+      { p: "/secrets", t: "Bad" },
+      { p: "/jobs/j1/files/shots/002.png", t: "Shot 2" },
+    ]);
+    assert.deepEqual(parseArtifactGallery(raw), [
+      { path: "/jobs/j1/files/shots/001.png", title: "Shot 1" },
+      { path: "/jobs/j1/files/shots/002.png", title: "Shot 2" },
+    ]);
+    assert.equal(parseArtifactGallery("not-json"), undefined);
+    assert.equal(parseArtifactGallery(JSON.stringify([{ p: "/jobs/j1/files/shots/001.png" }])), undefined, "needs at least 2 valid entries");
+
+    const q = new URLSearchParams({ artifact: "/jobs/j1/files/shots/001.png", title: "Shot 1", gallery: raw });
+    const params = strutLink(`?${q}`, here)!;
+    assert.deepEqual(panelTarget(params, [bench]), {
+      artifact: "/jobs/j1/files/shots/001.png",
+      title: "Shot 1",
+      gallery: [
+        { path: "/jobs/j1/files/shots/001.png", title: "Shot 1" },
+        { path: "/jobs/j1/files/shots/002.png", title: "Shot 2" },
+      ],
+    });
+
+    const peered = peerAppLink({ artifact: "/jobs/j1/files/shots/001.png", title: "Shot 1", gallery: raw }, "acme")!;
+    assert.deepEqual(parseArtifactGallery(peered["gallery"]), [
+      { path: "/peers/acme/jobs/j1/files/shots/001.png", title: "Shot 1" },
+      { path: "/peers/acme/jobs/j1/files/shots/002.png", title: "Shot 2" },
+    ]);
   });
 
   it("alone with no host to ask, the page goes to that app's page itself", () => {
@@ -222,6 +310,14 @@ describe("the app host", () => {
     assert.equal(publicAppHop({ app: "@acme/guide" }, "strut/tasks", page), null, "a peer's app is not this public view's");
     assert.equal(publicAppHop({ app: "guide@v2" }, "strut/tasks", page), null, "nor a pinned version");
     assert.equal(publicAppHop({ wf: "x" }, "strut/tasks", page), null);
+  });
+
+  it("a page's withdrawal, which the host's sheet answers for a browser-key visitor, is its package's withdraw step", () => {
+    const call = (type: string) => ({ name: "step_run", arguments: { type, config: { msat: 5_000 } } });
+    assert.equal(isWithdrawal(call("acme/work/withdraw"), workerSteps("acme/work").withdraw), true);
+    assert.equal(isWithdrawal(call("other/pkg/withdraw"), workerSteps("acme/work").withdraw), false, "a page withdraws by its own package's step");
+    assert.equal(isWithdrawal(call("acme/work/me"), workerSteps("acme/work").withdraw), false);
+    assert.equal(isWithdrawal({ name: "launch", arguments: { type: "acme/work/withdraw" } }, workerSteps("acme/work").withdraw), false);
   });
 
   it("a page's message names the app it is about", () => {

@@ -39,13 +39,51 @@ services bag can override it, same as `http`/`secrets`).
   eviction (`src/retention.ts`) removes a run's event log and run directory
   only, never `<workspace>/artifacts/<runId>/`, and skips a run whose
   artifacts another run's input or output names (`artifacts/<runId>` in its
-  summary), so no link a run handed out can break. The archive tier (below,
-  "The archive tier for run logs") moves run LOGS to a bucket; artifacts are
-  not archived yet (plans/run-archive.md, phase 2).
+  summary), so no link a run handed out can break. With no archive bucket
+  every artifact stays on this disk for good.
+- **With the archive bucket** (`STRUT_ARCHIVE_S3_BUCKET`, or
+  `createStrut({ archive })`; `src/artifacts-archive.ts`), a run's files
+  leave this disk one by one as they come, not with their run: a scan's run
+  waits for days while its workers add pages. Each file a step writes
+  (`write`) is uploaded to `<prefix>/artifacts/<runId>/<path>` by a sweep
+  every 10 minutes (`FILES_SWEEP_MS`), and its copy here goes once it is an
+  hour old (`FILES_LOCAL_MS`) and its run is not running (parked or
+  finished: no controller). A box so keeps about an hour of what its runs
+  write. Through the capability nothing changes: `read` takes a file that
+  left from the bucket (into memory, never back onto the disk; a bucket that
+  cannot give it back is a `RunArchiveError`, 503 on the file routes), and
+  `list` names it. `dir` hands a PROGRAM the folder (`exec`, an agent's
+  cwd, a human step's `files`, an attachment's path), so it first brings
+  back every file of the run that left, with its time, and the sweep takes
+  them off again once the run stops running, with no second upload.
+  `remove` (optional on the interface) takes a file off the disk and out of
+  the bucket: a kept task's page a worker took away (`removeAnswerFiles`).
+  Only what `write` wrote leaves: what a program made in the folder (a
+  checkout, a script's output) stays, as does a file written before this.
+  A file `write` wrote that a program then deleted is forgotten, its copy in
+  the bucket left. Each run's index is a log beside the folders,
+  `<dataDir>/artifacts-index/<runId>.jsonl` (written, uploaded, gone, back,
+  removed); the sweep reads them all once at boot, after boot's resume
+  (whose runs have no controller yet), then only the runs written to. The
+  sweep never deletes an object; the bucket's own rules keep them (on a
+  fleet box, under the box's instance, gone with the box after its backup
+  window). A bucket that fails moves nothing (one line:
+  `[archive] the bucket failed, so this sweep moves no more run files: …`);
+  a sweep that moved files says `[archive] run files: N uploaded (X MB), M
+  taken off this disk`. The sweep runs with the scheduler, and only when the
+  server's own capability is the one in use.
 - **HTTP:** `GET /artifacts/:runId` lists (recursive relative paths) and
   mints the run's **file token** (`token`, when there is a secret to sign
   it: `STRUT_API_KEY`, else `STRUT_SECRET_KEY` — never its dev default);
-  `GET /artifacts/:runId/<path>` serves the file (minimal content-type map).
+  `GET /artifacts/:runId/<path>` serves the file (minimal content-type map),
+  STREAMED from this disk (`fileResponse`, `src/file-response.ts`): a
+  request holds a buffer of it, never the file, so a file of any size is
+  served (read whole, one over 2 GiB could not be: a 4.8 GiB zip a job
+  made, 2026-12-18). It says its `content-length` and an `etag`, and
+  answers one byte range (206), so a download that broke resumes and a
+  player seeks; a HEAD opens nothing. The capability's optional `path`
+  names where a run's file is on this disk; one that left for the bucket
+  is not there and is read whole through `read`, as before.
   Read-only — steps are the only writers. Behind the key like every route,
   or behind the token: a read of the listing or any file under it with
   `?t=<token>` opens (`carriesFileToken` in the gate), which is what the
@@ -326,7 +364,11 @@ edited and run again in real sandboxes, as uid 1000).
   touches: a run with no summary (in flight), a `waiting` (parked) run, a run
   marked `kept`, or a run whose artifacts another run references.
   `step:<type>` / `check:<id>` buckets (kept `run_step` / paid check runs) are
-  not workflows and are never walked. Claim evidence does NOT hold a run
+  not workflows and are never walked. With the archive bucket, the same sweep
+  then sends idle jobs' files there (its `jobs` dep, src/jobs.ts
+  `archiveIdleJobs`; docs/jobs.md "A job's files in the archive"), and the
+  runner brings a job's files back before any run under it runs a step
+  (`JobsCapability.open`; `job_files:` when the bucket cannot). Claim evidence does NOT hold a run
   (2026-11-15: swarm38's checked workflows write evidence on every run, so the
   skip kept every log): the Evidence nodes keep their verdict and content,
   and a re-verify of an evicted run skips it (`runPass`: no `run.start` →
@@ -746,24 +788,32 @@ edited and run again in real sandboxes, as uid 1000).
   coalesced (`createStrut({ wakeDelayMs })`, 1 s), held while the run is
   live or the server drains, and checked against each source right after a
   park; the waiting runs are kept on file so a registration at the next
-  boot wakes what settled meanwhile. `POST …/cancel` on a waiting run
+  boot wakes what settled meanwhile. A source kept by STEPS wakes with
+  `ctx.services.parking.wake(workflow, runId)`: "look again", for a run
+  whose own steps then decide (one that comes early costs a replay, one
+  for a run that does not wait is dropped). The package that answers the
+  `human` step is such a source (`human:<package>:<id>`,
+  src/human-provider.ts, docs/tasks.md). `POST …/cancel` on a waiting run
   finalizes it as cancelled at once and tells the sources; `POST …/resume`
   wakes it by hand. A LIVE run whose controller is cancelling ends
   `cancelled`, never `waiting`, even when every branch left open parked
   (the cancel came after their last checkpoint — a woken run cancelled
   while its parked steps run again): `run.cancelled`, and its end hook
   (`RunEndInfo { status: "cancelled", waitingOn }`) tells each target's
-  source, as a cancel of a waiting run does. A park lets go of the run's
+  source, as a cancel of a waiting run does. So does a run cancelled while
+  a branch is still running beside one that parked (a `human` step beside
+  a watch loop, an iteration of a `foreach` after one that parked): the
+  cancel wins and carries their targets (`cancelWithParked`), so no task
+  is left open for a worker to pick. A park lets go of the run's
   job; on any durable resume `job/dir`'s replay takes it again
   (`StepDef.onReplay`, above). A park fails the step (`park_refused:`) where nothing
   could wake the run: no source for the prefix, a single-step run, a
   public run, an agent's tool call; `ctx.parkRefusal(prefix)` asks first,
   for a step that must not start what it would wait on. The UI shows
   `waiting` on the run, an hourglass on a parked step's node, and what it
-  waits on in the run overview and the step's flyout. strut's own source
-  is the task store, `task`: the `human` core step (specs/SPEC.md §4.1.9)
-  makes a task and parks on it, and a worker's answer, the task's expiry
-  or a cancel wakes the run. The other is the proposals, `proposal`: a
+  waits on in the run overview and the step's flyout. The `human` core
+  step (specs/SPEC.md §4.1.9) parks on the package that answers it, above.
+  Strut's own source is the proposals, `proposal`: a
   host-gated step of a workflow asks and parks on its proposal
   (`requireApproval`, [jobs](jobs.md) "PROPOSALS"); once it is applied,
   rejected or failed, only a run parked on it wakes (an agent's proposal
@@ -828,7 +878,7 @@ an error a step lets ESCAPE (a callback's throw, a promise it never awaits) fail
 
 ### `src/park.ts`
 
-PARKED RUNS (plans/human-steps.md §2, RUN_CONTROL_SPEC §5.6): a run that waits for something outside it leaves memory and comes back by durable resume. `ParkedError` / `isParkedError` / `mergeParked` (what `ctx.park("<prefix>:<id>")` throws; the runner's `step.parked`, `run.waiting`, the `waiting` summary with `waitingOn`), `parkPrefix`, the WAITING INDEX (`FileWaitingIndex`: one file a run under `<dataDir>/parking/` until it really ends; `MemoryWaitingIndex`) and `createParking` — the wake's bookkeeping over seams createStrut fills: `register(prefix, { settled, cancelled? })` → `{ wake(workflow, runId) }` (registering asks the source about every run already waiting on its prefix: a settle across a restart wakes at the next boot), `parked` (indexed, each target asked whether it settled: no lost wake), `released` (a wake held while the run was live goes when its controller lets go), `ended`, `cancelled` (each source told), `flush` (the drain lifted); wakes for one run within `wakeDelayMs` are one resume. `strut.parking.register` is the door; the bag's `parking` (`accepts(on)`) is what `ctx.park` asks
+PARKED RUNS (plans/human-steps.md §2, RUN_CONTROL_SPEC §5.6): a run that waits for something outside it leaves memory and comes back by durable resume. `ParkedError` / `isParkedError` / `mergeParked` (what `ctx.park("<prefix>:<id>")` throws; the runner's `step.parked`, `run.waiting`, the `waiting` summary with `waitingOn`), `cancelWithParked` / `parkTargets` (a cancel beside branches that parked carries their targets to the run's end), `parkPrefix`, the WAITING INDEX (`FileWaitingIndex`: one file a run under `<dataDir>/parking/` until it really ends; `MemoryWaitingIndex`) and `createParking` — the wake's bookkeeping over seams createStrut fills: `register(prefix, { settled, cancelled? })` → `{ wake(workflow, runId) }` (registering asks the source about every run already waiting on its prefix: a settle across a restart wakes at the next boot), `parked` (indexed, each target asked whether it settled: no lost wake), `released` (a wake held while the run was live goes when its controller lets go), `ended`, `cancelled` (each source told), `flush` (the drain lifted); wakes for one run within `wakeDelayMs` are one resume. `strut.parking.register` is the door; the bag's `parking` is what `ctx.park` asks (`accepts(on)`) and how a source kept by steps wakes a run (`wake(workflow, runId)`, the same wake a registered source's waker makes)
 
 ### `src/journal.ts`
 
@@ -841,6 +891,14 @@ RunStore interface (writes + reads + tail) + FileRunStore + MemoryRunStore + tai
 ### `src/run-archive.ts`
 
 the archive tier's transport (plans/run-archive.md): `archiveFromEnv` (STRUT_ARCHIVE_S3_* → a `RunArchive`: an object store, a prefix, a label), `uploadLog` / `downloadLog` (a log file gzipped to an object and back, each checked by size), `checkArchive` (the probe), `forgetLogs`, `RunArchiveError`
+
+### `src/file-response.ts`
+
+a file on this disk as an HTTP response (`fileResponse`: streamed, its length, an etag, one byte range; `byteRange` reads the `Range` header): what the two file routes answer with, "Artifacts" above (HTTP)
+
+### `src/artifacts-archive.ts`
+
+a run's files and the archive bucket (`archivedArtifacts`: the artifacts capability over the run folders, the per-run index, and the sweep that uploads and takes files off this disk; `FILES_LOCAL_MS`, `FILES_SWEEP_MS`): "Artifacts" above
 
 ### `src/object-store.ts`
 
@@ -860,7 +918,11 @@ runSingleStep (one step, in memory, optional cassette; under a job, never a line
 
 ### `src/runs.ts`
 
-RUNS as a capability (plans/apps.md §5): the contract (`RunsCapability`: list / get { wait } / events { skip } / launch { key } / cancel / workflow / files / transcript { full }) the `run/*` lib steps are thin over, built by createStrut into `ctx.services.runs` over the same layers the run routes call (the store, the controllers, `launchDetached`, `controlLiveRun`, `artifactRefs`, `readTranscript` — the transcript route's own read), and `provenance` (optional on the interface: an embedder's own may lack it) over the RAW log; here the pure parts — the list filter (`matchesRunFilter`: status, since, automation, job), the event cap (`capEvents`: 5 000, the head + the terminal event, `slimEvent`), the file result (`fileResult`: text or base64, 2 MB), the transcript cap (`capTranscript`: 2 MB of JSON — long strings cut to head + tail at 64k, then 16k, then 4k chars, then the middle left out after the system prompt and the task, never a tool result without its call; `truncated` says what went). Every method refuses a sealed workflow by name: a model's door, like the meta/* twins
+RUNS as a capability (plans/apps.md §5): the contract (`RunsCapability`: list / get { wait } / events { skip } / launch { key } / cancel / workflow / files / transcript { full }) the `run/*` lib steps are thin over, built by createStrut into `ctx.services.runs` over the same layers the run routes call (the store, the controllers, `launchDetached`, `controlLiveRun`, `artifactRefs`, `readTranscript` — the transcript route's own read), and `provenance` (optional on the interface: an embedder's own may lack it) over the RAW log; here the pure parts — the list filter (`matchesRunFilter`: status, since, automation, job), the event cap (`capEvents`: 5 000, the head + the terminal event, `slimEvent`), the file result (`fileResult`: text or base64, 2 MB), the transcript cap (`capTranscript`: 2 MB of JSON — long strings cut to head + tail at 64k, then 16k, then 4k chars, then the middle left out after the system prompt and the task, never a tool result without its call; `truncated` says what went). Every method refuses a sealed workflow by name: a model's door, like the meta/* twins. The secrets a step makes for a run's launcher are read off the log by src/run-secrets.ts, below
+
+### `src/run-secrets.ts`
+
+A RUN'S SECRETS (`StepDef.secretOutput`, core.ts): output fields a step's type declares a secret it made for whoever started the run (`channel/device-token`'s `token`; a package's camera token, stakwork/teleop's `livekit-token`). The log keeps them, since the launcher reads them there. The runner names them, never their values, on the step's `step.end` (`RunEvent.secretOutput`, runner.ts `secretOutputOf`), so any reader of a log can blank them with no registry; a log from before that falls back to the registry's declaration. `secretsReader` / `runSecrets` read the values off each `step.end` (a value under 16 chars is never one), `blankSecrets` puts `"[secret]"` wherever one appears, inside a longer string too (a link, a copied config, a task's payload), and `launchedBy` says whether a reader started the run (its `run.start` actor, from the same app). Who blanks them for anyone but the launcher: createStrut's `asReadBy` (the runs capability's get / events / transcript / provenance) and `httpReader` (the HTTP run reads — summary, events, live stream, transcript, list — where the deployment key's equal reads them whole); the public view's run reads (src/public-routes.ts) for a visitor who did not start the run; and the graph's projection of a run (src/graph/projector.ts `projectRun`), which every graph reader reads. Not covered: a subflow that returns one (the parent's log does not know it is one), an agent's tool call of such a step (its `step.end` is the tool's), the events sink, a run's callback and a job's record, which go to the box's own integrations. `src/run-secrets.test.ts`.
 
 ### `src/provenance.ts`
 
@@ -872,7 +934,7 @@ the run VIEW the builder reads (get_run + meta/get-run, via readRun in authoring
 
 ### `src/workspace.ts`
 
-WorkspaceStore interface + FileWorkspaceStore (alias WorkspaceManager): versioning, _metadata.json, YAML loading; `snapshot()` / `moveAside()` — the file store's half of the one-shot fs → graph import (graph/fs-import.ts). A workflow name may carry `/` (`acme/linear/sync`, `validateWorkflowName`): nested folders on disk, one URL segment encoded (`%2F`) on the wire, and the whole root of every event path (`acme/linear/sync/fetch`) — a step reads it as `ctx.workflow` (`workflowOf`, core.ts), a fold from the run's `run.*` event, never `path.split("/")[0]`. `Upstream` (plans/marketplace.md §3) on workflow, step and app versions, carried forward by every publish over the name; `activate: false` records a version without moving the active pointer; a publish of a NEW workflow or step name under an INSTALLED package's prefix is refused unless it carries that package's `upstream` (`refuseUnderInstalledPackage`: only the install adds a name there; an edit is a fork) — or the package is OPENED here as a git repo (`setOpenPackages`, createStrut over src/packages/repos.ts: its author adds items there, and a Commit writes them). `deleteWorkflow` on files removes the workflow's own files, never its `runs/` (the run store's) `runsAs(ws, workflow, work)`: WHOM A RUN NOBODY LAUNCHED ACTS AS (stadeum plans/software.md §5, item 15) — the workflow's OWNER, with their secrets and on their bill, and nobody else; with none, `{ error: "nobody to run as: …" }` saying what to do (`PUT /workflows/:name/owner`, `POST /actor/claim`). The one place such a person is named: the scheduler's fires call it (docs/automations.md), and so will any other work a package sets up that no person launches.
+WorkspaceStore interface + FileWorkspaceStore (alias WorkspaceManager): versioning, _metadata.json, YAML loading; `listWorkflowMetadata` / `listStepMetadata` are every record in one read (two queries on a graph, no source), for a fold over every item; `snapshot()` / `moveAside()` — the file store's half of the one-shot fs → graph import (graph/fs-import.ts). A workflow name may carry `/` (`acme/linear/sync`, `validateWorkflowName`): nested folders on disk, one URL segment encoded (`%2F`) on the wire, and the whole root of every event path (`acme/linear/sync/fetch`) — a step reads it as `ctx.workflow` (`workflowOf`, core.ts), a fold from the run's `run.*` event, never `path.split("/")[0]`. `Upstream` (plans/marketplace.md §3) on workflow, step and app versions, carried forward by every publish over the name; `activate: false` records a version without moving the active pointer; a publish of a NEW workflow or step name under an INSTALLED package's prefix is refused unless it carries that package's `upstream` (`refuseUnderInstalledPackage`: only the install adds a name there; an edit is a fork) — or the package is OPENED here as a git repo (`setOpenPackages`, createStrut over src/packages/repos.ts: its author adds items there, and a Commit writes them). `deleteWorkflow` on files removes the workflow's own files, never its `runs/` (the run store's) `runsAs(ws, workflow, work)`: WHOM A RUN NOBODY LAUNCHED ACTS AS (stadeum plans/software.md §5, item 15) — the workflow's OWNER, with their secrets and on their bill, and nobody else; with none, `{ error: "nobody to run as: …" }` saying what to do (`PUT /workflows/:name/owner`, `POST /actor/claim`). The one place such a person is named: the scheduler's fires call it (docs/automations.md), and so will any other work a package sets up that no person launches.
 
 ### `src/storage-conformance.test.ts`
 
@@ -904,11 +966,11 @@ dumpYaml / loadYaml: js-yaml with strut's own dump options (lineWidth 120, no an
 
 ### `src/steps/core/`
 
-13 built-in steps: http, exec, log, if, loop, foreach, subflow, llm, agent, image, wait, human, pack (static import). `human` (plans/human-steps.md §3; specs/SPEC.md §4.1.9): a PERSON as a step — makes a task of a task type in the task store (`ctx.services.tasks.ensure`, keyed by workflow + run id + step path, so a wake finds it) and PARKS the run on `task:<id>`; open → park, settled → `{ answer, by, task }` (+ `pay: { msat, usd? }` for a paid answer, the dollars marked as the step's cost with `withUsage`, no model call: the run's totals count human work, never `maxRunCostUsd` or the Mothership — plans/human-steps.md §8.1), expired → `task_expired:`, cancelled → `task_cancelled:` (so `onError` applies; a `retry` reads the same task). `files` resolved when the task is made (src/tasks/files.ts: the job's directory on a job run, else the run's artifacts; `*` / `?` within one folder; a missing path or an empty pattern fails the step). Refused before any task is made where nothing could wake the run (`ctx.parkRefusal`: a single-step run, a public run, an agent's tool call) and in a run that may not ask a person (the trees createStrut marks `noRemoteSpend`, through the store's `refusal`)
+15 built-in steps: http, exec, log, if, loop, foreach, subflow, llm, agent, image, decide, wait, human, pack, deliver (static import). `deliver`: a message to a PERSON's inbox (`to`, the run's actor by default), over `ctx.services.inbox` (src/inbox.ts, docs/server.md); a `dedupeKey` updates that person's message in place. `human` (specs/SPEC.md §4.1.9): a PERSON as a step — the package that answers `human` on the box is handed the ask and the run parks on `human:<package>:<id>` (src/human-provider.ts, docs/tasks.md); open → park, settled → `{ answer, by, task }` (+ `pay: { msat, usd? }` for a paid answer, the dollars marked as the step's cost with `withUsage`, no model call: the run's totals count human work, never `maxRunCostUsd` or the Mothership), `none` → `unknown_type:`, the package's throw → its message (so `onError` applies). Refused before anything is asked on a server where no package answers (`no_provider:`), where nothing could wake the run (`ctx.parkRefusal`: a single-step run, a public run, an agent's tool call) and in a run that may not ask a person (the trees createStrut marks `noRemoteSpend`, `humanAsks.refusal`)
 
 ### `src/steps/lib/run/`
 
-run/list, get, events, transcript, launch, cancel, workflow, files, provenance (plans/apps.md §5; provenance: plans/spot-check.md): runs as STEPS, unsealed — the kit's hooks name them, an APP reaches them through `step_run` on its `grants.workflows`, an agent through `agentTools: ["run/*"]` — thin over `ctx.services.runs` (src/runs.ts). run/launch is `launchDetached` (`{ runId }` at once; `attachments` as `POST …/run` takes them, saved under the run's artifacts; `params` may narrow a grant, never widen it — `grantWidenedBy`; `key` dedupes in flight: the run still live under the same key comes back `{ runId, existing: true }`; under `ctx.app` the run records `origin: "app"` + `app` and hands `ctx.app` to its steps; `conversation` — the conversation a JOB turn belongs to, so strut wakes it — from strut's own app only, one its viewer may continue (`mayContinue`), else `conversation_not_yours:`), run/get holds up to `wait` (55 s) while the run is in flight, run/files reads one file (the job's directory for a job run, else the artifacts), text or base64, run/transcript one agent's session by step path (what `run/events`' `transcript` link names; `full` a session turn's thread), capped; run/provenance a SPOT CHECK — where a value, a cell, a node or a file's text came from in the run (src/provenance.ts) — the later Cause agent's door as much as a page's
+run/list, get, events, transcript, launch, cancel, workflow, files, provenance (plans/apps.md §5; provenance: plans/spot-check.md): runs as STEPS, unsealed — the kit's hooks name them, an APP reaches them through `step_run` on its `grants.workflows`, an agent through `agentTools: ["run/*"]` — thin over `ctx.services.runs` (src/runs.ts). run/launch is `launchDetached` (`{ runId }` at once; `attachments` as `POST …/run` takes them, saved under the run's artifacts; `params` may narrow a grant, never widen it — `grantWidenedBy`; `key` dedupes in flight: the run still live under the same key comes back `{ runId, existing: true }`; under `ctx.app` the run records `origin: "app"` + `app` and hands `ctx.app` to its steps; `conversation` — the conversation a JOB turn belongs to, so strut wakes it — from strut's own app only, one its viewer may continue (`mayContinue`), else `conversation_not_yours:`; `about` — a new chat's first turn from a page's own call, the graph node the chat is about: handed to the launcher as `opens.about`, so the chat is linked as its viewer when its record is written, which is after the launch returns, when `about/link` would find no chat; a later turn's is ignored, a workflow's run refused — plans/work-about-a-node.md), run/get holds up to `wait` (55 s) while the run is in flight, run/files reads one file (the job's directory for a job run, else the artifacts), text or base64, run/transcript one agent's session by step path (what `run/events`' `transcript` link names; `full` a session turn's thread), capped; run/provenance a SPOT CHECK — where a value, a cell, a node or a file's text came from in the run (src/provenance.ts) — the later Cause agent's door as much as a page's
 
 ### `src/steps/registry.ts`
 

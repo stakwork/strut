@@ -123,7 +123,7 @@ export function appScoped(app: string, id: string): string {
 
 /** An actor as one id segment: as it is when it is one (and short), else a
  *  digest of it. */
-function actorSegment(actor: string): string {
+export function actorSegment(actor: string): string {
   return actor.length <= 40 && SEGMENT_RE.test(actor) ? actor : `u${createHash("sha256").update(actor).digest("hex").slice(0, 16)}`;
 }
 
@@ -191,6 +191,13 @@ export interface NewTurn {
   cost?: number;
   /** The context after the turn's last model call. */
   context?: { used: number; limit: number };
+  /** When the turn's last model call started (ISO): what prompt-cache
+   *  expiration is measured from. Absent on scripted turns (`reply`), ACP
+   *  turns, and turns recorded before this field. */
+  cacheAt?: string;
+  /** Scripted turn (`reply`, e.g. `conversation/start`): made 0 model calls
+   *  and wrote no prompt cache. */
+  scripted?: true;
   /** Where the NEXT turn's replay begins: an absolute index into
    *  `messages.jsonl`, set by a turn that compacted the thread
    *  (plans/compaction.md) to the index of its `[compaction]` message.

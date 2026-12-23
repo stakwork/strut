@@ -182,7 +182,7 @@ export interface EarningsDeps {
   settleDeposits?: () => Promise<unknown>;
   /** How long the balance is waited on. */
   balanceMs?: number;
-  /** The clock a worker's earning is held by: the task store's. */
+  /** The clock a worker's earning is held by: the ledger's doors' (a test's). */
   now?: () => number;
 }
 

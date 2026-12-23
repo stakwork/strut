@@ -1,6 +1,7 @@
 // Files the person attaches to a builder chat message, read in the browser
-// for `POST /chat { attachments }` (the server half: src/ai/attachments.ts,
-// which owns the limits; the ones here only fail early).
+// for `POST /chat { attachments }` (the server half: src/ai/attachments.ts).
+// They go inline, base64 in one request, so they keep the inline caps (an
+// app's page sends a larger file in parts: the kit's fileData).
 import type { AttachmentView } from "@strut/kit/folds";
 
 /** A file waiting in the composer: its chip, plus the bytes as a data URL. */
@@ -15,7 +16,8 @@ const MAX_IMAGE_EDGE = 1568;
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${+(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
 /** Read one file for sending. A large PNG or JPEG is scaled down first; a

@@ -319,7 +319,7 @@ export function SettingsDialog(props: {
           />
         </div>
 
-        {error && <div style="color:var(--danger);font-size:12px;margin-bottom:8px;">{error}</div>}
+        {error && <div style="color:var(--warning);font-size:12px;margin-bottom:8px;">{error}</div>}
         <div class="dialog-actions">
           <button
             class="btn"

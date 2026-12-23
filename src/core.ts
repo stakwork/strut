@@ -67,6 +67,12 @@ export interface StepDef<
    *  `"[redacted]"` in their place (src/runner.ts). For a value a person
    *  typed that no log may hold — `secret/add`'s `value`. */
   redact?: readonly string[];
+  /** Output fields that are a SECRET the step made for whoever started the
+   *  run: a token a device or a camera connects with. The run's log keeps
+   *  them; the run's launcher and the deployment key read them, and anyone
+   *  else who reads the run gets `"[secret]"` wherever one appears, in a
+   *  later step that copied it too (src/run-secrets.ts `blankSecrets`). */
+  secretOutput?: readonly string[];
   /** For a step an agent's `approve:` gates (src/proposals.ts): a proposal
    *  of it waits for every proposal of the step `step` not yet applied
    *  (pending, being applied, failed) whose input `when` returns true for —
@@ -81,6 +87,10 @@ export interface StepDef<
    *  leaves the description's first sentence as the title — except the
    *  package fence's refusal, which fails the call (src/packages/fence.ts). */
   describe?: (cfg: z.infer<TInput>, ctx: StepContext<TServices>) => Promise<ProposalDescription | undefined>;
+  /** For a gated step whose card declares `editable` fields: map the person's
+   *  edited field values (`decision.edits`, keyed by `EditableField.key`) back
+   *  onto the step's input before validation and apply. */
+  applyEdits?: (cfg: z.infer<TInput>, ctx: StepContext<TServices>, edits: Record<string, string>) => Promise<unknown> | unknown;
   /** For a gated step: one line saying what its apply DID, read from its
    *  output (markdown, a link allowed): kept on the applied proposal as
    *  `result.outcome`, shown on the card and in the agent's
@@ -101,8 +111,11 @@ export interface StepDef<
    *  key — never a member's session or a person token, which may still
    *  reject. A turn whose person is known not to be an admin is refused
    *  the proposal itself (`admin_required:`), so none waits on nobody.
-   *  `package/install` sets it. Absent: whoever may decide the proposal. */
-  approver?: "admin";
+   *  `package/install` sets it. Absent: whoever may decide the proposal.
+   *  A function decides it per call, at proposal time, and the record keeps
+   *  its answer; one that throws is `admin` (`package/commit`: an admin's
+   *  for a repository, the person's own for a release here). */
+  approver?: "admin" | ((cfg: z.infer<TInput>, ctx: StepContext<TServices>) => Promise<"admin" | undefined>);
   /** A WORKER's step (plans/human-steps.md §5.1): one that decides from its
    *  own caller — the page's viewer, `ctx.actor` in `ctx.app` — and is never
    *  kept as a run. A signed-in visitor's page may call one its app grants
@@ -122,18 +135,28 @@ export interface StepDef<
   onReplay?: (cfg: z.infer<TInput>, ctx: StepContext<TServices>, output: z.infer<TOutput>) => Promise<void>;
 }
 
-/** What a gated step says of itself on the person's card (`StepDef.describe`). */
+/** What a gated step says of itself on the person's card (`StepDef.describe`).
+ *  A host shows the title, the summary and the dangers, and folds the rest
+ *  under Details: say each thing once, in the place it belongs. */
 export interface ProposalDescription {
+  /** The headline: what happens, in one line ("Commit 15 changes to
+   *  stakwork/strut-canvas → main"). */
   title?: string;
+  /** One short line under it, when there is one worth seeing at a glance (a
+   *  commit's message title, a page's description). Never what the title
+   *  or the fields already say. */
   summary?: string;
   /** The facts the person decides on, for the card (src/proposal-card.ts
-   *  clamps them: 12 fields, 500 chars a value). Nothing: the card is built
-   *  from the step's input. */
+   *  clamps them: 12 fields, 500 chars a value), folded under Details.
+   *  Nothing: the card is built from the step's input. */
   fields?: CardField[];
   /** Button labels; default Accept / Reject. */
   actions?: { accept: string; reject: string };
   /** False when `fields` leave part of what will run out. */
   full?: boolean;
+  /** Inline-editable fields shown when a person clicks Edit on the card.
+   *  Values are un-clamped and mapped back to input by `StepDef.applyEdits`. */
+  editable?: EditableField[];
   /** The input to KEEP on the record in place of the one asked: the same
    *  input with a default the step read now filled in (`app/make-public`
    *  names the app's version live when asked), so the yes applies what the
@@ -149,10 +172,18 @@ export interface ProposalDescription {
 }
 
 /** One line of a proposal's card (`ProposalCard.fields`). */
+export interface EditableField {
+  key: string;
+  label: string;
+  value: string;
+  kind?: "text" | "multiline";
+  required?: boolean;
+}
+
 export interface CardField {
   label: string;
   value: string;
-  kind?: "text" | "code" | "markdown" | "ref";
+  kind?: "text" | "code" | "markdown" | "ref" | "diff";
   danger?: boolean;
   /** A setting most people need not read: a host folds it under "Details"
    *  (a host that does not know the flag shows it with the rest). A danger
@@ -213,6 +244,17 @@ export interface RunTrial {
   /** The claims it tested when it was launched: their checks judge the run
    *  whatever their policy, and each verdict names the case. */
   claims: string[];
+  /** Optional target Concept root (Contract §2): when set, `verifyWork`
+   *  always observes this Concept at its active `(version, treeVersion)` even
+   *  when the solver never opened it or missed a newly added child Concept
+   *  (routing miss). */
+  root?: string;
+  /** A past job's case (`Case.cut`, src/job-case.ts): when that job was
+   *  asked, ISO. The run sees the server as it was then: its job lookups
+   *  (src/runner.ts `bindTrial`), its Recent Work (context/recent) and its
+   *  checkouts (git/checkout). Inherited by every run it starts, as the
+   *  trial is. */
+  cut?: string;
 }
 
 /**
@@ -221,7 +263,8 @@ export interface RunTrial {
  * `proposal:<id>`), and how many `on:` runs its chain holds with this one.
  * What fired it is a write — what happened to which node of which type — or
  * an event: a job turn's end (`job.ended`, plans/synthesis.md §3), naming
- * the job. Set by strut's dispatch alone, recorded on `run.start`, read
+ * the job, or a worker's payout paid (`payout.paid`), naming the payout.
+ * Set by strut's dispatch alone, recorded on `run.start`, read
  * back by a resume; what the run does fires no entry of its package, and
  * none past the chain's end.
  */
@@ -240,11 +283,9 @@ export interface OnNodeMark extends OnMarkBase {
   ref_id: string;
 }
 
-/** `on:` started the run for an event: a job turn's end. */
-export interface OnEventMark extends OnMarkBase {
-  event: "job.ended";
-  job: string;
-}
+/** `on:` started the run for an event: a job turn's end, or a payout paid
+ *  (`by` is then `payout:<key>`: no run fired it). */
+export type OnEventMark = (OnMarkBase & { event: "job.ended"; job: string }) | (OnMarkBase & { event: "payout.paid"; payout: string });
 
 /** What a step answers in a trial instead of doing what would leave it. */
 export const TRIAL_HELD = "held: this run is a trial, so nothing it starts leaves it";
@@ -695,6 +736,12 @@ export interface WorkspaceAppRef {
    *  every run the page launches, so a turn knows whether its person may
    *  accept what only an admin accepts (`StepDef.approver`). */
   admin?: true;
+  /** A LINKED BOX's page (plans/peer-work-pages.md): the version is a copy
+   *  of an app that lives on this peer, by our record's id for it (a
+   *  customer's box). Set by the app door alone, from the copy's own record
+   *  (src/apps/peer-pages.ts), never from a request: what lets a worker
+   *  package answer such a page for that peer's work alone. */
+  peer?: string;
 }
 
 /** A HOST's call of an app's tool (plans/people-and-hosts.md §3), as a step
@@ -727,6 +774,11 @@ export interface RunEvent {
   stepType?: string;
   input?: unknown;
   output?: unknown;
+  /** On a `step.end`: the output fields its step's type declares a secret
+   *  for whoever started the run (`StepDef.secretOutput`), by name — never
+   *  the values. What lets any reader of the log blank them
+   *  (src/run-secrets.ts `runSecrets`). */
+  secretOutput?: readonly string[];
   error?: { message: string; stack?: string };
   durationMs?: number;
   iteration?: number;
@@ -772,6 +824,9 @@ export interface RunEvent {
   /** On a host run's `run.start` (`origin: "host"`): the host's name, as in
    *  `STRUT_HOST_KEYS`. Read back by a resume. */
   host?: string;
+  /** On `run.start` of a run a WORKFLOW key launched (src/workflow-keys.ts):
+   *  the key's id, what lets that key read the run back, and nothing else. */
+  workflowKey?: string;
   /** On a peer run's `run.start`: launched by a PERSON's credential (scope
    *  `peer:person`), so `actor` is the credential's own and the run may
    *  open that actor's sessions (plans/chained-orchestrators.md §2). Read
@@ -843,7 +898,7 @@ export interface RunEvent {
    *  verify budget be computed from the run store alone (plans/claims.md
    *  §4.1): a subject's spend today is the cost of today's runs in its
    *  checks' buckets whose `verify.subject` is that subject. */
-  verify?: { checkId: string; subject: string; sourceRunId: string };
+  verify?: { checkId: string; subject: string; sourceRunId: string; budgeted?: true };
   /** On a `subflow` step's `step.start`: the child workflow it is about to
    *  execute, as resolved at THAT moment — name, pinned version if any, and
    *  the content hash of the version that will run. A nested execution is an
@@ -951,12 +1006,19 @@ export interface AccessedNode {
    *  ref locally: the projector writes no edge for it, the run flyout shows
    *  it under the peer. `strut/run-workflow` tags what a peer's run touched. */
   peer?: string;
-  /** A Concept whose PAGE was opened (`graph/graph-get`, so `context/concept`
+  /** A Concept whose docs were opened (`graph/graph-get`, so `context/concept`
    *  too): the version that read returned (`graph/concept-version.ts`). It is
    *  what makes the run an observation of that Concept for the claims about
    *  it (`verify.ts`): recorded at the read, never looked up afterwards.
    *  Absent on a write, a traversal, and a node a launched run touched. */
   version?: string;
+  /** Whole-tree version of a Concept's subtree (`readConceptTreeVersion`,
+   *  Contract §2) recorded alongside `version` when the Concept was opened. */
+  treeVersion?: string;
+  /** True when this Concept is sourced from git (strut's own or a package's). */
+  seeded?: true;
+  /** Repository the seeded Concept comes from (`host/owner/name`), when known. */
+  seededRepo?: string;
 }
 
 const ACCESSED_NAME_MAX = 200;
@@ -991,6 +1053,9 @@ export function withAccessedNodes<T>(output: T, nodes: Array<AccessedNode | null
       ...(typeof n.name === "string" && n.name.trim() ? { name: n.name.trim().slice(0, ACCESSED_NAME_MAX) } : {}),
       ...(typeof n.peer === "string" && n.peer.trim() ? { peer: n.peer.trim() } : {}),
       ...(typeof n.version === "string" && n.version ? { version: n.version } : {}),
+      ...(typeof n.treeVersion === "string" && n.treeVersion ? { treeVersion: n.treeVersion } : {}),
+      ...(n.seeded ? { seeded: true as const } : {}),
+      ...(typeof n.seededRepo === "string" && n.seededRepo.trim() ? { seededRepo: n.seededRepo.trim() } : {}),
     });
   }
   if (list.length === 0) return output;
@@ -1002,7 +1067,8 @@ export function withAccessedNodes<T>(output: T, nodes: Array<AccessedNode | null
  *  the latest call's type and name — how a step that launched another run
  *  reports what that run touched (`strut/run-workflow` over a peer's tail,
  *  `meta/run-workflow` over a child's log). `peer` tags a ref that carries no
- *  tag of its own; a ref already tagged keeps it, as it was recorded. */
+ *  tag of its own; a ref already tagged keeps it, as it was recorded.
+ *  For peer nodes, `version` is preserved for read-only remote provenance. */
 export function foldAccessedNodes(into: Map<string, AccessedNode>, event: RunEvent, peer?: string): void {
   if (event.type !== "step.end" || !Array.isArray(event.nodes)) return;
   for (const n of event.nodes) {
@@ -1011,11 +1077,17 @@ export function foldAccessedNodes(into: Map<string, AccessedNode>, event: RunEve
     const node_type = n.node_type ?? prev?.node_type;
     const name = n.name ?? prev?.name;
     const tag = n.peer ?? peer;
+    const version = tag ? (n.version ?? prev?.version) : undefined;
+    const seeded = n.seeded || prev?.seeded ? (true as const) : undefined;
+    const seededRepo = n.seededRepo ?? prev?.seededRepo;
     into.set(n.ref_id, {
       ref_id: n.ref_id,
       ...(node_type ? { node_type } : {}),
       ...(name ? { name } : {}),
       ...(tag ? { peer: tag } : {}),
+      ...(version ? { version } : {}),
+      ...(seeded ? { seeded } : {}),
+      ...(seededRepo ? { seededRepo } : {}),
     });
   }
 }
@@ -1165,7 +1237,8 @@ export interface RunResult {
    *  a wake resumes it. */
   status: RunStatus;
   output?: unknown;
-  error?: { message: string; stack?: string };
+  /** `budget`: the budget that refused it, when one did (src/pulse.ts). */
+  error?: { message: string; stack?: string; budget?: string };
   /** With `waiting`: what it waits for. */
   waitingOn?: string[];
 }
@@ -1312,16 +1385,20 @@ export interface AnyStepDef {
   effect?: StepEffect;
   /** Config fields its run events never keep (see `StepDef.redact`). */
   redact?: readonly string[];
+  /** Output fields only the run's launcher reads (see `StepDef.secretOutput`). */
+  secretOutput?: readonly string[];
   /** Which pending proposals one of its own waits for (see `StepDef.after`). */
   after?: { step: string; when: (cfg: any, input: unknown) => boolean };
   /** The person's card's title and summary (see `StepDef.describe`). */
   describe?: (cfg: any, ctx: StepContext<any>) => Promise<ProposalDescription | undefined>;
+  /** Map inline card edits back onto the step's input (see `StepDef.applyEdits`). */
+  applyEdits?: (cfg: any, ctx: StepContext<any>, edits: Record<string, string>) => Promise<unknown> | unknown;
   /** What an applied proposal of it did, in a line (see `StepDef.outcome`). */
   outcome?: (output: any) => string | undefined;
   /** Its own answer to a gated call (see `StepDef.answerGated`). */
   answerGated?: (cfg: any, ctx: StepContext<any>) => Promise<unknown>;
   /** Who may accept a proposal of it (see `StepDef.approver`). */
-  approver?: "admin";
+  approver?: "admin" | ((cfg: any, ctx: StepContext<any>) => Promise<"admin" | undefined>);
   /** A worker's step (see `StepDef.worker`). */
   worker?: boolean;
   run: (cfg: any, ctx: StepContext<any>) => Promise<any>;

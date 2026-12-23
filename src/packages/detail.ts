@@ -56,7 +56,7 @@ export interface AppDetail {
   /** The manifest's `screenshots` that are files in the archive within the
    *  size limit, in its order — the store serves them by `path`. */
   screenshots?: AppScreenshotDetail[];
-  grants: { workflows: string[]; steps: string[] };
+  grants: { workflows: string[]; steps: string[]; automations: string[] };
   can: PackageCan;
   files: number;
 }
@@ -177,7 +177,7 @@ const DOCS_MAX_CHARS = 32_000;
 /** The steps that spend: on a model (`graph/walk` asks a decision model at
  *  every hop, its `evaluate` grader), or the credit this strut bought at
  *  another strut's public door (src/remote.ts) — the `spends` flag. */
-export const SPENDING_STEPS: ReadonlySet<string> = new Set(["agent", "llm", "image", "acp/prompt", "graph/walk", "remote/run-workflow", "remote/call", "remote/buy-credit"]);
+export const SPENDING_STEPS: ReadonlySet<string> = new Set(["agent", "llm", "image", "decide", "acp/prompt", "graph/walk", "remote/run-workflow", "remote/call", "remote/buy-credit"]);
 
 /** Regexes over a step's SOURCE — a reading of `defineStep({ … })` without
  *  loading it: its description, `effect`, declared `secrets`, and every
@@ -391,7 +391,7 @@ export async function derivePackageDetail(info: CachedPackage, deps: DetailDeps 
   }
   for (const t of info.on ?? []) {
     const w = workflowByName.get(inside(t.workflow));
-    if (w) (w.on ??= []).push("op" in t ? `when a ${t.type} is ${t.op}, as the person whose run did it` : `when a job's turn ends, as the job's person`);
+    if (w) (w.on ??= []).push("op" in t ? `when a ${t.type} is ${t.op}, as the person whose run did it` : t.event === "payout.paid" ? `when a worker's payout is paid, as the workflow's owner` : `when a job's turn ends, as the job's person`);
   }
 
   // The apps: the manifest's face, the flags of what they may launch.
@@ -403,12 +403,12 @@ export async function derivePackageDetail(info: CachedPackage, deps: DetailDeps 
     try {
       manifestText = await text(`${item.path}/app.yaml`);
     } catch {
-      apps.push({ name, title: name, grants: { workflows: [], steps: [] }, can: { spends: false, acts: false, code: false }, files });
+      apps.push({ name, title: name, grants: { workflows: [], steps: [], automations: [] }, can: { spends: false, acts: false, code: false }, files });
       continue;
     }
     const read = parseAppManifest(manifestText);
     if (!read.ok) {
-      apps.push({ name, title: name, description: read.errors.join("; "), grants: { workflows: [], steps: [] }, can: { spends: false, acts: false, code: false }, files });
+      apps.push({ name, title: name, description: read.errors.join("; "), grants: { workflows: [], steps: [], automations: [] }, can: { spends: false, acts: false, code: false }, files });
       continue;
     }
     const m = read.manifest;
@@ -441,7 +441,7 @@ export async function derivePackageDetail(info: CachedPackage, deps: DetailDeps 
       ...(m.description ? { description: m.description } : {}),
       ...(m.icon ? { icon: m.icon } : {}),
       ...(screenshots.length ? { screenshots } : {}),
-      grants: { workflows: [...m.grants.workflows], steps: [...m.grants.steps] },
+      grants: { workflows: [...m.grants.workflows], steps: [...m.grants.steps], automations: [...m.grants.automations] },
       can,
       files,
     });

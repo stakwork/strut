@@ -5,8 +5,8 @@ import { WaitingOn } from "./WaitingOn";
 import { Who } from "./Who";
 import { artifactKind, isArtifactPath } from "@strut/kit/folds";
 import { formatTokens } from "../context-meter";
-import { foldRunOverview, type OverviewRow, type RowKind } from "@strut/kit/folds";
-import { AgentIcon, DownloadIcon, ExternalIcon, EyeIcon, FileIcon, ImageIcon, LoopIcon, RunLinkIcon, SparkIcon, StepIcon, SubflowIcon } from "../icons";
+import { foldRunOverview, friendlyError, type OverviewRow, type RowKind } from "@strut/kit/folds";
+import { AgentIcon, ConceptNodeIcon, DownloadIcon, ExternalIcon, EyeIcon, FileIcon, ImageIcon, LoopIcon, RunLinkIcon, SparkIcon, StepIcon, SubflowIcon } from "../icons";
 import { ArtifactViewer } from "./ArtifactViewer";
 import { ProposalList } from "./ProposalList";
 import { fmtCost, fmtTime, linkOf, peerArtifactNote } from "./JobTimeline";
@@ -77,12 +77,8 @@ export function RunOverview(props: {
   /** Open a step of this run — the flyout on its top-level step. */
   onOpenStep: (path: string) => void;
   onOpenJob: (job: string) => void;
-  /** Open the app the run was launched for (its chip), or the Workers app on
-   *  a task the run waits on (`input`). */
+  /** Open the app the run was launched for (its chip). */
   onOpenApp?: (name: string, input?: string) => void;
-  /** The box's Workers app, when it is listed to this viewer (an admin): a
-   *  waited-on task links to it. */
-  workersApp?: string;
 }) {
   const runId = props.events[0]?.runId ?? "";
   const [now, setNow] = useState(Date.now());
@@ -201,14 +197,18 @@ export function RunOverview(props: {
         </div>
         {o.status === "waiting" && (
           <div class="ov-waiting" title="This run parked: it goes on when what it waits on happens">
-            Waiting on <WaitingOn on={o.waitingOn} workersApp={props.workersApp} onOpenApp={props.onOpenApp} />
+            Waiting on <WaitingOn on={o.waitingOn} />
           </div>
         )}
-        {o.error && (
-          <button class="ov-error" title={o.error.path ? `Open ${o.error.path}` : undefined} onClick={() => o.error?.path && props.onOpenStep(o.error.path)}>
-            {o.error.message || "failed"}
-          </button>
-        )}
+        {o.error && (() => {
+          const friendly = friendlyError(o.error.message);
+          const label = friendly ? `${friendly.title} — ${friendly.message}` : (o.error.message || "failed");
+          return (
+            <button class="ov-error" title={o.error.path ? `Open ${o.error.path}` : undefined} onClick={() => o.error?.path && props.onOpenStep(o.error.path)}>
+              {label}
+            </button>
+          );
+        })()}
         {/* A run that called no model (exec, http, …) has nothing to say here, but a public run's charge. */}
         {(o.cost > 0 || o.modelCalls > 0 || o.toolCalls > 0 || tokens > 0 || ledgerEntries) && (
           <div class="ov-tiles">
@@ -291,7 +291,7 @@ export function RunOverview(props: {
           {artifacts.map((a) => {
             const link = linkOf(a);
             const viewable = !!link && isArtifactPath(link);
-            const Icon = a.kind === "image" ? ImageIcon : FileIcon;
+            const Icon = a.kind === "image" ? ImageIcon : a.kind === "concept" ? ConceptNodeIcon : FileIcon;
             return (
               <button key={a.id} class="ov-art" onClick={() => openArtifact(a)} title={a.peer ? peerArtifactNote(a) : a.summary ?? a.title}>
                 <Icon size={14} />

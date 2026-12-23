@@ -82,7 +82,7 @@ export function Notice({ tone = "muted", children }: { tone?: "muted" | "warn" |
       className={cn(
         "rounded-md px-3 py-2 text-xs",
         tone === "warn" && "bg-amber-500/10 text-amber-800 dark:text-amber-200",
-        tone === "error" && "bg-rose-500/10 text-rose-700 dark:text-rose-300",
+        tone === "error" && "bg-amber-500/10 text-amber-800 dark:text-amber-200",
         tone === "muted" && "text-muted-foreground",
       )}
     >

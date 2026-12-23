@@ -176,6 +176,49 @@ describe("the apps capability", () => {
     assert.deepEqual([gone.missing, gone.stale, gone.files, gone.build], [true, true, [], null]);
   });
 
+  it("rebuildStale: a live page behind an app it imports is built again as the same version, held or not; a pinned import and an older release are left alone; one that no longer builds keeps its document", async () => {
+    const { apps, dataDir } = setup();
+    const ui = (text: string, name = "PILL") => ({ "app.yaml": "title: UI\n", "src/index.ts": `export const ${name} = "${text}";\n`, "src/App.tsx": "export default () => null;\n" });
+    const publish = async (name: string, files: Record<string, string>) => {
+      const r = await apps.publish(await writeApp(fresh(), files), name, { surface: "person" });
+      assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+      return r.version;
+    };
+    const page = (from: string, tag = "p") => app("title: Page\n", `import { PILL } from "${from}";\nexport default function App() { return <${tag}>{PILL}</${tag}>; }\n`);
+    const doc = (name: string, v = "v1") => readFile(join(dataDir, "apps", name, v, "dist", "index.html"), "utf8");
+
+    await publish("acme/ui", ui("pill-one"));
+    await publish("pinned", page("acme/ui@v1"));
+    await publish("apart", app("title: Apart\n"));
+    await publish("held", page("acme/ui"));
+    await apps.promote("held", "v1");
+    await publish("held", page("acme/ui", "b"));
+    await apps.promote("held", "v2");
+    assert.deepEqual(await apps.rebuildStale(), { rebuilt: [], failed: [] }, "nothing moved");
+
+    await publish("acme/ui", ui("pill-two"));
+    assert.deepEqual(await apps.rebuildStale({ importing: "acme/other" }), { rebuilt: [], failed: [] }, "only the pages importing that app");
+    assert.deepEqual(await apps.rebuildStale({ stopped: () => true }), { rebuilt: [], failed: [] });
+    const before = (await apps.get("held"))!;
+    assert.deepEqual(await apps.rebuildStale({ importing: "acme/ui" }), { rebuilt: ["held@v2"], failed: [] });
+    const held = (await apps.get("held"))!;
+    assert.deepEqual([held.version, held.hash, held.live, held.stale], ["v2", before.hash, "r2", false]);
+    assert.match(await doc("held", "v2"), /pill-two/);
+    assert.match(await doc("held", "v1"), /pill-one/, "a rollback serves what was live");
+    assert.match(await doc("pinned"), /pill-one/);
+
+    // The import drops what the page uses: the page it has stays.
+    await publish("acme/ui", ui("pill-three", "CHIP"));
+    const r = await apps.rebuildStale();
+    assert.deepEqual([r.rebuilt, r.failed.length], [[], 1]);
+    assert.match(r.failed[0]!, /^held@v2: .*PILL/);
+    assert.match(await doc("held", "v2"), /pill-two/);
+    assert.deepEqual((await readdir(join(dataDir, "apps", "held"))).filter((e) => e.startsWith(".rebuild")), [], "no build left behind");
+
+    await apps.delete("acme/ui");
+    assert.deepEqual(await apps.rebuildStale(), { rebuilt: [], failed: [] }, "the import is gone: nothing to build the page with");
+  });
+
   it("history: each source file stored once; the active version and the newest 5 keep their folder; an older one is restored and rebuilt on read; rollback to one restores it", async () => {
     const { ws, apps, dataDir } = setup();
     const dir = await writeApp(fresh(), { ...app("title: H\n"), "src/big.ts": `export const BIG = ${JSON.stringify("x".repeat(20_000))};\n` });
@@ -383,7 +426,8 @@ describe("the apps capability", () => {
       ["grants:\n  steps: [grader/judge]\n", /"grader\/judge" is sealed/],
       ["grants:\n  steps: [grader/*]\n", /"grader\/\*" reaches "grader\/judge", sealed/],
       ["grants:\n  workflows: [plain, grader-run]\n", /grants\.workflows: "grader-run" is a sealed workflow/],
-      ["grants:\n  automations: [grader-run]\n", /grants\.automations: "grader-run" is a sealed workflow/],
+      ["grants:\n  automations: ['acme/ops/*']\n", /grants\.automations: "acme\/ops\/\*" — only a person lets an app manage a workflow's schedules .*Ask for it with app\/grant \{ name: "g", automations: \["acme\/ops\/\*"\] \}: a person approves it on a card/],
+      ["grants:\n  automations: [grader-run]\n", /grants\.automations: "grader-run" — only a person lets an app manage/],
     ];
     for (const [grants, re] of cases) {
       const dir = await writeApp(fresh(), app(`title: G\n${grants}`));
@@ -421,7 +465,7 @@ export default {
 `;
     await ws.publishStep("book/ledger", ledger);
     await ws.publishStep("book/price", 'export default { type: "book/price", async run(cfg, ctx) { return (await ctx.services.http(cfg.url)).json(); } };\n');
-    const dir = await writeApp(fresh(), app("title: Book scanner\ngrants:\n  steps: [book/ledger, book/price, graph/graph-get, task/next]\n"));
+    const dir = await writeApp(fresh(), app("title: Book scanner\ngrants:\n  steps: [book/ledger, book/price, graph/graph-get]\n"));
     const flagged = (warnings: string[]) => warnings.filter((w) => w.includes("visitor"));
     const built = await apps.build(dir, { name: "book-scanner" });
     assert.ok(built.ok, built.ok ? "" : built.errors.join("\n"));
@@ -433,6 +477,40 @@ export default {
     const published = await apps.publish(dir, "book-scanner", { surface: "ai", actor: "jamie" });
     assert.ok(published.ok, "a warning: a member's page still runs it");
     assert.deepEqual(flagged(published.warnings).map((w) => w.split(" uses ")[0]), ['grants.steps: "book/ledger"']);
+  });
+
+  it("a package's worker step is warned only for what even a worker's call lacks; any other step as before", async () => {
+    // stakwork/stakwork, 2026-12-11: its worker's page calls steps that wake
+    // a run (parking), pay (pay) and withdraw (payouts), and was warned for
+    // each — though a signed-in visitor's call runs them with the package's reach.
+    const dataDir = fresh("ws");
+    const ws = new FileWorkspaceStore(dataDir);
+    const worker = (type: string) => ({ type, worker: true });
+    const registry = { ...REGISTRY, "acme/people/next": worker("acme/people/next"), "acme/people/sweep": worker("acme/people/sweep"), "acme/people/unlisted": worker("acme/people/unlisted") } as unknown as Record<string, never>;
+    const apps = createApps({ workspace: ws, kit, getRegistry: () => registry, now: () => new Date(0) });
+    const upstream = { package: "acme/people", version: "0.1.0", digest: "d", source: { ref: "file:/acme" }, secrets: [], pay: true as const, provides: { worker: ["acme/people/next", "acme/people/sweep"] } };
+    const step = (type: string, body: string) => `export default { type: "${type}", async run(cfg, ctx) { ${body} } };\n`;
+    const publish = (type: string, body: string) => ws.publishStep(type, step(type, body), undefined, undefined, { source: "install", upstream });
+    await publish("acme/people/next", "ctx.services.parking.wake(cfg.workflow, cfg.runId); await ctx.services.pay.balance(ctx.actor); return ctx.services.payouts.view();");
+    await publish("acme/people/sweep", "return ctx.services.trials.start(cfg);");
+    // `worker: true` but not in provides.worker: a visitor's call gives it a visitor's few.
+    await publish("acme/people/unlisted", "return ctx.services.parking.wake(cfg.workflow, cfg.runId);");
+    // In provides.worker but no `worker: true`: no worker's step either.
+    await ws.publishStep("acme/people/plain", step("acme/people/plain", "return ctx.services.artifacts.list(cfg.runId);"), undefined, undefined, { source: "install", upstream: { ...upstream, provides: { worker: ["acme/people/plain"] } } });
+    const dir = await writeApp(fresh(), app("title: Desk\ngrants:\n  steps: [acme/people/*]\n"));
+    const built = await apps.build(dir, { name: "acme/people/desk" });
+    assert.ok(built.ok, built.ok ? "" : built.errors.join("\n"));
+    assert.deepEqual(built.warnings.filter((w) => w.startsWith("grants.steps:")).sort(), [
+      'grants.steps: "acme/people/sweep" uses ctx.services.trials, which a worker\'s call never carries — it fails for every worker',
+      'grants.steps: "acme/people/unlisted" uses ctx.services.parking, which a visitor\'s call never carries — ' +
+        "a member's page runs it, but on a public page it fails for every visitor, each worker who signs in through Peel included. " +
+        "Keep what the page lists in rows of a type the app declares (data.graph) or in useAppState, and do shell, file or " +
+        'app-database work in a workflow the app grants and launches (the App Concept, "Signed-in visitors")',
+    ]);
+    // `acme/people/plain` is not in the registry the glob reads: named, it is warned as any step.
+    const plain = await apps.build(await writeApp(fresh(), app("title: Plain\ngrants:\n  steps: [acme/people/plain]\n")), { name: "acme/people/plain-page" });
+    assert.ok(plain.ok);
+    assert.deepEqual(plain.warnings.map((w) => w.split(", which ")[0]), ['grants.steps: "acme/people/plain" uses ctx.services.artifacts']);
   });
 });
 
@@ -512,6 +590,57 @@ describe("a person's grant of a sealed workflow (src/apps/grants.ts)", () => {
     const out = (await appGrant.run({ name: "chat", workflow: "grader-run" }, ctx({ proposal: { id: "p9", by: { workflow: "orchestrator", runId: "1" } } }))) as Record<string, unknown>;
     assert.deepEqual(out, { app: "chat", workflow: "grader-run", at: new Date(0).toISOString(), by: "dana", proposal: "p9" });
     assert.equal(await apps.grantsOf("chat").then((l) => l.length), 1);
+  });
+
+  it("a model's publish keeps the grants.automations the active version holds, or less; a new one waits for a person's app/grant { automations }", async () => {
+    // Gonza's Cybersecurity app, 2026-12-14: a rebuild holding the same 9
+    // schedules as the live version was refused, and the job sent him code to
+    // paste into his browser's console to POST /apps.
+    const { ws, apps } = setup();
+    await ws.publishWorkflowByContent("grader-run", SEALED_WF);
+    for (const wf of ["acme/a", "acme/b", "acme/c", "acme/d", "acme/ops/x"]) await ws.publishWorkflow(wf, "v1", { steps: [{ id: "a", type: "log", config: { message: "x" } }] });
+    const auto = async (list: string, extra = "") => writeApp(fresh(), app(`title: Ops\ngrants:\n  automations: ${list}\n${extra}`));
+    const errs = (r: Awaited<ReturnType<AppsCapability["publish"]>>) => (r.ok ? "" : r.errors.join("\n"));
+    // What a person published is what the model may keep.
+    assert.ok((await apps.publish(await auto("[acme/a, acme/b, 'acme/ops/*']"), "ops", { surface: "person", actor: "gonza" })).ok);
+    assert.ok((await apps.publish(await auto("[acme/a, acme/b, 'acme/ops/*']"), "ops", { surface: "ai", actor: "bot" })).ok, "unchanged: goes through");
+    const narrower = await apps.publish(await auto("[acme/b, acme/ops/x, 'acme/ops/y/*']"), "ops", { surface: "ai", actor: "bot" });
+    assert.ok(narrower.ok, `a subset, a glob covering the narrower entries: ${errs(narrower)}`);
+    const active = (await ws.getApp("ops"))?.active;
+    // Anything more is refused, naming only what is new, and how to ask.
+    const wider = await apps.publish(await auto("[acme/b, acme/c, acme/d]"), "ops", { surface: "ai", actor: "bot" });
+    assert.equal(wider.ok, false);
+    assert.match(errs(wider), /^grants\.automations: "acme\/c", "acme\/d" — .*neither the active version of ops nor a person's grant covers them\. Ask for it with app\/grant \{ name: "ops", automations: \["acme\/c", "acme\/d"\] \}: a person approves it on a card/);
+    assert.doesNotMatch(errs(wider), /POST \/apps/, "never sends anyone to the API");
+    assert.equal((await ws.getApp("ops"))?.active, active, "nothing published");
+
+    // A person's grant (app/grant's yes) covers it, and only that kind: no sealed workflow comes with it.
+    await apps.grant("ops", "acme/c", { kind: "automations", by: "gonza", proposal: "p1" });
+    await apps.grant("ops", "acme/d", { kind: "automations", by: "gonza", proposal: "p1" });
+    await apps.grant("ops", "grader-run", { kind: "automations", by: "gonza" });
+    assert.deepEqual((await apps.grantsOf("ops")).map((g) => [g.workflow, g.kind]), [["acme/c", "automations"], ["acme/d", "automations"], ["grader-run", "automations"]]);
+    assert.ok((await apps.publish(await auto("[acme/b, acme/c, acme/d]"), "ops", { surface: "ai", actor: "bot" })).ok, "granted: goes through");
+    const sealed = await apps.publish(await auto("[acme/b]", "  workflows: [grader-run]\n"), "ops", { surface: "ai", actor: "bot" });
+    assert.match(errs(sealed), /grants\.workflows: "grader-run" is a sealed workflow/, "an automations grant lets no page run a sealed workflow");
+
+    // Taken back by its kind.
+    assert.equal(await apps.revoke("ops", "acme/c"), false, "no sealed-workflow grant of that name");
+    assert.equal(await apps.revoke("ops", "acme/c", "automations"), true);
+    assert.deepEqual((await apps.grantsOf("ops")).map((g) => g.workflow), ["acme/d", "grader-run"]);
+  });
+
+  it("app/grant { automations }: one card, an admin's, granting each workflow on the yes", async () => {
+    const { apps } = setup();
+    const ctx = (extra: Record<string, unknown> = {}) =>
+      ({ runId: "r", path: "p", emit: async () => {}, services: { apps }, actor: "gonza", ...extra }) as unknown as StepContext<StrutCapabilities>;
+    const cfg = appGrant.input.parse({ name: "ops", automations: ["acme/a", "acme/ops/*"] });
+    assert.equal(appGrant.input.safeParse({ name: "ops", workflow: "orchestrator", automations: ["acme/a"] }).success, false, "one or the other");
+    assert.equal(await appGrant.approver!(cfg, ctx()), "admin", "only an admin lets an app manage schedules");
+    assert.equal(await appGrant.approver!(appGrant.input.parse({ name: "chat" }), ctx()), undefined, "the assistant's grant is unchanged");
+    await assert.rejects(appGrant.run(cfg, ctx()), /only as a proposal a person accepted/);
+    const out = await appGrant.run(cfg, ctx({ proposal: { id: "p7", by: { workflow: "job", runId: "1" } } }));
+    assert.deepEqual(out, { app: "ops", automations: ["acme/a", "acme/ops/*"], at: new Date(0).toISOString(), by: "gonza", proposal: "p7" });
+    assert.deepEqual((await apps.grantsOf("ops")).map((g) => [g.workflow, g.kind, g.proposal]), [["acme/a", "automations", "p7"], ["acme/ops/*", "automations", "p7"]]);
   });
 });
 
@@ -632,6 +761,33 @@ describe("the link rule in the app/* steps (src/links.ts)", () => {
 describe("the /apps routes", () => {
   const KEY = "apps-key";
   const auth = { headers: { authorization: `Bearer ${KEY}` } };
+
+  it("a page behind an app it imports is built again at boot, and once that app is published", async () => {
+    const dataDir = fresh("stale");
+    const workspace = new FileWorkspaceStore(dataDir);
+    const ui = (text: string) => ({ "app.yaml": "title: UI\n", "src/index.ts": `export const PILL = "${text}";\n`, "src/App.tsx": "export default () => null;\n" });
+    // Left behind while this strut was down: published with nothing to rebuild it.
+    const before = createApps({ workspace, kit, getRegistry: () => REGISTRY });
+    const importer = app("title: Importer\n", 'import { PILL } from "acme/ui";\nexport default function App() { return <p>{PILL}</p>; }\n');
+    for (const [name, files] of [["acme/ui", ui("pill-one")], ["importer", importer], ["acme/ui", ui("pill-two")]] as const) {
+      assert.ok((await before.publish(await writeApp(fresh(), files), name, { surface: "person" })).ok);
+    }
+    const doc = () => readFile(join(dataDir, "apps", "importer", "v1", "dist", "index.html"), "utf8").catch(() => "");
+    const shows = async (text: string) => {
+      for (const end = Date.now() + 30_000; Date.now() < end; await new Promise((r) => setTimeout(r, 50))) if ((await doc()).includes(text)) return;
+      assert.fail(`the page never showed ${text}`);
+    };
+    assert.match(await doc(), /pill-one/);
+    const strut = await createStrut({ workspace, store: new MemoryRunStore(), kit, scheduler: false, enableChat: false, serveUi: false, views: false, earnings: false });
+    try {
+      await shows("pill-two");
+      const res = await strut.app.request("/apps", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "acme/ui", files: ui("pill-three") }) });
+      assert.equal(res.status, 201, await res.text());
+      await shows("pill-three");
+    } finally {
+      await strut.close();
+    }
+  });
 
   it("publish from a files map, read back, serve the document with its token, roll back, delete", async () => {
     const dataDir = fresh("http");

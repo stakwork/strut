@@ -58,18 +58,14 @@ export async function retireRenamedApps(deps: RetireRenamedDeps): Promise<string
 }
 
 export interface CarryRenamedDeps {
-  /** Every task type drawn by `from`, drawn by `to`: the names changed. */
-  retypeApp(from: string, to: string): Promise<string[]>;
   publicView: { get(): Promise<PublicSurface>; set(next: PublicSurface): Promise<unknown> };
 }
 
-/** The task types and the public view moved from each old name to its new
- *  one. What changed, a line each. */
+/** The public view moved from each old name to its new one. What changed,
+ *  a line each. */
 export async function carryRenamedRecords(deps: CarryRenamedDeps): Promise<string[]> {
   const done: string[] = [];
   for (const [from, to] of Object.entries(RENAMED_APPS)) {
-    const types = await deps.retypeApp(from, to);
-    if (types.length) done.push(`${from} → ${to}: task types ${types.join(", ")}`);
     const view = await deps.publicView.get();
     if (!view.apps.some((a) => a.name === from)) continue;
     const apps = view.apps.some((a) => a.name === to)

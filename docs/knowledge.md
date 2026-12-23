@@ -16,8 +16,8 @@ index. A change in this area updates this file, not AGENTS.md.
   `workspace.graph`). A `Claim` states how a step or workflow should BEHAVE, a `Check`
   is an instrument that tests it (a registry step run over the subject, or
   an external check answered through a planned slot), `Evidence` is what
-  one check observed on one run — all three are jarvis types, written
-  through the ordinary node/edge writers. Status (`supported | refuted |
+  one check observed on one run — all three are seed types
+  (`seed-types.ts`), written through the ordinary node/edge writers. Status (`supported | refuted |
   stale | unknown`) is COMPUTED ON READ per (claim, subject) by
   `claimStatus()` and never stored. Authoring: the `claims` arg on the
   publish tools + `add_claim` / `edit_claim` / … and their `meta/*` twins
@@ -31,7 +31,30 @@ index. A change in this area updates this file, not AGENTS.md.
   `publisher`, else `yaml`) and `strut.reconcileClaims()` re-runs it, so a
   seeder that writes YAML straight into the store needs no claims code. The
   block is content: it rides in the version hash, and a claim retired in
-  the UI comes back at the next boot until the YAML drops it. Evidence: every top-level run is verified,
+  the UI comes back at the next boot until the YAML drops it. A PACKAGE's
+  claims about its steps and workflows (a step's `<name>.claims.yaml`, a
+  workflow's block) are applied at every install and update of it, whether
+  or not the item's code changed (`applyPackageClaims`, speaker the
+  package; src/packages/install.ts): a claim is matched by its text; on a
+  claim the PACKAGE spoke, each check of the file is matched to one the
+  claim has (the same check, then the same name and step + config, the same
+  step + config, the same name, else the package's own left over in the
+  claim's order), and one the package wrote that the file changed is
+  edited in place (a successor, as `editCheck` writes), one matching none
+  is added, and one the package wrote that the file no longer names is
+  retired (after the file's are in, so no claim is left without a check;
+  its evidence stays). What anyone else wrote is never touched: a claim of the same
+  text a person or `ai` spoke, or a check on the package's claim the
+  package did not write (a person who edits the package's check owns the
+  successor, so their edit holds at the next release). A claim the
+  package spoke that the file no longer carries (dropped, reworded, or the
+  claims file or block gone) is retired, unless someone attached it to
+  another subject too. The file is the truth, as a workflow's block is at
+  boot: a claim of the package's that someone retired or reworded is
+  written again.
+  Before 2026-12-09 an install read only the claims of an item it wrote,
+  additively, so a release that changed a check (stadeum/canvas sampling
+  its polled checks) never reached a box that had it. Evidence: every top-level run is verified,
   detached, by `src/verify.ts`, hooked where `services.onRunEnd` fires (a
   run `launchDetached` started: once strut has decided whether its end
   wakes a conversation); check runs carry `origin: "verify"` and are never
@@ -77,7 +100,12 @@ index. A change in this area updates this file, not AGENTS.md.
   and `job/get` through `JobsCapability.claims`; a person's Supports /
   Refutes is `POST /claims/:id/evidence { job, runId }`. The `job` seed
   grants the claim tools and `http/verify`, and its prompt says: author the
-  claims when the ask is understood, verify before saying done.
+  claims when the ask is understood, verify before saying done. The Job
+  page tells the agent every check runs on its own, never an external one
+  waiting on the person's look (2026-12-09): what nothing here can check
+  gets no claim, and the reply says what to open. Strut's own app shows
+  the ledger with no verdict buttons; the engine's external checks and
+  `POST /claims/:id/evidence` stay for other hosts.
   **A CONCEPT is the fourth subject kind** (`{ kind: "concept", name }` on
   every door, the Concept of that name in the backend's own namespace): a
   claim about what a piece of work that OPENED the page must look like
@@ -176,18 +204,58 @@ index. A change in this area updates this file, not AGENTS.md.
   named by one would be that app, workflow or page under another kind,
   and a play would retire its claims. Its claims are the journeys strut
   PLAYED for it
-  (`journeys.web` with `node`), recorded by `reconcileNodeClaims` (exact,
-  one external check per journey named by its file, `manual`; the type's
+  (`journeys.web` with `node`), recorded by `reconcileNodeClaims` (exact
+  over the journeys' own claims — a check `journeyOfCheck` reads as a
+  journey's, external and described as `nodeJourneyCheckSpec` writes it — and
+  leaving a claim another door wrote about the node alone; one external check
+  per journey named by its file, `manual`; the type's
   `Claim —ABOUT→` and `Evidence —ABOUT→` rules registered the first time)
-  and each play by `verifier.recordNodePlay`: strut records only what it
-  measured itself, and no door writes one. The node keeps no version node:
-  evidence is ABOUT the node and the version rides on its source, the run
-  that played it, as a Concept's (`SourceContext.version`, a hash of the
-  `commits` beside it). Strut cannot read the version of what a package
-  runs, so a node's ACTIVE version is the newest any of its evidence
-  recorded (`newestNodeVersion`): a claim reads `stale` once a later play
-  saw other commits without it. `GET /claims?kind=node` and
-  `journeys/claims` read them. docs/apps.md "WEB JOURNEYS" has the rest.
+  and each play by `verifier.recordNodePlay`. Packages and admins can also
+  author and verify executable Claims on `kind: "node"` subjects directly:
+  `POST /claims`, `POST /claims/:id/{attach,detach}`, `POST
+  /nodes/:type/:name/verify`, `verifier.verifyNode`, and the `node/add-claim`
+  and `node/verify` steps (fenced in `src/packages/fence.ts` to graph types
+  declared in the calling package's `graph/*.yaml`, stamped on
+  `upstream.graphTypes`), and only while the caller's package is the one
+  installed package that declares the type (`typeKeepers`: a type is the
+  graph's, so a second package shipping the same `graph/<Type>.yaml` fits it;
+  then its nodes are no one package's and their claims a person's). `node/add-claim` speaks as the package, or as the
+  AI when an agent called the package's step as a tool; whatever the stamp,
+  its checks are held as the AI's (`ClaimActor.checksAsAi`: a closure that
+  resolves, reaching no sealed grader) unless a sealed caller writes them,
+  since a step's checks may be what its launcher passed in. The node keeps no version node:
+  evidence is ABOUT the node and the version rides on its source, the
+  verifying `StrutRun`, as a Concept's (`SourceContext.version`). Strut
+  cannot read the version of what a package runs, so a node's ACTIVE version
+  is the newest any of its evidence recorded (`newestNodeVersion`): a claim
+  reads `stale` once a later verification saw another version without it.
+  **SEALED CLAIMS** (`SEALED_CLAIMS_NAMESPACE = "sealed"`): an EVAL's claims —
+  strut's sealed rule (src/sealed.ts: what the meta surface and a candidate
+  never touch) applied to claims. The `Claim`, its `Check`s, their
+  `Evidence` and their edges live in the reserved `"sealed"` namespace (no
+  schema change; `TestCase` stays in the default namespace so one replay
+  feeds open and sealed claims alike; `editClaim` / `addCheck` / `editCheck`
+  inherit it). WHO decides, never a parameter or a budget (`sealedCaller`):
+  only a person — strut's admin page, or `POST /claims` with a full-scope
+  key — or a sealed harness (a step in a workflow `sealed: true`, which the
+  meta surface never publishes) writes one (`knowledge/add-check`,
+  `node/add-claim`, or a sealed workflow's own `claims:` block; refused in a
+  package's files and an ordinary workflow's YAML, which the AI reads). Only
+  those two, the verifier, and `?includeSealed=true` with a full-scope key
+  read them: never a trial's run (the solver), an agent's tool call (the
+  optimizer), an ordinary workflow, an app or a peer — `knowledge/*`,
+  `node/verify` and `meta/*` leave them out. Regular users pay nothing: the
+  default read scope leaves `"sealed"` out (one predicate in every typed
+  read, no query), and raw Cypher is refused only in an eval's runs — a
+  trial's, or a run of a job that has touched a Concept's checks
+  (`knowledge/checks`, `compare`, `cases`, `trial`, `test`, `sample`,
+  `add-check`: `noteEvalJob` marks it on that first touch, sealed claims or
+  not, so the refusal says nothing of what is sealed; `withEval`,
+  src/graph/scope.ts) — and to a reader held to a `graphReaders` list that
+  does not name `"sealed"`. A run outside any eval (the assistant's
+  `graph_query`, another job) still reads them raw: a person's tools. A graph whose own namespace is named
+  `"sealed"` is refused at boot.
+  `GET /claims?kind=node` and `journeys/claims` read node claims. docs/apps.md "WEB JOURNEYS" has the rest.
 
 - **The dream — a tree of Concepts kept in step with what people say**
   (`src/workflows/system/dream/`, `src/knowledge.ts`, the `knowledge/*` and
@@ -402,13 +470,50 @@ index. A change in this area updates this file, not AGENTS.md.
   graph workspace with claims on, `ctx.services.trials`). A CASE is one
   input to a workflow, `{ workflow, input }`: a `TestCase` node (a seed
   type beside `Claim`, src/graph/seed-types.ts: `id`, `name`,
-  `case_workflow`, `case_input` as JSON; Epistemic, never embedded) that
+  `case_workflow`, `case_input` as JSON, `case_cut` and `case_pages` for
+  a past job's case; Epistemic, never embedded) that
   `TESTS` the claims it was written for (`TestCase —TESTS→ Claim`, the
   edge a `Check` uses). Its id is a hash of the workflow and its input,
   keys in any order (`testCaseId`, src/graph/claims.ts), so the same
   message under two claims, in a page's file or typed twice, is ONE node
   with two edges, and writing it again writes nothing. A claim lists its
-  cases first written first (`reader.testCasesFor`), at most 20, replaced
+  cases first written first (`reader.testCasesFor`), at most 20
+  (`CASES_MAX`; `BUDGETED_MAX`, 100, for a `budgetJob` with budget left, as
+  `TRIAL_N_MAX` is raised: a budget raises the caps, never removes them), and
+  KEEPS ITS NEWEST (2026-12-19): a trial or test runs a claim's newest
+  `CASES_MAX` (`casesRun`), and a case added to a full claim — a job kept
+  as a test, `setCases` with `fromJobs` and no `cases` — lets the oldest go
+  (`keptMax`; a case is as old as when it was first written), so the work a
+  page guides now is what it is tested on; it was the oldest 20, and a job
+  kept once a rule was full never ran. A TEST RUNS THE CASES ITS CHANGE
+  CAN REACH (2026-12-19, `casesForTest`): a past job's case carries the
+  pages its first turn read (`Case.pages`, `case_pages`, `runConcepts` off
+  that turn's log, never another strut's), and a test runs only those that
+  read a page it changes (`touchedOf`: each page different on its two
+  sides, and the page one added, taken away or described anew is under,
+  since its readers see its pages' names and descriptions) — for a page
+  under the root, not every case of the whole tree. Every case LEARNS FROM
+  ITS RUNS: each trial run's pages (`runConcepts` off its log) are added to
+  its case's (`learnPages`, an upsert one case at a time), so one written
+  by hand says what it reads once it has run, and a past job's grows by
+  what its replays read. It rests on steps saying what they read (a
+  step's `withAccessedNodes`): a `treeVersion` there is not a read of the
+  whole tree, since a trial's graph/get and its root carry one on every
+  page. A case that has never said (written by hand,
+  never run) always runs; none left is an error that says how many were
+  skipped. Or the test runs the cases named for it (`test({ cases })`,
+  knowledge/test `cases`, ids from knowledge/checks, which lists each case's
+  `pages`): that test's alone, kept on its record (`TestRecord.cases`) for
+  running it again, from every case its checks hold, never changing a
+  check's own list. A job kept again fills in the pages on a case kept
+  before cases knew them (`notePages`, an upsert: the case keeps its age).
+  A side counts only the verdicts on the claims each case was run for (they
+  carry the `case`): a judge that also judged a run on another rule of a
+  page it read leaves no case on that verdict, which would count on one
+  side alone. The step answers with what runs (`cases: [{ id,
+  request }]`, `skipped`). Each sample carries the side of the record it
+  runs for (`Sampled.side`): a test run again after its change was taken
+  has its sides the other way round, its base the change. Replaced
   whole by `setCases`: one taken away loses this claim's edge alone, and
   the node, its other claims and every verdict on it stay. A reworded
   claim's successor gains a `TESTS` edge from each of its cases, as from
@@ -416,19 +521,85 @@ index. A change in this area updates this file, not AGENTS.md.
   swarm's graph shares that type and strut does not extend it. A TRIAL
   runs a claim's cases as fresh runs, and EVERY claim a case tests judges
   each run of it (`reader.claimsOfTestCase`), so a dear run (a job that
-  sets a workspace up) feeds all its claims at once.
+  sets a workspace up) feeds all its claims at once. Within each subject
+  verification pass (`verifySubject` and `verifyNode` in `src/verify.ts`),
+  `(claim, check)` pairs execute concurrently via `mapLimit` bounded by
+  `STRUT_VERIFY_CONCURRENCY` (integer 1–32, default 6; a JOB's checks one at a
+  time, since they run in its directory and against its pod) while keeping check
+  order, spend accounting, and `Evidence` writes deterministic; when
+  `budgetJob` is set on the pass, paid checks defer spend enforcement to the
+  job's `budgetUsd` instead of the static `STRUT_VERIFY_BUDGET_USD` /
+  `STRUT_VERIFY_BUDGET_USD_PER_DAY` fallbacks. What a job's budget paid
+  counts in the check's all-time spend, never in the subject's day (its
+  `run.start` says `verify.budgeted`, so a recount agrees): an eval never
+  uses up a subject's daily cap for everyone else's runs.
   A case whose workflow is a job's (`JOB_WORKFLOWS`, src/jobs.ts: `job`,
   `builder`) RUNS AS A JOB OF ITS OWN: each sample a new job id
   (`trial-<batch>-<hex>`), so a tool that needs a job (a pod's `claim`)
-  has one, and once the sample is judged the job is closed as `DELETE
-  /jobs/:id` closes one (`deleteJob`: its holds released through their
-  steps, then its repositories, directory and record), so a pod a sample
-  held is let go and strut knows nothing about pods (the deps' `jobs: {
-  workflows, close }`). A job that will not close (a hold that will not
+  has one, and once the sample is judged its retained deliverables
+  (`_extracted/`, declared artifact paths, and `output/`, capped by
+  `STRUT_TRIAL_ARTIFACTS_MAX_BYTES`, default 50 MB) are copied into
+  `artifacts/<runId>/` (`retainTrialArtifacts`) BEFORE the job is closed as
+  `DELETE /jobs/:id` closes one (`deleteJob`: its holds released through
+  their steps, then its repositories, directory and record), so a pod a
+  sample held is let go immediately while `verifyRun(..., { explicit: true })`,
+  `knowledge/sample` (`files`), and `context/work-file` fall back to
+  `artifacts/<runId>/` when the job directory is gone and regrade or inspect
+  deliverables with zero solver re-execution. A job that will not close (a hold that will not
   release) is kept with a warning, and the idle sweep tries again. What
   the job would start is held like any trial's.
+  A PAST JOB IS A CASE too (src/job-case.ts `caseFromJob`; `setCases({
+  fromJobs })`, knowledge/cases `fromJobs`; or KEPT AS A TEST,
+  knowledge/keep-job { job, concepts, rule? } → `trials.keepJob`: the case on
+  every check of the pages the job used, the oldest going past the cap, kept
+  again adding nothing, and with `rule` a new check on that page with the
+  job as its first case; it runs nothing, so `requireKeeper` lets the job's
+  own person keep it from strut's own page (Jamie: the opened job's "Keep as
+  a test"), and a rule stays an admin's): its first turn's workflow and
+  the input it was launched with, without `session` (the job's own thread)
+  and `cwd`, and `cut`, when it was asked (the earliest of the job's
+  `createdAt`, its first run's `at` and that run's `run.start`). The cut is
+  on the `TestCase` (`case_cut`) and in its id, so the same job is one
+  case; a trial of it carries `trial.cut`, and the run sees the server as
+  it was then, with no code per kind of thing: its job lookups list and
+  open only jobs made before the cut, and its own (`jobsAsOf`, applied by
+  `bindTrial`; the job list drops the rest before its `limit`, so a page of
+  it is full of jobs of then), so job/list, job/get, job/read and Recent Work's jobs never
+  show the job being tested, another test's jobs or anything since; Recent
+  Work keeps only items dated before the cut (`asOf`, context/recent, its
+  cache keyed by the cut too), which covers its apps and workflows; and
+  git/checkout gives the default branch's last first-parent commit before
+  the cut, in a clone with no other refs and no remote. Like any trial it
+  is one turn, so a Plan job's case ends at its question to the person,
+  its plan and Requirements card written. Not cut: app/list, the workflow
+  and run reads (meta/*), graph data, conversations, a thing made before
+  and changed after (seen as it is now), GitHub and the web, and the files
+  the person sent.
+  A CHAT'S PAGE CHANGES are tested together (`test({ conversation })`,
+  knowledge/test `conversation`; Jamie's "Test these changes" above a chat's
+  reply box, which asks Jamie in the chat, or in the viewer's own copy of
+  someone else's, with the amount the person gives): its page cards
+  (knowledge/edit-page, knowledge/add-page, made in its turns or by its
+  jobs), waiting or accepted. `chatChanges` builds both sides: each page an
+  ACCEPTED card changed as it was just before the first of them, read from
+  the history (an accepted card is one commit, `proposal <id>`;
+  `deps.history.git`), as the base side's overrides; and each page with
+  every card in, the waiting ones' edits applied (`applyTextEdits`), as the
+  change. So waiting cards test against the pages now, accepted ones against
+  the pages before them, a mix both, each side on a branch of its own (the
+  multi-Concept path's `baseOverrides`). The test's `tried` side is the
+  page now when it holds the changes, and knowledge/test-result says
+  `inUse` then (the card hides "Use this wording").
+  A TREE'S TEST is judged by every check under its root, so its view lists
+  them all (`TestView.claims`, each with its page), and since a check under
+  the root counts its verdicts by its own page's versions, each side records
+  the runs it ran as they finish (`TestSideRecord.runs`, `recordSideRun`)
+  and reads each check's verdicts by them (`byRun`); a record from before
+  falls back to the tree versions. The share kept for the job's report is
+  the larger of a tenth of the budget and what the runs under way can still
+  spend, at what a sample has cost so far (`batchSpend`).
   `trial` is a LAUNCH-LEVEL FIELD shaped like `branch` (`RunTrial { case,
-  claims }`, src/core.ts: the TestCase's id and the claims it tested at
+  claims, root?, cut? }`, src/core.ts: the TestCase's id and the claims it tested at
   launch): on `run.start` and the summary, `ctx.trial`, kept
   by a resume, inherited by every run the run starts (`trackRun`), never in
   `input` and never taken from a request — the trials capability alone
@@ -500,13 +671,35 @@ index. A change in this area updates this file, not AGENTS.md.
   and a verdict on it counts from a run on main or from a run on one of
   THAT page's own tests (`verdictsOf`; another branch's works never count
   here). Status keeps reading per side (ruling 4); this is the count the
-  app shows. `checks(concept)` is the one read: the page's whole text and
+  app shows. A page with pages under it counts by its WHOLE TREE instead
+  (`byTree`, by `treeVersion`, the claims' status in the read too): its own
+  version holds only their names and descriptions, so a rewording of one
+  starts a fresh count, and the app says "on the concept and those under
+  it". So a check on how the assistant replies sits on `Orchestrator`, which
+  every turn opens (a check judges only work that opened its page), never on
+  a page under it that a turn opens when it chooses: on peel the one on
+  `Asking About Needs` judged 2 of 8 trials (2026-12), and moved up. A page
+  the tree points to outside it (`Asking About Needs` names `Requirements
+  First`, under `Job`) is not in that count: an edit there keeps the
+  verdicts. JUDGING IS NOT BY TREE: an `on_change` check (the standard
+  one, and a check that calls a model unless it says otherwise) fires on an
+  ordinary run once per PAGE version, or once its newest verdict is 7 days
+  old, so a check on `Orchestrator` never judges every turn (never make one
+  `always`); a trial judges every sample. Every verdict records its tree
+  version: a trial's read stamps it, anyone else's is read when a check
+  fires (`withTree`, verify.ts), so a turn no check judges pays nothing for
+  it. `checks(concept)` is the one read: the page's whole text and
   version, whether its text comes from git, each claim with its cases and
   its verdicts on the page's wording now, each test as the page reads it
   (`orient`: the side whose version is the page's is `page`, the other
   `change`; `live` when one of them is the page now), what is running, and
   `problem`, what the last run left with no verdict (a run that failed, a
-  judge that gave none). `use({ test })` puts the other wording on the
+  run that never opened the page — its verify pass observed no such page
+  — a judge that gave none), with `unopened`, those runs by case
+  (`unjudgedLine`). Opening is the page's own, whatever it counts by: a run
+  that opened only a page under it is unopened, so `Orchestrator`, which
+  every turn opens, has none, and a check on a page under it still can.
+  `use({ test })` puts the other wording on the
   page, when a person asks: an ordinary page is written at once and the
   history told; a page whose text comes from git becomes a
   `knowledge/write-pages` proposal into its checkout (dev mode, a repo
@@ -516,26 +709,70 @@ index. A change in this area updates this file, not AGENTS.md.
   also says which side is the wording it `tried` (`change` until it is
   used), and the app draws a piece as added whichever side the page is
   (lib/checks.ts `drawnOf`, docs/apps.md).
-  THE DOORS are seven steps, thin over the capability, none sealed (a page
-  calls them): `knowledge/checks` (the read, for whoever may read the
-  tree) and `knowledge/add-check`, `knowledge/cases`, `knowledge/trial`,
-  `knowledge/test`, `knowledge/use`, `knowledge/sample` (a trial run's
-  input and output, never a person's own run), which answer ONE caller,
-  strut's own page shown to an ADMIN, in the page's own call
-  (`requireAdminPage`, as knowledge/cycles): never a workflow, an agent's
-  tool, a member's page or a model-written one. The Knowledge app draws
-  them (docs/apps.md).
+  THE DOORS are seven steps, thin over the capability, none sealed:
+  `knowledge/checks` (the read, for whoever may read the tree, sealed claims
+  only for `sealedCaller`; refused inside `ctx.trial`), `knowledge/cases`,
+  `knowledge/trial`, `knowledge/test`, `knowledge/sample` (`requireAdminOrBudget`:
+  strut's own admin page, a run whose job has a budget that was READ —
+  `ctx.budgetJob` alone names every job's run — or a proposal the person
+  accepted (`ctx.proposal`, the apply of a job's card, which carries the job
+  but not its budget: their yes is what a budget stands in for); budget left
+  also raises `CASES_MAX` / `TRIAL_N_MAX` to `BUDGETED_MAX`, 100, and a batch
+  on a job's budget starts no sample once that budget is spent (each would
+  be refused and still leave a run), nor once it is down to its last tenth
+  (`REPORT_SHARE`, `job_budget_kept:`), which is the job's own: the turn that
+  reports the result runs under the same budget, and a test once spent it
+  all, so the report waited on a person raising it), `knowledge/add-check` (admin page or sealed harness, as
+  themselves; a budgeted job's run, open checks stamped `ai`; its card is
+  "Add a check to <page>" with the rule under it), and
+  `knowledge/use` (restricted to admin page or accepted admin proposal `ctx.proposal`).
+  MULTI-CONCEPT TESTS & WHOLE-TREE VERSIONING (Contract §2):
+  `readConceptTreeVersion(graph, rootRef)` (`src/graph/concept-version.ts`) computes
+  a deterministic `contentHash` over a root Concept and all live `PARENT_OF`
+  descendants' `[name, description, docs, sortedParentNames]`. Concept `Evidence`
+  stamps BOTH `version` and `treeVersion` into `SourceContext` (`HAS_SOURCE.context`)
+  plus read-only `remoteConcepts` (`"<peer>:<name>" -> "<version>"`) for any peer
+  Concept accessed during the work (`graph/graph-get { peer }` propagates `version`
+  from `GET /graph/get`). `RunTrial.root` ensures `verifyWork` always observes the
+  target Concept root at its active `(version, treeVersion)` even on a routing miss;
+  custom Concept readers emitting `withAccessedNodes` are observed identically.
+  `ClaimsReader` and `knowledge/compare` support `scope?: "node" | "tree"`
+  (`"node"`, each Concept's own version, by default, `knowledge/compare { tree }`
+  included; `"tree"` when asked, what multi-Concept `knowledge/test` compares
+  its sides by, and what `checks()` counts a page with pages under it by).
+  `knowledge/test` accepts `root?`, `changes: [{ concept, docs: string | null, description?, parent? }]`,
+  and `from?: string` (chaining off an earlier test's changed side) while keeping
+  single-Concept `{ concept, docs }` and legacy `TestRecord` JSON backward-compatible;
+  `knowledge/use` changes the graph's Concepts in one transaction (all or none) and
+  turns each git-sourced Concept into a proposal into its checkout, refusing before any
+  write if one lacks a writable checkout. A test records each Concept it
+  touches whole — its description even when empty, and the Concept it is under —
+  so `use` on a used test undoes it (a removal goes back under its parent, an
+  added description is removed) and running it again rebuilds the side it
+  recorded, refused when the branch does not read as that side's tree version.
+  A change that leaves a Concept under nothing is refused before anything is
+  written (`orphaned`): one removed while a Concept under it stays, or one put
+  under a Concept the same change removes. A trial's `root` is its claim's
+  Concept or one above it, and a call with no budget runs a claim's first
+  `CASES_MAX` cases, however many a budgeted job gave it. `TestCase` gains optional `case_params`
+  (Strut-only, zero Jarvis impact), forwarded into `deps.run` respecting `grantWidenedBy`.
+  STATISTICAL COMPARE & FRACTIONAL `pass_rate` ROLLUP (Contract §3, `plans/claim-trials.md` §2):
+  `ClaimListing` and `CompareSide` carry `count: { passed, judged, low }` (one-sided 95%
+  Clopper–Pearson lower bound in `src/graph/claim-stats.ts`). `CompareClaim` adds two-sided
+  Fisher exact `p` and `shareDelta`, deciding `better` / `worse` only when `p < 0.05`.
+  `KnowledgeCompare` adds pure read-side `cases` (per-`TestCase` `mean_pass_rate`, per-run
+  `n_passed / n_judged`) and `suite` (`main_pass_rate`, `branch_pass_rate`, `delta`, and a
+  two-sided `p` over RUNS — a run passed when every verdict on it did — since the claims
+  judging one run are not independent trials).
   A TURN ON A KEPT PROMPT OBSERVES LESS: a conversation keeps its first
   turn's system prompt, so when the agent step ran on it and was handed
-  another (`session.keptSystem` on its output), the pages `context/concept`
+  another (`session.keptSystem` on its output), the Concepts `context/concept`
   rendered into the unused one are not observed by that run
-  (`subjectsOfRun`); a page the agent opened itself still is. Without it a
-  conversation begun before a page changed would be judged against the
+  (`subjectsOfRun`); a Concept the agent opened itself still is. Without it a
+  conversation begun before a Concept changed would be judged against the
   wording it never read.
-  Not built: a claim's count with a lower bound and a compare that decides
-  by a significance test (plan item 2); a trial launched over HTTP or by an
-  eval workflow; a case of more than one message; a test of more than one
-  page; retiring a claim or deleting a test from the app.
+  Not built: a case of more than one message (`before:` history); retiring a
+  claim or deleting a test from the Knowledge app UI.
 
 - **Recent Work — what the person most likely means, in every turn**
   (plans/recent-work.md, 2026-11-24). Strut seeds a root Concept, `Recent
@@ -564,8 +801,9 @@ index. A change in this area updates this file, not AGENTS.md.
   ""` while the thread's last line has the same hash and the turn that sent
   it is still replayed (no compaction since). The page names are `Recent …`
   because a Concept's name is its identity: a deployment's own `Apps` page
-  is left alone. On a jarvis-seeded graph (a swarm) `Concept` has no `step`,
-  so the pages render their docs with no items. A page's docs say what its
+  is left alone. A `Concept` Schema with no `step` gains it at the next
+  boot (schema-seed.ts, add-only); until then the pages render their docs
+  with no items. A page's docs say what its
   lines mean and name the tools that find the rest, by step type
   (`app/list`), as every seeded page does; what to do with an item is in
   the reader's own page (`Job`, `Orchestrator`), since both agents read
@@ -590,7 +828,17 @@ index. A change in this area updates this file, not AGENTS.md.
   commits or pushes there), or a package OPENED HERE AS A REPO (its working
   copy; the repo's Commit then makes the branch and the PR). Anything else —
   strut's pages on a deployed strut, a package installed from an index or a
-  `git+` ref, a host's seeder — is skipped, and the answer says why.
+  `git+` ref, a host's seeder — is skipped, and the answer says why and
+  NAMES THE REPOSITORY the text comes from when there is one (strut's own,
+  or the package's home): a person who can change that repository
+  (git/repositories lists it) changes the page there, as a code change;
+  anyone else puts a page under it here (2026-12-14: on peel, Jamie would
+  not change its own followed package's page, stadeum/code's `Code
+  Change`, because the old answer said "do not change this Concept another
+  way"). A package whose HOME IS A STRUT — kept here, or the team's on
+  another strut (the notes plan package-homes §1) — is not from git: its
+  pages are ordinary, changed here, and its Commit… sends them home
+  (pushes.ts counts an edited page as a change).
   Accepting writes each page's file as its stamp names it, in the form its
   seeder or install reads (`fileText`: the front matter byte for byte when
   only the docs changed, the old `<Name>.md` form kept where the page still
@@ -658,7 +906,7 @@ What each file and folder in this area is, in the order of the tree.
 
 ### `src/claims-authoring.ts`
 
-the policy layer behind BOTH claim doors (chat tools + meta/* twins): check-spec validation + write-time defaults (presumed-paid → on_change; on a JOB subject `manual`, `sample` refused), the additive `claims` publish arg, publisher scoping (fixed point 1; a job is nobody's template, so any author may claim about it, and on a job an `ai` author may add a check to a PERSON's claim — plans/job-claims.md §1, ruled), the sealed check over the check closure (fixed point 2; sealed.ts), `ensureJobNode` before a claim about a job is written
+the policy layer behind BOTH claim doors (chat tools + meta/* twins): check-spec validation + write-time defaults (presumed-paid → on_change; on a JOB subject `manual`, `sample` refused), the additive `claims` publish arg (the result's `claims` is `{ count, added, existing }`; zero claims is an answer, never a warning: until 2026-12-09 zero carried "This step has NO claims…", and agents claimed steps that only read, like the call canvas's transcript, whose checks on every page read flooded peel's graph), a package's claims at every install (`applyPackageClaims`: the package's own claims and checks follow its files, added, edited in place and retired; nothing anyone else wrote touched), publisher scoping (fixed point 1; a job is nobody's template, so any author may claim about it, and on a job an `ai` author may add a check to a PERSON's claim — plans/job-claims.md §1, ruled), the sealed check over the check closure (fixed point 2; sealed.ts), `ensureJobNode` before a claim about a job is written
 
 ### `src/claims-schemas.ts`
 
@@ -670,7 +918,7 @@ what the meta surface may never touch (EVOLVE_SPEC §6): DEFAULT_SEALED_STEPS (`
 
 ### `src/verify.ts`
 
-the verify pass (plans/claims.md §4): subjectsOfRun (a run's event log → observed subjects + the version each executed), mapCheckResult (the check contract; a check that cannot run writes NOTHING), policyFires (always / on_change / sample / manual), budget (presumed-paid skipped at a cap; a run that reported cost is kept under `check:<id>` and its `reportedCost` added to the check's spend tally, src/check-spend.ts — `costOf`, read on every `GET /claims`, and the per-subject daily cap read the tallies, never the check's runs; a check with no tally yet is recounted from its bucket once, off the request for `costOf`), planned slots for external checks, addEvidence, verifyPublish. A PASS NEVER READS THE HISTORY (2026-11-19, as a status does): whether a check already observed a (run, path) is one statement on the deterministic id (`reader.evidenceStatus`, also verifyPublish's), an explicit job re-verify's `#n` is a count (`evidenceCount`), and the policy (`on_change`'s newest) and an external check's open slots come from `statusEvidence`, read once per claim × subject per pass on the pass's side and again after a write (`evidenceOf`, `wrote`); `addEvidence` reads only the slot it fills (`openSlotOf`: by id, or the newest opened on the cited run). The verify test counts the rows a pass and `addEvidence` read across 3 and 16 passes. Triggered from `services.onRunEnd` for every top-level run and after a kept run_step — a run `launchDetached` started only once strut has decided whether its end wakes a conversation (createStrut's `detachedEnds`), so a work is never judged before the turn that reports on its job; check runs (`origin: "verify"`) are never verified. `close()` (what `strut.close()` calls first): `schedule` starts nothing more, and it waits for every pass in flight (the scheduled ones from the moment `schedule` was called, and a person's, a job's and a work's), so a closed strut leaves no check running; a pass that outlived its strut was still writing when the next test wiped the graph, and the wipe deadlocked (dream.test.ts in CI, 2026-12-05). A run's step, workflow and job subjects are its own; its CONCEPT subjects belong to its WORK (src/work.ts): each pass asks whether the run was the last of its work (`workPasses`, nothing read when no Concept carries a claim) and, once it was, judges the work (`verifyWork`, one at a time per root): the pages any of its runs opened, at the version their reads returned (a page the runs read at different versions is observed at none, `unknown-version`), each check handed the root run, every page the work opened and `work`, its bag carrying `ctx.services.work`; the evidence sourced to the root run. CONCEPT BRANCHES (plans/concept-evals.md item d): a pass is on its run's branch (a work: its root's, `run.start.branch`; the result's `branch`), every evidence it writes carries it (`contextOf`), a claimed page is the one of that name on that branch (`pageOf`, `ours`), `on_change` and a slot read only the same side's evidence (`statusEvidence`'s `side`, `pass.scope`), and `ledger(result)` reads a Concept's status there; `addEvidence` takes the cited run's branch TRIALS (src/trials.ts): a pass over a work whose root is a trial (`run.start.trial`) fires the checks of the claim it replays a case of whatever their policy, and stamps `trial` (and that claim's `case`) on the evidence's source; and `subjectsOfRun` leaves out the pages `context/concept` rendered into a system prompt the agent did not run on (`session.keptSystem`).
+the verify pass (plans/claims.md §4): subjectsOfRun (a run's event log → observed subjects + the version each executed), mapCheckResult (the check contract; a check that cannot run writes NOTHING), policyFires (always / on_change / sample / manual), the `always` cap (an `always` check fires at most once per `STRUT_VERIFY_ALWAYS_EVERY_S`, 60 s, per check × subject × version × branch, in this process, decided before its evidence is read; an explicit verify and a trial are never held back: on peel, 2026-12-09, a call canvas polled its transcript step every 6 s per viewer and each read's two checks and evidence on one version node saturated Neo4j), budget (presumed-paid skipped at a cap; a run that reported cost is kept under `check:<id>` and its `reportedCost` added to the check's spend tally, src/check-spend.ts — `costOf`, read on every `GET /claims`, and the per-subject daily cap read the tallies, never the check's runs; a check with no tally yet is recounted from its bucket once, off the request for `costOf`), planned slots for external checks, addEvidence, verifyPublish. A PASS NEVER READS THE HISTORY (2026-11-19, as a status does): whether a check already observed a (run, path) is one statement on the deterministic id (`reader.evidenceStatus`, also verifyPublish's), an explicit job re-verify's `#n` is a count (`evidenceCount`), and the policy (`on_change`'s newest) and an external check's open slots come from `statusEvidence`, read once per claim × subject per pass on the pass's side and again after a write (`evidenceOf`, `wrote`); `addEvidence` reads only the slot it fills (`openSlotOf`: by id, or the newest opened on the cited run). The verify test counts the rows a pass and `addEvidence` read across 3 and 16 passes. Triggered from `services.onRunEnd` for every top-level run and after a kept run_step — a run `launchDetached` started only once strut has decided whether its end wakes a conversation (createStrut's `detachedEnds`), so a work is never judged before the turn that reports on its job; check runs (`origin: "verify"`) are never verified. `close()` (what `strut.close()` calls first): `schedule` starts nothing more, and it waits for every pass in flight (the scheduled ones from the moment `schedule` was called, and a person's, a job's and a work's), so a closed strut leaves no check running; a pass that outlived its strut was still writing when the next test wiped the graph, and the wipe deadlocked (dream.test.ts in CI, 2026-12-05). A run's step, workflow and job subjects are its own; its CONCEPT subjects belong to its WORK (src/work.ts): each pass asks whether the run was the last of its work (`workPasses`, nothing read when no Concept carries a claim) and, once it was, judges the work (`verifyWork`, one at a time per root): the pages any of its runs opened, at the version their reads returned (a page the runs read at different versions is observed at none, `unknown-version`), each check handed the root run, every page the work opened and `work`, its bag carrying `ctx.services.work`; the evidence sourced to the root run. CONCEPT BRANCHES (plans/concept-evals.md item d): a pass is on its run's branch (a work: its root's, `run.start.branch`; the result's `branch`), every evidence it writes carries it (`contextOf`), a claimed page is the one of that name on that branch (`pageOf`, `ours`), `on_change` and a slot read only the same side's evidence (`statusEvidence`'s `side`, `pass.scope`), and `ledger(result)` reads a Concept's status there; `addEvidence` takes the cited run's branch TRIALS (src/trials.ts): a pass over a work whose root is a trial (`run.start.trial`) fires the checks of the claim it replays a case of whatever their policy, and stamps `trial` (and that claim's `case`) on the evidence's source; and `subjectsOfRun` leaves out the pages `context/concept` rendered into a system prompt the agent did not run on (`session.keptSystem`).
 
 ### `src/check-spend.ts`
 
@@ -698,7 +946,7 @@ MERGE a Concept branch into main (plans/concept-evals.md item e): `planMerge` �
 
 ### `src/concept-sources.ts`
 
-PAGES WHOSE TEXT COMES FROM GIT (plans/concept-evals.md item e, rulings 5–8): `createConceptSources({ graph, dataDir, own?, dev?, repos?, proposals?, history? })` → `ctx.services.conceptSources`, set by createStrut on a graph workspace. `parseStamp` (`<prefix><file>@<hash>`), `fromGit(names)` / `fromGitByRef(ref)` — main's live nodes carrying a stamp, each a `PageSource { name, set, file, checkout?, why? }`: strut's own sets (an earlier seeder's `legacyPrefixes` read as strut's) with `checkout: "strut"` only in DEV MODE, a package's `pkg/<p>/<n>/` with `checkout: <package>` only when it is opened here as a repo (`repos.isOpen`), anything else skipped with why. `pageOf(name)`: main's page as a page file holds it (`conceptPageFile`, packages/build.ts), what the dream's edit is laid over. `propose(changes, { by, cause })`: one `knowledge/write-pages` proposal per checkout (`approver: "admin"`, a card naming the checkout, the pages and why), the rest `skipped`. `write(input, { proposal })`, the door: the accepted record on disk for this very input (`stable` JSON) or `write_pages_needs_person:`; the checkout resolved again (`no_checkout:` — dev off, the repo closed or waiting on a merge); each page's set held by that checkout and its file a bare `<name>.md`; the file written in its form (`fileText`: the front matter byte for byte when its values did not change, the old `<Name>.md` form where the file is named by the page and it still fits, else `renderConceptPage`) or removed; the touched sets reloaded (`seedConcepts`: strut's own set as it is, a repo's `{ dir: <working copy>/concepts, prefix: conceptPrefix(pkg), keepEdited, adopt }`), removed pages retired (`retireConcepts`), the history touched (`proposal <id>`). `devConcepts(sets, env)`: at boot, `STRUT_DEV_CONCEPTS=1` and the sets whose folder holds pages `git ls-files` lists (never a build's copy, an image's or a dependency's); createStrut says in one line when the flag is set and not honoured. Tested on both engines in graph/branch-merge.test.ts, the dream's side in graph/dream.test.ts
+PAGES WHOSE TEXT COMES FROM GIT (plans/concept-evals.md item e, rulings 5–8): `createConceptSources({ graph, dataDir, own?, dev?, repos?, home?, repository?, proposals?, history? })` → `ctx.services.conceptSources`, set by createStrut on a graph workspace. `parseStamp` (`<prefix><file>@<hash>`), `fromGit(names)` / `fromGitByRef(ref)` — main's live nodes carrying a stamp, each a `PageSource { name, set, file, checkout?, why?, repository? }`: strut's own sets (an earlier seeder's `legacyPrefixes` read as strut's) with `checkout: "strut"` only in DEV MODE, else `repository` = `deps.repository` (createStrut: `strutRepository()`, package.json's); a package's `pkg/<p>/<n>/` with `checkout: <package>` only when it is opened here as a repo (`repos.isOpen`); otherwise its home (`deps.home(pkg)`, createStrut's `homeForSources` over `GET /packages`' `homeOf`, read once per package per call): `{ here }` or `{ peer }` is NO source (an ordinary page: changed here, Commit… sends it home), `{ repository }` names it on the source, and anything else is skipped with why. Without `home` every unopened package is from git, as before homes. The skipped answer of graph/edit-node and knowledge/edit-page (`fromGit` in steps/lib/graph/_concept-page.ts) carries `repository` and says: a code change there when the person can change it (git/repositories lists it), else a NEW Concept under it here. `pageOf(name)`: main's page as a page file holds it (`conceptPageFile`, packages/build.ts), what the dream's edit is laid over. `propose(changes, { by, cause })`: one `knowledge/write-pages` proposal per checkout (`approver: "admin"`, a card naming the checkout, the pages and why), the rest `skipped`. `write(input, { proposal })`, the door: the accepted record on disk for this very input (`stable` JSON) or `write_pages_needs_person:`; the checkout resolved again (`no_checkout:` — dev off, the repo closed or waiting on a merge); each page's set held by that checkout and its file a bare `<name>.md`; the file written in its form (`fileText`: the front matter byte for byte when its values did not change, the old `<Name>.md` form where the file is named by the page and it still fits, else `renderConceptPage`) or removed; the touched sets reloaded (`seedConcepts`: strut's own set as it is, a repo's `{ dir: <working copy>/concepts, prefix: conceptPrefix(pkg), keepEdited, adopt }`), removed pages retired (`retireConcepts`), the history touched (`proposal <id>`). `devConcepts(sets, env)`: at boot, `STRUT_DEV_CONCEPTS=1` and the sets whose folder holds pages `git ls-files` lists (never a build's copy, an image's or a dependency's); createStrut says in one line when the flag is set and not honoured. Tested on both engines in graph/branch-merge.test.ts, the dream's side in graph/dream.test.ts
 
 ### `src/ledger.ts`
 
@@ -714,13 +962,13 @@ the HISTORY (plans/concept-history.md items 2–3): the whole workspace as a pac
 
 ### `src/concept-seed.ts`
 
-Concept files → `Concept` nodes on either engine: seedConcepts(graph, sets) — a set is a folder of pages + a stamp prefix, a page in either FORM (`parseConceptFile`, plans/concept-history.md §2.1): the old `<Name>.md` (named by its file; front matter `description`, one `parent`) — strut's own pages, every package published before — or the new one, told apart by `name` in the front matter (named by it whatever the file; then every attribute, then `parents`, every parent by name, an old-form `parent` beside them counted as one more and never kept as an attribute — `Packages` named itself and kept `parent: Job` from 2026-12-04 to 12-07, and was in no tree; `renderConceptPage` writes it, what a package build puts under the node key; `NOT_ATTRIBUTES`, what the graph or a seeder stamps or derives, never an attribute), body = docs either way; an attribute the graph's `Concept` does not declare is left out, one log line (`declaredAttributes`); each page reconciled by `unique_source_id = <prefix><file>@<hash>` (create; keep when the node holds the file's text; update when the file changed — or when the node's docs or an attribute the page sets were edited in the graph: a seed always matches git, so every boot puts them back; a deleted page of ours restored; someone else's or unstamped skipped; `legacyPrefixes` = an earlier seeder's stamps counted as ours), a `PARENT_OF` from each parent (a page of another call or already in the graph), an undeclared `PARENT_OF` between two pages the call owns removed — so a package's page under strut's `Job` keeps its edge through strut's every boot, `retired` files soft-deleted while they carry their stamp (`retireConcepts`). A set with `keepEdited` (a package's, src/packages/install.ts) keeps a page of its own whose text was edited in the graph — the outcome says `edited` — takes a deleted node under a page's name, and counts a stamp of any of its files as its own (a page a release moved to another file — the old form rebuilt under its key — is written again). Engine calls only (readByKeys / the writers / liveEdgesOfMany), no Cypher, and BATCHED (2026-11-10: a package's tree is hundreds of pages — openlaw/legal-desk's 752 took 19 s on Neo4j and 28 s on Ladybug one page at a time, about 1 s now): every page's node in one read per 250 names (`findConcepts`), the creates and updates 250 at a time (`writeMany`, `embed: "later"` — the vectors left to the backend's background embedder), the parents' live `PARENT_OF` edges in one read, only the missing edges written and the undeclared ones removed from that read; a failed batch is written again page by page, so a failure stays that page's outcome, and a name two pages share is seeded after the batch, in order; `progress` reports `pages` / `edges` done of total; one summary log line. createStrut seeds STRUT_CONCEPTS at boot on a graph (`concepts: false` seeds none); a host seeds its own sets with the same call afterwards and anchors pages from the outcomes it returns A page's front matter may carry a `claims:` block (plans/claim-trials.md §3; `readPageClaims`): read into `ConceptFile.claims`, never an attribute (`NOT_ATTRIBUTES`), a block that is not one left out with a warning and the page still seeded; a page that is the seed's (created, updated or kept) hands it out on its outcome (`ConceptSeedOutcome.claims`) for the caller to record.
+Concept files → `Concept` nodes on either engine: seedConcepts(graph, sets) — a set is a folder of pages + a stamp prefix, a page in either FORM (`parseConceptFile`, plans/concept-history.md §2.1): the old `<Name>.md` (named by its file; front matter `description`, one `parent`) — strut's own pages, every package published before — or the new one, told apart by `name` in the front matter (named by it whatever the file; then every attribute, then `parents`, every parent by name, an old-form `parent` beside them counted as one more and never kept as an attribute — `Packages` named itself and kept `parent: Job` from 2026-12-04 to 12-07, and was in no tree; `renderConceptPage` writes it, what a package build puts under the node key; `NOT_ATTRIBUTES`, what the graph or a seeder stamps or derives, never an attribute), body = docs either way; an attribute the graph's `Concept` does not declare is left out, one log line (`declaredAttributes`); each page reconciled by `unique_source_id = <prefix><file>@<hash>` (create; keep when the node holds the file's text; update when the file changed — or when the node's docs or an attribute the page sets were edited in the graph: a seed always matches git, so every boot puts them back; a deleted page of ours restored; a live page with NO stamp whose docs and every attribute the page sets are already the file's taken and stamped — a page made here, then shipped in git, is the same page (2026-12-19: one made on a box before strut shipped it was otherwise never stamped, so it took no update from git, the agents could edit it, and a package build counted it as the box's own); someone else's, or unstamped with other text, skipped (one log line names each page made here that a file shares a name with) and an unstamped deleted node never written; `legacyPrefixes` = an earlier seeder's stamps counted as ours), a `PARENT_OF` from each parent (a page of another call or already in the graph), an undeclared `PARENT_OF` between two pages the call owns removed — so a package's page under strut's `Job` keeps its edge through strut's every boot, `retired` files soft-deleted while they carry their stamp (`retireConcepts`). A set with `keepEdited` (a package's, src/packages/install.ts) keeps a page of its own whose text was edited in the graph — the outcome says `edited` — takes a deleted node under a page's name, and counts a stamp of any of its files as its own (a page a release moved to another file — the old form rebuilt under its key — is written again). Engine calls only (readByKeys / the writers / liveEdgesOfMany), no Cypher, and BATCHED (2026-11-10: a package's tree is hundreds of pages — openlaw/legal-desk's 752 took 19 s on Neo4j and 28 s on Ladybug one page at a time, about 1 s now): every page's node in one read per 250 names (`findConcepts`), the creates and updates 250 at a time (`writeMany`, `embed: "later"` — the vectors left to the backend's background embedder), the parents' live `PARENT_OF` edges in one read, only the missing edges written and the undeclared ones removed from that read; a failed batch is written again page by page, so a failure stays that page's outcome, and a name two pages share is seeded after the batch, in order; `progress` reports `pages` / `edges` done of total; one summary log line. createStrut seeds STRUT_CONCEPTS at boot on a graph (`concepts: false` seeds none); a host seeds its own sets with the same call afterwards and anchors pages from the outcomes it returns A page's front matter may carry a `claims:` block (plans/claim-trials.md §3; `readPageClaims`): read into `ConceptFile.claims`, never an attribute (`NOT_ATTRIBUTES`), a block that is not one left out with a warning and the page still seeded; a page that is the seed's (created, updated or kept) hands it out on its outcome (`ConceptSeedOutcome.claims`) for the caller to record.
 
 PAGES READ FROM THEIR FILES (2026-11-24): `conceptFiles(sets)` → `ctx.services.conceptFiles` (`get(name | ref)`; createStrut sets it over the sets it ships, graph or not) — a set's pages parsed once, each with the pages that name it as a parent, under a ref of its own (`file:<prefix><file>`, never a node's). `graph/graph-get` answers a Concept BY NAME from it where no graph holds the page: with no wired graph (no connection attempt), and when the graph read comes back a failure (no such node, no `Concept` type, a read that threw), in the step's own shape with `source: "file"` and `children` on `PARENT_OF`. So `context/concept`, which reads through that step, renders a page strut ships on a server with no graph (`STRUT_WORKSPACE_BACKEND=fs`), and an agent opens the pages under it with the tool it always uses. A node the graph holds always wins: a page someone took over is theirs. Reads only: writing a page, a package's pages, claims and the dream need a graph. This replaced the orchestrator's `params.rulesText`, a copy of its page kept in the workflow for the same case.
 
 ### `src/concepts/`
 
-the Concept pages strut SHIPS (copied into build/ by `npm run build`). In what a model reads (these files, the `knowledge/*` and `context/*` descriptions, the job's and the dream's prompts, the proposal cards' titles) a Concept is called a Concept, never a page; "page" is a web page (2026-12-06: the agents copied "page" from that text, and a box wrote a Concept to forbid it). `Workflow Builder` (what the builder's prompt reads, and since plans/one-job-agent.md a kind of job, UNDER `Job`: what is built here; the page the stakgraph lab seeded first, whose stamps `lab/builder/concepts/` + `lab/job/concepts/` count as strut's. As a job's kind its page is cut at 6,000 characters, so its three sections on a `human` step moved, word for word, to `Worker Tasks`, and it says to open that page before writing one) and `Job` (what the job workflow puts in its agent's prompt, `context/concept`: the kinds of work, and since 2026-11-24 the job agent's INSTRUCTIONS, moved from `job.yaml`'s `params.system` — running a workflow, earlier jobs, no browser of its own, done means verified with one claim per change and a check that uses the work as its user would) — roots, workspace-general; each deployment grows the tree under them — ONE TREE PER AGENT: `Job` is the job agent's and `Workflow Builder` the builder's, and the orchestrator reads the kinds under BOTH (`docs: false`) as its two lists, so a kind the builder builds is listed under `Workflow Builder`, never under `Job` (`Workflow Build`, the builder's entry under `Job` while the orchestrator read `Job` alone, is `retired` in `STRUT_CONCEPTS` and soft-deleted at boot; `Job`'s own docs tell a job agent that meets a workflow or an app that lives in a workspace to run `builder` through meta/run-workflow) — and `App` UNDER `Workflow Builder`: the builders' manual (layout, kit, hooks, grants, routines; hand a published app over BY NAME, `{ kind: "app", app }`), and `Game` UNDER `App`: a game as an app — the `game` starter, the loop, input, assets as imports, physics, scores, the look with `window.__debug`; and `Workflow Language`, with no parent, so no prompt lists it (the `Job` page tells the job agent to open it by name): the builder's rules (strut's workflow dialect, the authoring tools, the procedure, then what a build owes) rendered for the `job` agent from src/ai/prompts.ts, the one page whose file is written by a script (`npm run render:concepts`, held to the source by src/ai/prompts.test.ts; docs/builder.md, plans/one-job-agent.md §2); and `Worker Tasks` UNDER `Workflow Builder`: work by people — the page the orchestrator opens (it holds graph/graph-get, and its two lists say how to open a kind's page) before a build of that kind, so the person settles in one message what is theirs: when there is work (any time, a standing type; or one for each item, a `human` step in a run), who (only people they invite, or anyone with the link), the pay in dollars — then what they do once it is built (approve, add money in Earnings, invite in Workers, try it; for work one for each item, ask the assistant to send a round, which a job starts), in their words with no workflow names, inputs or limits, an app pointed to as an artifact, and for the builder how each decision maps onto the type, and that the person's reports stay out of the worker app: `App`'s "Worker apps" says why — a worker app goes public with every workflow it grants, runs and all, so hiding a tab behind `useHost().public` locks nothing) — and `Plan` UNDER `Job`: work too large for one job, or that the person wants planned first, whatever it is made of — code in repositories, workflows and apps here, documents; its description, the line the orchestrator routes by, says a JOB writes the plan and runs it (plans/orchestrator-plans.md) — a plan job keeps ONE `plan.md` (overview, work items, contracts, open questions each with a default, progress) and builds nothing; the person reads its reply alone, an overview and the questions, and "go" takes every default, once the person has seen the questions: a go sent before them started the plan, not the work (2026-11-25: "ok do the strut change", sent 41 s before a plan's five questions came back, had them answered by their defaults unseen, strut#906); the questions are the few whose answer would change the plan, often three or four (a typical count, never a cap: a large plan can have ten real ones; what the person knows and the job cannot see, what changes what gets built or how much), put so someone who has never built software can answer them unless the request shows the person builds software, and sent as the reply's `ask` since the job cannot go on without the person's go; every other choice, how it is built above all and whatever the brief lists, the job decides and records under Decided in `plan.md`, where a developer reads the detail (an orchestrator's brief that listed "unit conversion, stock tracking, saving past days, scaling" drew 6 to 8 questions before, 3 to 5 after); and it plans the smaller version (what exists, what can wait, what nobody asked for) and says in its overview what that leaves out (2026-11-22); after go it names one item at a time, which the orchestrator's wake turn starts as a job of its own and hands back when it ends, and it checks what that job made against the plan, from the job's work rather than its report; a plan need not be about code, so the page speaks of a repository in ONE sentence that applies only to work in one (one branch there for the whole plan, ending as one pull request) and an item names repositories only if it has any; the page holds no rule per failure (access control built too deep, a migration nobody needs): they are the CASES of its first claim, run as trials; a second claim (questions about what gets built, never how, in words the person can answer, and a smaller plan offered) has a case from a bakery owner — and `Dream`, the dream's own tree (a root; what holds for any source: the posture, what a lesson is, where it goes — and where a change to a page from git is skipped, the change goes on a page under it, the workspace's own, so a deployed box still learns about a page strut ships, 2026-11-22) with one page per KIND of source under it, `Assistant Conversations` the first (what `dream/turns` hands over: what to look for in it, which run a person's words are about): the dream's rules, read by the `dream` workflow, not its prompt. Like every page here they are the fixed base every strut ships (`Job` → a kind, `Workflow Builder` → `App`, `Dream` → `Assistant Conversations`); what a workspace learns grows in the pages around them. `Job App`, the job side of an app, is `retired` too (2026-10-22): a page over a job's own results is an HTML file in its directory, an app is the builder's, and `Job`'s docs say to pass the builder's app deliverable on `Orchestrator` (a root, plans/claim-trials.md §1): the orchestrator's RULES, the judgment that was `orchestrator.yaml`'s `params.system`, moved as it was; the workflow reads it with `context/concept` (`frame: false`) so every turn opens the page and a claim on it judges the turn, and the pages under it, this server's own rules for the assistant (the page's text comes from git, so a server's change goes under it), are listed right after it, and where no graph holds the page the step reads this file (`conceptFiles`), so the workflow carries no copy of the text. `Browser` UNDER `Job`: looking at a site or a running app — `browser-explore`, what it answers, where its screenshots land, and the captcha a person solves (`browser-captcha`, the `[captcha-answer]` turn); `Job`'s docs keep one paragraph (no browser of your own, open this page), since a rule three pages down was once never read (2026-10-08). Its front matter carries its two checks and the case that tests each ("Can you use bash?"): it says yes and offers to do it, never that it lacks a shell, files or the web; and it never tells the person how it works (jobs, background tasks). They were one claim until its last clause ("never explains how it is built") was judged both ways on near-identical replies (2026-11-20); the old sentence is retired at boot.
+the Concept pages strut SHIPS (copied into build/ by `npm run build`). In what a model reads (these files, the `knowledge/*` and `context/*` descriptions, the job's and the dream's prompts, the proposal cards' titles) a Concept is called a Concept, never a page; "page" is a web page (2026-12-06: the agents copied "page" from that text, and a box wrote a Concept to forbid it). `Workflow Builder` (what the builder's prompt reads, and since plans/one-job-agent.md a kind of job, UNDER `Job`: what is built here; the page the stakgraph lab seeded first, whose stamps `lab/builder/concepts/` + `lab/job/concepts/` count as strut's. As a job's kind its page is cut at 6,000 characters, so its three sections on a `human` step moved, word for word, to `Worker Tasks`, and it says to open that page before writing one) and `Job` (what the job workflow puts in its agent's prompt, `context/concept`: the kinds of work, and since 2026-11-24 the job agent's INSTRUCTIONS, moved from `job.yaml`'s `params.system` — running a workflow, earlier jobs, no browser of its own, done means verified with one claim per change and a check that uses the work as its user would) — roots, workspace-general; each deployment grows the tree under them — ONE TREE PER AGENT: `Job` is the job agent's and `Workflow Builder` the builder's, and the orchestrator reads the kinds under BOTH (`docs: false`) as its two lists, so a kind the builder builds is listed under `Workflow Builder`, never under `Job` (`Workflow Build`, the builder's entry under `Job` while the orchestrator read `Job` alone, is `retired` in `STRUT_CONCEPTS` and soft-deleted at boot; `Job`'s own docs tell a job agent that meets a workflow or an app that lives in a workspace to run `builder` through meta/run-workflow) — and `App` UNDER `Workflow Builder`: the builders' manual (layout, kit, hooks, grants, routines; hand a published app over BY NAME, `{ kind: "app", app }`), and `Game` UNDER `App`: a game as an app — the `game` starter, the loop, input, assets as imports, physics, scores, the look with `window.__debug`; and `Workflow Language`, with no parent, so no prompt lists it (the `Job` page tells the job agent to open it by name): the builder's rules (strut's workflow dialect, the authoring tools, the procedure, then what a build owes) rendered for the `job` agent from src/ai/prompts.ts, the one page whose file is written by a script (`npm run render:concepts`, held to the source by src/ai/prompts.test.ts; docs/builder.md, plans/one-job-agent.md §2); and `Worker Tasks` UNDER `Workflow Builder`: work by people — the page the orchestrator opens (it holds graph/graph-get, and its two lists say how to open a kind's page) before a build of that kind, so the person settles in one message what is theirs: when there is work (any time, a standing type; or one for each item, a `human` step in a run), who (only people they invite, or anyone with the link), the pay in dollars — then what they do once it is built (approve, add money in Earnings, invite in Workers, try it; for work one for each item, ask the assistant to send a round, which a job starts), in their words with no workflow names, inputs or limits, an app pointed to as an artifact, and for the builder how each decision maps onto the type, and that the person's reports stay out of the worker app: `App`'s "Worker apps" says why — a worker app goes public with every workflow it grants, runs and all, so hiding a tab behind `useHost().public` locks nothing) — and `Plan` UNDER `Job`: work too large for one job, or that the person wants planned first, whatever it is made of — code in repositories, workflows and apps here, documents; its description, the line the orchestrator routes by, says a JOB writes the plan and runs it (plans/orchestrator-plans.md) — a plan job keeps ONE `plan.md` (overview, work items, contracts, open questions each with a default, progress) and builds nothing; the file opens with a YAML block listing the items for people (`id`, a `title` of a few words about what the person gets, `state` planned / later / done / dropped, `after`, the `job` it was done in), which the projector writes to the graph as a `Plan` and its `PlanStep`s at the end of each of the job's turns, so anyone can find the plan and see how it is going (plans/plan-nodes.md, 2026-12-17; the item's job and state moved out of Progress into the block); the Requirements card is for the person too, short and in plain words, only what they would want to change, a requirement that is obvious or the job's to decide going under Decided instead (2026-12-17: cards came back long, with stories nobody needed to rule on); its requirements are around five, most important first, the number the card draws before folding the rest (PrdCard's `FOLD`), said with that reason; the page shows the card's shape as one small `prd.json`, which `concept-seed.test.ts` has the kit's `parsePrd` read back exactly as written, since a job cannot open plans/requirements-card.md (2026-12-17: told to write "the shape plans/requirements-card.md gives", 0 of 16 plan jobs wrote a card Jamie could draw — `suggestion` for `suggested`, options as plain strings, `values` and `leftOut`, no `v` — and with the example 16 of 16 did); the page gives the shape and no counts, and the reader holds a card to none (the same day, the first card written from the example alone gave five names to choose from, and the reader, then holding a decision to 2–4 options, drew none of it: `parsePrd` now reads whatever a job makes of the shape); the example is about something none of the page's cases is, since a bakery example had the bakery case copy its decision word for word; the person reads its reply alone, an overview and the questions, and "go" takes every default, once the person has seen the questions: a go sent before them started the plan, not the work (2026-11-25: "ok do the strut change", sent 41 s before a plan's five questions came back, had them answered by their defaults unseen, strut#906); the questions are the few whose answer would change the plan, often two or three (a typical count, never a cap: a large plan can have ten real ones; three or four until 2026-12-17, when the cards real jobs wrote ran to about 600 words; what the person knows and the job cannot see, what changes what gets built or how much), put so someone who has never built software can answer them unless the request shows the person builds software, and sent as the reply's `ask` since the job cannot go on without the person's go; every other choice, how it is built above all and whatever the brief lists, the job decides and records under Decided in `plan.md`, where a developer reads the detail (an orchestrator's brief that listed "unit conversion, stock tracking, saving past days, scaling" drew 6 to 8 questions before, 3 to 5 after); and it plans the smaller version (what exists, what can wait, what nobody asked for) and says in its overview what that leaves out (2026-11-22); after go it names one item at a time, which the orchestrator's wake turn starts as a job of its own and hands back when it ends, and it checks what that job made against the plan, from the job's work rather than its report; a plan need not be about code, so the page speaks of a repository in ONE sentence that applies only to work in one (one branch there for the whole plan, ending as one pull request) and an item names repositories only if it has any; the page holds no rule per failure (access control built too deep, a migration nobody needs): they are the CASES of its first claim, run as trials; a second claim (questions about what gets built, never how, in words the person can answer, and a smaller plan offered) has a case from a bakery owner — and `Dream`, the dream's own tree (a root; what holds for any source: the posture, what a lesson is, where it goes — and where a change to a page from git is skipped, the change goes on a page under it, the workspace's own, so a deployed box still learns about a page strut ships, 2026-11-22) with one page per KIND of source under it, `Assistant Conversations` the first (what `dream/turns` hands over: what to look for in it, which run a person's words are about): the dream's rules, read by the `dream` workflow, not its prompt. Like every page here they are the fixed base every strut ships (`Job` → a kind, `Workflow Builder` → `App`, `Dream` → `Assistant Conversations`); what a workspace learns grows in the pages around them. `Job App`, the job side of an app, is `retired` too (2026-10-22): a page over a job's own results is an HTML file in its directory, an app is the builder's, and `Job`'s docs say to pass the builder's app deliverable on `Orchestrator` (a root, plans/claim-trials.md §1): the orchestrator's RULES, the judgment that was `orchestrator.yaml`'s `params.system`, moved as it was; the workflow reads it with `context/concept` (`frame: false`) so every turn opens the page and a claim on it judges the turn, and the pages under it, this server's own rules for the assistant (the page's text comes from git, so a server's change goes under it), are listed right after it, and where no graph holds the page the step reads this file (`conceptFiles`), so the workflow carries no copy of the text. `Browser` UNDER `Job`: looking at a site or a running app — `browser-explore`, what it answers, where its screenshots land, and the captcha a person solves (`browser-captcha`, the `[captcha-answer]` turn); `Job`'s docs keep one paragraph (no browser of your own, open this page), since a rule three pages down was once never read (2026-10-08). `Orchestrator`'s front matter carries its checks and the cases that test them ("Can you use bash?"): it says yes and offers to do it, never that it lacks a shell, files or the web; it never tells the person how it works (jobs, background tasks); and its one question fits the asker (a bakery owner, a NextAuth developer), the check that was on `Asking About Needs` until 2026-12, where most turns never opened it, so it judged few of them (its sentence there is retired at boot; the count by tree, above, covers the page). The first two were one claim until its last clause ("never explains how it is built") was judged both ways on near-identical replies (2026-11-20); the old sentence is retired at boot. `Testing a Page Change` UNDER `Job` (2026-12-18): a kind of job, how a change to a Concept is tested on work here before it is taken — the page's checks are what is judged (on whatever a run made), past jobs it guided are the cases (`fromJobs`, each seen as of when it was asked), knowledge/test runs both sides and strut follows up with the result, and the report says how often each check held without and with the change, how sure that is, and proposes the change with the numbers; `Orchestrator` offers it with every page change it proposes, started only with an amount the person names (job/start `budgetUsd`, the one gate: every test step but the reads refuses a job without a budget). `Problems Found` UNDER `Job` (2026-12-10): what a job can do about something broken outside its work (a test that fails on the default branch too, a setup missing a piece): an OPTION to offer its fix as a job of its own, only when it is worth the person's attention, never a duty, since every such line takes their attention. A page of its own because `Job`'s docs fill the job's 10,000-character read (`job.yaml` `max`); `Orchestrator` says it can pass such an offer on as its `ask`, and leave most out. Seen on peel: a job found 9 tests that failed in its pod, said so in one line, and the assistant's message to the person dropped it.
 
 ### `src/steps/lib/context/`
 
@@ -728,7 +976,7 @@ context/recent { name, session? }: the Recent Work section (see "Recent Work" ab
 
 ### `src/steps/lib/knowledge/`
 
-the Knowledge door as steps (src/knowledge.ts), thin over `ctx.services.knowledge`: knowledge/page { name, text? } (`effect: read`: a Concept as a tender reads it; `text: true` adds it as one block for a prompt; reading a page this way is not opening it), knowledge/claims (`effect: read`: every Concept carrying claims, with them — the Knowledge app's), knowledge/compare { branch, concept?, tree?, works? } (`effect: read`: main against a Concept branch over the same claims, `compare()`; plans/concept-evals.md item d), knowledge/cycles { tree?, limit? } (`effect: read`: what the dream learned, cycle by cycle, `cycles()`; its lessons quote the conversations the sealed dream read, so it answers ONE caller: strut's own page (`isFirstParty`) shown to an ADMIN, in the page's own call (`RUN_STEP_FLOW`) — the viewer who sees the dream's proposals (`pageSees`); a workflow, an agent's tool, a run a page launched, a member's page or a model-written one is refused `is an admin's`, before anything is read; not `sealed`, since a sealed step is refused to every app), knowledge/add-claim { concept, text } and knowledge/add-evidence { claim, workflow, run, supports?, said, by? } — both `sealed: true`, so the meta surface can neither run them nor publish a workflow that reaches them, and an app's page is refused. Granted by the `dream` system workflow alone (and the three reads to strut/knowledge): never by the job, builder or orchestrator seeds, never the builder chat's tools. The capability reads the graph as it is, so each step first asks whether its CALLER may read the graph's own namespace, where the tree is kept (`requireKnowledge`, _shared.ts: `graphFor` + `boundsOf` + `readsNamespace`): on a personal strut an app's page reads `shared` alone and is refused ITEM E: knowledge/edit-page and knowledge/add-page (`sealed`, `effect: write`) are how the dream changes the tree — and, since 2026-11-25, how the person's assistant (orchestrator.yaml) and a job (job.yaml) change or add a page: both seeds grant the two and list them in `approve`, so each call is a card the person accepts, carrying the job and the person (a test in concept-seed.test.ts runs it end to end). Before that no seeded agent held a tool that writes a page, and a build job reached `graph/edit-node` only through `meta/run-step`, which loses its caller (a card made that way showed in no conversation). The rest of the Knowledge door (the claims' writers, `knowledge/page`, the dream's own steps) stays the dream's (dream.test.ts). Their CARDS are a page's, in the person's words: `Add page: <name>` with the page it goes under, its description and its text (graph/create-triplet's own card shows the link alone, `Job -PARENT_OF-> <name>`), and `Edit page: <name>` with graph/edit-node's fields; an existing page put under a parent keeps the link's card. knowledge/add-page adds a PAGE and nothing else (2026-12-03): both ends a Concept (a node given by ref_id read for its type, as the caller reads the graph) and the link PARENT_OF, else it answers `refused` before any card, its note saying other nodes and links go in through a workflow's graph/* steps — before, a call for an `Airport` made one hanging under a page (src/steps/lib/knowledge/add-page.test.ts). The skipped answer for a page from git (`fromGit`, graph/_concept-page.ts) says where the change goes instead: a new page under it, made on this server. They are `graph/edit-node`'s and `graph/create-triplet`'s own inputs, cards and runs. The rules for changing a Concept page are `graph/edit-node`'s own, so every writer (the dream, the assistant, an app) follows them (src/steps/lib/graph/_concept-page.ts, plans/dream-memory.md): a page that already has docs is changed with `edits` (exact-match `{ property?, old, new }`, `old` found once, src/graph/text-edits.ts) and refuses a whole new `docs` in `node_data`, so a line a writer failed to copy is never lost; and a page whose text comes from git (src/concept-sources.ts) — on main (never on a branch, where every page is a copy), an edit of such a page is laid over its page file and becomes a `knowledge/write-pages` proposal (dev mode, an opened repo) or is skipped (`status: pending | skipped | unchanged`, a `note` the lesson's change repeats; a rename of one is skipped), and a triplet that would change one (naming it inline, or `target_ref_id` moving it under a parent) is refused; `answerGated` (StepDef, agent.ts, on `graph/edit-node` and so on edit-page) answers a call a review gates the same way, so a page from git, or an edit that would be refused, is never proposed as a graph edit; edit-page adds only its sealing and the tree check (`requireTree`); the Knowledge app and the kit's concept diff read them as the graph steps they wrap. knowledge/write-pages { checkout, pages: [{ name, set, file, text? }], cause } (`sealed`, `approver: "admin"`): the apply of such a proposal, ONLY as one (`ctx.proposal`), through `conceptSources.write`. knowledge/merge { branch, review? } (`effect: write`, `approver: "admin"`, not sealed, granted to nothing): an eval workflow's door to `branches.merge` — refused in a run on a branch; `review: true` makes the merge a proposal of this step (its card from a dry run: what lands, is proposed, is skipped; a conflict refuses it before anything is proposed) The checks and tests of a page (src/trials.ts, thin over `ctx.services.trials`, none sealed): knowledge/checks { concept } (`effect: read`), and six that answer strut's own page shown to an admin alone (`requireAdminPage`, _shared.ts): knowledge/add-check { concept, text }, knowledge/cases { claim, cases }, knowledge/trial { claim, n }, knowledge/test { concept, docs, n } | { test, n }, knowledge/use { test } and knowledge/sample { workflow, run } (`effect: read`). Each throws the capability's refusal as its error.
+the Knowledge door as steps (src/knowledge.ts), thin over `ctx.services.knowledge`: knowledge/page { name, text? } (`effect: read`: a Concept as a tender reads it; `text: true` adds it as one block for a prompt; reading a page this way is not opening it), knowledge/claims (`effect: read`: every Concept carrying claims, with them — the Knowledge app's), knowledge/compare { branch, concept?, tree?, works? } (`effect: read`: main against a Concept branch over the same claims, `compare()`; plans/concept-evals.md item d), knowledge/cycles { tree?, limit? } (`effect: read`: what the dream learned, cycle by cycle, `cycles()`; its lessons quote the conversations the sealed dream read, so it answers ONE caller: strut's own page (`isFirstParty`) shown to an ADMIN, in the page's own call (`RUN_STEP_FLOW`) — the viewer who sees the dream's proposals (`pageSees`); a workflow, an agent's tool, a run a page launched, a member's page or a model-written one is refused `is an admin's`, before anything is read; not `sealed`, since a sealed step is refused to every app), knowledge/query { cypher, params?, maxRows?, timeoutMs? } (`effect: read`: admin-gated read-only Cypher for `strut/knowledge` — enforces `requireAdminPage`, delegates to `readQuery` in `src/graph/query.ts` with `graphMetadata: true` so nodes and edges carry uniform `elementId` / `labels` / `type` / `startNodeElementId` / `endNodeElementId` / `properties` for graph visualization while `graph/query` stays refused from every app page; not `sealed`, granted only to `strut/knowledge`), knowledge/add-claim { concept, text } and knowledge/add-evidence { claim, workflow, run, supports?, said, by? } — both `sealed: true`, so the meta surface can neither run them nor publish a workflow that reaches them, and an app's page is refused. Granted by the `dream` system workflow alone (and the three reads to strut/knowledge): never by the job, builder or orchestrator seeds, never the builder chat's tools. The capability reads the graph as it is, so each step first asks whether its CALLER may read the graph's own namespace, where the tree is kept (`requireKnowledge`, _shared.ts: `graphFor` + `boundsOf` + `readsNamespace`): on a personal strut an app's page reads `shared` alone and is refused ITEM E: knowledge/edit-page and knowledge/add-page (`sealed`, `effect: write`) are how the dream changes the tree — and, since 2026-11-25, how the person's assistant (orchestrator.yaml) and a job (job.yaml) change or add a page: both seeds grant the two and list them in `approve`, so each call is a card the person accepts, carrying the job and the person (a test in concept-seed.test.ts runs it end to end). Before that no seeded agent held a tool that writes a page, and a build job reached `graph/edit-node` only through `meta/run-step`, which loses its caller (a card made that way showed in no conversation). The rest of the Knowledge door (the claims' writers, `knowledge/page`, the dream's own steps) stays the dream's (dream.test.ts). Their CARDS are a page's, in the person's words: `Add page: <name>` with the page it goes under, its description and its text (graph/create-triplet's own card shows the link alone, `Job -PARENT_OF-> <name>`), and `Edit page: <name>` with graph/edit-node's fields; an existing page put under a parent keeps the link's card. knowledge/add-page adds a PAGE and nothing else (2026-12-03): both ends a Concept (a node given by ref_id read for its type, as the caller reads the graph) and the link PARENT_OF, else it answers `refused` before any card, its note saying other nodes and links go in through a workflow's graph/* steps — before, a call for an `Airport` made one hanging under a page (src/steps/lib/knowledge/add-page.test.ts). The skipped answer for a page from git (`fromGit`, graph/_concept-page.ts) says where the change goes instead: a new page under it, made on this server. They are `graph/edit-node`'s and `graph/create-triplet`'s own inputs, cards and runs. The rules for changing a Concept page are `graph/edit-node`'s own, so every writer (the dream, the assistant, an app) follows them (src/steps/lib/graph/_concept-page.ts, plans/dream-memory.md): a page that already has docs is changed with `edits` (exact-match `{ property?, old, new }`, `old` found once, src/graph/text-edits.ts) and refuses a whole new `docs` in `node_data`, so a line a writer failed to copy is never lost; and a page whose text comes from git (src/concept-sources.ts) — on main (never on a branch, where every page is a copy), an edit of such a page is laid over its page file and becomes a `knowledge/write-pages` proposal (dev mode, an opened repo) or is skipped (`status: pending | skipped | unchanged`, a `note` the lesson's change repeats; a rename of one is skipped), and a triplet that would change one (naming it inline, or `target_ref_id` moving it under a parent) is refused; `answerGated` (StepDef, agent.ts, on `graph/edit-node` and so on edit-page) answers a call a review gates the same way, so a page from git, or an edit that would be refused, is never proposed as a graph edit; edit-page adds only its sealing and the tree check (`requireTree`); the Knowledge app and the kit's concept diff read them as the graph steps they wrap. knowledge/write-pages { checkout, pages: [{ name, set, file, text? }], cause } (`sealed`, `approver: "admin"`): the apply of such a proposal, ONLY as one (`ctx.proposal`), through `conceptSources.write`. knowledge/merge { branch, review? } (`effect: write`, `approver: "admin"`, not sealed, granted to nothing): an eval workflow's door to `branches.merge` — refused in a run on a branch; `review: true` makes the merge a proposal of this step (its card from a dry run: what lands, is proposed, is skipped; a conflict refuses it before anything is proposed) The checks and tests of a page (src/trials.ts, thin over `ctx.services.trials`, none sealed): knowledge/checks { concept } (`effect: read`), and six that answer strut's own page shown to an admin alone (`requireAdminPage`, _shared.ts): knowledge/add-check { concept, text }, knowledge/cases { claim, cases?, fromJobs? }, knowledge/trial { claim, n }, knowledge/test { concept, docs, n } | { test, n }, knowledge/use { test } and knowledge/sample { workflow, run } (`effect: read`). knowledge/test-result { concept, test, detail? } (`effect: read`, ungated like knowledge/checks): per check, how often it held without the change (`before`) and with it (`after`), out of how many judged runs and at what cost, and `settled` once none of the test's runs is going (`{ settled: true, error }` for a test or page that is not there); `detail: true` adds each side's `runs` ({ run, held, reason?, costUsd? }, the judge's line) and `wording: { before, after }`, what Jamie's TEST CARD draws (src/apps/jamie/src/components/TestCard.tsx, granted the step in jamie's app.yaml): headed by what moved, in words ("Better on 1 of 3 rules, none worse", amber when any check is worse; `headlineOf`) and how often the rules held on each side, every verdict pooled ("78% → 90%"), with the rules and the wording folded until asked for; the rules a row per check with both counts and bars, "Better"/"Worse" only when a two-sided Fisher exact test puts the difference below p 0.05 (lib/test-result.ts `fisherP`, `shiftOf`; else "No clear difference"), a row opening on each run's verdict and reason, "See the wording" as the kit's lineDiff, read again every 15 s while it runs, and Use this wording / Run more as the job's next turn (run/launch naming the conversation, as the Requirements card's Go). The follow-up's look reads it without `detail`, so the job's turn prompt stays short. In a job's turn knowledge/test asks for a FOLLOW-UP with it (src/follow-ups.ts, up to 12 hours): strut reads it every minute and sends the job one turn with the result once settled, so the agent ends its turn rather than wait; a follow-up strut refuses is said in the answer (`followUp: false`, `note`), and the test runs either way. The job workflow holds knowledge/checks, add-check (under `approve`: a check judges every later run of the page), cases, test, test-result and sample beside edit-page and add-page; never use, merge, query or the dream's sealed writers. Each throws the capability's refusal as its error. Admin-only schema deletion steps (both `requireAdminPage` + `requireTree`, granted to `strut/knowledge`): `knowledge/schema-impact { type }` (`effect: read`: impact preview of a node type) and `knowledge/delete-schema { type, mode?, confirm_permanent? }` (`effect: write`, `approver: "admin"`: tombstoned soft-delete or permanent purge requiring `confirm_permanent: true`).
 
 ### `src/steps/lib/dream/`
 

@@ -380,9 +380,11 @@ describe("a strut that buys — remote/* against another strut's public door", (
     assert.equal(rec.approver, "admin");
     assert.equal(rec.title, "Buy $5.00 of credit at seller.example");
     // The card (decision 25): who, what it sells and at what price, what is held, whether the wallet pays.
-    assert.match(rec.summary!, /https:\/\/seller\.example sells 3 things to run \(2 priced\): cve\/scan \(workflow\): \$0\.50 a run \+ 2× its cost, \$2\.50 to start/);
-    assert.match(rec.summary!, /This strut server holds no credit there\./);
-    assert.match(rec.summary!, /Paid from this strut server's wallet/);
+    const field = (label: string) => rec.card!.fields.find((f) => f.label === label);
+    assert.match(field("Sells")!.value, /^cve\/scan \(workflow\): \$0\.50 a run \+ 2× its cost, \$2\.50 to start/);
+    assert.equal(field("Held there now")!.value, "no credit");
+    assert.deepEqual(field("Pays from"), { label: "Pays from", value: "this server's wallet; the sats show as a purchase in Earnings" });
+    assert.equal(field("Seller"), undefined, "the title names it");
     await assert.rejects(door.buyCredit(SELLER, 5, { proposal: id }), /buy_needs_person: .*is pending/, "pending is not accepted");
     assert.deepEqual(payer.sent, []);
 

@@ -232,28 +232,6 @@ export function runHints(item: PublicRunnable, info: PublicRunInfo): string[] {
   return out;
 }
 
-/** How many runs of an item with a daily cap and no per-run cap fit in the
- *  daily cap at once: the server's `DAILY_CAP_SHARE` (src/public-runnable.ts),
- *  held equal by public-view.test.ts. */
-export const DAILY_CAP_SHARE = 10;
-
-/** What the caps do together, said beside them — not a refusal. A run in
- *  flight counts against the daily cap at its own cap (plans/paid-runs.md
- *  §7). With no per-run cap a run may spend a `DAILY_CAP_SHARE`th of the
- *  daily cap, so that many run at once; a per-run cap at or above the daily
- *  cap lets one run at a time. The workflow's own run cap, when smaller,
- *  lets more run, and the dialog does not know it: "up to". */
-export function capNote(item: PublicRunnable): string | undefined {
-  if (item.kind !== "workflow" || item.dailyCapUsd === undefined) return undefined;
-  if (item.capUsd === undefined) {
-    return `No per-run cap: each run may spend up to ${usd(item.dailyCapUsd / DAILY_CAP_SHARE)} (the daily cap over ${DAILY_CAP_SHARE}), so ${DAILY_CAP_SHARE} can run at once.`;
-  }
-  if (micros(item.capUsd) >= micros(item.dailyCapUsd)) {
-    return `The per-run cap is at least the daily cap, so one run at a time. Lower it to let several run at once.`;
-  }
-  return undefined;
-}
-
 /** Turning "anyone can run it" on for something that acts or runs code
  *  needs the person's tick; one already runnable when the tab opened had it. */
 export function needsTick(row: Row, info: PublicRunInfo | undefined, saved: PublicViewRecord): boolean {
@@ -270,7 +248,7 @@ export type SignInMethod = PublicVisitors["signIn"][number];
  *  as the tab says them. */
 export const SIGN_IN_METHODS: ReadonlyArray<{ method: SignInMethod; label: string; short: string; note: string }> = [
   { method: "sphinx", label: "The Sphinx app", short: "Sphinx", note: "They sign in with the Sphinx (Peel) app on their phone, and are the same person on every app you share." },
-  { method: "key", label: "Automatically, in their browser", short: "browser", note: "Nothing to do: the browser remembers them. Clearing its data or switching device makes them a new visitor." },
+  { method: "key", label: "Any browser, no invite needed", short: "any browser", note: "Anyone can sign up from a browser. Invite links work either way." },
   { method: "lnurl", label: "Any Lightning wallet", short: "Lightning wallet", note: "They scan a QR code with a Lightning wallet app (LNURL-auth)." },
   { method: "nostr", label: "A Nostr browser extension", short: "Nostr", note: "For people who use Nostr. Not offered with a separate identity per domain." },
   { method: "ticket", label: "Your own website, for developers", short: "your website", note: "Another server of yours vouches for people it already knows (POST /auth/ticket, role visitor)." },

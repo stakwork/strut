@@ -17,7 +17,7 @@ index. A change in this area updates this file, not AGENTS.md.
 # Engine
 cd strut
 npm install
-npm test                    # ~4,800 tests
+npm test                    # ~4,800 tests; a test still running after 2 minutes fails with its name, and a file that left something open still ends
 STRUT_TEST_SHARD=1/3 npm test   # one shard of the files (node's --test-shard), as CI's unit job runs three
 npm run render:concepts     # after changing the builder's rules (src/ai/prompts.ts): rewrites src/concepts/Workflow Language.md, which a test holds to them
 npm run dev                 # starts Hono server on :3000 (workspace in Neo4j — see Environment)
@@ -148,7 +148,7 @@ yarn build                  # vendor/ and dist/ (the library), ~2 s
 # release feed) and stakgraph, the code parser a package asks for in
 # `requires.binaries` (a pinned release, `STAKGRAPH_VERSION` in the
 # Dockerfile), on the GRAPH
-# backend beside its own Neo4j 5.26 LTS, pinned (jarvis ontology seeded, MiniLM embeddings on).
+# backend beside its own Neo4j 5.26 LTS, pinned (MiniLM embeddings on).
 # Data lives in named volumes: neo4j, workspace, models, uv cache. Neo4j's host
 # ports are offset (Browser :7475, bolt :7689; STRUT_NEO4J_HTTP_PORT /
 # STRUT_NEO4J_BOLT_PORT) to stay clear of a local Neo4j and the test:graph one.
@@ -335,13 +335,12 @@ What else a paid flow needs, each learned the hard way:
   the Workers app, or `PUT /tasks/payouts/settings { "on": true, "minSats":
   1000, "workerDaySats": 1000000, "serverDaySats": 10000000 }` (all four;
   `inviteSats` beside them is an invite's default, 100 when left out).
-- **Inviting a worker** (plans/human-steps.md §5.8): Invite a worker in
-  the Workers app (its header, on every tab, or a type's page), or `POST
-  /tasks/invites {}` (`{ "type": "<type>" }` for one kind of work), asks the
+- **Inviting a worker**: Invite a worker in the Workers app (the page of
+  the package that answers `human`, through its invite door) asks the
   stand-in's `POST /invite` (with the pay token; it debits the sats and its
   price, `INVITE_PRICE_SATS`, 10) and answers the join link, which opens
-  Tasks. It needs Tasks in the public view (`no_worker_app` otherwise; the
-  panel's Put Tasks online, or `POST /tasks/online`). The stand-in's invite is `ready`
+  the package's worker page. It needs that page in the public view
+  (`no_worker_app` otherwise). The stand-in's invite is `ready`
   at once (`/next-payout` `pending` holds it `sending` until `POST
   /settle/:code`; `failed` fails it), `POST /use-invite/:code` marks it
   used, and `GET /invites` and `POST /invite/:code/cancel` answer as the
@@ -370,7 +369,7 @@ engine deps (hono, zod, ai sdk)
 
 ### `Dockerfile`
 
-standalone server image: node + media/document CLIs + agent venv + uv, fs backend on a bare `docker run`. What is the same on every arch builds once on the build host (`--platform=$BUILDPLATFORM`) and is copied in: the web UI (`web`), the kit's vendor layer (`kit`) and the compiled engine (`engine`, `npm run build:engine`). Only the native parts (apt, the venv, node_modules with Ladybug's addon) and the checks build per target, which for arm64 is under QEMU in CI: tsc there took 7 of a publish's 10 minutes before the engine stage (2026-12-04)
+standalone server image: node + media/document CLIs + agent venv + uv, fs backend on a bare `docker run`. Its heap may grow to HALF the memory it has (`NODE_OPTIONS=--max-old-space-size-percentage=50`: the container's limit, or the machine's without one), where Node's default stops at about 4 GB however large the box: a 16 GB box gets 8 GB, a 64 GB one 32 GB, and the other half is left to the stack beside it (Neo4j, voice) and to memory outside the heap. Raised 2026-12-13, when a scanner app's saves were found to fill the default; a box sets its own `NODE_OPTIONS` to change it, and a program strut starts never gets it (`minimalEnv`). What is the same on every arch builds once on the build host (`--platform=$BUILDPLATFORM`) and is copied in: the web UI (`web`), the kit's vendor layer (`kit`) and the compiled engine (`engine`, `npm run build:engine`). Only the native parts (apt, the venv, node_modules with Ladybug's addon) and the checks build per target, which for arm64 is under QEMU in CI: tsc there took 7 of a publish's 10 minutes before the engine stage (2026-12-04)
 
 ### `docker-compose.yml`
 

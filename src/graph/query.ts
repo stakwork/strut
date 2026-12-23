@@ -30,6 +30,7 @@
 import type { GraphBackend } from "./backend.js";
 import { rowOf, type Params, type Row } from "./bolt.js";
 import { assertRawQuery } from "./scope.js";
+import { graphQueried } from "../pulse.js";
 
 export interface ReadQueryOptions {
   params?: Params;
@@ -39,6 +40,9 @@ export interface ReadQueryOptions {
   timeoutMs?: number;
   /** Strings longer than this are truncated (default 500). */
   maxStringLength?: number;
+  /** Preserve node/relationship identity and endpoint metadata (Neo4j-shaped)
+   *  on both engines for downstream graph visualization. */
+  graphMetadata?: boolean;
 }
 
 export interface ReadQueryResult {
@@ -164,13 +168,18 @@ export async function readQuery(
     // guarantee. Rows stream through `run`, so a huge result stops at the cap.
     const ro = await backend.lbug.readOnly({ queryTimeoutMs: timeout });
     try {
-      const { columns, rows, truncated } = await ro.run(cypher, opts.params ?? {}, { maxRows });
+      const { columns, rows, truncated } = await ro.run(cypher, opts.params ?? {}, {
+        maxRows,
+        ...(opts.graphMetadata ? { graphMetadata: true } : {}),
+      });
       return { columns, rows: rows.map((r) => compactValue(r, maxString) as Row), rowCount: rows.length, truncated, elapsedMs: Date.now() - started };
     } finally {
       await ro.close();
     }
   }
   const session = backend.bolt.session("READ");
+  const bolt = backend.bolt;
+  const t0 = performance.now();
   try {
     return await session.executeRead(
       async (tx) => {
@@ -194,6 +203,7 @@ export async function readQuery(
       { timeout },
     );
   } finally {
+    graphQueried(cypher, performance.now() - t0, () => bolt.explain(cypher, opts.params ?? {}));
     await session.close();
   }
 }

@@ -5,7 +5,7 @@ import { CopyButton } from "./CopyButton";
 import { EarningsLine, useEarnings } from "./EarningsLine";
 import { ListingLines } from "./ListingLines";
 import { canWords } from "../store-links";
-import { AppGlyph, CheckIcon, ChevronRightIcon, CloseIcon, FileIcon, SearchIcon, StepIcon, SubflowIcon } from "../icons";
+import { AppGlyph, CheckIcon, ChevronRightIcon, CloseIcon, ConceptNodeIcon, FileIcon, SearchIcon, StepIcon, SubflowIcon } from "../icons";
 import {
   boxesOf,
   checkedOf,
@@ -18,7 +18,6 @@ import {
   rowKey,
   rowsOf,
   runHints,
-  capNote,
   sameRecord,
   setAttachments,
   setBox,
@@ -206,7 +205,7 @@ function ItemRow(props: {
   // The price and limits fold to one line; they stay open while something
   // there needs the person (a tick before Save, a refusal, a warning).
   const [open, setOpen] = useState(false);
-  const mustShow = (tick && !props.ticked) || !!props.infoError || hints.length > 0 || (item ? !!capNote(item) : false);
+  const mustShow = (tick && !props.ticked) || !!props.infoError || hints.length > 0;
   const shown = open || mustShow;
   return (
     <div class={`share-card${nothing ? " is-off" : ""}`}>
@@ -280,7 +279,6 @@ function ItemRow(props: {
               ? `A run needs ${usd(reserveUsd(item))} of credit to start (base + markup × the per-run cap); what it is not charged stays the buyer's.`
               : `Free: anyone may run it, and you carry what it costs${item.dailyCapUsd !== undefined ? `, up to ${usd(item.dailyCapUsd)} a day` : ""}.`}
           </div>
-          {capNote(item) && <div class="auto-hint">{capNote(item)}</div>}
           {info && !info.gateway && (info.can.spends || (item.markup ?? 0) > 0) && (
             <div class="auto-hint">No gateway here: nothing stops a run at its cap. Overspend shows after the run, bounded by the agent's step limit and the daily cap.</div>
           )}
@@ -589,7 +587,7 @@ export function PublicViewPanel(props: { onDirty?: (dirty: boolean) => void }) {
             {draft.concepts.map((c) => (
               <div class="share-card" key={`concept:${c}`}>
                 <div class="share-card-head">
-                  <span class="share-card-icon is-concept"><FileIcon size={14} /></span>
+                  <span class="share-card-icon is-concept"><ConceptNodeIcon size={14} /></span>
                   <span class="share-card-name">{c} {gone(`concept:${c}`)}</span>
                   <span class="auto-hint">the root and every page under it, live</span>
                   <button type="button" class="share-card-x" title="Stop sharing it" aria-label={`Stop sharing ${c}`} onClick={() => edit((r) => { r.concepts = r.concepts.filter((x) => x !== c); })}><CloseIcon size={12} /></button>

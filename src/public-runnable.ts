@@ -51,13 +51,12 @@ export interface RunnableDeps {
 const CONTAINER_STEPS: ReadonlySet<string> = new Set(["subflow", "loop", "foreach", "if"]);
 
 /** Steps that park the run (src/park.ts). As a public TOOL one is refused:
- *  a call answers at once. A WORKFLOW that reaches one is runnable only
- *  priced and with a per-run cap (plans/visitor-tasks.md §1): its run waits
- *  for a person who is paid, out of what the launcher set aside. A free
- *  public run cannot wait (`park_refused:`, src/runner.ts). */
+ *  a call answers at once. A WORKFLOW that reaches one is not runnable by
+ *  anyone either: a run anyone may start cannot wait (`park_refused:`,
+ *  src/runner.ts), and asks no person. */
 const PARKING_STEPS: ReadonlySet<string> = new Set(["human"]);
 const parksWhy = "waits for a person, and a public tool's call answers at once (park_refused:)";
-const parksFreeWhy = "asks a person, who is paid out of what the run sets aside: give it a price and a per-run cap (capUsd)";
+const parksRunWhy = "asks a person and waits for them: a run anyone may start cannot (park_refused:)";
 
 /** The ledger's subject for an item: `workflow:<name>` or `step:<type>`. */
 export const runnableSubject = (r: Pick<PublicRunnable, "kind" | "name">): string => `${r.kind}:${r.name}`;
@@ -70,22 +69,6 @@ export function runnableReserve(item: PublicRunnable): Micros {
 
 /** Is `item` priced (a base or a markup above zero)? */
 export const isPriced = (item: PublicRunnable): boolean => !isFree(priceOf(item));
-
-/** How many runs of an item with a daily cap and no per-run cap fit in the
- *  daily cap at once: each may spend that share of it. A run in flight
- *  counts against the daily cap at its own cap (§7), so with a run's cap
- *  left at "what is left of the day" one would run at a time. The dialog
- *  says the same number (web/src/public-view.ts, held equal by its test). */
-export const DAILY_CAP_SHARE = 10;
-
-/** The most one run of `item` may spend, in dollars, before the workflow's
- *  own cap and what is left of the day are taken into account: its
- *  `capUsd`, else a `DAILY_CAP_SHARE`th of its daily cap; none when it sets
- *  neither. */
-export function perRunCapUsd(item: Pick<PublicRunnable, "capUsd" | "dailyCapUsd">): number | undefined {
-  if (item.capUsd !== undefined) return item.capUsd;
-  return item.dailyCapUsd !== undefined ? item.dailyCapUsd / DAILY_CAP_SHARE : undefined;
-}
 
 /** Built-ins an `agent` step gets with no `toolFilter`; `bash` among them is
  *  a shell for whoever wrote the agent's input. So is an `agent` it hands
@@ -185,10 +168,8 @@ export function stepRunnableProblem(type: string, registry: StepRegistry, patter
  *   sealed (a grader, the meta surface);
  * - a step is not one that spends or runs a shell (the app door's list:
  *   the workflow is the unit of spend), nor one of the runner's containers;
- * - a step does not park (`human`), and a workflow whose closure parks is
- *   priced, with a per-run cap: its people are paid out of what the run
- *   sets aside (plans/visitor-tasks.md §1), and a free one's run would only
- *   fail `park_refused:`;
+ * - a step does not park (`human`), nor does a workflow's closure: its run
+ *   would only fail `park_refused:`;
  * - a `budget` names a number in the workflow's `input:` block;
  * - a workflow declares `input:` (a stranger's payload is checked against
  *   it, and a form is drawn from it);
@@ -220,7 +201,7 @@ export async function runnableProblem(item: PublicRunnable, deps: RunnableDeps):
   const reached = sealedInClosure(closure, registry, patterns);
   if (reached) return `${label} reaches the sealed ${reached}`;
   const parks = [...closure.types].find((t) => PARKING_STEPS.has(t));
-  if (parks && (isFree(price) || item.capUsd === undefined)) return `${label} reaches step "${parks}", which ${parksFreeWhy}`;
+  if (parks) return `${label} reaches step "${parks}", which ${parksRunWhy}`;
   if (flow.inputBlock == null) return `${label} declares no input: block — a stranger's payload is checked against it, and the Run form is drawn from it`;
   if (item.budget !== undefined) {
     const field = flow.inputBlock[item.budget];

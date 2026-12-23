@@ -12,7 +12,38 @@ import { isServedFilePath } from "@strut/kit/folds";
  *  `artifact` is a served file, and `hold` beside `job` what the job holds
  *  at an address, which the app host opens in its side panel
  *  (`panelTarget`). */
-const STRUT_PARAMS = new Set(["wf", "run", "v", "job", "hold", "app", "input", "open", "chat", "artifact"]);
+const STRUT_PARAMS = new Set(["wf", "run", "v", "job", "hold", "app", "input", "open", "chat", "artifact", "title", "gallery"]);
+
+/** One served image in a gallery passed beside `?artifact=` (`?gallery=`). */
+export interface ArtifactGalleryItem {
+  path: string;
+  title?: string;
+}
+
+/** Parse a `?gallery=` JSON list into validated served-file entries; undefined
+ *  when malformed or fewer than two valid items remain. */
+export function parseArtifactGallery(raw: string | null | undefined): ArtifactGalleryItem[] | undefined {
+  if (!raw) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed)) return undefined;
+  const items: ArtifactGalleryItem[] = [];
+  for (const entry of parsed) {
+    if (items.length >= 200) break;
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const path = typeof rec["p"] === "string" ? rec["p"] : typeof rec["path"] === "string" ? rec["path"] : "";
+    if (!path || !isServedFilePath(path)) continue;
+    const rawTitle = typeof rec["t"] === "string" ? rec["t"] : typeof rec["title"] === "string" ? rec["title"] : "";
+    const title = rawTitle.trim();
+    items.push(title ? { path, title } : { path });
+  }
+  return items.length > 1 ? items : undefined;
+}
 
 /** Where `ui/open-link` leads: the SPA's own navigation for a link to THIS
  *  strut (the same origin and mount, carrying strut's deep-link params —
@@ -47,6 +78,26 @@ export function appToolInput(input: string | null | undefined): Record<string, s
   return Object.keys(out).length ? out : undefined;
 }
 
+/** This strut UI's base address — `href`'s origin and pathname, with every
+ *  query param and fragment dropped — handed to signed-in apps as `strut/ui`
+ *  so they can build standalone links to strut artifacts and apps. */
+export function uiBaseAddress(href: string): string {
+  const url = new URL(href);
+  return new URL(url.pathname, url.origin).href;
+}
+
+/** The standalone URL for one served file artifact: this UI's origin and
+ *  pathname with `?artifact=<path>&solo=1` (plus `&title=` when set), opening
+ *  the artifact alone without the sidebar or chat. */
+export function artifactSoloAddress(href: string, path: string, title?: string): string {
+  const url = new URL(href);
+  const page = new URL(url.pathname, url.origin);
+  page.searchParams.set("artifact", path);
+  if (title?.trim()) page.searchParams.set("title", title.trim());
+  page.searchParams.set("solo", "1");
+  return page.href;
+}
+
 /** The address a person opens app `key` on in this UI — `href`'s page
  *  (origin and path) with `?app=<key>` alone, every other param dropped —
  *  which the app builds its links to paste on (`strut/page`, @strut/kit
@@ -55,6 +106,19 @@ export function appPageAddress(href: string, key: string): string {
   const url = new URL(href);
   const page = new URL(url.pathname, url.origin);
   page.searchParams.set("app", key);
+  return page.href;
+}
+
+/** The address a new tab opens a side panel's app on: this page's origin
+ *  and path with `?app=<key>&solo=1`, plus `input` and `theme` when set.
+ *  Every other param (the page beside it, `apps`, `embed_page`) is dropped. */
+export function panelAppTabAddress(href: string, target: { app: string; input?: string }, theme?: "light" | "dark"): string {
+  const url = new URL(href);
+  const page = new URL(url.pathname, url.origin);
+  page.searchParams.set("app", target.app);
+  if (target.input) page.searchParams.set("input", target.input);
+  page.searchParams.set("solo", "1");
+  if (theme) page.searchParams.set("theme", theme);
   return page.href;
 }
 
@@ -67,7 +131,20 @@ export function appPageAddress(href: string, key: string): string {
  *  file — is the peer's to open: null. */
 export function peerAppLink(params: Record<string, string>, peer: string): Record<string, string> | null {
   const artifact = params["artifact"];
-  if (artifact) return isServedFilePath(artifact) ? { artifact: `/peers/${encodeURIComponent(peer)}${artifact}` } : null;
+  if (artifact) {
+    if (!isServedFilePath(artifact)) return null;
+    const prefix = `/peers/${encodeURIComponent(peer)}`;
+    const gallery = parseArtifactGallery(params["gallery"]);
+    const peerGallery = gallery
+      ? JSON.stringify(gallery.map((g) => (g.title ? { p: `${prefix}${g.path}`, t: g.title } : { p: `${prefix}${g.path}` })))
+      : undefined;
+    return {
+      artifact: `${prefix}${artifact}`,
+      ...(params["title"] ? { title: params["title"] } : {}),
+      ...(peerGallery ? { gallery: peerGallery } : {}),
+      ...(params["open"] ? { open: params["open"] } : {}),
+    };
+  }
   const app = params["app"];
   if (!app || app.startsWith("@")) return null;
   return { app: `@${peer}/${app}`, ...(params["input"] ? { input: params["input"] } : {}), ...(params["open"] ? { open: params["open"] } : {}) };
@@ -77,7 +154,10 @@ export function peerAppLink(params: Record<string, string>, peer: string): Recor
  *  (plans/jamie-app.md §4): a served file, through the artifact viewer;
  *  another app — a peer's too — with what it is opened with; or what a job
  *  holds at an address (a pod's app), by the job and the hold's kind. */
-export type PanelTarget = { artifact: string } | { app: string; input?: string } | { job: string; hold: string };
+export type PanelTarget =
+  | { artifact: string; title?: string; gallery?: ArtifactGalleryItem[] }
+  | { app: string; input?: string }
+  | { job: string; hold: string };
 
 /** Which of a hosted app's strut links open in the side panel, and with
  *  what: `?artifact=<path>` when the path is a served file
@@ -92,8 +172,16 @@ export type PanelTarget = { artifact: string } | { app: string; input?: string }
  *  strut does not serve. `params` as `strutLink` reads them, a peer's
  *  page's mapped first (`peerAppLink`, which keeps no job). */
 export function panelTarget(params: Record<string, string>, onScreen: { name: string; version: string; peer?: string }[]): PanelTarget | null {
+  if (tabOpen(params) || artifactDownload(params)) return null;
   const artifact = params["artifact"];
-  if (artifact && isServedFilePath(artifact)) return { artifact };
+  if (artifact && isServedFilePath(artifact)) {
+    const gallery = parseArtifactGallery(params["gallery"]);
+    return {
+      artifact,
+      ...(params["title"] ? { title: params["title"] } : {}),
+      ...(gallery ? { gallery } : {}),
+    };
+  }
   const job = params["job"];
   const hold = params["hold"];
   if (job && hold) return { job, hold };
@@ -204,6 +292,19 @@ export function pageOpen(params: Record<string, string>): { app: string; input?:
   return { app, ...(params["input"] ? { input: params["input"] } : {}) };
 }
 
+/** A link that asks to open in a NEW browser tab (`open=tab`, @strut/kit
+ *  `appLink(name, input, { open: "tab" })`). */
+export function tabOpen(params: Record<string, string>): boolean {
+  return params["open"] === "tab";
+}
+
+/** A link that asks to DOWNLOAD a served file directly
+ *  (`?artifact=<path>&open=download`) rather than opening it beside the app. */
+export function artifactDownload(params: Record<string, string>): string | null {
+  const artifact = params["artifact"];
+  return params["open"] === "download" && artifact && isServedFilePath(artifact) ? artifact : null;
+}
+
 /** Where the page alone (./components/SoloApp) goes for app `to` as the
  *  page when no host frames it to ask (Peel's web view): this page's own
  *  address (`href`) with that app and its input in place of this one's,
@@ -271,4 +372,12 @@ export function soloTheme(param: string | null | undefined): "light" | "dark" | 
  *  overlay widget for a host client that manages identity itself. */
 export function soloAccount(param: string | null | undefined): "none" | undefined {
   return param === "none" ? "none" : undefined;
+}
+
+/** Is a page's call its withdrawal, which the host's own sheet answers for a
+ *  visitor signed in with this browser's key (plans/browser-workers.md)?
+ *  `withdraw`: the page's worker step for it, strut's own `<package>/withdraw` or
+ *  its package's (`worker:` in its app.yaml, @strut/kit `workerSteps`). */
+export function isWithdrawal(p: { name?: string; arguments?: unknown }, withdraw: string): boolean {
+  return p.name === "step_run" && (p.arguments as { type?: unknown } | undefined)?.type === withdraw;
 }

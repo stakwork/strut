@@ -173,11 +173,11 @@ describe("a box that takes its members' pushes", () => {
     // A strut's shared peer key is not a person: the gate keeps it off.
     const asPeer = await fetch(`${boxUrl}/packages/releases`, { method: "POST", headers: { authorization: `Bearer ${PEER_KEY}` }, body: v1.tar });
     assert.equal(asPeer.status, 403);
-    // Under another publisher's name.
+    // Under another publisher's name: kept here too (package-homes Decided 36).
     const other = await build("other/thing", "1.0.0", "x");
     const out = await push(other.tar);
-    assert.equal(out.status, 400);
-    assert.match(out.body.error!, /^release_refused: other\/thing is not under this strut server's publisher acme/);
+    assert.equal(out.status, 201, JSON.stringify(out.body));
+    assert.equal((await catalog()).channels?.["main"]?.["other/thing"], other.digest);
     // Not a tar.
     const junk = await push(Buffer.from("not a tar at all"));
     assert.equal(junk.status, 400);
@@ -285,7 +285,8 @@ describe("a box that takes its members' pushes", () => {
     assert.equal(asked["title"], "Merge ana's push of acme/tool 1.0.0");
     let rec = await record(asked["proposal"] as string);
     assert.equal(rec.approver, "admin");
-    assert.match(rec.summary!, /Changed since the release it was built on: .*fetch\.ts/);
+    assert.equal(rec.summary, "Onto the team's latest, where every teammate's machine takes it at its next sync.");
+    assert.match(rec.card!.fields.find((f) => f.label === "Changes")!.value, /fetch\.ts/);
     assert.equal((await accept(rec.id)).status, "applied");
     assert.equal((await catalog()).channels?.["main"]?.["acme/tool"], v1.digest);
 
@@ -293,22 +294,34 @@ describe("a box that takes its members' pushes", () => {
     asked = (await gated("package/release").execute({ package: "acme/tool" }, { strutToolPath: "orchestrator/turn/002-package_release" })) as Record<string, unknown>;
     assert.equal(asked["title"], "Release acme/tool 1.0.0");
     rec = await record(asked["proposal"] as string);
-    assert.match(rec.summary!, /^Puts acme\/tool 1\.0\.0 out to everyone who follows released packages/);
+    assert.equal(rec.summary, "Out to everyone who follows released packages from this server, at their next sync.");
     assert.equal((await accept(rec.id)).status, "applied");
     assert.equal((await catalog()).channels?.["stable"]?.["acme/tool"], v1.digest);
     await assert.rejects(doors.release("acme/tool", { proposal: rec.id }), /package_release_needs_person: .*is applied/, "spent");
 
-    // A newer release, then a roll back to the first.
+    // On the store at 1.0.0 (Make public): the store shows what is Released from now on (package-homes Decided 28).
+    assert.equal((await box.app.request("/packages/channels/public", json({ package: "acme/tool", digest: v1.digest, public: true }, "PUT"))).status, 200);
+
+    // A newer release, then a roll back to the first: the store moves with each.
     const v2 = await build("acme/tool", "1.1.0", "two");
     assert.equal((await push(v2.tar, v1.digest)).status, 202);
     assert.equal((await box.app.request(`/packages/releases/${encodeURIComponent(v2.digest)}/merge`, json({}))).status, 200);
     asked = (await gated("package/release").execute({ package: "acme/tool" }, { strutToolPath: "orchestrator/turn/003-package_release" })) as Record<string, unknown>;
     assert.equal(asked["title"], "Release acme/tool 1.1.0");
-    assert.equal((await accept(asked["proposal"] as string)).status, "applied");
+    rec = await record(asked["proposal"] as string);
+    assert.equal(rec.card?.fields.find((f) => f.label === "In place of")?.value, "1.0.0");
+    assert.equal(rec.card?.fields.find((f) => f.label === "On the store")?.value, "too, in place of 1.0.0");
+    const released = await accept(rec.id);
+    assert.equal(released.status, "applied");
+    assert.equal(released.result?.outcome, "Released acme/tool 1.1.0, on the store too.");
+    assert.equal((await catalog()).channels?.["public"]?.["acme/tool"], v2.digest);
+    const store = async () => ((await (await box.app.request("/packages/catalog?public=1")).json()) as { channels?: Record<string, Record<string, string>> }).channels?.["public"]?.["acme/tool"];
+    assert.equal(await store(), v2.digest, "the public catalog, as the index reads it");
     asked = (await gated("package/release").execute({ package: "acme/tool", digest: v1.digest }, { strutToolPath: "orchestrator/turn/004-package_release" })) as Record<string, unknown>;
     assert.equal(asked["title"], "Roll back acme/tool to 1.0.0");
     assert.equal((await accept(asked["proposal"] as string)).status, "applied");
     assert.equal((await catalog()).channels?.["stable"]?.["acme/tool"], v1.digest);
+    assert.equal(await store(), v1.digest, "rolled back on the store too");
   });
 });
 
@@ -558,7 +571,7 @@ describe("desktops pushing to their box", () => {
     // Her agent asks; the card names what it replaces, and her yes sends it over his.
     const rec = await propose("ana");
     assert.deepEqual(rec.card?.fields.find((f) => f.label === "Replaces the team's change to"), { label: "Replaces the team's change to", value: "acme/tool/report", danger: true });
-    assert.match(rec.summary!, /Locked here, and the team changed it since: acme\/tool\/report\. This push replaces the team's change\./);
+    assert.equal(rec.card?.fields.find((f) => f.label === "Changes")?.value, "report", "each name once, without the package's own prefix");
     const decided = await accept("ana", rec);
     assert.equal(decided.status, "applied", JSON.stringify(decided));
     assert.equal(await poll("bo"), "applied");
@@ -584,8 +597,10 @@ describe("desktops pushing to their box", () => {
     // Her agent asks to push an edit; she accepts.
     await edit("ana", "acme/tool/report", "Report it monthly");
     const rec = await propose("ana");
-    assert.match(rec.summary!, /it waits on box for an admin there to review and merge it/);
-    assert.match(rec.summary!, /Changed here since 1\.0\.0: acme\/tool\/report/);
+    const field = (label: string) => rec.card?.fields.find((f) => f.label === label)?.value;
+    assert.equal(field("On box"), "It waits for an admin there to review and merge it.");
+    assert.equal(field("Builds on"), "1.0.0");
+    assert.equal(field("Changes"), "report");
     // ana accepts on her own desktop: the push goes as her, with her link.
     const decided = await accept("ana", rec);
     assert.equal(decided.status, "applied", JSON.stringify(decided));

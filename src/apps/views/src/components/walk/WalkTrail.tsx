@@ -190,7 +190,7 @@ function StepRow({ step, last, current, selected, onSelect, whole = false }: Com
             <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> choosing…
           </span>
         ) : step.error ? (
-          <span className={cn(PILL, "border-destructive/40 text-destructive")}>{step.error}</span>
+          <span className={cn(PILL, "border-warning/40 text-warning")}>{step.error}</span>
         ) : (
           step.candidates.length > 0 && <span className={cn(PILL, "border-transparent px-1 text-muted-foreground italic")}>chose none</span>
         )}

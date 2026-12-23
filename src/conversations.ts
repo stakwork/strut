@@ -50,11 +50,18 @@
 import { randomBytes } from "node:crypto";
 import { appendFile, mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { ArtifactRef } from "./artifact-refs.js";
+import { aboutNodes, changeLinks, liveLinks, type AboutBy, type AboutChange, type AboutLink } from "./about.js";
+import { promptCachePolicy, splitCanonicalModel } from "./aieo/cache.js";
+import { artifactKind, type ArtifactRef } from "./artifact-refs.js";
 import type { Flow, PreparedJob, RunAttachment, RunEvent, RunSummary, WakeMark } from "./core.js";
 import { jobRoot, readJobRecord, withLock, type JobRun } from "./jobs.js";
 import { briefOf, listProposals, proposalsRoot, type Proposal, type ProposalBrief } from "./proposals.js";
 import { APP_NAMESPACE, PEER_NAMESPACE, PUBLIC_NAMESPACE, encodeId, hostOfSession, idProblem, type SessionStore, type SessionTurn } from "./session-store.js";
+import { flowCacheTtl } from "./steps/core/agent.js";
+import { enrichRunConcepts, runConcepts, type RunConcept } from "./run-concepts.js";
+import type { ConceptSources } from "./concept-sources.js";
+import { objectOf, turnDetails, type TurnDetails } from "./run-details.js";
+import { pullRequestAt } from "./git-hosts.js";
 import { localRuns, type RunStore } from "./store.js";
 import { replyOf } from "./wake.js";
 
@@ -109,11 +116,47 @@ export function titleOf(prompt: unknown, max = TITLE_MAX): string {
 export const CONVERSATION_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
 export type ConversationEffort = (typeof CONVERSATION_EFFORTS)[number];
 
-/** When a conversation's prompt cache runs out: its `cacheTtlMs` after its
- *  last write (a turn's launch or end). Undefined when it keeps none. */
-export function cacheExpiresAt(rec: Pick<ConversationRecord, "updatedAt" | "cacheTtlMs">): string | undefined {
-  const at = Date.parse(rec.updatedAt);
-  return rec.cacheTtlMs && !Number.isNaN(at) ? new Date(at + rec.cacheTtlMs).toISOString() : undefined;
+/** When a conversation's guaranteed prompt cache runs out: its `cacheTtlMs`
+ *  after `cacheAt` (or `updatedAt` on a legacy record without `cacheAt`).
+ *  Undefined when no guaranteed TTL applies. */
+export function cacheExpiresAt(rec: Pick<ConversationRecord, "updatedAt" | "cacheAt" | "cacheTtlMs">): string | undefined {
+  if (!rec.cacheTtlMs || !(rec.cacheTtlMs > 0)) return undefined;
+  const at = Date.parse(rec.cacheAt ?? rec.updatedAt);
+  return !Number.isNaN(at) ? new Date(at + rec.cacheTtlMs).toISOString() : undefined;
+}
+
+/** The active cache mode for a conversation (`"timed"` when a guaranteed TTL
+ *  applies, `"implicit"` for best-effort automatic caching; undefined when
+ *  no known cache applies). */
+export function cacheModeOf(rec: Pick<ConversationRecord, "cacheModel" | "cacheTtlMs">): "timed" | "implicit" | undefined {
+  if (rec.cacheTtlMs && rec.cacheTtlMs > 0) return "timed";
+  if (!rec.cacheModel) return undefined;
+  const parsed = splitCanonicalModel(rec.cacheModel);
+  if (!parsed) return undefined;
+  return promptCachePolicy(parsed.provider, parsed.modelId).mode === "implicit" ? "implicit" : undefined;
+}
+
+/** Does `rec` hold a live, guaranteed prompt cache for a turn running on
+ *  canonical `model` at `now`? False when no guaranteed TTL applies, when it
+ *  expired, when `model` does not use a timed cache, or when `model` differs
+ *  from `rec.cacheModel` (switching models starts cold). A legacy record with
+ *  `cacheTtlMs` and no `cacheModel` still holds until its timer expires for
+ *  timed models. */
+export function isTimedCacheWarm(
+  rec: Pick<ConversationRecord, "updatedAt" | "cacheAt" | "cacheTtlMs" | "cacheModel">,
+  model: string | undefined,
+  now = Date.now(),
+): boolean {
+  const expires = cacheExpiresAt(rec);
+  if (!expires) return false;
+  const expiresMs = Date.parse(expires);
+  if (Number.isNaN(expiresMs) || expiresMs <= now) return false;
+  if (model) {
+    const parsed = splitCanonicalModel(model);
+    if (!parsed || promptCachePolicy(parsed.provider, parsed.modelId).mode !== "timed") return false;
+    if (rec.cacheModel && rec.cacheModel !== model) return false;
+  }
+  return true;
 }
 
 /** `v` when it is an effort a conversation may be held at, else undefined. */
@@ -138,23 +181,12 @@ export interface Delivery extends TurnJob {
   artifacts: ArtifactRef[];
 }
 
+// Still importable from here; src/run-details.ts holds them.
+export { turnDetails, type TurnDetails };
+
 /** `job/start` / `job/continue` as an event names them: an agent's tool call
  *  (`tool:job_start`), or a step. The kit's `assistantJobs` reads the same. */
 const JOB_TOOL = /^(tool:)?job[_/](start|continue)$/;
-
-/** A tool call's logged `output` or `input`: the JSON text the model was
- *  handed, an object only when a caller wrote one. */
-function objectOf(v: unknown): Record<string, unknown> | undefined {
-  if (typeof v === "string") {
-    try {
-      const parsed: unknown = JSON.parse(v);
-      return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-  return v && typeof v === "object" ? (v as Record<string, unknown>) : undefined;
-}
 
 /** The jobs a turn's log shows it started or continued. */
 export function turnJobs(events: readonly RunEvent[]): TurnJob[] {
@@ -210,23 +242,32 @@ export interface ConversationRecord {
    *  continued again moves to the end). Absent on a record from before
    *  they were kept: filled in when it is next listed. */
   jobs?: string[];
-  /** The graph node it is about (a ref_id), when `conversation/start`
-   *  started it about one (plans/package-seams.md §7): what
-   *  `list { about }` finds. */
-  about?: string;
+  /** The nodes it is ABOUT (plans/work-about-a-node.md, src/about.ts):
+   *  linked by `conversation/start { about }` (plans/package-seams.md §7) or
+   *  `about/link`, a removed one kept marked. What `list { about }` finds. A
+   *  record from before the list keeps one node's ref_id. */
+  about?: AboutLink[] | string;
   /** The package whose workflow or page started it (`conversation/start`):
    *  shown as "from <package>". */
   from?: string;
   /** Its EFFORT: the `params.reasoning` its first turn launched with, when
-   *  that is one of `CONVERSATION_EFFORTS`. Held while its prompt cache is
-   *  warm — every later turn, wake and job of it runs at this level,
-   *  whatever its launch sends (createStrut's launcher), so the cache holds —
-   *  and a person's turn after the cache ran out (`cacheExpiresAt`) may
-   *  choose again. Absent: no turn chose one, and each launch's own knob
-   *  stands. */
+   *  that is one of `CONVERSATION_EFFORTS`. Held while a guaranteed timed
+   *  prompt cache is warm on the same model — every wake and job of it runs
+   *  at this level too (createStrut's launcher) — and a person's turn may
+   *  choose again when switching models, when the model has no timed cache,
+   *  or after `cacheExpiresAt`. Absent: no turn chose one, and each launch's
+   *  own knob stands. */
   reasoning?: ConversationEffort;
-  /** How long its turns keep the prompt cache warm, in ms: the latest
-   *  launch's (its workflow's agent `cacheTtl`). */
+  /** Canonical `<provider>/<modelId>` that owns the active prompt cache.
+   *  Updated only when a non-ACP turn commits a real model call. */
+  cacheModel?: string;
+  /** When the active prompt cache was last written/refreshed by a real model
+   *  call (ISO, separate from `updatedAt`). Absent on legacy records (which
+   *  fall back to `updatedAt` when `cacheTtlMs` is set). */
+  cacheAt?: string;
+  /** Guaranteed prompt-cache lifetime in ms, set ONLY when `cacheModel` has a
+   *  timed cache (`mode === "timed"`). Cleared when switching to a
+   *  best-effort/no-cache provider or ACP agent. */
   cacheTtlMs?: number;
   /** Its CODING AGENT: the `input.agent` its first turn launched with
    *  (plans/agent-containers.md §9.1). Fixed from then on: every later turn
@@ -234,6 +275,15 @@ export interface ConversationRecord {
    *  (createStrut's launcher), since another agent cannot continue the
    *  agent's own thread. Absent: its first turn named none. */
   agent?: string;
+  /** Latest waiting question from a conversation turn, cleared on the next
+   *  person turn (and merged with waiting job questions in `list`). */
+  asking?: ConversationAsk;
+  /** Latest ready deliverable from a conversation turn (merged with job
+   *  deliverables in `list`). */
+  deliverable?: ConversationDeliverable;
+  /** When a person last launched a turn (non-wake), so older job asks from
+   *  before the person's reply are not resurfaced. */
+  lastUserAt?: string;
 }
 
 /** One person's row for a conversation: the record's facts and their own
@@ -256,18 +306,33 @@ export interface ConversationEntry {
   /** Who took its first turn. In an admin's Everyone, for a row from before
    *  it was kept, the actor its id is under. */
   startedBy?: string;
-  /** The record's `about`, `from`, `reasoning` and `agent`. */
-  about?: string;
+  /** The nodes its live links name (the record's `about`). A row from
+   *  before the list keeps one ref_id. */
+  about?: string[] | string;
+  /** The record's `from`, `reasoning` and `agent`. */
   from?: string;
   reasoning?: ConversationEffort;
   agent?: string;
-  /** When its prompt cache runs out (`cacheExpiresAt`): its effort may be
-   *  chosen again from then. */
+  /** Canonical `<provider>/<modelId>` that owns the active prompt cache. */
+  cacheModel?: string;
+  /** Prompt-cache mode for the active cache (`"timed"` when a guaranteed TTL
+   *  applies, `"implicit"` for automatic best-effort caching; omitted when none). */
+  cacheMode?: "timed" | "implicit";
+  /** When its guaranteed prompt cache runs out (`cacheExpiresAt`): omitted
+   *  when no guaranteed TTL applies. */
   cacheExpiresAt?: string;
+  /** Waiting question recorded on the conversation's own turn. */
+  asking?: ConversationAsk;
+  /** Ready deliverable recorded on the conversation's own turn. */
+  deliverable?: ConversationDeliverable;
+  /** When a person last launched a turn in this conversation. */
+  lastUserAt?: string;
 }
 
 /** A row of `conversation/list`. */
-export interface ConversationListItem extends Omit<ConversationEntry, "jobs"> {
+export interface ConversationListItem extends Omit<ConversationEntry, "jobs" | "about" | "lastUserAt"> {
+  /** The nodes it is about, by ref_id. */
+  about?: string[];
   /** Something happened since `seenAt`. */
   unread: boolean;
   /** A turn of it is in flight in this process. */
@@ -294,10 +359,48 @@ export interface ConversationJob {
   running?: true;
   /** The pull requests its turns delivered, the newest first, each once. */
   prs?: ConversationPr[];
+  /** A question the job's newest settled turn stopped on. */
+  asking?: ConversationAsk;
+  /** The newest ready deliverable the job's settled turns produced. */
+  deliverable?: ConversationDeliverable;
+}
+
+/** A question a conversation (or one of its jobs) is waiting on the person to answer. */
+export interface ConversationAsk {
+  /** One-line question text (whitespace collapsed, capped for list rows). */
+  text: string;
+  /** When it was asked (ISO timestamp). */
+  at: string;
+  /** When a job stopped on the question: its id and title. */
+  job?: string;
+  jobTitle?: string;
+  /** When the question asks for a secret (`ask.secret`): its NAME. */
+  secret?: string;
+}
+
+/** A ready deliverable a conversation (or one of its jobs) produced. */
+export interface ConversationDeliverable {
+  id: string;
+  kind: string;
+  title: string;
+  label?: string;
+  summary?: string;
+  /** Resolved strut path (`/jobs/<job>/files/…`, `/artifacts/<runId>/…`) or URL. */
+  url?: string;
+  /** Published app reference (`kind: "app"`). */
+  app?: { name: string; version?: string; input?: Record<string, string> };
+  /** Another strut's deliverable. */
+  peer?: string;
+  via?: string;
+  job?: string;
+  path?: string;
+  /** When it was delivered (ISO timestamp). */
+  at: string;
 }
 
 /** A pull request a job delivered (an artifact of kind `pull_request`), as
- *  the job reported it; its live state is the PR card's (`github/pr-status`). */
+ *  the job reported it; its live state is the PR card's
+ *  (`git/pull-request-status`). */
 export interface ConversationPr {
   url: string;
   title?: string;
@@ -308,11 +411,9 @@ export interface ConversationPr {
   state?: string;
 }
 
-/** A GitHub pull request's address in a URL. */
-const PR_URL = /^https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/;
-
 /** The pull requests among a run output's `artifacts` — `kind:
- *  "pull_request"` with a GitHub link — each once. */
+ *  "pull_request"` with a pull request's link on any forge
+ *  (`pullRequestAt`) — each once. */
 export function pullRequestsOf(output: unknown): ConversationPr[] {
   const list = (output as { artifacts?: unknown } | null | undefined)?.artifacts;
   if (!Array.isArray(list)) return [];
@@ -321,18 +422,118 @@ export function pullRequestsOf(output: unknown): ConversationPr[] {
     if (a?.["kind"] !== "pull_request") continue;
     const content = objectOf(a["content"]);
     const url = typeof a["url"] === "string" ? a["url"] : typeof content?.["url"] === "string" ? content["url"] : "";
-    const m = PR_URL.exec(url);
-    if (!m || out.some((p) => p.repo === m[1] && p.number === Number(m[2]))) continue;
+    const pr = pullRequestAt(url);
+    if (!pr || out.some((p) => p.url === pr.url)) continue;
     const state = content?.["state"];
     out.push({
-      url: `https://github.com/${m[1]}/pull/${m[2]}`,
+      url: pr.url,
       ...(typeof a["title"] === "string" && a["title"] ? { title: a["title"] } : {}),
-      repo: m[1]!,
-      number: Number(m[2]),
+      repo: pr.repo,
+      number: pr.number,
       ...(typeof state === "string" ? { state } : {}),
     });
   }
   return out;
+}
+
+const SKIP_DELIVERABLE_KINDS = new Set(["pull_request", "claims", "log", "json", "code", "diff", "yaml"]);
+const MEDIA_DELIVERABLE_KINDS = new Set(["image", "walkthrough", "video", "audio"]);
+
+/** One-line summary of a waiting question for list rows. */
+export function askLineOf(raw: string, max = 200): string {
+  const text = raw.replace(/\s+/g, " ").trim();
+  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+}
+
+function safeRelPath(raw: string): string | null {
+  const cleaned = raw.trim().replace(/^\.?\//, "");
+  if (!cleaned || cleaned.split("/").some((seg) => seg === ".." || seg === "")) return null;
+  return cleaned;
+}
+
+/** The primary ready deliverable among a run output's `artifacts` (excluding
+ *  pull requests, claims and reference logs/diffs/JSON), preferring primary
+ *  user-facing artifacts (pages, docs, reports, apps, requirements) over
+ *  verification screenshots/media. Pure — no filesystem reads. */
+export function deliverableOf(output: unknown, opts: { runId: string; job?: string; at: string }): ConversationDeliverable | undefined {
+  const list = (output as { artifacts?: unknown } | null | undefined)?.artifacts;
+  if (!Array.isArray(list)) return undefined;
+  let primary: ConversationDeliverable | undefined;
+  let secondary: ConversationDeliverable | undefined;
+  for (const a of list as Array<Record<string, unknown>>) {
+    if (!a || typeof a !== "object") continue;
+    const rawPath = typeof a["path"] === "string" ? a["path"].trim() : "";
+    const rawUrl = typeof a["url"] === "string" ? a["url"].trim() : "";
+    const rawApp = a["app"];
+    const appName = typeof rawApp === "string" ? rawApp.trim() : typeof objectOf(rawApp)?.["name"] === "string" ? String(objectOf(rawApp)!["name"]).trim() : "";
+    const peer = typeof a["peer"] === "string" && a["peer"].trim() ? a["peer"].trim() : undefined;
+    const rawKind = typeof a["kind"] === "string" && a["kind"].trim() ? a["kind"].trim() : "";
+    const kind = appName ? "app" : rawKind || (rawPath ? artifactKind(rawPath) : rawUrl ? "url" : "");
+    if (!kind || SKIP_DELIVERABLE_KINDS.has(kind)) continue;
+
+    let url: string | undefined;
+    let app: ConversationDeliverable["app"];
+    let path: string | undefined;
+    let peerJob: string | undefined;
+    let via: string | undefined;
+
+    if (peer) {
+      if (rawPath) path = rawPath;
+      if (rawUrl) url = rawUrl;
+      if (typeof a["job"] === "string" && a["job"].trim()) peerJob = a["job"].trim();
+      if (typeof a["via"] === "string" && a["via"].trim()) via = a["via"].trim();
+      if (!path && !url) continue;
+    } else if (appName) {
+      const appObj = objectOf(rawApp);
+      const version = typeof a["version"] === "string" && a["version"].trim()
+        ? a["version"].trim()
+        : typeof appObj?.["version"] === "string" && String(appObj["version"]).trim()
+          ? String(appObj["version"]).trim()
+          : undefined;
+      const rawInput = objectOf(a["input"]) ?? objectOf(appObj?.["input"]);
+      const input = rawInput
+        ? Object.fromEntries(Object.entries(rawInput).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, String(v)]))
+        : undefined;
+      app = { name: appName, ...(version ? { version } : {}), ...(input && Object.keys(input).length ? { input } : {}) };
+    } else if (rawUrl) {
+      url = rawUrl;
+    } else if (rawPath) {
+      const rel = safeRelPath(rawPath);
+      if (!rel) continue;
+      url = opts.job ? `/jobs/${encodeURIComponent(opts.job)}/files/${rel}` : `/artifacts/${encodeURIComponent(opts.runId)}/${rel}`;
+      path = rel;
+    } else {
+      continue;
+    }
+
+    const title = typeof a["title"] === "string" && a["title"].trim()
+      ? a["title"].trim()
+      : app?.name ?? (path ? path.split("/").pop() || path : url || kind);
+    const id = typeof a["id"] === "string" && a["id"].trim() ? a["id"].trim() : path || url || app?.name || title;
+    const label = typeof a["label"] === "string" && a["label"].trim() ? a["label"].trim() : undefined;
+    const summary = typeof a["summary"] === "string" && a["summary"].trim() ? askLineOf(a["summary"], 160) : undefined;
+    const item: ConversationDeliverable = {
+      id,
+      kind,
+      title,
+      ...(label ? { label } : {}),
+      ...(summary ? { summary } : {}),
+      ...(url ? { url } : {}),
+      ...(app ? { app } : {}),
+      ...(peer ? { peer } : {}),
+      ...(via ? { via } : {}),
+      ...(peerJob ? { job: peerJob } : opts.job ? { job: opts.job } : {}),
+      ...(path ? { path } : {}),
+      at: opts.at,
+    };
+    if (MEDIA_DELIVERABLE_KINDS.has(kind)) {
+      if (!secondary) secondary = item;
+    } else {
+      primary = item;
+      break;
+    }
+  }
+  return primary ?? secondary;
 }
 
 /** A conversation's jobs after more turns: each turn's jobs, a job seen
@@ -368,6 +569,9 @@ export interface ConversationTurn {
   /** A wake's job run(s) on this strut, each with what it delivered: what
    *  the person sees under the reply, so the reply need not list it. */
   delivered?: Delivery[];
+  /** Every job run this wake woke on is a local job that stopped with an
+   *  `ask`, so its JobCard already displays the question. */
+  wakeAsked?: true;
   /** The files the person attached, each where the turn's run keeps it
    *  (`path`, read with `run/files` on the turn's run). */
   attachments?: Array<Pick<RunAttachment, "name" | "mediaType" | "size" | "path">>;
@@ -381,58 +585,15 @@ export interface ConversationTurn {
   jobs: TurnJob[];
   /** What the turn's run took, once it settled (`turnDetails`). */
   details?: TurnDetails;
-}
-
-/** What a settled turn's run took, read off its summary and log: what a
- *  person sees behind a turn when they ask for its details. */
-export interface TurnDetails {
-  startedAt: string;
-  finishedAt: string;
-  durationMs: number;
-  /** The model and effort its agent ran on, as resolved at its start (a
-   *  turn on the default model names the model it got). A turn a coding
-   *  agent took over ACP names the model the agent said it ran on (the step's
-   *  output `model.name`), else the agent, and no effort: strut's own
-   *  `params.model` and `reasoning` never reach it. */
-  model?: string;
-  reasoning?: string;
-  modelCalls?: number;
-  tokens?: number;
-  /** Dollars. */
-  cost?: number;
-  /** Calls per tool its agents made (`tool:<type>` steps), by tool. */
-  tools?: Record<string, number>;
-}
-
-/** A settled run's details (`TurnDetails`): its timing and spend from the
- *  summary, the model and effort from its first agent step's config — or,
- *  on a coding agent over ACP (its `agent`), the model its output names. */
-export function turnDetails(summary: RunSummary, events: readonly RunEvent[]): TurnDetails {
-  const start = events.find((e) => e.type === "step.start" && e.stepType === "agent");
-  const agent = objectOf(start?.["input"]);
-  const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
-  const coding = text(agent?.["agent"]);
-  const ran = coding ? objectOf(objectOf(events.find((e) => e.type === "step.end" && e.path === start!.path)?.["output"])?.["model"]) : undefined;
-  const model = coding ? (text(ran?.["name"]) ?? coding) : text(agent?.["model"]);
-  const reasoning = coding ? undefined : text(agent?.["reasoning"]);
-  const tools: Record<string, number> = {};
-  for (const [type, n] of Object.entries(summary.stepCounts ?? {})) {
-    if (type.startsWith("tool:")) tools[type.slice(5)] = n.success + n.error;
-  }
-  const spent = summary.totals;
-  return {
-    startedAt: summary.startedAt,
-    finishedAt: summary.finishedAt,
-    durationMs: summary.durationMs,
-    ...(model ? { model } : {}),
-    ...(reasoning ? { reasoning } : {}),
-    ...(spent ? { modelCalls: spent.modelCalls, tokens: spent.usage.totalTokens, cost: spent.cost } : {}),
-    ...(Object.keys(tools).length ? { tools } : {}),
-  };
+  /** The Concepts its run read or was given, in the order it first did
+   *  (`runConcepts`): what a page names under the reply. */
+  concepts?: RunConcept[];
 }
 
 export interface ConversationView {
   conversation: ConversationListItem;
+  /** Its live links (src/about.ts): `conversation/get` names each node. */
+  about?: AboutLink[];
   /** Who took a turn in it. */
   participants: string[];
   /** Newest first. */
@@ -516,6 +677,11 @@ export interface ConversationStart {
   runId: string;
 }
 
+/** `link`: one conversation's link to a node made or removed. */
+export interface ConversationLink extends AboutChange {
+  session: string;
+}
+
 export interface ConversationsCapability {
   /** A new conversation whose first turn is a PREPARED one: the person's
    *  message, strut's fixed reply, the job started — awaited, so the job's
@@ -527,6 +693,10 @@ export interface ConversationsCapability {
   update(q: ConversationUpdate, by: ConversationViewer): Promise<ConversationListItem>;
   /** A new session with the source's messages, so the agent remembers. */
   fork(q: { session: string; id?: string }, by: ConversationViewer): Promise<ConversationListItem>;
+  /** Link the conversation to a node, or unlink it (src/about.ts
+   *  `changeLinks`): its live links after. A person's (`viewer`) must be
+   *  one they may read; a workflow's run may link any. */
+  link(q: ConversationLink, by: AboutBy & { viewer?: ConversationViewer }): Promise<AboutLink[]>;
   /** The conversations whose record changed at or after `since` (ISO 8601),
    *  whoever's list they are in, newest first: for strut's own work over
    *  them (the dream, `dream/turns`), never a person's list. Read off the
@@ -552,12 +722,13 @@ export interface Conversations extends ConversationsCapability {
        *  a record. */
       opens?: { title?: string; about?: string; from?: string };
       /** The launch's `params.reasoning`: the conversation's effort when
-       *  this is its first turn, or a person's turn after its prompt cache
-       *  ran out (`ConversationRecord.reasoning`). */
+       *  this is its first turn, or a person's turn with no warm timed cache
+       *  for this turn's model (`ConversationRecord.reasoning`). */
       reasoning?: unknown;
-      /** How long the launch's workflow keeps the prompt cache warm, in ms
-       *  (`ConversationRecord.cacheTtlMs`). */
-      cacheTtlMs?: number;
+      /** The launch's resolved canonical `<provider>/<modelId>` (absent for
+       *  ACP turns): compared against `cacheModel` and checked for timed cache
+       *  behavior when deciding whether effort is locked. */
+      model?: string;
       /** The launch's `input.agent`: the conversation's agent when this is
        *  its first turn (`ConversationRecord.agent`). */
       agent?: unknown;
@@ -592,6 +763,8 @@ export interface ConversationsDeps {
   /** A live run's state (`running`, `paused`), else undefined. */
   liveState(workflow: string, runId: string): string | undefined;
   artifactRefs(runId: string, output: unknown, job: string | undefined): Promise<ArtifactRef[] | undefined>;
+  /** Enriches `turns[].concepts` with seeded status for historical logs. */
+  conceptSources?: Pick<ConceptSources, "fromGitByRefs">;
 }
 
 // ── files ──────────────────────────────────────────────────────────────────
@@ -612,6 +785,8 @@ async function writeJson(file: string, value: unknown): Promise<void> {
 }
 
 const keyOf = (by: ConversationViewer) => by.actor ?? "";
+/** A row's nodes: a list, or one ref_id on a row from before the list. */
+const nodesOf = (v: unknown): string[] => (typeof v === "string" ? (v ? [v] : []) : Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 /** A host's conversation (`host/<name>/…`) is nobody's own: the host opened
  *  it, and it is listed for each person who took a turn in it. */
 const isOwn = (id: string, actor: string | undefined) => !!actor && !hostOfSession(id) && (id === actor || id.startsWith(`${actor}/`));
@@ -623,6 +798,8 @@ type Facts = Omit<ConversationEntry, "archived" | "seenAt">;
 
 function factsOf(rec: ConversationRecord): Facts {
   const last = rec.turns[rec.turns.length - 1];
+  const mode = cacheModeOf(rec);
+  const expires = cacheExpiresAt(rec);
   return {
     id: rec.id,
     title: rec.title,
@@ -634,11 +811,16 @@ function factsOf(rec: ConversationRecord): Facts {
     ...(rec.forkedFrom ? { forkedFrom: rec.forkedFrom } : {}),
     ...(rec.jobs ? { jobs: rec.jobs } : {}),
     ...(rec.turns[0]?.by ? { startedBy: rec.turns[0].by } : {}),
-    ...(rec.about ? { about: rec.about } : {}),
+    ...(aboutNodes(rec.about).length ? { about: aboutNodes(rec.about) } : {}),
     ...(rec.from ? { from: rec.from } : {}),
     ...(rec.reasoning ? { reasoning: rec.reasoning } : {}),
     ...(rec.agent ? { agent: rec.agent } : {}),
-    ...(cacheExpiresAt(rec) ? { cacheExpiresAt: cacheExpiresAt(rec)! } : {}),
+    ...(rec.cacheModel ? { cacheModel: rec.cacheModel } : {}),
+    ...(mode ? { cacheMode: mode } : {}),
+    ...(expires ? { cacheExpiresAt: expires } : {}),
+    ...(rec.asking ? { asking: rec.asking } : {}),
+    ...(rec.deliverable ? { deliverable: rec.deliverable } : {}),
+    ...(rec.lastUserAt ? { lastUserAt: rec.lastUserAt } : {}),
   };
 }
 
@@ -690,6 +872,10 @@ export function createConversations(deps: ConversationsDeps): Conversations {
   };
   /** The rev of each record written in this process: `wait` polls it. */
   const revs = new Map<string, number>();
+  /** Prompts of newly launched turns until `run.start` / summary flushes to
+   *  disk: `launched()` bumps `rev` before `runWorkflow()` writes `run.start`,
+   *  so a poll waking in that window still reads the person's message. */
+  const launchedPrompts = new Map<string, string>();
   /** Settled turns, read once: a settled run never changes. Proposals are
    *  read each time (a person decides them later). */
   const settled = new Map<string, Omit<ConversationTurn, "turn" | "proposals">>();
@@ -730,6 +916,19 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       turns.push({ runId: t.runId, workflow: t.workflow, at: t.at, ...(by ? { by } : {}), ...(t.wake ? { wake: true as const } : {}), status: "success" });
     }
     const owner = ownerOf(id);
+    const lastEffective = [...lines].reverse().find((t) => t.provider === "acp" || (t.count > 0 && !t.scripted));
+    let cacheFields: Pick<ConversationRecord, "cacheModel" | "cacheAt" | "cacheTtlMs"> = {};
+    if (lastEffective && lastEffective.provider && lastEffective.provider !== "acp" && lastEffective.model) {
+      const provider = lastEffective.provider;
+      const modelId = lastEffective.model.startsWith(`${provider}/`) ? lastEffective.model.slice(provider.length + 1) : lastEffective.model;
+      const wf = await deps.getWorkflow(lastEffective.workflow).catch(() => null);
+      const ttlMs = promptCachePolicy(provider, modelId, flowCacheTtl(wf)).ttlMs;
+      cacheFields = {
+        cacheModel: `${provider}/${modelId}`,
+        cacheAt: lastEffective.cacheAt ?? lastEffective.at,
+        ...(ttlMs ? { cacheTtlMs: ttlMs } : {}),
+      };
+    }
     return {
       id,
       title: titleOf(await firstPrompt(lines.find((t) => !t.wake))),
@@ -738,6 +937,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       rev: 1,
       viewers: [...new Set([...turns.map((t) => t.by ?? ""), ...(owner ? [owner] : [])])],
       turns,
+      ...cacheFields,
     };
   };
 
@@ -882,12 +1082,15 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     return itemOf(idx?.conversations[rec.id] ?? factsOf(rec));
   };
 
-  const itemOf = ({ jobs: _jobs, ...e }: ConversationEntry): ConversationListItem => {
+  const itemOf = ({ jobs: _jobs, about, lastUserAt: _lastUserAt, asking, ...e }: ConversationEntry): ConversationListItem => {
     const host = hostOfSession(e.id);
+    const isRunning = deps.running(e.id);
     return {
       ...e,
+      ...(nodesOf(about).length ? { about: nodesOf(about) } : {}),
       unread: !e.seenAt || e.seenAt < e.updatedAt,
-      ...(deps.running(e.id) ? { running: true as const } : {}),
+      ...(isRunning ? { running: true as const } : {}),
+      ...(!isRunning && asking ? { asking } : {}),
       ...(host ? { host } : {}),
     };
   };
@@ -926,47 +1129,101 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       .finally(() => backfilling.delete(id));
   };
 
-  /** A settled job run's pull requests, read once. */
-  const prsByRun = new Map<string, ConversationPr[]>();
-  const prsOfRun = async (r: JobRun): Promise<ConversationPr[]> => {
-    const hit = prsByRun.get(r.runId);
+  /** A settled job run's pull requests, ask and ready deliverable, read once. */
+  interface JobRunBrief {
+    prs: ConversationPr[];
+    ask?: { text: string; at: string; secret?: string };
+    deliverable?: ConversationDeliverable;
+  }
+  const runBriefs = new Map<string, JobRunBrief>();
+  const briefOfRun = async (r: JobRun, job: string): Promise<JobRunBrief> => {
+    const hit = runBriefs.get(r.runId);
     if (hit) return hit;
     const summary = await deps.store.getRunSummary(r.workflow, r.runId).catch(() => null);
-    if (!summary) return [];
+    if (!summary) return { prs: [] };
+    const at = summary.finishedAt ?? r.at ?? new Date().toISOString();
     const prs = summary.status === "success" ? pullRequestsOf(summary.output) : [];
-    if (prsByRun.size >= PR_CACHE_MAX) prsByRun.delete(prsByRun.keys().next().value!);
-    prsByRun.set(r.runId, prs);
-    return prs;
+    const reply = summary.status === "success" ? replyOf(summary.output) : {};
+    const ask = reply.ask ? { text: askLineOf(reply.ask), at, ...(reply.secret ? { secret: reply.secret } : {}) } : undefined;
+    const deliverable = summary.status === "success" ? deliverableOf(summary.output, { runId: r.runId, job, at }) : undefined;
+    const brief: JobRunBrief = { prs, ...(ask ? { ask } : {}), ...(deliverable ? { deliverable } : {}) };
+    if (runBriefs.size >= PR_CACHE_MAX) runBriefs.delete(runBriefs.keys().next().value!);
+    runBriefs.set(r.runId, brief);
+    return brief;
   };
 
   /** A job as a row shows it: its record's title, whether a turn of it is
-   *  live here, and the pull requests its turns delivered. */
+   *  live here, the pull requests its turns delivered, any active question
+   *  from its newest settled turn, and its newest ready deliverable. */
   const jobBrief = async (job: string): Promise<ConversationJob> => {
     const rec = await readJobRecord(jobRoot(deps.dataDir, job)).catch(() => null);
     const turns = (rec?.runs ?? []).filter((r) => !r.parentRunId);
     const running = turns.slice(-3).some((r) => deps.liveState(r.workflow, r.runId) !== undefined);
     const prs: ConversationPr[] = [];
+    let asking: ConversationAsk | undefined;
+    let deliverable: ConversationDeliverable | undefined;
     for (let i = turns.length - 1; i >= 0; i--) {
-      for (const p of await prsOfRun(turns[i]!)) if (!prs.some((q) => q.url === p.url)) prs.push(p);
+      const b = await briefOfRun(turns[i]!, job);
+      for (const p of b.prs) if (!prs.some((q) => q.url === p.url)) prs.push(p);
+      if (i === turns.length - 1 && !running && b.ask) {
+        asking = {
+          text: b.ask.text,
+          at: b.ask.at,
+          job,
+          ...(rec?.title ? { jobTitle: rec.title } : {}),
+          ...(b.ask.secret ? { secret: b.ask.secret } : {}),
+        };
+      }
+      if (!deliverable && b.deliverable) deliverable = b.deliverable;
     }
-    return { job, ...(rec?.title ? { title: rec.title } : {}), ...(running ? { running: true as const } : {}), ...(prs.length ? { prs } : {}) };
-  };
-
-  const withJobBriefs = async (item: ConversationListItem, ids: readonly string[] | undefined): Promise<ConversationListItem> => {
-    if (!ids?.length) return item;
-    const newest = ids.slice(-CONVERSATION_ROW_JOBS).reverse();
     return {
-      ...item,
-      jobs: await Promise.all(newest.map(jobBrief)),
-      ...(ids.length > newest.length ? { moreJobs: ids.length - newest.length } : {}),
+      job,
+      ...(rec?.title ? { title: rec.title } : {}),
+      ...(running ? { running: true as const } : {}),
+      ...(prs.length ? { prs } : {}),
+      ...(asking ? { asking } : {}),
+      ...(deliverable ? { deliverable } : {}),
     };
   };
 
-  /** What the job runs a wake woke on delivered, each read from its own
-   *  run (the workflow from the job's record). Another strut's is not here. */
-  const deliveredBy = async (mark: WakeMark): Promise<Delivery[]> => {
+  const withJobBriefs = async (
+    item: ConversationListItem,
+    ids: readonly string[] | undefined,
+    lastUserAt?: string,
+  ): Promise<ConversationListItem> => {
+    if (!ids?.length) return item;
+    const newest = ids.slice(-CONVERSATION_ROW_JOBS).reverse();
+    const jobs = await Promise.all(newest.map(jobBrief));
+    let asking = item.running ? undefined : item.asking;
+    if (!item.running) {
+      for (const j of jobs) {
+        if (!j.asking || j.running) continue;
+        if (lastUserAt && j.asking.at < lastUserAt) continue;
+        if (!asking || j.asking.at > asking.at) asking = j.asking;
+      }
+    }
+    let deliverable = item.deliverable;
+    for (const j of jobs) {
+      if (!j.deliverable) continue;
+      if (!deliverable || j.deliverable.at > deliverable.at) deliverable = j.deliverable;
+    }
+    return {
+      ...item,
+      jobs,
+      ...(ids.length > newest.length ? { moreJobs: ids.length - newest.length } : {}),
+      ...(asking ? { asking } : {}),
+      ...(deliverable ? { deliverable } : {}),
+    };
+  };
+
+  /** What the job runs a wake woke on delivered, and whether every woken item
+   *  is a local job that stopped with an `ask` (so its card owns the question).
+   *  Another strut's is not here. */
+  const wakeJobsOf = async (mark: WakeMark): Promise<{ delivered: Delivery[]; asked: boolean }> => {
     const out: Delivery[] = [];
-    for (const w of [mark, ...(mark.also ?? [])]) {
+    const items = [mark, ...(mark.also ?? [])];
+    let askedCount = 0;
+    for (const w of items) {
       // A decision delivered nothing new: its card is in the thread.
       if (w.peer || w.proposal || !w.job) continue;
       const rec = await readJobRecord(jobRoot(deps.dataDir, w.job)).catch(() => null);
@@ -976,11 +1233,14 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       const output = summary
         ? summary.status === "success" ? summary.output : undefined
         : (await deps.store.getRunEvents(workflow, w.runId).catch(() => [] as RunEvent[])).find((e) => e.type === "run.end")?.["output"];
+      if (output !== undefined && replyOf(output).ask) askedCount++;
       const artifacts = output === undefined ? undefined : await deps.artifactRefs(w.runId, output, w.job).catch(() => undefined);
       if (artifacts?.length) out.push({ job: w.job, runId: w.runId, workflow, artifacts });
     }
-    return out;
+    return { delivered: out, asked: items.length > 0 && askedCount === items.length };
   };
+
+  const deliveredBy = async (mark: WakeMark): Promise<Delivery[]> => (await wakeJobsOf(mark)).delivered;
 
   /** One turn, read from its run. */
   const readTurn = async (t: ConversationRun): Promise<Omit<ConversationTurn, "turn" | "proposals">> => {
@@ -1004,15 +1264,21 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     const reply = ended ? replyOf(output) : {};
     const job = summary?.job ?? (start?.["job"] as string | undefined);
     const artifacts = ended === "success" ? await deps.artifactRefs(t.runId, output, job).catch(() => undefined) : undefined;
-    const delivered = mark && ended ? await deliveredBy(mark) : undefined;
+    const woken = mark && ended ? await wakeJobsOf(mark) : undefined;
+    const delivered = woken?.delivered;
+    const concepts = await enrichRunConcepts(runConcepts(events), deps.conceptSources);
+    const inputPrompt = typeof input?.["prompt"] === "string" ? input["prompt"] : undefined;
+    const prompt = inputPrompt ?? (!summary && !start ? launchedPrompts.get(key) : undefined);
+    if (summary || start) launchedPrompts.delete(key);
     const turn: Omit<ConversationTurn, "turn" | "proposals"> = {
       runId: t.runId,
       workflow: t.workflow,
       at: t.at,
       ...(t.by ? { by: t.by } : {}),
       status: ended ?? deps.liveState(t.workflow, t.runId) ?? t.status ?? "stale",
-      ...(t.wake || mark ? { wake: mark ?? (true as const) } : typeof input?.["prompt"] === "string" ? { prompt: input["prompt"] } : {}),
+      ...(t.wake || mark ? { wake: mark ?? (true as const) } : prompt !== undefined ? { prompt } : {}),
       ...(delivered?.length ? { delivered } : {}),
+      ...(woken?.asked ? { wakeAsked: true as const } : {}),
       ...(attachments?.length ? { attachments } : {}),
       ...reply,
       ...(artifacts?.length ? { artifacts } : {}),
@@ -1020,6 +1286,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       jobs: turnJobs(events),
       // A parked run's summary is not its end.
       ...(summary && ended && summary.status !== "waiting" ? { details: turnDetails(summary, events) } : {}),
+      ...(concepts.length ? { concepts } : {}),
     };
     // Kept once its summary is written too: the log's end comes first, and a
     // turn read between the two (a view woken by the end) has no details yet.
@@ -1044,7 +1311,8 @@ export function createConversations(deps: ConversationsDeps): Conversations {
         id,
         (rec) => {
           if (rec?.turns.some((r) => r.runId === t.runId)) return false; // a resume
-          const now = new Date().toISOString();
+          const nowMs = Date.now();
+          const now = new Date(nowMs).toISOString();
           const owner = ownerOf(id);
           const opens = rec ? undefined : t.opens;
           const next: ConversationRecord = rec ?? {
@@ -1056,19 +1324,30 @@ export function createConversations(deps: ConversationsDeps): Conversations {
             viewers: owner ? [owner] : [],
             turns: [],
             jobs: [],
-            ...(opens?.about ? { about: opens.about } : {}),
+            // A package's: the person may unlink it, and the package not again.
+            ...(opens?.about ? { about: changeLinks(undefined, { node: opens.about }, { by: opens.from ?? by ?? "", auto: !!opens.from }, now) ?? [] } : {}),
             ...(opens?.from ? { from: opens.from } : {}),
           };
-          // Chosen by its first turn, and again by a person's turn once the
-          // prompt cache it was held for has run out (a wake keeps it).
-          const expires = next.turns.length ? cacheExpiresAt({ updatedAt: next.updatedAt, cacheTtlMs: next.cacheTtlMs ?? t.cacheTtlMs }) : undefined;
-          const open = !next.turns.length || (!t.wake && !!expires && expires <= now);
-          const effort = open ? conversationEffort(t.reasoning) : undefined;
-          if (effort) next.reasoning = effort;
-          if (t.cacheTtlMs) next.cacheTtlMs = t.cacheTtlMs;
           const agent = !next.turns.length && typeof t.agent === "string" ? t.agent.trim() : "";
           if (agent) next.agent = agent;
+          // Chosen by its first turn, and again by a person's turn whenever no
+          // earlier turn is still live and no guaranteed timed cache is warm
+          // for this turn's model (different model, non-timed model, or expired
+          // timer). Wakes always keep it.
+          const inFlight = next.turns.some((r) => !r.status && deps.liveState(r.workflow, r.runId) !== undefined);
+          const open = !next.turns.length || (!t.wake && !inFlight && !isTimedCacheWarm(next, t.model, nowMs));
+          const effort = open ? conversationEffort(t.reasoning) : undefined;
+          if (effort) next.reasoning = effort;
           next.turns.push({ runId: t.runId, workflow: t.workflow, at: now, ...(by ? { by } : {}), ...(t.wake ? { wake: true as const } : {}) });
+          if (!t.wake) {
+            next.lastUserAt = now;
+            delete next.asking;
+          }
+          if (!t.wake && typeof t.prompt === "string") {
+            const key = `${t.workflow}/${t.runId}`;
+            if (launchedPrompts.size >= TURN_CACHE_MAX) launchedPrompts.delete(launchedPrompts.keys().next().value!);
+            launchedPrompts.set(key, t.prompt);
+          }
           next.updatedAt = now;
           if (!next.title && !next.renamed && !t.wake) next.title = titleOf(t.prompt);
           if (!next.viewers.includes(by ?? "")) next.viewers.push(by ?? "");
@@ -1081,17 +1360,73 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     },
 
     async ended(id, runId, status) {
-      // The jobs it started, read from its log before the lock (a record
-      // from before they were kept reads every turn's).
+      // The jobs it started and its terminal output, read from its log before
+      // the lock (a record from before jobs were kept reads every turn's).
       const before = await readRecord(id);
       const turn = before?.turns.find((r) => r.runId === runId);
-      const jobs = turn ? (before!.jobs ? await jobsOfTurns([turn]) : await jobsOfTurns(before!.turns)) : [];
+      const runs = localRuns(deps.store);
+      let jobs: TurnJob[] = [];
+      let turnOutput: unknown;
+      type CacheUpdate = { clear: true } | { model: string; at: string; ttlMs?: number };
+      let cacheUpdate: CacheUpdate | undefined;
+      if (turn) {
+        const turnEvents = await runs.getRunEvents(turn.workflow, turn.runId).catch(() => [] as RunEvent[]);
+        jobs = before!.jobs ? turnJobs(turnEvents) : await jobsOfTurns(before!.turns);
+        if (status === "success") {
+          const endEv = turnEvents.find((e) => e.type === "run.end");
+          turnOutput = endEv ? endEv["output"] : (await runs.getRunSummary(turn.workflow, turn.runId).catch(() => null))?.output;
+        }
+        // Only advance cache state when a non-ACP, non-scripted turn committed
+        // a real model call to the session (failed/cancelled turns commit none).
+        const sessionLines = await deps.sessions.turns(id).catch(() => [] as SessionTurn[]);
+        const committed = sessionLines.filter((l) => l.runId === runId).at(-1);
+        if (committed) {
+          if (committed.provider === "acp") {
+            cacheUpdate = { clear: true };
+          } else if (committed.count > 0 && !committed.scripted && committed.provider && committed.model) {
+            const provider = committed.provider;
+            const modelId = committed.model.startsWith(`${provider}/`) ? committed.model.slice(provider.length + 1) : committed.model;
+            const wf = await deps.getWorkflow(turn.workflow).catch(() => null);
+            const ttlMs = promptCachePolicy(provider, modelId, flowCacheTtl(wf)).ttlMs;
+            cacheUpdate = {
+              model: `${provider}/${modelId}`,
+              at: committed.cacheAt ?? committed.at,
+              ...(ttlMs ? { ttlMs } : {}),
+            };
+          }
+        }
+      }
       await mutate(id, (rec) => {
         const turn = rec?.turns.find((r) => r.runId === runId);
         if (!rec || !turn) return false;
+        const now = new Date().toISOString();
         turn.status = status;
-        rec.updatedAt = new Date().toISOString();
+        rec.updatedAt = now;
         rec.jobs = withJobs(rec.jobs ?? [], [jobs]);
+        if (cacheUpdate) {
+          if ("clear" in cacheUpdate) {
+            delete rec.cacheModel;
+            delete rec.cacheAt;
+            delete rec.cacheTtlMs;
+          } else {
+            rec.cacheModel = cacheUpdate.model;
+            rec.cacheAt = cacheUpdate.at;
+            if (cacheUpdate.ttlMs) rec.cacheTtlMs = cacheUpdate.ttlMs;
+            else delete rec.cacheTtlMs;
+          }
+        }
+        if (status === "success" && turnOutput !== undefined) {
+          const reply = replyOf(turnOutput);
+          if (reply.ask) {
+            rec.asking = { text: askLineOf(reply.ask), at: now, ...(reply.secret ? { secret: reply.secret } : {}) };
+          } else if (!turn.wake) {
+            delete rec.asking;
+          }
+          const deliv = deliverableOf(turnOutput, { runId, at: now });
+          if (deliv) rec.deliverable = deliv;
+        } else if (!turn.wake) {
+          delete rec.asking;
+        }
         return rec;
       });
     },
@@ -1132,7 +1467,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
         // or not; the words may also name who started it, or its host.
         found = (await everyRow()).filter((e) => {
           const text = `${e.title} ${e.startedBy ?? ownerOf(e.id) ?? ""} ${hostOfSession(e.id) ?? ""}`.toLowerCase();
-          return words.every((w) => text.includes(w)) && (!q.about || e.about === q.about);
+          return words.every((w) => text.includes(w)) && (!q.about || nodesOf(e.about).includes(q.about));
         });
       } else {
         const idx = await readJson<{ conversations: Record<string, ConversationEntry> }>(viewerFile(keyOf(by)));
@@ -1142,7 +1477,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
         isTeam = new Set(team.map((e) => e.id));
         found = [...Object.values(mine), ...team]
           // The ones about a node, archived or not: a lookup, not the inbox.
-          .filter((e) => (q.about ? e.about === q.about : q.archived ? e.archived : !e.archived))
+          .filter((e) => (q.about ? nodesOf(e.about).includes(q.about) : q.archived ? e.archived : !e.archived))
           .filter((e) => words.every((w) => e.title.toLowerCase().includes(w)));
       }
       const rows = found.sort((a, b) => cursor(b).localeCompare(cursor(a))).filter((e) => !q.before || cursor(e) < q.before);
@@ -1151,7 +1486,11 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       for (const e of page) if (!e.jobs) backfillJobs(e.id);
       const conversations = await Promise.all(
         page.map(async (e) =>
-          withJobBriefs(by.everyone ? everyoneItem(e) : isTeam.has(e.id) ? { ...itemOf(e), unread: false, team: true as const } : itemOf(e), e.jobs),
+          withJobBriefs(
+            by.everyone ? everyoneItem(e) : isTeam.has(e.id) ? { ...itemOf(e), unread: false, team: true as const } : itemOf(e),
+            e.jobs,
+            e.lastUserAt,
+          ),
         ),
       );
       return { conversations, ...(rows.length > limit ? { next: cursor(page[page.length - 1]!) } : {}) };
@@ -1214,13 +1553,27 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       for (let i = page.length - 1; i >= 0; i--) {
         turns.push({ turn: start + i, ...reads[i]!, proposals: (byTurn.get(i) ?? []).map(briefOf) });
       }
+      const about = liveLinks(rec.about);
       return {
         conversation,
+        ...(about.length ? { about } : {}),
         participants: [...new Set(rec.turns.map((t) => t.by).filter((b): b is string => !!b))],
         turns,
         ...(start > 0 ? { next: start } : {}),
         rev: rec.rev,
       };
+    },
+
+    async link(q, by) {
+      const rec = await recordOf(q.session);
+      if (!rec || (by.viewer && !canRead(rec, by.viewer))) throw notFound(q.session);
+      const out = await mutate(q.session, (r) => {
+        const about = r && changeLinks(r.about, q, by);
+        if (!r || !about) return false;
+        r.about = about;
+        return r;
+      });
+      return liveLinks(out?.about);
     },
 
     async update(q, by) {
@@ -1280,6 +1633,9 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       }
       const key = keyOf(by);
       const now = new Date().toISOString();
+      // Preserve the source's actual cache clock rather than resetting to `now`
+      // (a legacy source without `cacheAt` anchors to its `updatedAt`).
+      const srcCacheAt = src.cacheAt ?? (src.cacheTtlMs ? src.updatedAt : undefined);
       const rec = await mutate(
         id,
         () => ({
@@ -1294,6 +1650,8 @@ export function createConversations(deps: ConversationsDeps): Conversations {
           turns: src.turns.filter((t) => t.status),
           ...(src.jobs ? { jobs: src.jobs } : {}),
           ...(src.reasoning ? { reasoning: src.reasoning } : {}),
+          ...(src.cacheModel ? { cacheModel: src.cacheModel } : {}),
+          ...(srcCacheAt ? { cacheAt: srcCacheAt } : {}),
           ...(src.cacheTtlMs ? { cacheTtlMs: src.cacheTtlMs } : {}),
         }),
         () => [key],

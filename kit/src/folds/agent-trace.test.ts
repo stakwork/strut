@@ -129,6 +129,21 @@ describe("foldAgentTrace — sessions", () => {
     assert.equal(m.sessions[0]!.label, "wf/a");
   });
 
+  it("keeps a long prompt and answer whole, so the trace opens them to read in full", () => {
+    // A turn's prompt with a Recent Work section ran past 4,000 characters and
+    // the trace showed it cut short (2026-12-15).
+    const prompt = `[Recent Work]\n${"- an item\n".repeat(1200)}[end of Recent Work]\nhi`;
+    const answer = "Hello. ".repeat(1500);
+    const m = foldAgentTrace([
+      { type: "step.start", path: "wf/turn", stepType: "agent", ts: T(0), input: { prompt } },
+      { type: "step.end", path: "wf/turn", stepType: "agent", ts: T(1), output: { object: { text: answer } } },
+    ]);
+    const s = m.sessions[0]!;
+    assert.equal(s.prompt, prompt);
+    assert.equal(s.turns[0]!.text, prompt);
+    assert.equal(s.response, answer);
+  });
+
   it("counts a replayed agent as finished, with its journaled answer", () => {
     const m = foldAgentTrace([
       { type: "run.start", path: WF, ts: T(0) },
@@ -238,7 +253,7 @@ describe("foldAgentTrace — rows", () => {
     const { summary } = foldAgentTrace(ingest);
     assert.deepEqual(
       { ...summary, usage: summary.usage.totalTokens },
-      { agents: 2, subAgents: 1, nodes: 2, toolCalls: 5, modelCalls: 6, usage: 12 * 15, cost: 0.45, running: true, startedAt: Date.parse(T(1)) },
+      { agents: 2, subAgents: 1, nodes: 2, toolCalls: 5, modelCalls: 6, usage: 12 * 15, cost: 0.45, errors: 1, retries: 0, compactions: 0, running: true, startedAt: Date.parse(T(1)) },
     );
   });
 });
@@ -275,9 +290,244 @@ describe("foldAgentTrace — batches", () => {
     assert.equal((m.agents[0]!.rows.find((r) => r.kind === "agent") as Extract<TraceRow, { kind: "agent" }>).status, "running");
   });
 
+  it("shows a meta_run_step call as the step it ran: its name, read or write, and the tool it went through", () => {
+    const m = foldAgentTrace([
+      { type: "run.start", path: WF, workflow: WF, ts: T(0) },
+      { type: "step.start", path: `${WF}/a`, stepType: "agent", ts: T(1), input: { prompt: "Go." } },
+      { type: "step.start", path: `${WF}/a/001-meta_run_step`, stepType: "tool:meta_run_step", toolCallId: "m1", ts: T(2), input: { type: "graph/edit-node", config: { ref_id: "k1" } } },
+      { type: "step.end", path: `${WF}/a/001-meta_run_step`, stepType: "tool:meta_run_step", toolCallId: "m1", ts: T(3), output: "{}", nodes: [{ ref_id: "k1", node_type: "Concept", name: "Rules" }] },
+      { type: "step.start", path: `${WF}/a/002-meta_run_step`, stepType: "tool:meta_run_step", toolCallId: "m2", ts: T(4), input: { type: "stadeum/pods/bash", config: { command: "ls" } } },
+      { type: "step.end", path: `${WF}/a/002-meta_run_step`, stepType: "tool:meta_run_step", toolCallId: "m2", ts: T(5), output: "ok" },
+      { type: "step.end", path: `${WF}/a`, stepType: "agent", ts: T(6), output: { result: "Done." } },
+      { type: "run.end", path: WF, ts: T(7) },
+    ]);
+    const calls = m.sessions[0]!.turns.filter((t) => t.kind === "call");
+    assert.deepEqual(calls.map((t) => [t.tool, t.via, t.access]), [
+      ["graph/edit-node", "meta_run_step", "write"],
+      ["stadeum/pods/bash", "meta_run_step", "read"],
+    ]);
+    const rows = m.agents[0]!.rows;
+    assert.ok(rows.some((r) => r.kind === "node" && r.verb === "edited" && r.tool === "graph/edit-node"));
+    const pill = rows.find((r): r is Extract<TraceRow, { kind: "pill" }> => r.kind === "pill")!;
+    assert.deepEqual(pill.mix, [{ tool: "stadeum/pods/bash", count: 1 }]);
+  });
+
+  it("answers with a structured reply's text, and with the whole object when it has none", () => {
+    const answer = (output: unknown) =>
+      foldAgentTrace([
+        { type: "step.start", path: `${WF}/a`, stepType: "agent", ts: T(1), input: { prompt: "Go." } },
+        { type: "step.end", path: `${WF}/a`, stepType: "agent", ts: T(2), output },
+      ]).sessions[0]!.response;
+    assert.equal(answer({ object: { text: "I started a job.", artifacts: [] } }), "I started a job.");
+    // The agent's `result` is the same reply as JSON text: the object's text wins.
+    assert.equal(answer({ result: '{"text":"I started a job.","artifacts":[]}', object: { text: "I started a job.", artifacts: [] } }), "I started a job.");
+    assert.equal(answer('{"object":{"text":"As JSON text","artifacts":[]}}'), "As JSON text");
+    assert.equal(answer({ object: { verdict: "pass" } }), '{"verdict":"pass"}');
+  });
+
   it("refolds a growing log to the same model as the whole log", () => {
     const whole = foldAgentTrace(ingest);
     for (let n = 0; n <= ingest.length; n++) foldAgentTrace(ingest.slice(0, n));
     assert.deepEqual(foldAgentTrace([...ingest]), whole);
+  });
+});
+
+describe("foldAgentTrace — telemetry, compactions, harness steps, retries", () => {
+  it("extracts system, reasoning, context, and compactions on TraceSession", () => {
+    const events: TraceEvent[] = [
+      { type: "run.start", path: WF, workflow: WF, ts: T(0) },
+      {
+        type: "step.start",
+        path: `${WF}/turn`,
+        stepType: "agent",
+        ts: T(1),
+        input: { prompt: "Fix bug", system: "You are Jamie.", model: "claude-opus-5-5", reasoning: "high" },
+      },
+      {
+        type: "step.start",
+        path: `${WF}/turn/001-compaction`,
+        stepType: "compaction",
+        ts: T(3),
+        input: { at: "step", messages: 42, tokens: 185000 },
+      },
+      {
+        type: "step.end",
+        path: `${WF}/turn/001-compaction`,
+        stepType: "compaction",
+        ts: T(5),
+        output: "summary",
+        durationMs: 1850,
+      },
+      {
+        type: "step.start",
+        path: `${WF}/turn/002-compaction`,
+        stepType: "compaction",
+        ts: T(6),
+        input: { at: "step", messages: 50, tokens: 195000 },
+      },
+      {
+        type: "step.error",
+        path: `${WF}/turn/002-compaction`,
+        stepType: "compaction",
+        ts: T(7),
+        error: { message: "rate limited" },
+      },
+      {
+        type: "step.end",
+        path: `${WF}/turn`,
+        stepType: "agent",
+        ts: T(10),
+        output: { result: "Fixed.", context: { used: 120000, limit: 200000 } },
+        modelCalls: 3,
+        usage: usage(10),
+        cost: 0.2,
+      },
+      { type: "run.end", path: WF, ts: T(11) },
+    ];
+
+    const m = foldAgentTrace(events);
+    const s = m.sessions[0]!;
+    assert.equal(s.system, "You are Jamie.");
+    assert.equal(s.reasoning, "high");
+    assert.deepEqual(s.context, { used: 120000, limit: 200000 });
+    assert.deepEqual(s.compactions, [
+      { at: Date.parse(T(3)), where: "step", messages: 42, tokens: 185000, afterCalls: 0, durationMs: 1850, summary: "summary" },
+      { at: Date.parse(T(6)), where: "step", messages: 50, tokens: 195000, afterCalls: 0, durationMs: 1000, error: "rate limited" },
+    ]);
+    // Compaction events are attached to the session, not duplicated in harnessSteps.
+    assert.equal(m.harnessSteps.length, 0);
+  });
+
+  it("extracts context from JSON-stringified agent output", () => {
+    const m = foldAgentTrace([
+      { type: "step.start", path: "wf/a", stepType: "agent", ts: T(0), input: { prompt: "hi" } },
+      { type: "step.end", path: "wf/a", stepType: "agent", ts: T(1), output: '{"result":"ok","context":{"used":45000,"limit":1000000}}' },
+    ]);
+    assert.deepEqual(m.sessions[0]!.context, { used: 45000, limit: 1000000 });
+  });
+
+  it("collects non-agent workflow steps into harnessSteps with timing, status, I/O, and nodes", () => {
+    const events: TraceEvent[] = [
+      { type: "run.start", path: "job", workflow: "job", ts: T(0) },
+      { type: "step.start", path: "job/concepts", stepType: "context/concept", ts: T(1), input: { name: "Job" } },
+      {
+        type: "step.end",
+        path: "job/concepts",
+        stepType: "context/concept",
+        ts: T(2),
+        output: { text: "Job docs", listed: 14 },
+        nodes: [{ ref_id: "c-job", node_type: "Concept", name: "Job" }],
+      },
+      { type: "step.start", path: "job/recent", stepType: "context/recent", ts: T(2), input: {} },
+      { type: "step.end", path: "job/recent", stepType: "context/recent", ts: T(3), output: { text: "Recent Work" }, durationMs: 420 },
+      { type: "step.start", path: "job/checkout", stepType: "git/checkout", ts: T(4), input: { repo: "https://github.com/stakwork/strut" } },
+      { type: "step.error", path: "job/checkout", stepType: "git/checkout", ts: T(6), error: { message: "auth failed" } },
+      { type: "step.start", path: "job/work", stepType: "agent", ts: T(7), input: { prompt: "Do it" } },
+      { type: "step.end", path: "job/work", stepType: "agent", ts: T(10), output: { result: "Done" } },
+      { type: "run.end", path: "job", ts: T(11) },
+    ];
+    const m = foldAgentTrace(events);
+    assert.deepEqual(
+      m.harnessSteps.map((h) => [h.path, h.stepType, h.status, h.durationMs]),
+      [
+        ["job/concepts", "context/concept", "success", 1000],
+        ["job/recent", "context/recent", "success", 420],
+        ["job/checkout", "git/checkout", "error", 2000],
+      ],
+    );
+    assert.deepEqual(m.harnessSteps[0]!.output, { text: "Job docs", listed: 14 });
+    assert.deepEqual(m.harnessSteps[0]!.nodes, [{ ref_id: "c-job", node_type: "Concept", name: "Job" }]);
+    assert.equal(m.harnessSteps[2]!.error, "auth failed");
+    assert.equal(m.summary.errors, 1);
+    assert.equal(m.summary.retries, 0);
+  });
+
+  it("tracks retry counts only when step.retry events occur", () => {
+    const events: TraceEvent[] = [
+      { type: "run.start", path: WF, workflow: WF, ts: T(0) },
+      { type: "step.start", path: `${WF}/fetch`, stepType: "http", ts: T(1), input: { url: "https://x" } },
+      { type: "step.retry", path: `${WF}/fetch`, stepType: "http", ts: T(2) },
+      { type: "step.start", path: `${WF}/fetch`, stepType: "http", ts: T(3), input: { url: "https://x" } },
+      { type: "step.end", path: `${WF}/fetch`, stepType: "http", ts: T(4), output: { ok: true } },
+      { type: "step.start", path: `${WF}/a`, stepType: "agent", ts: T(5), input: { prompt: "Go" } },
+      { type: "step.retry", path: `${WF}/a`, stepType: "agent", ts: T(6) },
+      { type: "step.start", path: `${WF}/a`, stepType: "agent", ts: T(7), input: { prompt: "Go" } },
+      { type: "step.end", path: `${WF}/a`, stepType: "agent", ts: T(9), output: { result: "ok" } },
+      { type: "run.end", path: WF, ts: T(10) },
+    ];
+    const m = foldAgentTrace(events);
+    assert.equal(m.sessions[0]!.retries, 1);
+    assert.equal(m.sessions[0]!.errors, 0);
+    assert.equal(m.summary.retries, 2);
+    assert.equal(m.summary.errors, 0);
+  });
+
+  it("preserves compaction summary text, call position (afterCalls), and summary.compactions count", () => {
+    const events: TraceEvent[] = [
+      { type: "run.start", path: WF, workflow: WF, ts: T(0) },
+      { type: "step.start", path: `${WF}/a`, stepType: "agent", ts: T(1), input: { prompt: "Continue work" } },
+      { type: "step.start", path: `${WF}/a/001-compaction`, stepType: "compaction", ts: T(2), input: { at: "open", messages: 38, tokens: 175000 } },
+      { type: "step.end", path: `${WF}/a/001-compaction`, stepType: "compaction", ts: T(4), output: "## Summary\n- Working in `/workspaces/strut`\n- Next: fix trace", durationMs: 1800 },
+      { type: "step.start", path: `${WF}/a/002-bash`, stepType: "tool:bash", ts: T(5), input: { command: "ls" } },
+      { type: "step.end", path: `${WF}/a/002-bash`, stepType: "tool:bash", ts: T(6), output: "ok" },
+      { type: "step.start", path: `${WF}/a/003-compaction`, stepType: "compaction", ts: T(7), input: { at: "step", messages: 14, tokens: 182000 } },
+      { type: "step.end", path: `${WF}/a/003-compaction`, stepType: "compaction", ts: T(9), output: "Mid-turn summary after bash." },
+      { type: "step.start", path: `${WF}/a/004-bash`, stepType: "tool:bash", ts: T(10), input: { command: "npm test" } },
+      { type: "step.end", path: `${WF}/a/004-bash`, stepType: "tool:bash", ts: T(11), output: "pass" },
+      { type: "step.start", path: `${WF}/a/005-compaction`, stepType: "compaction", ts: T(12), input: { at: "step", messages: 16, tokens: 185000 } },
+      { type: "step.error", path: `${WF}/a/005-compaction`, stepType: "compaction", ts: T(13), error: { message: "timeout" } },
+      { type: "step.end", path: `${WF}/a`, stepType: "agent", ts: T(15), output: { result: "All done" } },
+      { type: "run.end", path: WF, ts: T(16) },
+    ];
+    const m = foldAgentTrace(events);
+    const comps = m.sessions[0]!.compactions!;
+    assert.equal(comps.length, 3);
+    assert.equal(m.summary.compactions, 3);
+    assert.deepEqual(
+      comps.map((c) => ({ where: c.where, afterCalls: c.afterCalls, summary: c.summary, error: c.error, durationMs: c.durationMs })),
+      [
+        { where: "open", afterCalls: 0, summary: "## Summary\n- Working in `/workspaces/strut`\n- Next: fix trace", error: undefined, durationMs: 1800 },
+        { where: "step", afterCalls: 1, summary: "Mid-turn summary after bash.", error: undefined, durationMs: 2000 },
+        { where: "step", afterCalls: 2, summary: undefined, error: "timeout", durationMs: 1000 },
+      ],
+    );
+  });
+
+  it("surfaces keptSystem on resumed agent sessions (explicit keptSystem flag, turn > 0, and truncated string output)", () => {
+    // Turn 1: fresh session (turn: 0) — system prompt actually entered the session
+    const turn1 = foldAgentTrace([
+      { type: "run.start", path: WF, workflow: WF, ts: T(0) },
+      { type: "step.start", path: `${WF}/a`, stepType: "agent", ts: T(1), input: { system: "You are Jamie.", prompt: "Hi" } },
+      { type: "step.end", path: `${WF}/a`, stepType: "agent", ts: T(2), output: { result: "Hello", session: { id: "s1", turn: 0, offset: 0 } } },
+      { type: "run.end", path: WF, ts: T(3) },
+    ]);
+    assert.equal(turn1.sessions[0]!.keptSystem, undefined);
+
+    // Turn 2 with explicit keptSystem: true
+    const turn2Explicit = foldAgentTrace([
+      { type: "run.start", path: WF, workflow: WF, ts: T(0) },
+      { type: "step.start", path: `${WF}/a`, stepType: "agent", ts: T(1), input: { system: "Updated system.", prompt: "Follow up" } },
+      { type: "step.end", path: `${WF}/a`, stepType: "agent", ts: T(2), output: { result: "Sure", session: { id: "s1", turn: 1, offset: 4, keptSystem: true } } },
+      { type: "run.end", path: WF, ts: T(3) },
+    ]);
+    assert.equal(turn2Explicit.sessions[0]!.keptSystem, true);
+
+    // Turn 2 with identical system prompt (turn: 1, no explicit keptSystem flag)
+    const turn2Same = foldAgentTrace([
+      { type: "run.start", path: WF, workflow: WF, ts: T(0) },
+      { type: "step.start", path: `${WF}/a`, stepType: "agent", ts: T(1), input: { system: "You are Jamie.", prompt: "Next" } },
+      { type: "step.end", path: `${WF}/a`, stepType: "agent", ts: T(2), output: { result: "Ok", session: { id: "s1", turn: 1, offset: 4 } } },
+      { type: "run.end", path: WF, ts: T(3) },
+    ]);
+    assert.equal(turn2Same.sessions[0]!.keptSystem, true);
+
+    // Truncated JSON string preview carrying keptSystem: true
+    const turn2Preview = foldAgentTrace([
+      { type: "run.start", path: WF, workflow: WF, ts: T(0) },
+      { type: "step.start", path: `${WF}/a`, stepType: "agent", ts: T(1), input: { system: "You are Jamie.", prompt: "Preview" } },
+      { type: "step.end", path: `${WF}/a`, stepType: "agent", ts: T(2), output: '{"result":"ok","session":{"id":"s1","turn":2,"keptSystem":true [truncated]' },
+      { type: "run.end", path: WF, ts: T(3) },
+    ]);
+    assert.equal(turn2Preview.sessions[0]!.keptSystem, true);
   });
 });

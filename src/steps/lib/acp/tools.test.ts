@@ -274,6 +274,26 @@ describe("acp/prompt: strut's tools over MCP", () => {
     assert.ok(!events.some((e) => e.stepType === "note"), "nothing set that it ignores: no note");
   });
 
+  it("a thread on an agent over ACP is told the decisions on its proposals once, the applied output whole, before the prompt", async () => {
+    const { decideProposal, proposalsRoot, PROPOSAL_RESULT_PREFIX } = await import("../../../proposals.js");
+    const proposals = (strut.services as { proposals: ProposalsCapability }).proposals;
+    const rec = await proposals.propose({ step: "dev/write", input: { name: "peer-answer" }, title: "Write a thing.", by: { workflow: "job", runId: "r0", path: "job/work/001-dev_write", job: "j1", session: "told-1" } });
+    const decided = await decideProposal(proposalsRoot(dir), rec.id, { action: "accept" }, { registry: strut.getRegistry(), services: strut.services });
+    assert.equal((decided.body as { status: string }).status, "applied");
+
+    const first = await agentTurn({ session: "told-1", prompt: "and now?" });
+    const [head, rest] = first.seen.prompt.replace(/^SYSTEM\n\n/, "").split("\n\nand now?");
+    assert.equal(rest, "", "the prompt after the decision");
+    assert.ok(head.startsWith(`${PROPOSAL_RESULT_PREFIX} ${rec.id} applied · dev/write "Write a thing." · its output`), head);
+    assert.ok(head.includes(JSON.stringify({ wrote: "peer-answer" }, null, 2)), "what the step returned, not only that it was applied");
+    assert.ok((await proposals.get(rec.id))?.reportedAt, "stamped told once the turn committed");
+
+    const second = await agentTurn({ session: "told-1", prompt: "later" });
+    assert.ok(second.seen.prompt.endsWith("later") && !second.seen.prompt.includes(PROPOSAL_RESULT_PREFIX), "told once");
+    // Another thread's decision is not this one's.
+    assert.ok(!(await agentTurn({ session: "told-2", prompt: "x" })).seen.prompt.includes(PROPOSAL_RESULT_PREFIX));
+  });
+
   it("an agent that takes a system prompt gets `system` as its own, every turn: the thread's first, never on the message", async () => {
     const agent = `${process.execPath} ${agentFile} --system-prompt`;
     const appended = (text: string) => ({ mode: "append", content: [{ type: "text", text }] });
@@ -452,7 +472,8 @@ rl.on("line", (line) => {
  * on each prompt lists strut's tools, starts a job when the prompt says
  * "START A JOB" (handing it the file a "HAND ON <name>" names), answers
  * through final_answer (a reply that starts a job when it says "REPLY
- * START"), and appends what it was sent to the file its command line names,
+ * START"; one that says "NO FINAL ANSWER: <words>" answers those words in
+ * text and never calls it), and appends what it was sent to the file its command line names,
  * with the model it ran on: it offers "big" and "small" as a model config
  * option, as Claude Code's adapter does, and starts on its own "default".
  */
@@ -484,6 +505,12 @@ rl.on("line", async (line) => {
     if (fs.existsSync(OUT + ".signed-out")) return send({ id: m.id, error: { code: -32000, message: "Authentication required" } });
     const tools = (await mcp("tools/list", {})).tools.map((t) => t.name);
     const text = m.params.prompt[0].text;
+    const plain = text.match(/NO FINAL ANSWER: (.*)$/);
+    if (plain) {
+      send({ method: "session/update", params: { sessionId: m.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: plain[1] } } } });
+      fs.appendFileSync(OUT, JSON.stringify({ prompt: text, tools, model, answered: false }) + "\\n");
+      return send({ id: m.id, result: { stopReason: "end_turn" } });
+    }
     const handed = (text.match(/HAND ON (\\S+)/) || [])[1];
     const start = text.includes("START A JOB") ? await mcp("tools/call", { name: "job_start", arguments: { prompt: "Look into it", title: "Look", ...(handed ? { attachments: [handed] } : {}) } }) : undefined;
     const reply = text.includes("REPLY START") ? { start: { brief: "Look into it", title: "Look" } } : {};
@@ -537,7 +564,7 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     process.env["ANTHROPIC_BASE_URL"] = `http://127.0.0.1:${(model.address() as any).port}`;
     dir = await mkdtemp(join(tmpdir(), "strut-acp-job-"));
     await writeFile(join(dir, "job-agent.cjs"), JOB_AGENT);
-    strut = await createStrut({ workspace: new WorkspaceManager(join(dir, "ws")), dataDir: dir, store, serveUi: false, enableChat: false, scheduler: false, systemWorkflows: false, builder: false });
+    strut = await createStrut({ workspace: new WorkspaceManager(join(dir, "ws")), dataDir: dir, store, serveUi: false, enableChat: false, scheduler: false, systemWorkflows: false });
     await strut.listen(0, "127.0.0.1");
   });
   after(async () => {
@@ -638,6 +665,18 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     assert.deepEqual(one.blocks, ["text", "image", "resource_link"], "the person's screenshot, shown and linked");
   });
 
+  it("a turn that ends in text and never calls final_answer replies with that text: the orchestrator's (a wake's [silent]) and the builder's", async () => {
+    const orch = await launch("orchestrator", { prompt: "NO FINAL ANSWER: [silent]", session: "gus/chat-1", agent: agent("plain.jsonl") });
+    assert.equal(orch.summary.status, "success", JSON.stringify(orch.summary.error));
+    assert.equal((orch.summary.output as any).text, "[silent]");
+    assert.equal((orch.summary.output as any).job, undefined, "and starts no job");
+
+    const build = await launch("builder", { prompt: "NO FINAL ANSWER: Published hello v2.", agent: agent("plain.jsonl") }, "build-plain");
+    assert.equal(build.summary.status, "success", JSON.stringify(build.summary.error));
+    assert.equal((build.summary.output as any).text, "Published hello v2.");
+    assert.deepEqual((await sent("plain.jsonl")).map((t) => t.answered), [false, false], "neither called final_answer");
+  });
+
   it("an agent turn runs on the model picked for it (`input.model`), else its own default, never strut's `params.model`; the turn's details name what it ran on", async () => {
     const picked = await launch("orchestrator", { prompt: "on big", session: "alice/chat-model", agent: agent("model.jsonl"), model: "big" });
     assert.equal(picked.summary.status, "success", JSON.stringify(picked.summary.error));
@@ -726,7 +765,7 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     assert.deepEqual(first.blocks, ["text", "image", "resource_link"], "the file on the turn it came with");
     assert.deepEqual(second.blocks, ["text"], "not on the next prompt: the agent's thread has it");
     assert.equal(second.started, "ok", "job_start took the earlier turn's file by name");
-    assert.deepEqual(job.blocks, ["text", "image", "resource_link"], "the job got the file");
+    assert.deepEqual(job.blocks, ["text", "image", "resource_link", "text"], "the job got the file, and its checklist note last");
     assert.equal(job.model, "default", "no model picked for the conversation: the job runs on the agent's own, as its turns do");
   });
 
@@ -764,7 +803,9 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     assert.equal(jobStart?.input?.["agent"], agent("wake.jsonl"), "launched with the conversation's agent");
     assert.equal(jobStart?.input?.["model"], "small", "on the model the person picked for it");
     assert.equal(job.model, "small", "and the agent ran the job on it");
-    assert.equal(jobStart?.input?.["mode"], undefined, "not its mode: a job edits");
+    assert.equal(jobStart?.input?.["mode"], undefined, "not the conversation's mode");
+    const work = (await store.getRunEvents("job", started.runId)).find((e) => e.type === "step.start" && e.stepType === "agent");
+    assert.equal((work?.input as Record<string, unknown>)?.["mode"], "auto", "a job's turn runs commands: auto, its default");
     assert.match(two.prompt, /Fixed it\./, "the job's reply reached the conversation's agent");
     const turns = await until("the wake's line", async () => {
       const got = await lines("dave/chat-1");

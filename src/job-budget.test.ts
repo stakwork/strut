@@ -358,17 +358,17 @@ describe("job budget: where it shows", () => {
     await jobs.recordRun("exp", { workflow: "job", runId: "r1" });
     await recordJobRunCost(jobRoot(dataDir, "exp"), "r1", 64);
     const index = createJobIndex({ dataDir, store: new MemoryRunStore() });
-    let [row] = await index.list();
+    let [row] = (await index.list()).jobs;
     assert.equal(row!.spentUsd, 64);
     assert.equal(row!.budget, undefined);
     await jobs.setBudget!("exp", 100);
-    [row] = await index.list();
+    [row] = (await index.list()).jobs;
     assert.deepEqual(row!.budget, { usd: 100, spentUsd: 64, leftUsd: 36 });
     const view = (await index.get("exp", { threads: false }))!;
     assert.deepEqual(view.budget, { usd: 100, spentUsd: 64, leftUsd: 36 });
     // A run of another job that spent this one's budget (a trial's sample) is in its spend.
     await recordJobRunCost(jobRoot(dataDir, "exp"), "sample-1", 6);
-    [row] = await index.list();
+    [row] = (await index.list()).jobs;
     assert.deepEqual(row!.budget, { usd: 100, spentUsd: 70, leftUsd: 30 });
   });
 

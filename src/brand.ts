@@ -46,7 +46,7 @@ export interface Brand {
   radius?: string;
   /** A font-family list (`"Avenir Next", system-ui, sans-serif`). Only
    *  fonts the viewer's machine has render: an app's page loads no font
-   *  from the network. */
+   *  from the network. Unset: `DEFAULT_FONT`. */
   font?: string;
   /** The page's colors per theme, `#rrggbb` each; a theme or color left out
    *  keeps the kit's own. */
@@ -107,9 +107,11 @@ export interface BrandStyleSet {
   scheme?: Scheme;
 }
 
+/** The font every page is shown in when the brand names none: the
+ *  humanist sans — Avenir Next on Apple devices, else the system's. */
+export const DEFAULT_FONT = `"Avenir Next", Avenir, "Segoe UI", system-ui, sans-serif`;
+
 const FIELDS = ["name", "color", "colorDark", "radius", "font", "palette", "scheme", "unbranded"] as const;
-/** The fields that are a look: what `brandStyles` maps. */
-const STYLE_FIELDS = ["color", "colorDark", "radius", "font", "palette", "scheme"] as const;
 const SHAPE = "the brand is { name?, color?, colorDark?, radius?, font?, palette?, scheme?, unbranded? }";
 /** Plain text, no control characters. */
 const NAME = /^[^\p{Cc}]{1,60}$/u;
@@ -220,9 +222,9 @@ export function baseAppName(appName: string): string {
   return (at === -1 ? appName : appName.slice(0, at)).trim();
 }
 
-/** The variables for one app, or null when the brand sets nothing or the
- *  app opted out via `brand.unbranded`. Strips any `@...` version/preview
- *  suffix before matching. */
+/** The variables for one app, or null when the app opted out via
+ *  `brand.unbranded` (it keeps the kit's own look). Strips any `@...`
+ *  version/preview suffix before matching. */
 export function brandStylesFor(brand: Brand, appName?: string | null): BrandStyleSet | null {
   if (appName) {
     const base = baseAppName(appName);
@@ -231,9 +233,9 @@ export function brandStylesFor(brand: Brand, appName?: string | null): BrandStyl
   return brandStyles(brand);
 }
 
-/** The variables for each theme, or null when the brand sets nothing. */
-export function brandStyles(brand: Brand): BrandStyleSet | null {
-  if (!STYLE_FIELDS.some((k) => brand[k])) return null;
+/** The variables for each theme. Every brand sets a font, `DEFAULT_FONT`
+ *  when it names none, so an empty brand still sends `--font-sans`. */
+export function brandStyles(brand: Brand): BrandStyleSet {
   const forTheme = (color: string | undefined, palette: Palette | undefined): BrandStyles => {
     const v: Record<string, string> = {};
     for (const k of PALETTE_FIELDS) {
@@ -248,7 +250,7 @@ export function brandStyles(brand: Brand): BrandStyleSet | null {
       v["--color-ring-primary"] = color;
     }
     if (brand.radius) v["--border-radius-md"] = brand.radius;
-    if (brand.font) v["--font-sans"] = brand.font;
+    v["--font-sans"] = brand.font || DEFAULT_FONT;
     return { variables: v };
   };
   return {

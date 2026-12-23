@@ -7,7 +7,7 @@ import { LANGS, StrutProvider, useStrutClient, useStrutHost, type HostState, typ
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import {
-  AgentTrace, ArtifactView, ConceptDiff, DocumentView, LaunchForm, TaskForm, WorkerTask, WorkHome, RunHealth, NodeCard, NodeGraph, NodeSearch, RunGraph, RunList, RunStatus, RunTimeline, SheetView, SHEETS_STEP, SpotCheck, Transcript, WalkView, WalkthroughPlayer, WorkProducts, type RunGraphSelection,
+  AgentTrace, ArtifactView, ConceptDiff, DocumentView, LaunchForm, PlanChart, PrdCard, TaskForm, WorkerTask, WorkHome, RunHealth, NodeCard, NodeGraph, NodeSearch, RunGraph, RunList, RunStatus, RunTimeline, SheetView, SHEETS_STEP, SpotCheck, Transcript, WalkView, WalkthroughPlayer, WorkProducts, type RunGraphSelection,
 } from "./index";
 import { editEntry, type ConceptPage } from "@strut/kit";
 import { createFixtureClient } from "./fixtures/client";
@@ -21,6 +21,8 @@ import { AGENT_WALK_RUN_ID, WALK_JOIN_RUN_ID, WALK_LIVE_RUN_ID, WALK_RUN_ID, WAL
 import { BIG_WALK_RUN_ID } from "./fixtures/walk-large";
 import { LARGE_RUN_HIGHLIGHTS, LARGE_RUN_ID, LARGE_RUN_WORKFLOW } from "./fixtures/run-large";
 import { SPOT_RUN_ID, SPOT_SUBJECTS, SPOT_WORKFLOW } from "./fixtures/provenance";
+import { CAKE_CARD, CANVAS_CAKE_CARD } from "./fixtures/prd";
+import { FORK_PLAN, LINE_PLAN, RUNNING_JOB } from "./fixtures/plan";
 import { HISTORY_COMMITS, HISTORY_FROM, HISTORY_TO, LIVE_PARENTS, PROPOSALS } from "./fixtures/history";
 
 interface Entry {
@@ -38,6 +40,64 @@ function NodePicker() {
     <div className="grid gap-4 md:grid-cols-2">
       <NodeSearch onSelect={(h) => setRef(h.ref_id)} placeholder="Search: rhythm, pressure, trial…" />
       <NodeCard refId={ref} />
+    </div>
+  );
+}
+
+/** The bakery's card, in a chat or on the canvas (with its link there); what Go sent, under it. */
+function PrdDemo() {
+  const [sent, setSent] = useState<string>();
+  const [round, setRound] = useState(0);
+  const [canvas, setCanvas] = useState(false);
+  return (
+    <div className="flex max-w-2xl flex-col gap-3">
+      <div className="flex gap-1">
+        {[false, true].map((c) => (
+          <button key={String(c)} type="button" onClick={() => setCanvas(c)} className={cn("rounded-md border px-2.5 py-1 text-xs", canvas === c ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/60")}>
+            {c ? "on the canvas" : "in a chat"}
+          </button>
+        ))}
+      </div>
+      <PrdCard
+        key={`${canvas}-${round}`}
+        prd={canvas ? CANVAS_CAKE_CARD : CAKE_CARD}
+        version={round + 1}
+        onGo={(message) => setSent(message)}
+        onAnalyzeOption={async ({ option }) => ({
+          short: option.length > 24 ? `${option.slice(0, 21).trim()}…` : option,
+          pros: ["Fits your exact workflow"],
+          cons: ["Custom option to confirm with the job"],
+        })}
+      />
+      {sent && (
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            What Go sent
+            <button type="button" onClick={() => { setSent(undefined); setRound((r) => r + 1); }} className="rounded-md border px-2 py-0.5 hover:bg-muted">Again</button>
+          </div>
+          <pre className="overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs" data-testid="prd-sent">{sent}</pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A line of nine or a fork, its running job's item spinning; a tap picks an item that has a job. */
+function PlanDemo() {
+  const [fork, setFork] = useState(false);
+  const [picked, setPicked] = useState<string>();
+  const running = useMemo(() => new Set([RUNNING_JOB]), []);
+  return (
+    <div className="flex max-w-md flex-col gap-3">
+      <div className="flex gap-1">
+        {[false, true].map((f) => (
+          <button key={String(f)} type="button" onClick={() => { setFork(f); setPicked(undefined); }} className={cn("rounded-md border px-2.5 py-1 text-xs", fork === f ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/60")}>
+            {f ? "a fork" : "a line"}
+          </button>
+        ))}
+      </div>
+      <PlanChart key={String(fork)} items={fork ? FORK_PLAN : LINE_PLAN} running={running} {...(picked ? { selected: picked } : {})} onOpen={(n) => setPicked((p) => (p === n.id ? undefined : n.id))} />
+      {picked && <p className="text-xs text-muted-foreground">Opens the job of “{(fork ? FORK_PLAN : LINE_PLAN).find((i) => i.id === picked)?.title}”</p>}
     </div>
   );
 }
@@ -395,7 +455,7 @@ const ENTRIES: Entry[] = [
   },
   {
     name: "AgentTrace",
-    what: "A run's agents as a nested cascade: one lane per agent step, the ones that ran together side by side, pills of tool calls that open into each call and the reasoning before it, the nodes a call read or wrote (a click opens one), sub-agents forking off and merging back. Live, it reads only what the log gained. Download HTML saves what is on screen as one file.",
+    what: "A run's agents as a nested cascade: one lane per agent step, the ones that ran together side by side, pills of tool calls that open into each call and the reasoning before it, the nodes a call read or wrote (a click opens one), sub-agents forking off and merging back. Live, it reads only what the log gained.",
     grants: "grants.workflows: the run's workflow · grants.steps: graph/graph-get-batched (to open a node)",
     usage: `<AgentTrace workflow="research" runId={runId} live />`,
     demo: () => <TraceDemo />,
@@ -415,16 +475,30 @@ const ENTRIES: Entry[] = [
     demo: () => <LaunchForm workflow={WORKFLOW} initial={{ question: "What drives AF in hypertension?" }} />,
   },
   {
+    name: "PrdCard",
+    what: "A Requirements card (kind `prd`): what a job understood and the few decisions that are the person's, already filled in with its suggestions — each requirement kept (✕ drops it, ✓ Keep brings it back) and a line to add one, each decision's suggested option picked, each value in its box. Go sends the card as it stands as one message, the job's next prompt; a card that lives on the canvas has Open on the canvas, its `canvas.link` opened through the host; closed, it is its title and a line of the answers.",
+    grants: "none: it draws the card it is given · the page's own launch sends the message",
+    usage: `<PrdCard prd={prdJson} version={2} onGo={(message) => client.run("run/launch", { workflow: "job", job, input: { prompt: message } })} />`,
+    demo: () => <PrdDemo />,
+  },
+  {
+    name: "PlanChart",
+    what: "A plan's items as a small chart, left to right: each item its title and a mark (done, running, started, not started, dropped struck through), an arrow from each item to the ones that come after it, two items after the same one side by side. Wider than its place it scrolls sideways, opened at the first item not done. A tap on an item that has a job hands it to `onOpen`; the plan's later items are one muted line under it.",
+    grants: "none: it draws the items it is given · `job/plan` reads a job's plan",
+    usage: `const plan = await client.run("job/plan", { job });  plan && <PlanChart items={plan.items} running={runningJobs} onOpen={(item) => open(item.job)} />`,
+    demo: () => <PlanDemo />,
+  },
+  {
     name: "TaskForm",
     what: "A task's answer as a form, for a task type that needs no UI of its own (plans/human-steps.md §5.3): the type's answer schema — text, numbers, yes or no, one of a list, several of a list — drawn in order and checked before it is sent. A schema it cannot draw (a box on a photo) says the type needs its own UI. The page shows what the task shows; this is only the answer.",
-    grants: "grants.steps: task/next, task/submit, task/skip (useTask)",
+    grants: "worker: <package> · grants.steps: <package>/next, <package>/submit, <package>/skip (useTask)",
     usage: `const { task, submit, skip } = useTask();  task && <TaskForm task={task} onSubmit={submit} onSkip={skip} />`,
     demo: () => <TaskFormDemo />,
   },
   {
     name: "WorkerTask",
     what: "A worker app's pieces (plans/human-steps.md §5): WorkerTask draws any task with no view of its own, phone first — what it pays, what it asks (show.ask and show's other plain fields, its image files), then for a type that takes photos the camera's stage (TaskPhotos: Take a photo in the host's camera, or Choose one), then the answer's fields (TaskForm: yes or no, a short list and a 1–5 range as buttons to tap), with Skip and Send in a bar at the bottom. WorkerPage is a whole worker app: sign in, then tasks one after another, and what the last one earned. strut/tasks is that page.",
-    grants: "grants.steps: task/next, task/submit, task/skip (task/file for a task's files) · permissions: camera",
+    grants: "worker: <package> · grants.steps: <package>/next, <package>/submit, <package>/skip (<package>/file for a task's files) · permissions: camera",
     usage: `export default () => <WorkerPage title="Labels" intro="Photograph nutrition labels for sats." />  // or: const { task, submit, skip } = useTask();  task && <WorkerTask task={task} submit={submit} skip={skip} />`,
     demo: () => <WorkerTaskDemo />,
   },
@@ -473,7 +547,7 @@ const ENTRIES: Entry[] = [
   },
   {
     name: "WalkthroughPlayer",
-    what: "A browser recording played like a video: play (800 ms a frame), a slider over a bar of one segment per step, the frame's caption and page, a filmstrip, ← → once it has focus; a recording in progress followed to its newest frame. A journey's frame draws its step instead of the caption: a tick for a check, the words it looks for, the elements it names. Compact (no filmstrip, no keys) for inside a claim; a thumb, the newest frame with a play mark.",
+    what: "A browser recording played like a video: play (800 ms a frame), a slider over a bar of one segment per step, the frame's caption and page, a filmstrip, ← → once it has focus; a recording in progress followed to its newest frame. A journey's frame draws its step instead of the caption: a tick for a check, the words it looks for, the elements it names. Compact (no filmstrip, no keys) for inside a claim; a thumb, the newest frame with a play mark. A phone's frames are drawn at their own shape, full height, with `head`, the step, the list of steps and the controls beside them; stacked when narrow.",
     grants: "grants.workflows: the run's workflow (run/files)",
     usage: `<WalkthroughPlayer workflow="research" runId={runId} path={manifest} />  <WalkthroughPlayer … mode="compact" />  <WalkthroughPlayer … mode="thumb" onOpen={…} />`,
     demo: () => (
@@ -484,6 +558,15 @@ const ENTRIES: Entry[] = [
         <WalkthroughPlayer workflow={WORKFLOW} runId={RUN_ID} path="walkthrough-journey-stopped/walkthrough.json" mode="compact" />
         <WalkthroughPlayer workflow={WORKFLOW} runId={RUN_ID} path="walkthrough/walkthrough.json" mode="compact" className="max-w-sm" />
         <WalkthroughPlayer workflow={WORKFLOW} runId={RUN_ID} path="walkthrough/walkthrough.json" mode="thumb" onOpen={() => {}} />
+        <WalkthroughPlayer
+          workflow={WORKFLOW}
+          runId={RUN_ID}
+          path="walkthrough-phone/walkthrough.json"
+          mode="compact"
+          className="lg:col-span-2"
+          head={<p className="text-sm">A worker retakes a page before sending and the count holds</p>}
+        />
+        <WalkthroughPlayer workflow={WORKFLOW} runId={RUN_ID} path="walkthrough-phone/walkthrough.json" mode="compact" className="max-w-sm" />
       </div>
     ),
   },

@@ -6,10 +6,12 @@ import {
   useMutation, useQueries, useQuery, useQueryClient,
   type QueryKey, type UseQueryResult,
 } from "@tanstack/react-query";
-import { StrutError, isPublicView, paymentRequiredOf, publicRunnableItems, serverName, type AppIdentity, type PublicResults, type StrutClient } from "./client.js";
+import { StrutError, fileLinkUrl, FILE_LINK_PREFIX, isPublicView, paymentRequiredOf, publicRunnableItems, serverName, workerPackage, type AppIdentity, type PublicResults, type StrutClient } from "./client.js";
+import { workerSteps, type WorkerSteps } from "./folds/worker-steps.js";
 import { hostWalletOf, type DisplayMode, type HostState, type Theme } from "./host.js";
-import { appLink, pageOf, shareLink, type AppLinkInput } from "./links.js";
+import { appLink, pageOf, shareLink, uiOf, type AppLinkInput } from "./links.js";
 import { useStrutClient, useStrutHost } from "./provider.js";
+import { useChannel } from "./channel-hooks.js";
 import { foldWorkProducts, type WorkProduct, type WorkProductEvent } from "./folds/work-products.js";
 import { formats, wordsFor, type Formats, type LocalText, type Words } from "./folds/words.js";
 
@@ -453,7 +455,7 @@ export function useLaunch(workflow: string, opts: UseLaunchOptions = {}): UseLau
   const { job, title } = opts;
   const m = useMutation({
     mutationFn: async (v: { input?: unknown; params?: Record<string, unknown>; key?: string; files?: readonly File[] }) => {
-      const attachments = v.files?.length ? await Promise.all(v.files.map(fileData)) : undefined;
+      const attachments = v.files?.length ? await filesData(v.files, client) : undefined;
       const result = await client.run<LaunchResult>(
         RUN_STEPS.launch,
         compact({ workflow, input: v.input, params: v.params, key: v.key, job, title: job ? title : undefined, attachments }),
@@ -623,7 +625,7 @@ export function useAssistant(opts: UseAssistantOptions = {}): UseAssistant {
   const events = useRunEvents(workflow, latest?.runId, { live: true, enabled: !!latest });
   const m = useMutation({
     mutationFn: async (v: { text: string; files?: readonly File[] }) => {
-      const attachments = v.files?.length ? await Promise.all(v.files.map(fileData)) : undefined;
+      const attachments = v.files?.length ? await filesData(v.files, client) : undefined;
       return client.run<LaunchResult>(RUN_STEPS.launch, compact({ workflow, input: { prompt: v.text, session: thread }, attachments }));
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: runKeys.lists(workflow) }),
@@ -847,24 +849,23 @@ export function useGraphChanges(types: readonly string[] | undefined, opts: UseG
 // A worker app draws tasks: a `human` step in a workflow made one, a signed-in
 // worker the app's page shows takes it, answers it, and the run goes on. The
 // worker is always the page's viewer — the steps read it from the session,
-// never from the page. Grant `task/next`, `task/submit`, `task/skip`,
-// `task/file` and `task/me` in app.yaml's `grants.steps` (`task/history` for
-// a list of what they did, `task/withdraw` to take their earnings out,
-// `task/list` for a list of tasks they pick from, `task/save` for a KEPT type's
-// task, saved to as they go: `useKept`).
+// never from the page. The work is a package's, the one that answers the
+// `human` step on the server: the page's app.yaml names it (`worker:
+// acme/work`) and grants its worker steps in `grants.steps`:
+// `acme/work/next`, `submit`, `skip`, `file` and `me` (`history` for a list
+// of what they did, `withdraw` to take their earnings out, `list` for a
+// list of tasks they pick from, `save` for work saved as it goes:
+// `useKept`). A page that names no package has no worker steps, and a
+// worker hook says so (`no_worker:`).
 
-/** The worker's steps. */
-export const TASK_STEPS = {
-  next: "task/next",
-  submit: "task/submit",
-  skip: "task/skip",
-  file: "task/file",
-  me: "task/me",
-  history: "task/history",
-  withdraw: "task/withdraw",
-  list: "task/list",
-  save: "task/save",
-} as const;
+/** The worker steps this page calls: those of the package its app.yaml
+ *  names (`worker:`). Every worker hook calls through these. */
+export function useWorkerSteps(): WorkerSteps {
+  return useMemo(() => workerSteps(workerPackage()), []);
+}
+
+/** The same, outside a component. */
+const steps = (): WorkerSteps => workerSteps(workerPackage());
 
 /** The token a worker's invite link opened the app with (its tool input's
  *  `invite`, plans/human-steps.md §5.8): `useTask` and `useWorker` send it,
@@ -883,15 +884,15 @@ const OPEN_QUERY_KEY = ["strut", "task", "list"] as const;
 /** `useKeptTask()`'s, by lease: what a save answers is written to it. */
 const KEPT_QUERY_KEY = ["strut", "task", "kept"] as const;
 
-/** How long `useTask` holds one `task/next`: the server's most. */
+/** How long `useTask` holds one `<package>/next`: the server's most. */
 export const TASK_WAIT_S = 25;
-/** After a refused or failed `task/next`, the next waits this long; a worker
+/** After a refused or failed `<package>/next`, the next waits this long; a worker
  *  who may take nothing here (`not_active`, `not_granted`, `limit_reached`)
  *  waits longer. */
 const TASK_RETRY_MS = 5_000;
 const TASK_INACTIVE_RETRY_MS = 30_000;
 
-/** A task in the worker's hands, as `task/next` hands it out. */
+/** A task in the worker's hands, as `<package>/next` hands it out. */
 export interface WorkerTask {
   /** What the answer, a skip and a file are asked by. */
   lease: string;
@@ -940,10 +941,31 @@ export interface WorkerTask {
  *  `useTaskFileUrl({ lease }, file.path)`. */
 export interface KeptSaved {
   answer?: unknown;
-  files: TaskReplyFile[];
+  files: KeptFile[];
 }
 
-/** One task the viewer may pick (`task/list`, `useOpenTasks`). */
+/** What a rejection asks of one file of the answer (a page): `replace` it
+ *  (retake it), `remove` it, or `add` a page after it (one is missing). */
+export interface FileMark {
+  do: "replace" | "remove" | "add";
+  /** What the reviewer said of this file. */
+  why?: string;
+}
+
+/** A rejection's mark on one file of the answer, by its `path`. */
+export interface ReviewMark extends FileMark {
+  path: string;
+}
+
+/** One file of a kept task. On the fix of one that was sent back
+ *  (`useKept().start({ from })`), `mark` is what the rejection asked of it,
+ *  until it is done: replacing or removing the file ends it, and a save's
+ *  `done` takes it off (the page added after one marked `add`). */
+export interface KeptFile extends TaskReplyFile {
+  mark?: FileMark;
+}
+
+/** One task the viewer may pick (`<package>/list`, `useOpenTasks`). */
 export interface OpenTask {
   /** The task's id: `useTask(type, { task })` takes it. */
   task: string;
@@ -956,10 +978,10 @@ export interface OpenTask {
   payUnit?: LocalText;
 }
 
-/** A worker's current test phase for a task type (`task/me`). */
+/** A worker's current test phase for a task type (`<package>/me`). */
 export type TestPhase = "practicing" | "qualifying" | "waiting" | "qualified";
 
-/** Feedback returned on `task/submit` for a practice test. */
+/** Feedback returned on `<package>/submit` for a practice test. */
 export interface PracticeFeedback {
   passed?: boolean;
   pending?: boolean;
@@ -968,13 +990,16 @@ export interface PracticeFeedback {
   note?: string;
 }
 
-/** Result of `task/submit` (`useTask().submit`). */
+/** Result of `<package>/submit` (`useTask().submit`). */
 export interface SubmitTaskResult {
   ok: true;
   practice?: PracticeFeedback;
+  /** What this answer earns, msat, when the step says: with pay for each
+   *  file, the task's pay times the files sent. Absent: the task's `payMsat`. */
+  payMsat?: number;
 }
 
-/** Feedback attached to a `task/history` item: graded practice tests carry
+/** Feedback attached to a `<package>/history` item: graded practice tests carry
  *  `expected` + `explain` + `note`; missed checks (`grade === "fail"`) carry
  *  `explain` + `note` ONLY (never `expected`); passed checks remain unmarked. */
 export type WorkerHistoryFeedback =
@@ -998,7 +1023,7 @@ export interface TaskAttachmentRule {
   types: string[];
 }
 
-/** A worker's payout on its way (`task/me`'s `payout.out`). */
+/** A worker's payout on its way (`<package>/me`'s `payout.out`). */
 export interface WorkerPayoutOut {
   key: string;
   /** What the worker receives. */
@@ -1011,7 +1036,7 @@ export interface WorkerPayoutOut {
   stale: boolean;
 }
 
-/** Whether the viewer may withdraw here, and how much (`task/me`). */
+/** Whether the viewer may withdraw here, and how much (`<package>/me`). */
 export interface WorkerPayout {
   /** Withdrawing is open here now. */
   on: boolean;
@@ -1031,7 +1056,7 @@ export interface WorkerPayout {
   out?: WorkerPayoutOut;
 }
 
-/** What a worker is owed here, in msat (`task/me`). An earning waits in its
+/** What a worker is owed here, in msat (`<package>/me`). An earning waits in its
  *  hold (the task type's) before it can be withdrawn. */
 export interface WorkerBalance {
   /** Earned, less what was taken back and withdrawn. */
@@ -1044,7 +1069,7 @@ export interface WorkerBalance {
   nextReleaseAt?: number;
 }
 
-/** A task type on the worker's menu (`task/me`). */
+/** A task type on the worker's menu (`<package>/me`). */
 export interface WorkerType {
   name: string;
   /** What workers call it, in their language (plans/i18n.md); absent: its
@@ -1087,7 +1112,7 @@ export interface WorkerType {
   waiting?: number;
 }
 
-/** One of the viewer's tasks here (`task/history`), newest first. */
+/** One of the viewer's tasks here (`<package>/history`), newest first. */
 export interface WorkerHistoryItem {
   lease: string;
   type: string;
@@ -1107,17 +1132,19 @@ export interface WorkerHistoryItem {
    *  one earns then, while it waits (never with `earned`; gone once it is
    *  rejected). */
   pending?: { msat: number };
-  /** What the workflow told them after their answer (its `task/reply`
+  /** What the workflow told them after their answer (its `<package>/reply`
    *  step), on an answer of theirs alone: open its files with
    *  `useTaskFile(item, file.path)`. Absent: it told them nothing (yet). */
   reply?: TaskReply;
-  /** The group the workflow put the task in (its `task/reply`'s `group`:
+  /** The group the workflow put the task in (its `<package>/reply`'s `group`:
    *  a book, a batch). */
   group?: string;
-  /** Staff's verdict on the answer: `rejected` with why is what to fix.
-   *  `byRun`: the task's own workflow gave it, with its reply (`task/reply`'s
+  /** Staff's verdict on the answer: `rejected` with why is what to fix, and
+   *  `marks` which of its files (a page to retake, take off, or add one
+   *  after); a kept task's fix starts with them on its files.
+   *  `byRun`: the task's own workflow gave it, with its reply (`<package>/reply`'s
    *  `verdict`): the reply is what it told them, its `why` the run's record. */
-  review?: { verdict: "ok" | "rejected"; why?: string; at: number; byRun?: true };
+  review?: { verdict: "ok" | "rejected"; why?: string; marks?: ReviewMark[]; at: number; byRun?: true };
   /** Practice result (with expected answer & explain) or missed hidden check
    *  feedback (explain/note only, never expected). */
   feedback?: WorkerHistoryFeedback;
@@ -1126,7 +1153,7 @@ export interface WorkerHistoryItem {
    *  saved so far or given, and the handed-in task it was started from
    *  (`from`: this one is its fix). `files`, every file in order, only when
    *  the task was asked for by its lease (`useKeptTask`). */
-  kept?: { count: number; first?: TaskReplyFile; answer?: unknown; from?: string; files?: TaskReplyFile[] };
+  kept?: { count: number; first?: KeptFile; answer?: unknown; from?: string; files?: KeptFile[] };
 }
 
 /** One of the viewer's groups (`useTaskHistory({ groups: true })`): their
@@ -1150,7 +1177,7 @@ export interface WorkerTaskGroup {
 }
 
 /** What a workflow tells the workers who answered a task, after the answer
- *  (`task/reply`): a JSON object and files of its run. */
+ *  (`<package>/reply`): a JSON object and files of its run. */
 export interface TaskReply {
   show?: Record<string, unknown>;
   files?: TaskReplyFile[];
@@ -1166,7 +1193,7 @@ export interface TaskReplyFile {
   path: string;
 }
 
-/** Who the viewer is as a worker here (`task/me`). */
+/** Who the viewer is as a worker here (`<package>/me`). */
 export interface WorkerInfo {
   actor: string;
   /** `new`: not granted anything yet; only `active` takes tasks. */
@@ -1179,7 +1206,7 @@ export interface WorkerInfo {
   /** The task in their hand now: `useTask` hands it back before any other,
    *  and asking for another type is refused until it is answered or skipped.
    *  `lease` lets a dashboard let it go whichever app draws it:
-   *  `task/skip { lease, all: true }` (strut/views' WorkHome). */
+   *  `<package>/skip { lease, all: true }` (strut/views' WorkHome). */
   holding?: { type: string; expires: number; lease?: string };
   /** What they are owed here: zeros with nothing earned. */
   balance: WorkerBalance;
@@ -1199,6 +1226,9 @@ export interface WorkerInfo {
    *  is where this level starts, `toSats` where the next does (absent at the
    *  top). Absent on a server without it. */
   xp?: { sats: number; level: number; fromSats: number; toSats?: number };
+  /** The worker's own channel on this app, where the package says a task of
+   *  theirs changed (`useWorkerLive`). Absent when the package sends none. */
+  channel?: string;
 }
 
 /** The refusal code a task call's error begins with (`not_active`,
@@ -1211,7 +1241,7 @@ export function taskErrorCode(err: unknown): string | undefined {
 /** Refusals after which the task in hand is no longer the worker's. */
 const LOST = new Set(["no_lease", "lease_closed", "lease_expired", "task_closed", "not_granted", "not_active"]);
 
-/** - `waiting`: no task in hand; a `task/next { wait }` is held on the server.
+/** - `waiting`: no task in hand; a `<package>/next { wait }` is held on the server.
  *  - `working`: a task in hand.
  *  - `sending`: an answer or a skip on its way.
  *  - `inactive`: the viewer may take no task here now (`useWorker` says why).
@@ -1251,9 +1281,9 @@ export interface UseTaskOptions {
 }
 
 /**
- * The next task for the page's viewer (`task/next`): of `type`, or of any
+ * The next task for the page's viewer (`<package>/next`): of `type`, or of any
  * type they hold that this app draws — its `type` says which view to show.
- * One `task/next` at a time while there is no task in hand — the first
+ * One `<package>/next` at a time while there is no task in hand — the first
  * answered at once (`empty` once it says none), the rest held (`wait`) —
  * and none while the page is hidden; a page that reloads gets its task back.
  * The task is dropped when its lease runs out or the server says it is no
@@ -1315,7 +1345,7 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
         if (stopped) return;
         try {
           const got = await client.run<WorkerTask | { none: true }>(
-            TASK_STEPS.next,
+            steps().next,
             compact({ type, task: pick, wait: held ? TASK_WAIT_S : undefined, invite, practice: practice || undefined }),
           );
           if (stopped) return;
@@ -1390,21 +1420,21 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
   );
   const submit = useCallback(
     async (answer: unknown, files?: readonly File[]): Promise<SubmitTaskResult> => {
-      const attachments = files?.length ? await Promise.all(files.map(fileData)) : undefined;
-      const result = await send<SubmitTaskResult | undefined>(TASK_STEPS.submit, compact({ answer, attachments }));
+      const attachments = files?.length ? await filesData(files, client) : undefined;
+      const result = await send<SubmitTaskResult | undefined>(steps().submit, compact({ answer, attachments }));
       return result && typeof result === "object" && "ok" in result ? result : { ok: true };
     },
     [send],
   );
   const skip = useCallback(async (reason?: string) => {
-    await send(TASK_STEPS.skip, compact({ reason }));
+    await send(steps().skip, compact({ reason }));
   }, [send]);
   return { task, submit, skip, status, empty, error };
 }
 
-/** Who the page's viewer is as a worker here (`task/me`): their status and
+/** Who the page's viewer is as a worker here (`<package>/me`): their status and
  *  the task types they hold that this app draws — with `all`, of every app
- *  they can open here, each naming its `app` (`task/next` still hands out
+ *  they can open here, each naming its `app` (`<package>/next` still hands out
  *  only this app's: open the type's app for the rest). The first call writes a
  *  viewer the server has not seen as a `new` worker, for an admin to grant. */
 export function useWorker(opts: { enabled?: boolean; all?: boolean } = {}): UseQueryResult<WorkerInfo> {
@@ -1412,18 +1442,38 @@ export function useWorker(opts: { enabled?: boolean; all?: boolean } = {}): UseQ
   const invite = useInvite();
   return useQuery({
     queryKey: [...WORKER_QUERY_KEY, ...(opts.all ? ["all"] : []), invite ?? ""],
-    queryFn: () => client.run<WorkerInfo>(TASK_STEPS.me, compact({ invite, all: opts.all || undefined })),
+    queryFn: () => client.run<WorkerInfo>(steps().me, compact({ invite, all: opts.all || undefined })),
     enabled: opts.enabled ?? true,
   });
 }
 
-/** The tasks the viewer may pick from (`task/list`): every open task they
+/** Keep the worker's reads fresh as their tasks change elsewhere (a review,
+ *  a verdict, a reply, a cancel): follow their channel (`useWorker().data
+ *  .channel`), and on `{ kind: "task_updated", lease? }` read `useWorker`,
+ *  `useTaskHistory`, `useOpenTasks` and the kept task (that lease's, or
+ *  every one) again. Without a channel it joins nothing. Call it once a page:
+ *  `WorkerPage` does. */
+export function useWorkerLive(channel: string | undefined): void {
+  const qc = useQueryClient();
+  useChannel(channel, {
+    onMessage: ({ data }) => {
+      const update = data as { kind?: unknown; lease?: unknown } | null;
+      if (update?.kind !== "task_updated") return;
+      void qc.invalidateQueries({ queryKey: WORKER_QUERY_KEY });
+      void qc.invalidateQueries({ queryKey: HISTORY_QUERY_KEY });
+      void qc.invalidateQueries({ queryKey: OPEN_QUERY_KEY });
+      void qc.invalidateQueries({ queryKey: typeof update.lease === "string" && update.lease ? [...KEPT_QUERY_KEY, update.lease] : KEPT_QUERY_KEY });
+    },
+  });
+}
+
+/** The tasks the viewer may pick from (`<package>/list`): every open task they
  *  could take now, whatever they hold, of the task types this app draws that
  *  are saved `pick: true` — or of `type` alone — each with what it asks
  *  (`show`) and what an answer earns, in the order `useTask` would hand them
  *  out, at most 100 (`more` when there are others). `useTask(type, { task })`
  *  takes the one they choose; a type not saved `pick` lists nothing. Grant
- *  `task/list`. An answer or a skip in `useTask` reads it again;
+ *  `<package>/list`. An answer or a skip in `useTask` reads it again;
  *  `refetchInterval` (ms) reads it again while the page is shown. */
 export function useOpenTasks(
   type?: string,
@@ -1432,20 +1482,20 @@ export function useOpenTasks(
   const client = useStrutClient();
   return useQuery({
     queryKey: [...OPEN_QUERY_KEY, type ?? ""],
-    queryFn: () => client.run<{ tasks: OpenTask[]; more?: true }>(TASK_STEPS.list, compact({ type })),
+    queryFn: () => client.run<{ tasks: OpenTask[]; more?: true }>(steps().list, compact({ type })),
     enabled: opts.enabled ?? true,
     ...(opts.refetchInterval ? { refetchInterval: opts.refetchInterval } : {}),
   });
 }
 
-/** The viewer's own tasks here, newest first, at most 50 (`task/history`;
+/** The viewer's own tasks here, newest first, at most 50 (`<package>/history`;
  *  with `all`, of every app they can open here, each naming its type):
  *  what they did, how each ended, what each answer earned, what the
  *  workflow replied (`reply`), the group it put the task in (`group`) and
  *  staff's verdict (`review`, a rejection's `why` is what to fix). With
  *  `group`, every answer of theirs in that group instead; with `groups`,
  *  also their groups and each one's verdicts; with `kept`, their kept tasks
- *  instead, in progress and handed in (`useKept` reads it for one type). Grant `task/history`. An answer or a skip in
+ *  instead, in progress and handed in (`useKept` reads it for one type). Grant `<package>/history`. An answer or a skip in
  *  `useTask` reads it again; `refetchInterval` (ms) reads it again while the
  *  page is shown, to wait for a reply after an answer. */
 export function useTaskHistory(
@@ -1456,7 +1506,7 @@ export function useTaskHistory(
   return useQuery({
     // Under the history's key, so an answer's refresh reaches every read of it.
     queryKey: Object.keys(input).length ? [...HISTORY_QUERY_KEY, input] : HISTORY_QUERY_KEY,
-    queryFn: () => client.run<{ items: WorkerHistoryItem[]; groups?: WorkerTaskGroup[] }>(TASK_STEPS.history, input),
+    queryFn: () => client.run<{ items: WorkerHistoryItem[]; groups?: WorkerTaskGroup[] }>(steps().history, input),
     enabled: opts.enabled ?? true,
     ...(opts.refetchInterval ? { refetchInterval: opts.refetchInterval } : {}),
   });
@@ -1504,6 +1554,9 @@ export interface KeptChange {
   answer?: Record<string, unknown>;
   add?: ReadonlyArray<File | { file: File; at?: number }>;
   remove?: readonly string[];
+  /** Files whose mark is done, by path: the mark comes off (send it with
+   *  the page added after one marked `add`). */
+  done?: readonly string[];
 }
 
 /**
@@ -1512,8 +1565,8 @@ export interface KeptChange {
  * has no time limit and the viewer holds any number of them, beside any
  * other task: `start()` one, `save()` to it as they go (each save is on the
  * server at once, so they can leave and come back on any device), read it
- * with `useKeptTask(lease)`, and `submit()` it once. Grant `task/next`,
- * `task/save`, `task/submit`, `task/skip`, `task/file` and `task/history`.
+ * with `useKeptTask(lease)`, and `submit()` it once. Grant `<package>/next`,
+ * `<package>/save`, `<package>/submit`, `<package>/skip`, `<package>/file` and `<package>/history`.
  * A save is shown on the list with no second read; starting, handing in and
  * letting go read it again, and a hand-in `useWorker()` too;
  * `refetchInterval` (ms) reads it again while the page is shown, to wait for
@@ -1528,7 +1581,7 @@ export function useKept(type: string, opts: { enabled?: boolean; refetchInterval
   const changed = useCallback(() => void qc.invalidateQueries({ queryKey: HISTORY_QUERY_KEY }), [qc]);
   const start = useCallback(
     async (o: { from?: string } = {}): Promise<WorkerTask> => {
-      const got = await client.run<WorkerTask | { none: true }>(TASK_STEPS.next, compact({ type, from: o.from, invite }));
+      const got = await client.run<WorkerTask | { none: true }>(steps().next, compact({ type, from: o.from, invite }));
       if ("none" in got) throw new Error(`type_disabled: no task of ${type} can be started now`);
       if (got.saved) qc.setQueryData<KeptSaved>([...KEPT_QUERY_KEY, got.lease], got.saved);
       changed();
@@ -1539,9 +1592,15 @@ export function useKept(type: string, opts: { enabled?: boolean; refetchInterval
   const save = useCallback(
     async (lease: string, change: KeptChange): Promise<KeptSaved> => {
       const add = change.add?.length
-        ? await Promise.all(change.add.map(async (x) => ("file" in x ? { ...(await fileData(x.file)), ...(x.at === undefined ? {} : { at: x.at }) } : fileData(x))))
+        ? (await filesData(change.add.map((x) => ("file" in x ? x.file : x)), client)).map((d, i) => {
+            const x = change.add![i]!;
+            return "file" in x && x.at !== undefined ? { ...d, at: x.at } : d;
+          })
         : undefined;
-      const r = await client.run<{ ok: true } & KeptSaved>(TASK_STEPS.save, compact({ lease, answer: change.answer, add, remove: change.remove?.length ? [...change.remove] : undefined }));
+      const r = await client.run<{ ok: true } & KeptSaved>(
+        steps().save,
+        compact({ lease, answer: change.answer, add, remove: change.remove?.length ? [...change.remove] : undefined, done: change.done?.length ? [...change.done] : undefined }),
+      );
       const saved: KeptSaved = { ...(r.answer !== undefined ? { answer: r.answer } : {}), files: r.files };
       qc.setQueryData<KeptSaved>([...KEPT_QUERY_KEY, lease], saved);
       // The list shows it too, with no read of its own: a page a second
@@ -1564,7 +1623,7 @@ export function useKept(type: string, opts: { enabled?: boolean; refetchInterval
   );
   const submit = useCallback(
     async (lease: string, answer?: unknown): Promise<void> => {
-      await client.run(TASK_STEPS.submit, compact({ lease, answer }));
+      await client.run(steps().submit, compact({ lease, answer }));
       changed();
       void qc.invalidateQueries({ queryKey: WORKER_QUERY_KEY });
     },
@@ -1572,7 +1631,7 @@ export function useKept(type: string, opts: { enabled?: boolean; refetchInterval
   );
   const discard = useCallback(
     async (lease: string): Promise<void> => {
-      await client.run(TASK_STEPS.skip, { lease });
+      await client.run(steps().skip, { lease });
       qc.removeQueries({ queryKey: [...KEPT_QUERY_KEY, lease] });
       changed();
     },
@@ -1581,7 +1640,7 @@ export function useKept(type: string, opts: { enabled?: boolean; refetchInterval
   return { items, loading: list.isLoading, error: (list.error as Error | null) ?? null, start, save, submit, discard, refetch: changed };
 }
 
-/** One KEPT task with every file (`task/history { lease }`): `{ answer?,
+/** One KEPT task with every file (`<package>/history { lease }`): `{ answer?,
  *  files }`, the files in order, for the viewer's own task in progress or
  *  handed in — draw each with `useTaskFileUrl({ lease }, file.path)`. What
  *  `useKept().save` answers is written here, so the page shows a new file
@@ -1591,7 +1650,7 @@ export function useKeptTask(lease: string | null | undefined, opts: { enabled?: 
   return useQuery({
     queryKey: [...KEPT_QUERY_KEY, lease ?? ""],
     queryFn: async (): Promise<KeptSaved> => {
-      const r = await client.run<{ items: WorkerHistoryItem[] }>(TASK_STEPS.history, { lease });
+      const r = await client.run<{ items: WorkerHistoryItem[] }>(steps().history, { lease });
       const kept = r.items[0]?.kept;
       if (!kept) throw new Error("no_lease: no kept task of yours has this lease");
       return { ...(kept.answer !== undefined ? { answer: kept.answer } : {}), files: kept.files ?? [] };
@@ -1603,7 +1662,7 @@ export function useKeptTask(lease: string | null | undefined, opts: { enabled?: 
 /** How often `useWithdraw` reads `useWorker()` again while a payout is on its way. */
 const PAYOUT_POLL_MS = 5_000;
 
-/** What `task/withdraw` answers: `settled`, `pending` (on its way, and
+/** What `<package>/withdraw` answers: `settled`, `pending` (on its way, and
  *  `useWorker().data.payout.out` shows it) or `failed` (the reserve is back),
  *  with the fee. */
 export interface WithdrawResult {
@@ -1618,7 +1677,7 @@ export interface WithdrawResult {
 }
 
 export interface UseWithdraw {
-  /** Withdraw `msat` to the viewer's own Sphinx account (`task/withdraw`):
+  /** Withdraw `msat` to the viewer's own Sphinx account (`<package>/withdraw`):
    *  `msat` is what they receive, and a fee of at most `maxFeeMsat` comes off
    *  their balance. Throws the refusal (`below_minimum`, `over_balance`,
    *  `payout_out`, `no_address`, …). The server picks the address, never the page.
@@ -1629,7 +1688,7 @@ export interface UseWithdraw {
   error: Error | null;
 }
 
-/** Withdraw what passed its hold. Grant `task/withdraw` (and `task/me`) in
+/** Withdraw what passed its hold. Grant `<package>/withdraw` (and `<package>/me`) in
  *  app.yaml. Reads `useWorker()` again when a withdrawal answers, then every
  *  5 s while its `payout.out` is there. */
 export function useWithdraw(): UseWithdraw {
@@ -1648,7 +1707,7 @@ export function useWithdraw(): UseWithdraw {
     async (msat: number) => {
       setStatus("sending");
       try {
-        const r = await client.run<WithdrawResult>(TASK_STEPS.withdraw, { msat });
+        const r = await client.run<WithdrawResult>(steps().withdraw, { msat });
         setError(null);
         setStatus("idle");
         return r;
@@ -1666,7 +1725,7 @@ export function useWithdraw(): UseWithdraw {
   return { withdraw, status, error };
 }
 
-/** `task/file`: one file the task in hand names (`task.files`), read
+/** `<package>/file`: one file the task in hand names (`task.files`), read
  *  through its lease — as text or base64, `run/files`' shape, so
  *  `runFileBlob` turns it into a Blob. Only a path on the task's list. Pass
  *  `useTask().task`; nothing is read without one. After an answer, pass the
@@ -1677,28 +1736,104 @@ export function useTaskFile(task: Pick<WorkerTask, "lease"> | null | undefined, 
   const lease = task?.lease;
   return useQuery({
     queryKey: ["strut", "task", "file", lease ?? "", path ?? "", !!opts.all],
-    queryFn: () => client.run<RunFile>(TASK_STEPS.file, { lease, path, ...(opts.all ? { all: true } : {}) }),
+    queryFn: () => client.run<RunFile>(steps().file, { lease, path, ...(opts.all ? { all: true } : {}) }),
     enabled: (opts.enabled ?? true) && !!lease && !!path,
     staleTime: Infinity,
   });
 }
 
-/** A task's file as a `blob:` URL (`task/file` → `runFileBlob`), for an
- *  `<img>`, a `<video>`, a viewer: let go of when the file changes or the
- *  component unmounts. A file cut short (past its cap) is an `error`. */
-export function useTaskFileUrl(task: Pick<WorkerTask, "lease"> | null | undefined, path: string | undefined, opts: { enabled?: boolean; all?: boolean } = {}): UseRunFileUrl {
-  const q = useTaskFile(task, path, opts);
-  return useBlobUrl(q.data, q.isLoading, q.error as Error | null, () => void q.refetch());
+/** How long a file link a page was handed is used before it asks again: a
+ *  link opens its file for 48 hours at least. */
+export const FILE_LINK_FRESH_MS = 12 * 3600_000;
+
+/** What `<package>/file { link: true }` answers where the server hands out file
+ *  links: the file's link, and a picture's small copy. */
+interface FileLinkAnswer {
+  path: string;
+  mediaType?: string;
+  url: string;
+  small?: string;
 }
 
+const isFileLink = (v: unknown): v is FileLinkAnswer => typeof (v as FileLinkAnswer | null)?.url === "string" && (v as FileLinkAnswer).url.startsWith(FILE_LINK_PREFIX);
+
+/** A task's file as a URL, for an `<img>`, a `<video>`, a viewer. Where the
+ *  server hands out file links, the file's own link (`<package>/file { link:
+ *  true }`): the phone keeps what it loaded, so a page opened again shows it
+ *  at once, and `small: true` is a picture's small copy (at most 360 px on
+ *  its longest side), for a thumbnail. Elsewhere a `blob:` URL of the file
+ *  read through the call (`<package>/file` → `runFileBlob`), let go of when the
+ *  file changes or the component unmounts; `file` is null for a link. A
+ *  file cut short (past its cap) is an `error`. */
+export function useTaskFileUrl(task: Pick<WorkerTask, "lease"> | null | undefined, path: string | undefined, opts: { enabled?: boolean; all?: boolean; small?: boolean } = {}): UseRunFileUrl {
+  const client = useStrutClient();
+  const lease = task?.lease;
+  // This page loads file links: its document says from where.
+  const links = fileLinkUrl(FILE_LINK_PREFIX) !== undefined;
+  const q = useQuery({
+    queryKey: ["strut", "task", "file", lease ?? "", path ?? "", !!opts.all, links ? "link" : "bytes"],
+    // A server or package from before links ignores `link` and answers the file.
+    queryFn: () => client.run<RunFile | FileLinkAnswer>(steps().file, { lease, path, ...(links ? { link: true } : {}), ...(opts.all ? { all: true } : {}) }),
+    enabled: (opts.enabled ?? true) && !!lease && !!path,
+    staleTime: links ? FILE_LINK_FRESH_MS : Infinity,
+  });
+  const refetch = () => void q.refetch();
+  const link = isFileLink(q.data) ? fileLinkUrl((opts.small && q.data.small) || q.data.url) : undefined;
+  const blob = useBlobUrl(link || isFileLink(q.data) ? undefined : (q.data as RunFile | undefined), q.isLoading, q.error as Error | null, refetch);
+  return link ? { url: link, file: null, pending: false, error: null, refetch } : blob;
+}
+
+/** The most a file sent INLINE in a call may be, and the most one call
+ *  carries inline: a larger file goes to strut first, in parts of this size
+ *  (`app/upload`), and the call names it by its `upload`. */
+export const FILE_PART_BYTES = 10 * 1024 * 1024;
+/** The step a large file's parts go to (always granted to an app). */
+export const APP_UPLOAD_STEP = "app/upload";
+
 /** A browser file as a step takes one: `{ name, mediaType, data }`, the
- *  bytes base64 — so a page never writes `FileReader` code. */
-export async function fileData(file: File): Promise<{ name: string; mediaType?: string; data: string }> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
+ *  bytes base64, or `{ name, mediaType, upload }`, a file sent in parts. */
+export type FileData = { name: string; mediaType?: string } & ({ data: string } | { upload: string });
+
+/** A browser file as a step takes one — so a page never writes `FileReader`
+ *  code. With the page's `client`, a file over `FILE_PART_BYTES` is sent
+ *  in parts first and named by its `upload`: up to 200 MB, never one string
+ *  in the page or one request. */
+export async function fileData(file: File, client?: StrutClient): Promise<FileData> {
+  return client && file.size > FILE_PART_BYTES ? inParts(file, client) : inline(file);
+}
+
+/** The files of ONE call: inline while together they stay within
+ *  `FILE_PART_BYTES`, the rest sent in parts first. */
+export async function filesData(files: readonly File[], client: StrutClient): Promise<FileData[]> {
+  const out: FileData[] = [];
+  let carried = 0;
+  for (const file of files) {
+    const fits = carried + file.size <= FILE_PART_BYTES;
+    if (fits) carried += file.size;
+    out.push(fits ? await inline(file) : await inParts(file, client));
+  }
+  return out;
+}
+
+async function inline(file: File): Promise<FileData> {
+  return { name: file.name, ...(file.type ? { mediaType: file.type } : {}), data: await base64Of(file) };
+}
+
+async function inParts(file: File, client: StrutClient): Promise<FileData> {
+  let upload: string | undefined;
+  for (let at = 0; at < file.size; at += FILE_PART_BYTES) {
+    const data = await base64Of(file.slice(at, at + FILE_PART_BYTES));
+    ({ upload } = await client.run<{ upload: string; size: number }>(APP_UPLOAD_STEP, compact({ upload, at, data })));
+  }
+  return { name: file.name, ...(file.type ? { mediaType: file.type } : {}), upload: upload! };
+}
+
+async function base64Of(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
   let binary = "";
   // In slices: one String.fromCharCode over megabytes overflows the stack.
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return { name: file.name, ...(file.type ? { mediaType: file.type } : {}), data: btoa(binary) };
+  return btoa(binary);
 }
 
 /** What `job/upload` returns: `path` is relative to the job's folder —
@@ -1731,7 +1866,7 @@ export interface UseUpload {
 export function useUpload(job: string): UseUpload {
   const client = useStrutClient();
   const up = useMutation({
-    mutationFn: async (file: File) => client.run<UploadResult>(JOB_STEPS.upload, { job, ...(await fileData(file)) }),
+    mutationFn: async (file: File) => client.run<UploadResult>(JOB_STEPS.upload, { job, ...(await fileData(file, client)) }),
   });
   const del = useMutation({
     mutationFn: (path: string) => client.run<{ job: string; path: string; removed: boolean }>(JOB_STEPS.deleteUpload, { job, path }),
@@ -1916,6 +2051,7 @@ class AppStateStore {
   private queue: Promise<unknown> = Promise.resolve();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private started = false;
+  private refreshing = false;
   private listeners = new Set<() => void>();
   private rev = 0;
   loaded = false;
@@ -1923,6 +2059,16 @@ class AppStateStore {
 
   constructor(private client: StrutClient) {
     if (typeof window !== "undefined") window.addEventListener("pagehide", () => this.flush());
+    // Mobile browsers fire visibilitychange (hidden) as soon as a user switches apps,
+    // before the OS suspends or discards the tab — pagehide may fire too late or not at all.
+    // Becoming visible again re-reads server state so picks saved in another tab/host (or
+    // missed by a transient initial read error) show up without a reload.
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "hidden") this.flush();
+        else if (document.visibilityState === "visible") this.refresh();
+      });
+    }
   }
 
   subscribe = (fn: () => void) => {
@@ -1938,7 +2084,10 @@ class AppStateStore {
   /** Under a host's own client (no app identity) there is no server state:
    *  the page's lasts its life. */
   load() {
-    if (this.started) return;
+    if (this.started) {
+      if (this.error) this.refresh();
+      return;
+    }
     this.started = true;
     if (!this.client.app) {
       this.loaded = true;
@@ -1947,6 +2096,16 @@ class AppStateStore {
     }
     this.send({}).then(() => {
       this.loaded = true;
+      this.emit();
+    });
+  }
+
+  /** Re-read server state without dropping pending or in-flight local writes. */
+  refresh() {
+    if (!this.started || !this.client.app || this.refreshing) return;
+    this.refreshing = true;
+    void this.send({}).then(() => {
+      this.refreshing = false;
       this.emit();
     });
   }
@@ -1962,7 +2121,7 @@ class AppStateStore {
     if (this.client.app) this.timer ??= setTimeout(() => this.flush(), APP_STATE_WRITE_MS);
   }
 
-  flush() {
+  flush = () => {
     clearTimeout(this.timer);
     this.timer = undefined;
     if (!this.pending.size || !this.client.app) return;
@@ -1975,7 +2134,7 @@ class AppStateStore {
       if (ok) for (const [k, v] of batch) if (this.sending.get(k) === v) this.sending.delete(k);
       this.emit();
     });
-  }
+  };
 
   /** The viewer changed (a visitor signed in or out, plans/app-repos.md
    *  §5): the new viewer's state is read anew, and what this page set and
@@ -1988,6 +2147,7 @@ class AppStateStore {
     this.sending = new Map();
     this.server = {};
     this.error = null;
+    this.refreshing = false;
     if (!this.started || !this.client.app) return this.emit();
     this.loaded = false;
     this.emit();
@@ -2027,11 +2187,16 @@ export function reloadAppState(client: StrutClient): void {
  * useAppState("tab", "runs")`. A framed page has no browser storage
  * (`localStorage` throws), so strut keeps it (`app/state`, always granted):
  * the value shows at once and goes out within half a second, all keys set
- * meanwhile in one call. `initial` until the viewer's state is read
- * (`loaded`); `undefined` removes the key. 256 KB a viewer: data others or
- * an agent should see goes in the graph.
+ * meanwhile in one call — call `flush()` right after `set` for discrete
+ * preference picks that should persist immediately without waiting for the
+ * batch window. `initial` until the viewer's state is read (`loaded`);
+ * `undefined` removes the key. 256 KB a viewer: data others or an agent
+ * should see goes in the graph.
  */
-export function useAppState<T>(key: string, initial: T): [T, (value: T | ((prev: T) => T)) => void, { loaded: boolean; error: Error | null }] {
+export function useAppState<T>(
+  key: string,
+  initial: T,
+): [T, (value: T | ((prev: T) => T)) => void, { loaded: boolean; error: Error | null; flush: () => void }] {
   const client = useStrutClient();
   let store = appStateStores.get(client);
   if (!store) appStateStores.set(client, (store = new AppStateStore(client)));
@@ -2045,7 +2210,7 @@ export function useAppState<T>(key: string, initial: T): [T, (value: T | ((prev:
       s.set(key, typeof value === "function" ? (value as (prev: T) => T)(s.get(key, first.current) as T) : value),
     [s, key],
   );
-  return [s.get(key, initial) as T, set, { loaded: s.loaded, error: s.error }];
+  return [s.get(key, initial) as T, set, { loaded: s.loaded, error: s.error, flush: s.flush }];
 }
 
 function useHostState(): HostState {
@@ -2120,6 +2285,12 @@ export function useAppLink(): (input?: AppLinkInput) => string {
 export function useShareLink(): ((input?: AppLinkInput) => string) | undefined {
   const page = pageOf(useHostState().context);
   return useMemo(() => (page ? (input?: AppLinkInput) => shareLink(page, input) : undefined), [page]);
+}
+
+/** Strut's own UI base address (`strut/ui` in the host context), for building
+ *  standalone artifact or app links (`?artifact=…&solo=1`, `?app=…&solo=1`). */
+export function useUiBase(): string | undefined {
+  return uiOf(useHostState().context);
 }
 
 export interface UseHost {

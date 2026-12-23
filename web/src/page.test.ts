@@ -26,6 +26,7 @@ describe("pickPage", () => {
         theme: "light",
       });
       assert.deepEqual(pickPage("?artifact=%2Fjobs%2Fj1%2Ffiles%2Fplan.md&solo=1", s), { kind: "artifact", artifact: "/jobs/j1/files/plan.md" });
+      assert.deepEqual(pickPage("?artifact=%2Fjobs%2Fj1%2Ffiles%2Fplan.md&title=My+Plan&solo=1", s), { kind: "artifact", artifact: "/jobs/j1/files/plan.md", title: "My Plan" });
     }
     assert.deepEqual(pickPage("?app=acme%2Fsite&solo=1&public=1", null), { kind: "app", app: "acme/site", input: null, visitor: true });
     assert.deepEqual(pickPage("?app=acme%2Fsite&solo=1&public=1&account=none", null), { kind: "app", app: "acme/site", input: null, visitor: true, noAccount: true });

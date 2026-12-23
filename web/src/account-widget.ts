@@ -7,7 +7,7 @@
 // the one state the widget draws. That state is only a corner and a
 // `collapsed` flag — there is no value in it that hides the widget, so no
 // message can; a collapsed widget is a handle that stays visible.
-import { formats, withdrawState, type FiatRate, type Formats, type PayoutRead } from "@strut/kit/folds";
+import { WORKER_META, formats, withdrawState, type FiatRate, type Formats, type PayoutRead } from "@strut/kit/folds";
 import { ACCOUNT_CORNERS, type AccountCorner, type AccountPlacement } from "@strut/kit/visitor";
 import { HOST_WORDS, type HostWords } from "./words";
 
@@ -158,6 +158,14 @@ export function appIdentityOf(html: string): string | undefined {
   return metaOf(html, "strut-app-token");
 }
 
+/** The package whose worker steps answer the page (its app.yaml's
+ *  `worker:`, `<meta name="strut-worker">`, src/apps/build.ts), when it
+ *  names one: the account widget and the withdraw sheet use its `me` and
+ *  `withdraw`. */
+export function workerPackageOf(html: string): string | undefined {
+  return metaOf(html, WORKER_META)?.trim() || undefined;
+}
+
 /** The strut server's name the document was served with (its brand's
  *  `name`, `<meta name="strut-name">`, src/apps/build.ts): who a visitor
  *  signs in to and pays — the employer — whichever app of it they opened. */
@@ -181,7 +189,7 @@ export function creditOf(status: number, body: unknown): CreditView | null {
   return { usd: b.remaining_usd, sats: typeof b.remaining_sats === "number" ? b.remaining_sats : 0 };
 }
 
-/** What `task/me` says of a worker, as the panel shows it; null when the
+/** What `<package>/me` says of a worker, as the panel shows it; null when the
  *  answer is not a worker's (the section stays hidden). */
 export interface WorkerView {
   heldMsat: number;
@@ -192,7 +200,7 @@ export interface WorkerView {
   /** Their sign-in has no Sphinx address (`payout.to: "lightning"`): a
    *  withdrawal goes where the host's sheet is told (plans/browser-workers.md). */
   lightning: boolean;
-  /** The exchange rate `task/me` carries, to show fiat beside sats; absent when none can be read. */
+  /** The exchange rate `<package>/me` carries, to show fiat beside sats; absent when none can be read. */
   rate?: FiatRate;
   /** Why there is no Withdraw while something is withdrawable or on its
    *  way, said for the worker; absent when they may withdraw or have

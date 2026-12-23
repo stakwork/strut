@@ -25,8 +25,7 @@ export interface DoorAnswer {
 }
 
 export interface AdminDoor {
-  /** One request to one of the door's routes. A `Uint8Array` body is sent
-   *  as the raw bytes, anything else as JSON. */
+  /** One request to one of the door's routes, its body as JSON. */
   call(method: string, path: string, body?: unknown, actor?: string): Promise<DoorAnswer>;
 }
 
@@ -49,17 +48,15 @@ export function adminDoorOf(ctx: StepContext | undefined, type: string, key: str
 
 /** A door that reaches the routes `reaches` matches and no other path: one
  *  request each, sent in process through `send` in the viewer's name
- *  (createStrut: `app.fetch(inProcessRequest(req, actor))`). A `Uint8Array`
- *  body goes as the raw bytes (a test's file), anything else as JSON. */
+ *  (createStrut: `app.fetch(inProcessRequest(req, actor))`). */
 export function inProcessDoor(send: (req: Request, actor?: string) => Promise<Response>, reaches: RegExp, what: string): AdminDoor {
   return Object.freeze({
     call: async (method: string, path: string, body?: unknown, actor?: string) => {
       if (!reaches.test(path)) throw new Error(`the ${what} door reaches its own routes alone, not ${path}`);
-      const raw = body instanceof Uint8Array;
       const req = new Request(`http://strut.invalid${path}`, {
         method,
-        headers: { "content-type": raw ? "application/octet-stream" : "application/json", "x-strut-ui": "1" },
-        ...(body === undefined ? {} : { body: raw ? new Uint8Array(body as Uint8Array) : JSON.stringify(body) }),
+        headers: { "content-type": "application/json", "x-strut-ui": "1" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
       const res = await send(req, actor);
       return { ok: res.ok, status: res.status, body: (await res.json().catch(() => ({}))) as Record<string, unknown> };
@@ -67,8 +64,8 @@ export function inProcessDoor(send: (req: Request, actor?: string) => Promise<Re
   });
 }
 
-/** What the `staff/*` door reaches (plans/human-steps.md §9.3): `/tasks…`. */
-export const STAFF_ROUTES = /^\/tasks(\/|\?|$)/;
+/** What the `staff/payout*` door reaches: `/tasks/payouts…` (src/payments/payout-routes.ts). */
+export const STAFF_ROUTES = /^\/tasks\/payouts(\/|\?|$)/;
 /** What the `earnings/*` door reaches: `/earnings…`, `/remote/credit`, `/remote/purchases`. */
 export const EARNINGS_ROUTES = /^\/(earnings|remote\/credit|remote\/purchases)(\/|\?|$)/;
 

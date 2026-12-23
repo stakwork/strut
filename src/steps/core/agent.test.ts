@@ -1,5 +1,6 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import http from "node:http";
+import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, realpathSync, existsSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +10,7 @@ import { z } from "zod";
 import { coreRegistry } from "../registry.js";
 import { CancelledError, RunController, isCancelledError } from "../../run-control.js";
 import { runWorkflow } from "../../runner.js";
+import { startLocal } from "../../shell.js";
 import { MemoryRunStore } from "../../store.js";
 import { withAccessedNodes, withMessages, withMedia, withUsage, usageOf, messagesOf, accessedNodesOf, mediaOf, defineStep, flow, step, type StepContext, type StepRegistry } from "../../core.js";
 import agent, {
@@ -37,6 +39,7 @@ import agent, {
   streamError,
   AgentStreamError,
   buildPreamble,
+  fulltextSearch,
 } from "./agent.js";
 
 // These tests are OFFLINE: they exercise registration, the input schema, and the
@@ -611,6 +614,39 @@ describe("buildPreamble (the working dir, stated in the prompt)", () => {
 
   it("says nothing about a dir that does not exist", () => {
     assert.equal(buildPreamble(join(tmpdir(), "strut-preamble-missing-xyz")), "");
+  });
+});
+
+describe("fulltextSearch (the fulltext_search tool)", { skip: spawnSync("rg", ["--version"]).status !== 0 && "ripgrep is not installed" }, () => {
+  let cwd: string;
+  beforeEach(() => {
+    cwd = mkdtempSync(join(tmpdir(), "strut-fulltext-"));
+  });
+  afterEach(() => {
+    rmSync(cwd, { recursive: true, force: true });
+  });
+
+  it("names every file when one long line matches (the line itself is never read)", async () => {
+    writeFileSync(join(cwd, "a.md"), `intro\n${"withdraw ".repeat(4000)}\n`);
+    for (let i = 0; i < 40; i++) writeFileSync(join(cwd, `f${i}.ts`), `x\nconst withdraw = ${i};\n`);
+    const out = await fulltextSearch("withdraw", cwd, startLocal);
+    assert.equal(out.split("\n").length, 41, out);
+    assert.match(out, /^1\t\.\/a\.md \(lines: 2\)$/m, "a line with many matches counts once");
+    assert.match(out, /^1\t\.\/f7\.ts \(lines: 2\)$/m);
+    assert.doesNotMatch(out, /more matches/);
+  });
+
+  it("says when it shows fewer matches than there are", async () => {
+    writeFileSync(join(cwd, "big.txt"), "withdraw\n".repeat(20_000)); // past rg's read cap
+    assert.match(await fulltextSearch("withdraw", cwd, startLocal), /more matches than shown/);
+    rmSync(join(cwd, "big.txt"));
+    for (let i = 0; i < 400; i++) writeFileSync(join(cwd, `${"long-file-name-".repeat(4)}${i}.ts`), "withdraw\n"); // past the answer's cap
+    assert.match(await fulltextSearch("withdraw", cwd, startLocal), /more matches than shown/);
+  });
+
+  it("reads a query as a pattern, never a flag", async () => {
+    writeFileSync(join(cwd, "a.txt"), "--pre=sh\n");
+    assert.equal(await fulltextSearch("--pre=sh", cwd, startLocal), "1\t./a.txt (lines: 1)");
   });
 });
 
@@ -2197,11 +2233,46 @@ describe("agent: attachments as a list of the run's files (plans/human-steps.md 
 });
 
 describe("flowCacheTtlMs", () => {
-  it("the longest cacheTtl of a flow's agent steps, the default for one that names none or a template", () => {
+  it("resolves guaranteed cache TTL per provider and model, never leaking Anthropic cacheTtl onto best-effort or ACP models", () => {
     const agentStep = (cacheTtl?: unknown) => ({ type: "agent", config: cacheTtl === undefined ? {} : { cacheTtl } });
-    assert.equal(flowCacheTtlMs({ steps: [agentStep("1h"), agentStep("5m")] }), 3_600_000);
-    assert.equal(flowCacheTtlMs({ steps: [agentStep()] }), 300_000);
-    assert.equal(flowCacheTtlMs({ steps: [agentStep("{{ params.ttl }}")] }), 300_000);
-    assert.equal(flowCacheTtlMs({ steps: [{ type: "exec", config: { cacheTtl: "1h" } }] }), undefined, "no agent, no cache");
+    const flow1h = { steps: [agentStep("1h"), agentStep("5m")] };
+    const flow5m = { steps: [agentStep()] };
+    const flowTpl = { steps: [agentStep("{{ params.ttl }}")] };
+    const noAgent = { steps: [{ type: "exec", config: { cacheTtl: "1h" } }] };
+
+    // Anthropic honors 1h / 5m (default 5m for omitted or template cacheTtl).
+    assert.equal(flowCacheTtlMs(flow1h, "anthropic/claude-sonnet-5-5"), 3_600_000);
+    assert.equal(flowCacheTtlMs(flow5m, "anthropic/claude-sonnet-5-5"), 300_000);
+    assert.equal(flowCacheTtlMs(flowTpl, "anthropic/claude-sonnet-5-5"), 300_000);
+    assert.equal(flowCacheTtlMs(flow1h, { provider: "anthropic", modelId: "claude-opus-5-5" }), 3_600_000);
+
+    // OpenAI GPT-5.6+ always reports its built-in 30m default; pre-5.6 has no guaranteed timer.
+    assert.equal(flowCacheTtlMs(flow1h, "openai/gpt-5.6-luna"), 1_800_000);
+    assert.equal(flowCacheTtlMs(flow5m, "openai/gpt-5.6-sol"), 1_800_000);
+    assert.equal(flowCacheTtlMs(flow1h, "openai/gpt-6-astra"), 1_800_000);
+    assert.equal(flowCacheTtlMs(flow1h, "openai/gpt-5.5"), undefined);
+    assert.equal(flowCacheTtlMs(flow1h, "openai/gpt-4.1-mini"), undefined);
+
+    // Best-effort, OpenRouter, custom/gateway, and ACP models never get a timer.
+    for (const model of [
+      "google/gemini-4-neon",
+      "google/gemini-4-argon",
+      "google/gemini-4-carbon",
+      "google/gemini-4-hydrogen",
+      "xai/grok-4.7",
+      "openrouter/moonshotai/kimi-k3",
+      "openrouter/anthropic/claude-sonnet-5-5",
+      "openrouter/openai/gpt-5.6-luna",
+      "maple/gemma4-31b",
+      "numes/z-ai/glm-5.3",
+      "tokenfactory/glm-5.3",
+      "acme/llama-4",
+      "acp/claude",
+    ]) {
+      assert.equal(flowCacheTtlMs(flow1h, model), undefined, model);
+    }
+
+    assert.equal(flowCacheTtlMs(noAgent, "anthropic/claude-sonnet-5-5"), undefined, "no agent, no cache");
+    assert.equal(flowCacheTtlMs(flow1h), undefined, "no model, no guaranteed cache");
   });
 });

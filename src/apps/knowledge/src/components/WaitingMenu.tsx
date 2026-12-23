@@ -3,6 +3,7 @@
 // a click away or Escape closes the list.
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Inbox } from "lucide-react";
+import { readableLabel } from "strut/views";
 import { cn } from "@/lib/utils";
 import { waitingWords, type Waiting } from "../lib/learning";
 import { Dot } from "./bits";
@@ -58,8 +59,8 @@ export function WaitingMenu({ waiting, onOpen }: { waiting: readonly Waiting[]; 
               data-testid="waiting-row"
             >
               <Dot type={TREE_TYPE} />
-              <span className="min-w-0 flex-1 truncate">{w.name}</span>
-              <span className={cn("shrink-0 text-xs tabular-nums", w.changes ? "text-amber-700 dark:text-amber-300" : "text-rose-700 dark:text-rose-300")}>{waitingWords(w)}</span>
+              <span className="min-w-0 flex-1 truncate">{readableLabel(w.name) || w.id.slice(0, 8)}</span>
+              <span className="shrink-0 text-xs tabular-nums text-amber-700 dark:text-amber-300">{waitingWords(w)}</span>
             </button>
           ))}
         </div>

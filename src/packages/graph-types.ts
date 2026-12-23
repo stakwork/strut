@@ -12,6 +12,7 @@
  *   index: [name, role]            # default the key
  *   untyped_search: false          # found only by a search that names it or its domain
  *   erase_on_delete: true          # a delete removes the node, never hides it
+ *   find_by: [role]                # looked up by these: each kept in an index
  *   edges:
  *     - [PARTY_TO, Agreement]      # [EDGE, target type], `*` for any
  *
@@ -19,8 +20,8 @@
  * off this graph's ontology as it is, with its parents up to a type every
  * strut has (Thing, the seed's) or a required package carries, and the
  * edges among them: the ontology's edge rules, and every edge the graph
- * HOLDS between two of them — so an edge a Jarvis graph let through on its
- * allowlist, with no rule, travels as a rule. The same graph and the same
+ * HOLDS between two of them — so an edge written with no rule (under
+ * jarvis's old allowlist, on an older Neo4j graph) travels as a rule. The same graph and the same
  * names give the same bytes. Edge rules carry no `temporal`, `cardinality`
  * or aliases yet. An edge between a named type and a type the package does
  * not carry is a warning: the package's runs may need it. A setting that
@@ -34,6 +35,10 @@
  * checks an app's `data.graph` gets: `checkAgainstGraph`). Registered first,
  * parents before children, add-only, and never removed: not by an
  * uninstall, not by a take-back. A type is the graph's, not the package's.
+ * One loosening: an UPDATE that drops a required attribute from a type its
+ * installed release declared too makes that attribute optional (`loosen`),
+ * so a package that renames a field is not refused its own update; its old
+ * nodes keep the value.
  *
  * A REPO's COMMIT (`widenTypeFiles`, src/packages/repos.ts): each type file
  * the package holds gains what this graph's type has that it lacks, so a
@@ -44,9 +49,10 @@ import { checkAgainstGraph, registerTypes, reservedAppType } from "../apps/graph
 import type { GraphBackend } from "../graph/backend.js";
 import type { NodeSchemaInput } from "../graph/schema-crud.js";
 import { SEED_TYPES } from "../graph/seed-types.js";
-import { THING_TYPE, isStrutType, typeValue } from "../graph/strut-schemas.js";
+import { PACKAGE_STAMPS, THING_TYPE, isStrutType, typeValue } from "../graph/strut-schemas.js";
 import { titleFields } from "../graph/title.js";
 import { dumpYaml, loadYaml } from "../yaml.js";
+import type { VersionSource } from "../workspace.js";
 import { GRAPH_TYPE_NAME, type PackageItem } from "./format.js";
 
 const EDGE_NAME = /^[A-Z][A-Z0-9_]*$/;
@@ -68,6 +74,7 @@ const typeFileSchema = z
     embed: z.boolean().optional(),
     untyped_search: z.boolean().optional(),
     erase_on_delete: z.boolean().optional(),
+    find_by: z.array(z.string().min(1)).optional(),
     edges: z
       .array(z.tuple([z.string().regex(EDGE_NAME, "an edge type is UPPER_SNAKE"), z.string().regex(/^(\*|[A-Za-z][A-Za-z0-9_]*)$/, "an edge's target is a type, or * for any")]))
       .default([]),
@@ -117,6 +124,7 @@ export function typeFileText(t: Omit<PackageType, "file">): string {
   if (i.embed !== undefined) doc["embed"] = i.embed;
   if (i.untyped_search !== undefined) doc["untyped_search"] = i.untyped_search;
   if (i.erase_on_delete !== undefined) doc["erase_on_delete"] = i.erase_on_delete;
+  if (i.find_by?.length) doc["find_by"] = i.find_by;
   if (t.edges.length) doc["edges"] = [...t.edges].sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
   return dumpYaml(doc);
 }
@@ -413,6 +421,9 @@ async function typeFile(
   const ids = strList(env["identifiers"]) ?? [];
   const identifiers = ids.filter((id) => typeOf(id) && !/^\??(list|complex)$/.test(typeOf(id)!));
   if (identifiers.length < ids.length) left.push(`identifiers name ${ids.filter((id) => !identifiers.includes(id)).join(", ")} (not one-value attributes of the type's)`);
+  const lookups = strList(env["find_by"]) ?? [];
+  const findBy = lookups.filter((f) => typeOf(f) && !/^\??(list|complex)$/.test(typeOf(f)!));
+  if (findBy.length < lookups.length) left.push(`find_by names ${lookups.filter((f) => !findBy.includes(f)).join(", ")} (not one-value attributes of the type's)`);
   if (left.length) warnings.add(`${file}: left out of the file, as this graph's ontology names attributes ${type} neither declares nor inherits — ${left.join("; ")}`);
   const role = str(env["role"]) && NODE_ROLES.includes(str(env["role"])!) ? str(env["role"]) : undefined;
   const embed = env["embed"];
@@ -433,6 +444,7 @@ async function typeFile(
     ...(typeof embed === "boolean" ? { embed } : {}),
     ...(typeof untypedSearch === "boolean" ? { untyped_search: untypedSearch } : {}),
     ...(typeof eraseOnDelete === "boolean" ? { erase_on_delete: eraseOnDelete } : {}),
+    ...(findBy.length ? { find_by: findBy } : {}),
   };
   try {
     planNodeSchema(input, undefined, fromParent);
@@ -449,6 +461,11 @@ export interface CheckedTypes {
   types: PackageType[];
   /** By package: the types it ships, for the report. */
   byPackage: Map<string, string[]>;
+  /** The required attributes a package's update drops from a type its
+   *  installed release declared too (type → attribute → `?<type>`): made
+   *  optional when the types are registered, so a field a package renames
+   *  does not refuse its own update. */
+  loosen?: Map<string, Record<string, string>>;
 }
 
 /**
@@ -458,11 +475,13 @@ export interface CheckedTypes {
  */
 export async function checkPackageTypes(
   graph: GraphBackend | undefined,
-  members: Array<{ pkg: string; dir: string; items: PackageItem[]; read(path: string): Promise<string> }>,
+  members: Array<{ pkg: string; dir: string; items: PackageItem[]; read(path: string): Promise<string>; own?: readonly string[] }>,
   problems: string[],
   warnings: string[],
 ): Promise<CheckedTypes> {
   const out: CheckedTypes = { types: [], byPackage: new Map() };
+  // The types each package's installed release declared: its own to change.
+  const own = new Map<string, Set<string>>(members.map((m) => [m.pkg, new Set(m.own ?? [])]));
   const all = new Map<string, { t: PackageType; text: string; pkg: string }>();
   for (const m of members) {
     const items = m.items.filter((i) => i.kind === "type");
@@ -538,16 +557,72 @@ export async function checkPackageTypes(
   const errors: string[] = [];
   const file = new Map(ordered.map((t) => [t.type, t.file]));
   const at = (type: string, attr?: string) => `${file.get(type) ?? type}${attr ? `: ${attr === "key" ? "key_spec" : attr === "search" ? "index" : attr}` : ""}`;
+  const loosen = new Map<string, Record<string, string>>();
   await checkAgainstGraph(
     ordered.map((t) => t.input),
     graph,
-    { at, noun: "package", inherited: (type) => inheritedOf.get(type) ?? {} },
+    { at, noun: "package", inherited: (type) => inheritedOf.get(type) ?? {}, own: (type) => !!own.get(all.get(type)!.pkg)?.has(type), loosen },
     errors,
     warnings,
   );
   problems.push(...errors);
   out.types = ordered;
+  if (loosen.size) out.loosen = loosen;
   return out;
+}
+
+/**
+ * INSTALL, after the types are checked: the domains each package keeps to
+ * itself (`private.domains`, ./format.ts; src/graph/scope.ts
+ * `PrivateDomains`). A private domain is one package's, holds a type of that
+ * package, and holds no type that is not its own: neither another package's
+ * in the set nor one this graph has already — unless the package's installed
+ * release kept it private already (`kept`), when a type there is one the
+ * package dropped or renamed. `here`: the packages on the box the set does
+ * not replace. Refusals go to `problems`.
+ */
+export async function checkPrivateDomains(
+  graph: GraphBackend | undefined,
+  members: ReadonlyArray<{ pkg: string; domains: readonly string[]; kept?: readonly string[] }>,
+  checked: CheckedTypes,
+  here: ReadonlyArray<{ package: string; privateDomains?: readonly string[] }>,
+  problems: string[],
+): Promise<void> {
+  const at = "strut.yaml: private.domains";
+  const keeper = new Map<string, string>();
+  for (const p of here) for (const d of p.privateDomains ?? []) keeper.set(d, p.package);
+  for (const m of members) {
+    for (const d of m.domains) {
+      const other = keeper.get(d);
+      if (other && other !== m.pkg) problems.push(`${m.pkg}: ${at}: the domain ${d} is ${other}'s already: a private domain is one package's`);
+      else keeper.set(d, m.pkg);
+    }
+  }
+  if (!keeper.size) return;
+  const ownerOf = new Map<string, string>();
+  for (const [pkg, names] of checked.byPackage) for (const n of names) ownerOf.set(n, pkg);
+  const domainOf = (t: PackageType) => String(t.input.domain ?? "entity").trim().toLowerCase();
+  // A type coming in a domain that is another package's own.
+  for (const t of checked.types) {
+    const k = keeper.get(domainOf(t));
+    if (k && k !== ownerOf.get(t.type)) problems.push(`${t.file}: the domain ${domainOf(t)} is ${k}'s own (its private.domains): only its types are in it`);
+  }
+  for (const m of members) {
+    const mine = new Set(checked.byPackage.get(m.pkg) ?? []);
+    for (const d of m.domains) {
+      if (keeper.get(d) !== m.pkg) continue;
+      if (!checked.types.some((t) => mine.has(t.type) && domainOf(t) === d)) {
+        problems.push(`${m.pkg}: ${at}: no graph type of the package is in the domain ${d} — a private domain is the \`domain:\` of its own types (graph/<Type>.yaml)`);
+      }
+      // The graph as it is: nothing there already that is not the package's.
+      // A domain its installed release kept private already is the
+      // package's: a type in it is one the package made, still or before.
+      if (m.kept?.includes(d)) continue;
+      for (const s of graph ? (await graph.reader.listSchemas({ domains: [d] })).schemas : []) {
+        if (!mine.has(s.type)) problems.push(`${m.pkg}: ${at}: this graph's ${s.type} is in the domain ${d} already and is not a type of the package: a private domain holds only its package's types`);
+      }
+    }
+  }
 }
 
 /** INSTALL: register the checked types, parents first, then their edges.
@@ -558,9 +633,79 @@ export async function registerPackageTypes(graph: GraphBackend, checked: Checked
   if (!checked.types.length) return status;
   const edges = checked.types.flatMap((t) => t.edges.map(([e, target]) => [t.type, e, target] as const));
   const r = await registerTypes(graph, checked.types.map((t) => t.input), edges);
+  // What an update dropped from its own types stops being required.
+  for (const [type, attributes] of checked.loosen ?? []) await graph.tx((tx) => graph.schemaSource.extendSchema(type, attributes, tx));
+  if (checked.loosen?.size) graph.schemas.invalidate();
   checked.types.forEach((t, i) => {
     const one = r.types[i]!;
-    status.set(t.type, one.created ? "installed" : one.added.length ? "updated" : "present");
+    status.set(t.type, one.created ? "installed" : one.added.length || checked.loosen?.has(t.type) ? "updated" : "present");
   });
   return status;
+}
+
+/* Where an install records the packages that declare a type: a list on the
+ * type's Schema (`PACKAGE_STAMPS`), one stamp per package, each the JSON of
+ * a `TypeStamp`. The installed list reads them, so a package of graph types
+ * alone is listed as installed (installed.ts), as its items' version
+ * records list any other. The ontology a reader lists leaves them out. */
+
+/** What a stamp says of the release that declares the type: what an item's
+ *  version record says of it (`upstream` and its door). */
+export interface TypeStamp {
+  package: string;
+  version: string;
+  digest: string;
+  source: { ref: string; url?: string };
+  commit?: string;
+  door: Extract<VersionSource, "install" | "distro" | "repo">;
+  /** When the release went in. */
+  at: string;
+}
+
+const readStamp = (raw: unknown): TypeStamp | undefined => {
+  try {
+    const v = JSON.parse(String(raw)) as Partial<TypeStamp>;
+    return typeof v.package === "string" && typeof v.version === "string" && typeof v.digest === "string" && typeof v.at === "string" && typeof v.source?.ref === "string" && typeof v.door === "string"
+      ? (v as TypeStamp)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** Every live type that carries a stamp, with its stamps. */
+export async function packageTypeStamps(graph: GraphBackend | undefined): Promise<Array<{ type: string; stamps: TypeStamp[] }>> {
+  if (!graph) return [];
+  const rows = await graph.query(
+    `MATCH ${graph.dialect.node("s", "Schema")} WHERE s.${PACKAGE_STAMPS} IS NOT NULL AND s.deleted_at IS NULL RETURN s.type AS type, s.${PACKAGE_STAMPS} AS stamps`,
+  );
+  const out: Array<{ type: string; stamps: TypeStamp[] }> = [];
+  for (const r of rows) {
+    const stamps = (Array.isArray(r["stamps"]) ? r["stamps"] : []).map(readStamp).filter((x): x is TypeStamp => !!x);
+    if (stamps.length) out.push({ type: String(r["type"]), stamps });
+  }
+  return out.sort((a, b) => a.type.localeCompare(b.type));
+}
+
+/** INSTALL: stamp each release's types with it, after `registerPackageTypes`.
+ *  A type its package's earlier release declared and this one does not
+ *  loses that package's stamp (the type stays: types are never removed).
+ *  No `stamp` takes every stamp of the package away (an uninstall), as does
+ *  a release that declares no types. */
+export async function stampPackageTypes(graph: GraphBackend, releases: ReadonlyArray<{ package: string; stamp?: TypeStamp; types: readonly string[] }>): Promise<void> {
+  if (!releases.length) return;
+  const text = (s: TypeStamp) => JSON.stringify(s);
+  const held = new Map((await packageTypeStamps(graph)).map((t) => [t.type, t.stamps]));
+  const next = new Map<string, TypeStamp[]>();
+  const current = (type: string) => next.get(type) ?? held.get(type) ?? [];
+  for (const r of releases) {
+    const wanted = new Set(r.stamp ? r.types : []);
+    for (const [type] of held) if (!wanted.has(type) && current(type).some((s) => s.package === r.package)) next.set(type, current(type).filter((s) => s.package !== r.package));
+    for (const type of wanted) next.set(type, [...current(type).filter((s) => s.package !== r.package), r.stamp!].sort((a, b) => a.package.localeCompare(b.package)));
+  }
+  const changed = [...next].filter(([type, stamps]) => JSON.stringify(stamps.map(text)) !== JSON.stringify((held.get(type) ?? []).map(text)));
+  if (!changed.length) return;
+  await graph.tx(async (tx) => {
+    for (const [type, stamps] of changed) await graph.schemaSource.extendSchema(type, { [PACKAGE_STAMPS]: stamps.map(text) }, tx);
+  });
 }

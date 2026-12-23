@@ -2,8 +2,7 @@ import { z } from "zod";
 import { defineStep, isFirstParty, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { pageCall } from "../../../run-step.js";
-import { parseGithubRepo } from "./create-pr.js";
-import { githubError, prState, type PullDetail } from "./pr-status.js";
+import { githubError, githubPrOf, prState, type PullDetail } from "./pr-status.js";
 
 export type MergeMethod = "squash" | "merge" | "rebase";
 
@@ -81,11 +80,13 @@ export default defineStep({
   effect: "write",
   description:
     `Merge a GitHub pull request: squash by default, else the first method the repository allows. Only a person merges: from strut's own app, or as a proposal a person accepted. ` +
+    `github.com's merge_pull_request step: git/merge-pull-request calls it for a github.com URL. ` +
     `Refused, with the reason, when it is not open, is a draft, has conflicts ("pr_not_mergeable: …") or has commits newer than sha ("pr_head_moved: …"). ` +
     `Output: { merged: true, url, sha, method }.`,
   input: z.object({
-    repo: z.string().min(1).describe('"owner/repo" or https://github.com/owner/repo'),
-    number: z.coerce.number().int().positive().describe("pull request number"),
+    url: z.string().min(1).optional().describe("the pull request's page, https://github.com/owner/repo/pull/<n> — what git/merge-pull-request passes; this or repo and number"),
+    repo: z.string().min(1).optional().describe('"owner/repo" or https://github.com/owner/repo'),
+    number: z.coerce.number().int().positive().optional().describe("pull request number"),
     sha: z.string().optional().describe("the head commit the person looked at (github/pr-status's headSha): refused when the branch moved past it"),
     method: z.enum(["squash", "merge", "rebase"]).optional().describe("default squash"),
   }),
@@ -97,7 +98,7 @@ export default defineStep({
         "github/merge-pr is a person's act: it runs only from strut's own app (its Merge button) or as a proposal a person accepted. Propose it; never merge on your own.",
       );
     }
-    const { owner, repo } = parseGithubRepo(cfg.repo);
+    const { owner, repo, number } = githubPrOf(cfg, "github/merge-pr");
     // Lazy-load the SDK inside run() — AGENTS.md "Lib step dependency convention".
     const { Octokit } = await import("@octokit/rest");
     const auth = await ctx?.services?.secrets?.get("GITHUB_TOKEN");
@@ -105,7 +106,7 @@ export default defineStep({
     return mergePullRequest(new Octokit({ auth }) as unknown as MergeApi, {
       owner,
       repo,
-      number: cfg.number,
+      number,
       ...(cfg.sha ? { sha: cfg.sha } : {}),
       ...(cfg.method ? { method: cfg.method } : {}),
     });

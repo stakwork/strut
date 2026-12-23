@@ -95,7 +95,7 @@ export function WorkflowRow(props: {
           ))}
         </ul>
       )}
-      {props.infoError && <p className="text-sm text-destructive">{props.infoError}</p>}
+      {props.infoError && <p className="text-sm text-warning">{props.infoError}</p>}
 
       {open && (
         <div className="rounded-lg bg-muted/60 p-4">

@@ -158,7 +158,7 @@ describe("titles (title.ts)", () => {
     assert.equal(nodeTitleFor({ title_key: "name" }, {}, null), "");
   });
   it("a reader takes the type's title_key over the properties, then the stored title", () => {
-    assert.equal(nodeTitle({ name: "Alice Smith", title: "CEO" }, "name"), "Alice Smith", "a jarvis Person's title is a job title");
+    assert.equal(nodeTitle({ name: "Alice Smith", title: "CEO" }, "name"), "Alice Smith", "a Person's own title may be a job title");
     assert.equal(nodeTitle({ name: "Alice Smith", title: "CEO" }), "Alice Smith", "title_key defaults to name");
     assert.equal(nodeTitle({ title: "Plan", name: "plan" }, "title"), "Plan", "a type whose title_key is title");
     assert.equal(nodeTitle({ title: "First line of the text" }, "name"), "First line of the text", "the writer's fallback when the key is empty");
@@ -698,10 +698,9 @@ for (const tb of testBackends()) {
       // A type that declares `title` owns it: no computed one in its place.
       const job = await writer.write({ type: "StrutJob", data: { job_id: "j-untitled", started_at: 1 } });
       assert.equal((await props(job.ref_id))["title"], undefined);
-      // An Entity (a type under Entity) with nothing to call it is refused;
-      // another type is written without a title.
-      await createNodeSchema(backend, backend.schemas, { type: "Entity", attributes: {} });
-      await createNodeSchema(backend, backend.schemas, { type: "Org", parent: "Entity", attributes: { id: "string" }, key_spec: "id", index: ["name"] });
+      // An Entity (a type whose role is `entity`) with nothing to call it is
+      // refused; another type is written without a title.
+      await createNodeSchema(backend, backend.schemas, { type: "Org", attributes: { id: "string" }, key_spec: "id", index: ["name"], role: "entity" });
       await assert.rejects(
         writer.write({ type: "Org", data: { id: "o1" } }),
         (e: unknown) => e instanceof GraphValidationError && e.code === "MISSING_REQUIRED" && e.attribute === "name",

@@ -3,23 +3,26 @@ import * as api from "../api";
 import { useFileScope } from "../use-artifact-url";
 import { connectAppHost, hostWallet, sellerOf, type AppHostConnection, type WithdrawAsk } from "../app-host";
 import { nativeWalletOf } from "@strut/kit/wallet";
-import { appToolInput, namesApp, peerAppLink } from "../app-links";
+import { appToolInput, artifactDownload, isPreviewVersion, namesApp, peerAppLink, uiBaseAddress } from "../app-links";
+import { APP_UPDATE_MIN_GAP_MS, APP_UPDATE_POLL_MS, buildStamp, detectAppUpdate, updateKey, type AppUpdate } from "../app-update";
 import { frameAttributes, strangerFrameAttributes } from "../frame-permissions";
 import { nativeWalletApp, signInNote, type SignInAsk, type WalletAsk } from "../native-pay";
 import { strangerDocument } from "../remote-app";
 import type { ClaimEnd, PaymentRequired, PayOutcome } from "../visitor-pay";
 import { AccountWidget } from "./AccountWidget";
-import { appIdentityOf, createPlacementController, drawsAccount, initialState, serverNameOf, type PlacementController } from "../account-widget";
+import { LinkSafetyCard } from "./LinkSafetyCard";
+import { appIdentityOf, createPlacementController, drawsAccount, initialState, serverNameOf, workerPackageOf, type PlacementController } from "../account-widget";
+import { dismissLinkSafety, inviteCodeOf, shouldShowLinkSafety } from "../link-safety";
 import { PaymentSheet } from "./PaymentSheet";
 import { CameraSheet } from "./CameraSheet";
 import { LiveVideoLayer } from "./LiveVideoLayer";
 import type { LiveVideoSpots } from "../live-video";
 import { CAMERA_KEEP_OPEN_MS, staysOpen } from "../camera-pile";
-import type { CameraActionResult, CameraCapture, CameraPhoto, CameraScanResult } from "@strut/kit/camera";
+import type { CameraActionResult, CameraCapture, CameraPhoto, CameraScanResult, CameraUndoLastResult } from "@strut/kit/camera";
 import { SignInSheet } from "./SignInSheet";
 import { WithdrawSheet } from "./WithdrawSheet";
 import { useHostWords } from "../use-host-words";
-import { signInSilently, signInWithKey, signInWithSphinx, usableMethods, type SignInMethod, type VisitorSession, type WithdrawAnswer } from "../visitor-signin";
+import { signInSilently, signInWithKey, signInWithSphinx, usableMethods, visitorInfo, type SignInMethod, type VisitorSession, type WithdrawAnswer } from "../visitor-signin";
 
 // ── An app's page, hosted (plans/apps.md §7.3) ─────────────────────────────
 //
@@ -123,9 +126,18 @@ export function AppHost(props: {
   /** The host client asked to suppress the visitor's account overlay widget
    *  (`?account=none`). */
   noAccount?: boolean;
+  /** True when the caller explicitly requested a specific version (`@vN`),
+   *  so update checks only look for in-place rebuilds, not newer versions. */
+  pinnedVersion?: boolean;
 }) {
   const words = useHostWords();
-  const app = props.app;
+  /** When the person clicks Refresh on an update notice that points to a newer
+   *  version, this overrides `props.app.version` in place until props change. */
+  const [overrideVersion, setOverrideVersion] = useState<string | null>(null);
+  useEffect(() => {
+    setOverrideVersion(null);
+  }, [props.app.name, props.app.version, props.app.peer]);
+  const app = overrideVersion ? { ...props.app, version: overrideVersion } : props.app;
   const from = app.from;
   const visitor = !!props.visitor || !!from;
   // The version's token comes from its (cached) listing; a visitor has none.
@@ -133,6 +145,11 @@ export function AppHost(props: {
   const ready = visitor || !!scope;
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [state, setState] = useState<{ status: "loading" | "ready" | "error"; error?: string }>({ status: "loading" });
+  /** Build stamp of the document currently running in the frame, for detecting
+   *  newer versions or in-place rebuilds while this tab stays open. */
+  const loadedBuildRef = useRef<{ version: string; stamp: string | null } | null>(null);
+  const [updateAvailable, setUpdateAvailable] = useState<AppUpdate | null>(null);
+  const dismissedUpdateRef = useRef<string | null>(null);
   /** A priced launch the visitor is asked to pay, and where its answer goes. */
   const [payment, setPayment] = useState<{
     p: PaymentRequired;
@@ -153,9 +170,9 @@ export function AppHost(props: {
   const withdrawalRef = useRef(withdrawal);
   withdrawalRef.current = withdrawal;
   /** The photo the page asked for (@strut/kit/camera), and where it goes.
-   *  `ask` counts the page's asks; `waiting`: a photo handed over at once
-   *  (`review: false`), the sheet left up for the next ask (../camera-pile). */
-  const [camera, setCamera] = useState<(CameraCapture & { app: string; ask: number; waiting?: boolean; done: (p: CameraPhoto | CameraActionResult | CameraScanResult | null) => void }) | null>(null);
+   *  `ask` counts the page's asks; a photo handed over at once (`review:
+   *  false`) leaves the sheet up for the next ask (../camera-pile). */
+  const [camera, setCamera] = useState<(CameraCapture & { app: string; ask: number; done: (p: CameraPhoto | CameraActionResult | CameraScanResult | CameraUndoLastResult | null) => void }) | null>(null);
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
   const cameraAsks = useRef(0);
@@ -171,6 +188,12 @@ export function AppHost(props: {
   const [sessionTick, setSessionTick] = useState(0);
   /** The widget signed the visitor in or out: the frame loads again as the new viewer. */
   const [restart, setRestart] = useState(0);
+  /** Visitor identity & native host wallet for the first-visit link-safety card.
+   *  `hostWalletName === undefined` while still checking `hostWallet(window)` so
+   *  Peel never flashes the web card. */
+  const [visitorActor, setVisitorActor] = useState<string | undefined>(undefined);
+  const [hostWalletName, setHostWalletName] = useState<string | null | undefined>(undefined);
+  const [linkSafetyDismissed, setLinkSafetyDismissed] = useState(false);
   const handlers = useRef({ onMessage: props.onMessage, onNavigate: props.onNavigate, onReady: props.onReady });
   handlers.current = { onMessage: props.onMessage, onNavigate: props.onNavigate, onReady: props.onReady };
   const inputKey = props.toolInput ? JSON.stringify(props.toolInput) : "";
@@ -225,6 +248,9 @@ export function AppHost(props: {
           : visitor ? await api.fetchPublicAppDocument(app.name) : await api.fetchAppDocument(app.name, app.version, scope!.token, app.peer);
         const info = await infoRead;
         if (cancelled) return;
+        loadedBuildRef.current = { version: app.version, stamp: buildStamp(info as api.AppBuildInfo | null) };
+        setUpdateAvailable(null);
+        dismissedUpdateRef.current = null;
         // A stranger's version declares nothing this host grants: its
         // wallet request is the person's to grant, on the native host's
         // sheet, never this host's.
@@ -263,8 +289,10 @@ export function AppHost(props: {
         conn = await connectAppHost({
           frame,
           // The identity whether or not a widget is drawn: the host's own
-          // `task/me` behind its withdraw sheet calls as the app's viewer.
+          // `<package>/me` (or the page's package's `me`) behind its withdraw sheet calls as the app's viewer.
           ...(visitor ? { identity: appIdentityOf(html) } : {}),
+          // Whose worker steps the widget and the withdraw sheet call: the page's package's, when it names one.
+          ...(workerPackageOf(html) ? { worker: workerPackageOf(html)! } : {}),
           ...(placement ? { account: placement } : {}),
           theme: props.theme ?? "dark",
           brand: resolvedBrand,
@@ -275,6 +303,7 @@ export function AppHost(props: {
           ...(permissions ? { permissions } : {}),
           ...(resourceDomains?.length ? { resourceDomains } : {}),
           ...(props.page ? { page: props.page } : {}),
+          ...(!visitor && !app.peer ? { ui: uiBaseAddress(location.href) } : {}),
           // Channels as the signed-in viewer: a peer's app's are relayed to
           // the peer; a visitor's once they signed in.
           channels: { name: app.name, version: app.version, ...(app.peer ? { peer: app.peer } : {}) },
@@ -289,7 +318,7 @@ export function AppHost(props: {
             // after each photo, the next ask taking it over, so the camera
             // never blinks between pages and the pile of shots stays in sight.
             onCapture: (params) =>
-              new Promise<CameraPhoto | CameraActionResult | CameraScanResult | null>((resolve) => {
+              new Promise<CameraPhoto | CameraActionResult | CameraScanResult | CameraUndoLastResult | null>((resolve) => {
                 clearTimeout(cameraLinger.current);
                 cameraRef.current?.done(null);
                 const ask = ++cameraAsks.current;
@@ -301,8 +330,8 @@ export function AppHost(props: {
                   done: (p) => {
                     resolve(p);
                     if (!staysOpen(params, p)) return close();
-                    // Up with the shutter off; Cancel, the page going away or no ask in time closes it.
-                    setCamera((c) => (c?.ask === ask ? { ...c, waiting: true, done: close } : c));
+                    // Up, the next shots waiting in it for the next ask; Cancel, the page going away or no ask in time closes it.
+                    setCamera((c) => (c?.ask === ask ? { ...c, done: close } : c));
                     cameraLinger.current = setTimeout(close, CAMERA_KEEP_OPEN_MS);
                   },
                 });
@@ -391,11 +420,19 @@ export function AppHost(props: {
                 }
               : {}),
             ...(messages ? { onMessage: (text: string) => handlers.current.onMessage?.(text) } : {}),
-            ...(handlers.current.onNavigate ? {
+            ...(!visitor || handlers.current.onNavigate ? {
               onNavigate: (params: Record<string, string>) => {
                 const to = app.peer ? peerAppLink(params, app.peer) : params;
                 if (!to) return false;
-                const opened = handlers.current.onNavigate?.(to);
+                if (!visitor) {
+                  const download = artifactDownload(to);
+                  if (download) {
+                    void api.downloadArtifact(download).catch(() => {});
+                    return true;
+                  }
+                }
+                if (!handlers.current.onNavigate) return false;
+                const opened = handlers.current.onNavigate(to);
                 // A link to this page: its input goes to it now, even one
                 // equal to the last — the page may have moved since.
                 if (opened !== false && namesApp(to["app"], app)) {
@@ -468,18 +505,149 @@ export function AppHost(props: {
     connRef.current?.setToolInput(toolInput.current);
   }, [inputKey]);
 
+  // Detect when a newer version of this app deploys or the running version is
+  // rebuilt in place (e.g. an imported kit like `strut/views` updated) while
+  // this tab stays open. Skips visitor/remote/preview frames and hidden tabs.
+  useEffect(() => {
+    if (visitor || from || isPreviewVersion(app.version) || state.status !== "ready" || !scope?.token) return;
+    let alive = true;
+    let lastCheckedAt = 0;
+    const token = scope.token;
+    const check = async () => {
+      if (!alive || (typeof document !== "undefined" && document.hidden)) return;
+      const loaded = loadedBuildRef.current;
+      if (!loaded || loaded.version !== app.version) return;
+      const now = Date.now();
+      if (now - lastCheckedAt < APP_UPDATE_MIN_GAP_MS) return;
+      lastCheckedAt = now;
+      try {
+        let liveVersion: string | null = null;
+        if (!props.pinnedVersion) {
+          const apps = await (app.peer ? api.listPeerApps(app.peer) : api.listApps());
+          if (!alive) return;
+          const found = apps.find((a) => a.name === app.name);
+          liveVersion = found?.activeVersion ?? null;
+        }
+        let latestStamp: string | null = null;
+        if (!liveVersion || liveVersion === app.version) {
+          const latestInfo = await api.fetchAppBuildInfo(app.name, app.version, token, app.peer);
+          if (!alive) return;
+          latestStamp = buildStamp(latestInfo);
+        }
+        const update = detectAppUpdate({
+          loadedVersion: app.version,
+          loadedStamp: loaded.stamp,
+          liveVersion,
+          latestStamp,
+          pinnedVersion: !!props.pinnedVersion,
+        });
+        if (!update) return;
+        if (dismissedUpdateRef.current === updateKey(update)) return;
+        setUpdateAvailable(update);
+      } catch {
+        // Ignore transient network errors during background update checks.
+      }
+    };
+    const timer = setInterval(() => void check(), APP_UPDATE_POLL_MS);
+    const onVisible = () => {
+      if (typeof document !== "undefined" && !document.hidden) void check();
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [visitor, from, app.name, app.version, app.peer, state.status, scope?.token, props.pinnedVersion]);
+
+  // First-visit web link-safety card: check native host wallet and signed-in
+  // visitor actor (never shown inside Peel or to non-p256 visitors).
+  useEffect(() => {
+    if (!visitor) {
+      setVisitorActor(undefined);
+      setHostWalletName(null);
+      return;
+    }
+    let on = true;
+    hostWallet(window).then(
+      (w) => on && setHostWalletName(w?.cap.wallet?.trim() || null),
+      () => on && setHostWalletName(null),
+    );
+    visitorInfo(from).then(
+      (i) => on && setVisitorActor(i.actor),
+      () => on && setVisitorActor(undefined),
+    );
+    return () => {
+      on = false;
+    };
+  }, [visitor, from, sessionTick, restart]);
+
+  useEffect(() => {
+    setLinkSafetyDismissed(false);
+  }, [visitorActor, app.name]);
+
+  const inviteCode = visitor && !from ? inviteCodeOf(app.name) : undefined;
+  const linkSafetyMode =
+    visitor && state.status === "ready" && hostWalletName !== undefined && !linkSafetyDismissed
+      ? shouldShowLinkSafety({
+          visitor,
+          actor: visitorActor,
+          walletName: hostWalletName ?? undefined,
+          inviteCode,
+        })
+      : null;
+
   return (
     <div class={`app-host${theme === "light" ? " light" : ""}`}>
       {/* Every app's attributes; the effect sets the version's before the srcdoc. */}
       <iframe ref={frameRef} class="app-frame" sandbox={BASE_FRAME.sandbox} allow={BASE_FRAME.allow} title={app.name} />
+      {updateAvailable && (
+        <div class="app-update-notice" role="status" data-testid="app-update-notice">
+          <span>A newer version is available.</span>
+          <button
+            type="button"
+            class="app-update-refresh"
+            onClick={() => {
+              const next = updateAvailable.version;
+              setUpdateAvailable(null);
+              dismissedUpdateRef.current = null;
+              if (next !== app.version) setOverrideVersion(next);
+              else setRestart((n) => n + 1);
+            }}
+          >
+            Refresh
+          </button>
+          <button
+            type="button"
+            class="app-update-dismiss"
+            aria-label="Dismiss update notice"
+            onClick={() => {
+              dismissedUpdateRef.current = updateKey(updateAvailable);
+              setUpdateAvailable(null);
+            }}
+          >
+            ×
+          </button>
+        </div>
+      )}
       <LiveVideoLayer spots={liveVideo} onStatus={(s) => connRef.current?.liveVideoStatus(s)} />
       {account && visitor && (
         <AccountWidget
+          appName={app.name}
           placement={account.placement}
           api={account.api}
           tick={sessionTick}
           onSession={() => setRestart((n) => n + 1)}
           {...(from ? { from } : {})}
+        />
+      )}
+      {linkSafetyMode && (
+        <LinkSafetyCard
+          mode={linkSafetyMode}
+          onDismiss={() => {
+            if (visitorActor) dismissLinkSafety(visitorActor, linkSafetyMode);
+            setLinkSafetyDismissed(true);
+          }}
         />
       )}
       {payment && (
@@ -500,10 +668,12 @@ export function AppHost(props: {
           review={camera.review}
           pile={camera.pile}
           haptics={camera.haptics}
+          frame={camera.frame}
           ask={camera.ask}
-          waiting={!!camera.waiting}
           {...(camera.actions ? { actions: camera.actions } : {})}
           {...(camera.scan ? { scan: camera.scan } : {})}
+          {...(camera.autoShutter ? { autoShutter: camera.autoShutter } : {})}
+          {...(camera.pileReview ? { pileReview: true } : {})}
           onDone={camera.done}
           {...(camera.title ? { title: camera.title } : {})}
         />

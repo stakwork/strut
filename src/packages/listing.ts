@@ -44,6 +44,12 @@ export interface UnsignedListing {
   /** The packages the publisher keeps in git (`IndexRow.repos`): the whole
    *  list, `{}` to drop it; absent, the row keeps the one it has. */
   repos?: Record<string, string>;
+  /** `true`: the index KEEPS this publisher's catalog and files
+   *  (plans/store-keeps-the-file.md; ./index-kept.ts) — for a server no one
+   *  can reach, which then sends them to `<index>/index/kept/<key>/…`. Never
+   *  beside `base`, `live` or `repos`: the index reads nothing of the
+   *  publisher's own. An index from before it refuses the member. */
+  keep?: true;
   /** Microseconds since the epoch at signing. */
   seq: number;
 }
@@ -52,7 +58,7 @@ export interface Listing extends UnsignedListing {
   sig: string;
 }
 
-const MEMBERS = new Set(["v", "index", "prefix", "key", "base", "description", "url", "remove", "live", "repos", "seq", "sig"]);
+const MEMBERS = new Set(["v", "index", "prefix", "key", "base", "description", "url", "remove", "live", "repos", "keep", "seq", "sig"]);
 const SEGMENT = /^[A-Za-z0-9._~-]+$/;
 
 /** A base as a request names it, checked: `https` (or `http`, on an index
@@ -168,9 +174,20 @@ export function listingProblem(card: unknown, opts: { allowHttp?: boolean } = {}
   if (typeof r.sig !== "string" || !/^[0-9a-f]{128}$/.test(r.sig)) return "sig is the seal, 128 hex";
   if (r.remove !== undefined && r.remove !== true) return "remove is true, or absent";
   if (r.live !== undefined && typeof r.live !== "boolean") return "live is true or false";
-  if (r.remove) return r.base === undefined ? undefined : baseProblem(r.base, opts);
-  const bad = baseProblem(r.base, opts);
-  if (bad) return bad;
+  if (r.keep !== undefined && r.keep !== true) return "keep is true, or absent";
+  if (r.remove) {
+    if (r.keep) return "remove takes no keep";
+    return r.base === undefined ? undefined : baseProblem(r.base, opts);
+  }
+  if (r.keep) {
+    // The index keeps what the publisher sends: it reads nothing at an address of the publisher's.
+    if (r.base !== undefined) return "keep and base never both: a kept publisher sends its catalog, and the index reads no base";
+    if (r.live !== undefined) return "a kept listing has no public view to list (live)";
+    if (r.repos !== undefined) return "a kept listing names no repos: the index keeps what the publisher sends";
+  } else {
+    const bad = baseProblem(r.base, opts);
+    if (bad) return bad;
+  }
   if (r.description !== undefined && (typeof r.description !== "string" || r.description.length > LISTING_DESCRIPTION_MAX)) return `description is a string of at most ${LISTING_DESCRIPTION_MAX} characters`;
   if (r.url !== undefined && (typeof r.url !== "string" || r.url.length > 500 || !/^https?:\/\/\S+$/.test(r.url))) return "url is a homepage, an http(s) URL";
   if (r.repos !== undefined) return reposProblem(r.prefix, r.repos, { local: !!opts.allowHttp });

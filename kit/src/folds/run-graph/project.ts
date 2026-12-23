@@ -119,6 +119,8 @@ function nodesOf(value: unknown, home?: string): RunGraphNodeRef[] {
       ...(typeof item.node_type === "string" && item.node_type ? { node_type: item.node_type } : {}),
       ...(typeof item.name === "string" && item.name.trim() ? { name: item.name.trim() } : {}),
       ...(peer ? { peer } : {}),
+      ...(item.seeded ? { seeded: true as const } : {}),
+      ...(typeof item.seededRepo === "string" && item.seededRepo.trim() ? { seededRepo: item.seededRepo.trim() } : {}),
     });
   }
   return nodes;
@@ -126,6 +128,17 @@ function nodesOf(value: unknown, home?: string): RunGraphNodeRef[] {
 
 /** The steps that launch a workflow as a run of its own, by their names as a step or as an agent's tool. */
 const LAUNCHERS: Record<string, "local" | "peer"> = { meta_run_workflow: "local", strut_run_workflow: "peer" };
+
+/** The steps that run ANOTHER step, named by a field of their input, by their names as a step or as an agent's tool: `meta/run-step` loads any step by its `type`. */
+const STEP_RUNNERS: Record<string, string> = { meta_run_step: "type" };
+const STEP_TYPE_RE = /^[A-Za-z0-9][\w./-]{0,127}$/;
+
+/** The step a call ran: the one a step runner's input names (`meta_run_step { type: "graph/graph-get" }` → `graph/graph-get`), else the tool itself. */
+export function calledStep(tool: string, input: unknown): string {
+  const field = STEP_RUNNERS[tool.replace(/[/-]/g, "_")];
+  const step = field ? fieldOf(input, field) : undefined;
+  return step && STEP_TYPE_RE.test(step) ? step : tool;
+}
 
 /** Strut's run ids are millisecond timestamps; a workflow name is a path-safe name. Nothing else is ever sent upstream. */
 const RUN_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -323,13 +336,15 @@ export function projectWithLaunches(
     // A launch is kept with no nodes of its own: the child it opens can still
     // have read the graph — the files its agent read are resolved only then.
     if (nodes.length === 0 && !launch) continue;
-    const search = isSearch(tool);
+    // A step runner's call is the step it ran (`calledStep`): its name, and whether it read or wrote.
+    const step = calledStep(tool, start?.input);
+    const search = isSearch(step);
     if (launch) launches.set(path, launch);
     calls.push({
       path,
-      tool,
+      tool: step,
       by: byAgent ? "agent" : "workflow",
-      access: accessOf(tool),
+      access: accessOf(step),
       startedAt: start?.ts ?? null,
       endedAt: typeof event.ts === "string" ? event.ts : null,
       durationMs: typeof event.durationMs === "number" ? Math.round(event.durationMs) : null,

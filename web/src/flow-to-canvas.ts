@@ -55,7 +55,7 @@ const GAP_X = 40;
 // ── Status indicator (topRight custom slot) ────────────────────────────────
 
 const STATUS_CHECK = "#22c55e";
-const STATUS_ERROR = "#ef4444";
+const STATUS_ERROR = "#fbbf24";
 const STATUS_RUNNING = "#f59e0b";
 const STATUS_PENDING = "#6b7689";
 const STATUS_SKIPPED = "#4b5563";

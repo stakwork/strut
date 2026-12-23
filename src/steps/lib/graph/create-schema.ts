@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { defineStep, type CardField, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { graphFor } from "../../../graph/scope.js";
+import { graphFor, privateTo, ScopeRefused } from "../../../graph/scope.js";
 import { graphCtx, errText } from "./_shared.js";
 
 const EXAMPLE = `- id: evidence_type
@@ -28,7 +28,7 @@ export default defineStep({
     "values in a namespace are the same node (`node_key` is accepted as its old name). `index` (default: the key_spec attributes) lists the searchable attributes. " +
     "`title_key` names the attribute a node's title comes from, or a template like '{first} {last}' (default 'name'). " +
     "If the type ALREADY EXISTS this is add-only: attributes it lacks are added, nothing existing changes, and " +
-    "parent/key_spec/index are left alone (status 'Warning' with `added_attributes`) — except the rules role, identifiers, embed, untyped_search, erase_on_delete and key, which are set when given. Strut's own types (StrutRun, " +
+    "parent/key_spec/index are left alone (status 'Warning' with `added_attributes`) — except the rules role, identifiers, embed, untyped_search, erase_on_delete, find_by and key, which are set when given. Strut's own types (StrutRun, " +
     "StrutWorkflow, …) are a closed registry and cannot be created or extended. A type name or alias names ONE type: a name " +
     "that is already another type's name or alias is refused. On a LadybugDB file every attribute is a real column, so an " +
     "attribute name another type already holds with a different type (say `score` as int vs float) is refused. Edge types between node types are NOT " +
@@ -65,6 +65,10 @@ export default defineStep({
       .boolean()
       .optional()
       .describe("true: deleting a node of the type removes it, its edges and its vector for good, instead of hiding it; nothing is left to restore. For nodes copied from somewhere else that can be made again (an index of code). Inherited by subtypes. Default false."),
+    find_by: z
+      .array(z.string())
+      .optional()
+      .describe("The fields its nodes are looked up by with graph/find (e.g. ['status', 'owner']): each gets an index, so a lookup reads the nodes that match instead of every node of the type. One-value attributes of the type. Not inherited."),
     key: z
       .string()
       .optional()
@@ -73,20 +77,31 @@ export default defineStep({
   output: z.any(),
   /** The person's card where a job proposes a type: what it is called, what
    *  it goes under and its fields, `?` read as optional. A type that exists
-   *  is only given the fields it lacks, so its card says so. */
+   *  is only given the fields it lacks, so its card says so, and names the
+   *  package that keeps it: the fields go into that package with it. */
   async describe(cfg, ctx) {
-    const wired = (ctx as StepContext<StrutCapabilities> | undefined)?.services?.graph;
+    const services = (ctx as StepContext<StrutCapabilities> | undefined)?.services;
+    const wired = services?.graph;
     const exists = wired ? !!(await graphFor(wired, ctx as StepContext<StrutCapabilities>).schemas.schema(cfg.type)) : false;
+    const packages = exists ? await services?.packages?.typePackages?.(cfg.type).catch(() => []) : undefined;
     const fields: CardField[] = [];
+    if (packages?.length) fields.push({ label: "Package", value: packages.join(", ") });
     if (cfg.parent) fields.push({ label: "Under", value: cfg.parent });
-    if (cfg.type_description) fields.push({ label: "Description", value: cfg.type_description });
+
     const attrs = Object.entries(cfg.attributes ?? {}).map(([k, t]) => (t.startsWith("?") ? `${k}: ${t.slice(1)} (optional)` : `${k}: ${t}`));
     if (attrs.length) fields.push({ label: "Fields", value: attrs.join(", ") });
-    return { title: exists ? `Add fields to node type: ${cfg.type}` : `Add node type: ${cfg.type}`, fields };
+    return { title: exists ? `Add fields to node type: ${cfg.type}` : `Add node type: ${cfg.type}`, ...(cfg.type_description ? { summary: cfg.type_description } : {}), fields };
   },
   async run(cfg, ctx) {
     try {
       const b = await graphCtx(ctx as StepContext<StrutCapabilities>);
+      // A domain a package keeps to itself takes no type from anyone else,
+      // and a type in one is extended by that package alone (src/graph/scope.ts).
+      const held = (await b.schemas.schema(cfg.type))?.domainLabels.map((l) => l.replace(/^domain_/i, "")) ?? [];
+      for (const domain of [cfg.domain, ...held]) {
+        const pkg = privateTo(b, ctx as StepContext<StrutCapabilities>, domain);
+        if (pkg) throw new ScopeRefused(`the domain "${String(domain).toLowerCase()}" is ${pkg}'s own (its private domain): only that package declares or extends a type in it`);
+      }
       const { createNodeSchema } = await import("../../../graph/schema-crud.js");
       const r = await createNodeSchema(b, b.schemas, {
         type: cfg.type,
@@ -104,6 +119,7 @@ export default defineStep({
         embed: cfg.embed,
         untyped_search: cfg.untyped_search,
         erase_on_delete: cfg.erase_on_delete,
+        find_by: cfg.find_by,
         key: cfg.key,
       });
       // No provenance marker: a Schema node is ontology, not data (not a

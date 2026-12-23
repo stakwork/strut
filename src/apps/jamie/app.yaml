@@ -10,7 +10,7 @@ description: >-
   seeds it on every server; it acts as its viewer.
 icon: message-circle
 grants:
-  workflows: [orchestrator, job, builder]
+  workflows: [orchestrator, job, builder, prd-choice-points]
   steps:
     - conversation/list
     - conversation/get
@@ -23,15 +23,22 @@ grants:
     - acp/agents
     - acp/models
     - graph/find
+    - graph/graph-get-batched
+    - graph/graph-edges
+    - graph/graph-neighbors
     - job/get
+    - job/plan
     - job/updates
     - job/verify
-    - job/evidence
     - app/claims
     - journeys/claims
+    - knowledge/test-result
+    - knowledge/keep-job
+    - people/names
+    - proposal/list
     - proposal/get
     - proposal/decide
     - sheets/get-values
-    - github/pr-status
-    - github/merge-pr
+    - git/pull-request-status
+    - git/merge-pull-request
     - secret/add

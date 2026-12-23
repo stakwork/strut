@@ -1,24 +1,28 @@
 import { teardownDom, useActEnvironment } from "./test-dom.js";
-import { after, describe, it, mock } from "node:test";
+import { after, afterEach, beforeEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient } from "@tanstack/react-query";
-import { PUBLIC_RUNNABLE_META, PUBLIC_VIEW_META, SERVER_NAME_META, StrutError, isPublicView, paymentRequiredOf, publicRunnable, serverName, type StrutClient } from "./client.js";
+import { FILES_META, PUBLIC_RUNNABLE_META, PUBLIC_VIEW_META, SERVER_NAME_META, StrutError, fileLinkUrl, isPublicView, paymentRequiredOf, publicRunnable, serverName, type StrutClient } from "./client.js";
 import { BridgeHost, HOST_WALLET_CONTEXT, createStaticHost, type BridgeApp, type StaticHost } from "./host.js";
 import { LOCALE_CAPABILITY, LOCALE_SET_METHOD } from "./folds/words.js";
 import { StrutProvider } from "./provider.js";
+import type { ChannelsClient } from "./channels/client.js";
+import { EMPTY_CHANNEL, type ChannelFrame, type ChannelState } from "./channels/protocol.js";
 import {
-  JOB_STEPS, RUN_EVENTS_MAX, RUN_STEPS, RUN_WAIT_MS, anyInFlight, eventsSettled, fileData, isInFlight,
-  useAppLink, useShareLink, useCancel, useHost, useLocale, useSetLocale, useLaunch, useRun, useRunEvents, useRuns, useStep, useToolInput, useTranscript, useTranscripts, useUpload, useWorkflow,
+  JOB_STEPS, RUN_EVENTS_MAX, RUN_STEPS, RUN_WAIT_MS, anyInFlight, eventsSettled, fileData, filesData, FILE_PART_BYTES, APP_UPLOAD_STEP, isInFlight,
+  useAppLink, useShareLink, useUiBase, useCancel, useHost, useLocale, useSetLocale, useLaunch, useRun, useRunEvents, useRuns, useStep, useToolInput, useTranscript, useTranscripts, useUpload, useWorkflow,
   useNames, PEOPLE_NAMES_STEP,
   useSql, useSqlMutation, SQL_STEPS,
   useAssistant, assistantJobs, useJobUpdates, useGraphChanges, FEED_WAIT_MS,
   useAppState, APP_STATE_STEP, APP_STATE_WRITE_MS,
   useRunFile, useRunFileUrl, runFileBlob, type RunFile,
-  useTask, useWorker, useTaskHistory, useOpenTasks, useKept, useKeptTask, useWithdraw, useTaskFile, taskErrorCode, TASK_STEPS, TASK_WAIT_S,
+  useTask, useWorker, useWorkerLive, useTaskHistory, useOpenTasks, useKept, useKeptTask, useWithdraw, useTaskFile, useTaskFileUrl, taskErrorCode, TASK_WAIT_S, useWorkerSteps,
 } from "./hooks.js";
-import { PAGE_CONTEXT, appLink, shareLink } from "./links.js";
+import { WORKER_META, workerSteps } from "./folds/worker-steps.js";
+import { workerPackage } from "./client.js";
+import { PAGE_CONTEXT, UI_CONTEXT, appLink, shareLink } from "./links.js";
 
 useActEnvironment();
 
@@ -60,7 +64,7 @@ async function until(pred: () => boolean, what: string, ms = 3000) {
 }
 
 /** Render a hook under StrutProvider; read its latest value with `result()`. */
-async function renderHook<T>(use: () => T, opts: { client: StrutClient; host?: StaticHost }) {
+async function renderHook<T>(use: () => T, opts: { client: StrutClient; host?: StaticHost; channels?: ChannelsClient }) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root: Root = createRoot(container);
@@ -68,7 +72,7 @@ async function renderHook<T>(use: () => T, opts: { client: StrutClient; host?: S
   let renders = 0;
   function Probe() { current = use(); renders++; return null; }
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 0, gcTime: 0 }, mutations: { retry: false } } });
-  const render = () => root.render(createElement(StrutProvider, { client: opts.client, host: opts.host, queryClient }, createElement(Probe)));
+  const render = () => root.render(createElement(StrutProvider, { client: opts.client, host: opts.host, channels: opts.channels, queryClient }, createElement(Probe)));
   await act(async () => { render(); });
   return {
     result: () => current as T,
@@ -406,7 +410,32 @@ describe("the mutations", () => {
     const bytes = new Uint8Array(100_000).map((_, i) => i % 251);
     const out = await fileData(new File([bytes], "blob.bin"));
     assert.deepEqual([out.name, out.mediaType], ["blob.bin", undefined]);
-    assert.deepEqual(new Uint8Array(Buffer.from(out.data, "base64")), bytes);
+    assert.deepEqual(new Uint8Array(Buffer.from((out as { data: string }).data, "base64")), bytes);
+  });
+
+  it("fileData sends a file over FILE_PART_BYTES in parts (app/upload) and names it by its upload; filesData carries one call's first files inline", async () => {
+    const sent: Buffer[] = [];
+    const { client, calls } = fakeClient({
+      [APP_UPLOAD_STEP]: (c) => {
+        assert.equal(c.config?.at, sent.reduce((n, b) => n + b.length, 0), "each part at the size sent so far");
+        assert.equal(c.config?.upload, sent.length ? "u1" : undefined);
+        sent.push(Buffer.from(String(c.config?.data), "base64"));
+        return { upload: "u1", size: (c.config?.at as number) + sent.at(-1)!.length };
+      },
+    });
+    const big = new Uint8Array(FILE_PART_BYTES * 2 + 5).map((_, i) => i % 253);
+    const out = await fileData(new File([big], "thesis.pdf", { type: "application/pdf" }), client);
+    assert.deepEqual(out, { name: "thesis.pdf", mediaType: "application/pdf", upload: "u1" });
+    assert.deepEqual(calls.map((c) => c.type), [APP_UPLOAD_STEP, APP_UPLOAD_STEP, APP_UPLOAD_STEP]);
+    assert.deepEqual(new Uint8Array(Buffer.concat(sent)), big, "the parts are the file");
+    assert.ok("data" in (await fileData(new File([big], "thesis.pdf"))), "with no client, inline as before");
+
+    sent.length = 0;
+    calls.length = 0;
+    const six = new File([new Uint8Array(6 * 1024 * 1024)], "a.png", { type: "image/png" });
+    const list = await filesData([six, six, new File(["hi"], "n.txt")], client);
+    assert.deepEqual(list.map((f) => ("data" in f ? "inline" : "parts")), ["inline", "parts", "inline"], "inline while the call's files stay within FILE_PART_BYTES");
+    assert.equal(calls.length, 1);
   });
 
   it("useUpload(job) sends nothing until upload(); then job/upload with the file, job/delete-upload by path", async () => {
@@ -559,6 +588,7 @@ describe("the host hooks", () => {
     assert.deepEqual([...q.keys()], ["app", "input"], "the input stays inside its one param");
     assert.equal(appLink("strut/jamie", { session: "ann/abc" }, { open: "page" }), "?app=strut%2Fjamie&input=session%3Dann%252Fabc&open=page", "as the page, not beside it");
     assert.equal(appLink("strut/jamie", undefined, { open: "page" }), "?app=strut%2Fjamie&open=page");
+    assert.equal(appLink("strut/knowledge", { node: "c1" }, { open: "tab" }), "?app=strut%2Fknowledge&input=node%3Dc1&open=tab", "in a new tab");
     assert.equal(appLink("strut/jamie", { session: "x" }, {}), appLink("strut/jamie", { session: "x" }), "no option: as before");
 
     const { client } = fakeClient();
@@ -587,6 +617,18 @@ describe("the host hooks", () => {
     assert.equal(h.result()?.({ session: "s1" }), "https://box.example/?input=session%3Ds1");
     await act(async () => { host.update({ context: { [PAGE_CONTEXT]: "javascript:alert(1)" } }); });
     assert.equal(h.result(), undefined, "only an http(s) page");
+    await h.unmount();
+  });
+
+  it("useUiBase reads strut's UI base address from UI_CONTEXT, ignoring non-http(s) values", async () => {
+    const { client } = fakeClient();
+    const host = createStaticHost({});
+    const h = await renderHook(() => useUiBase(), { client, host });
+    assert.equal(h.result(), undefined);
+    await act(async () => { host.update({ context: { [UI_CONTEXT]: "https://strut.example/lab/" } }); });
+    assert.equal(h.result(), "https://strut.example/lab/");
+    await act(async () => { host.update({ context: { [UI_CONTEXT]: "javascript:alert(1)" } }); });
+    assert.equal(h.result(), undefined);
     await h.unmount();
   });
 
@@ -808,6 +850,84 @@ describe("useAppState: what this viewer's page remembers", () => {
     assert.deepEqual(calls, []);
     await h.unmount();
   });
+
+  it("flushes pending writes immediately when the page becomes hidden (mobile app switch)", async () => {
+    const { client, calls } = stateClient();
+    const h = await renderHook(() => useAppState("draft", ""), { client });
+    await until(() => h.result()[2].loaded, "the read");
+    await act(async () => { h.result()[1]("hello"); });
+    assert.equal(calls.length, 1, "debounced while visible");
+    const desc = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+      // Well inside the batch delay, so only the hidden page can have sent it.
+      await until(() => calls.length === 2, "flushed on hidden", APP_STATE_WRITE_MS / 5);
+      assert.deepEqual(calls[1], { type: APP_STATE_STEP, config: { set: { draft: "hello" } } });
+    } finally {
+      if (desc) Object.defineProperty(document, "visibilityState", desc);
+      else delete (document as unknown as Record<string, unknown>).visibilityState;
+    }
+    await h.unmount();
+  });
+
+  it("flush() sends pending writes immediately without waiting for the batch delay", async () => {
+    const { client, calls, server } = stateClient();
+    const h = await renderHook(() => useAppState("model", ""), { client });
+    await until(() => h.result()[2].loaded, "the read");
+    await act(async () => {
+      h.result()[1]("anthropic/claude-opus-5-5");
+      h.result()[2].flush();
+    });
+    // Well inside APP_STATE_WRITE_MS: flush() sent it right away.
+    await until(() => calls.length === 2, "flushed immediately", APP_STATE_WRITE_MS / 5);
+    assert.deepEqual(calls[1], { type: APP_STATE_STEP, config: { set: { model: "anthropic/claude-opus-5-5" } } });
+    assert.deepEqual(server(), { model: "anthropic/claude-opus-5-5" });
+    await h.unmount();
+  });
+
+  it("re-reads server state when the page becomes visible again (cross-tab updates and transient load recovery)", async () => {
+    let fail = true;
+    const remote: Record<string, unknown> = { model: "anthropic/claude-opus-5-5", effort: "high" };
+    const { client: base, calls } = fakeClient({
+      [APP_STATE_STEP]: (c) => {
+        if (fail) throw new Error("transient network blip");
+        for (const [k, v] of Object.entries((c.config?.set ?? {}) as Record<string, unknown>)) {
+          if (v === null) delete remote[k];
+          else remote[k] = v;
+        }
+        return { state: { ...remote } };
+      },
+    });
+    const client: StrutClient = { run: base.run, app: { name: "bench", version: "v1" } };
+    const h = await renderHook(() => ({ model: useAppState("model", ""), effort: useAppState("effort", "medium") }), { client });
+    await until(() => h.result().model[2].loaded, "initial read settled");
+    assert.equal(h.result().model[0], "", "fallback after failed initial read");
+    assert.equal(h.result().effort[0], "medium");
+    assert.match(h.result().model[2].error?.message ?? "", /transient/);
+
+    // Recover on visibilitychange -> visible.
+    fail = false;
+    const desc = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await until(() => h.result().model[0] === "anthropic/claude-opus-5-5", "recovered on visible");
+      assert.equal(h.result().effort[0], "high");
+      assert.equal(h.result().model[2].error, null);
+
+      // Another tab updates both keys on the server; returning to this tab picks them up.
+      remote.model = "google/gemini-4-neon";
+      remote.effort = "xhigh";
+      document.dispatchEvent(new Event("visibilitychange"));
+      await until(() => h.result().model[0] === "google/gemini-4-neon" && h.result().effort[0] === "xhigh", "refreshed on visible");
+      assert.equal(calls.length, 3);
+    } finally {
+      if (desc) Object.defineProperty(document, "visibilityState", desc);
+      else delete (document as unknown as Record<string, unknown>).visibilityState;
+    }
+    await h.unmount();
+  });
 });
 
 describe("the live helpers", () => {
@@ -829,7 +949,20 @@ describe("the live helpers", () => {
 
 after(() => teardownDom());
 
-describe("a worker's page (plans/human-steps.md §5.3)", () => {
+/** The package the test page names (`worker:` in its app.yaml), and its worker steps. */
+const WORK = "acme/work";
+const TASK_STEPS = workerSteps(WORK);
+
+describe("a worker's page", () => {
+  let workerMeta: HTMLMetaElement;
+  beforeEach(() => {
+    workerMeta = document.createElement("meta");
+    workerMeta.setAttribute("name", WORKER_META);
+    workerMeta.setAttribute("content", WORK);
+    document.head.appendChild(workerMeta);
+  });
+  afterEach(() => workerMeta.remove());
+
   const TASK = { lease: "l1", type: "pet-match", show: { guess: "dog" }, files: ["found.jpg"], expires: Date.now() + 600_000, answer: { type: "object" } };
   const setVisibility = (state: "hidden" | "visible") => {
     Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
@@ -860,13 +993,13 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
       setVisibility("visible");
       await until(() => h.result().task?.lease === "l1", "the task");
       assert.equal(h.result().status, "working");
-      assert.deepEqual(calls.slice(0, 2), [{ type: "task/next", config: {} }, { type: "task/next", config: { wait: TASK_WAIT_S } }], "the first answered at once, the next held");
+      assert.deepEqual(calls.slice(0, 2), [{ type: "acme/work/next", config: {} }, { type: "acme/work/next", config: { wait: TASK_WAIT_S } }], "the first answered at once, the next held");
       assert.equal(most, 1, "one held call at a time");
       await act(async () => { await h.result().submit({ same: true }); });
-      assert.deepEqual(calls[2], { type: "task/submit", config: { lease: "l1", answer: { same: true } } });
+      assert.deepEqual(calls[2], { type: "acme/work/submit", config: { lease: "l1", answer: { same: true } } });
       assert.equal(h.result().task, null);
       await until(() => calls.length === 4, "the next ask");
-      assert.deepEqual(calls[3], { type: "task/next", config: {} }, "after a task, the first ask answers at once again");
+      assert.deepEqual(calls[3], { type: "acme/work/next", config: {} }, "after a task, the first ask answers at once again");
       assert.equal(h.result().status, "waiting");
       assert.equal(h.result().empty, false, "loading, not empty, until the server says none");
       await h.unmount();
@@ -903,8 +1036,8 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     assert.deepEqual(h.result().task?.attachments, { max: 1, min: 1, types: ["image/*"] }, "what the type takes");
     const photo = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2])], "page 1.jpg", { type: "image/jpeg" });
     await act(async () => { await h.result().submit({ pages: 1 }, [photo]); });
-    assert.deepEqual(calls.find((c) => c.type === "task/submit"), {
-      type: "task/submit",
+    assert.deepEqual(calls.find((c) => c.type === "acme/work/submit"), {
+      type: "acme/work/submit",
       config: { lease: "l1", answer: { pages: 1 }, attachments: [{ name: "page 1.jpg", mediaType: "image/jpeg", data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]).toString("base64") }] },
     });
     await h.unmount();
@@ -955,7 +1088,7 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     assert.equal(h.result().me.data!.balance.heldMsat, 0);
     await act(async () => { await h.result().t.submit({ same: true }); });
     await until(() => h.result().me.data?.balance.heldMsat === 21_000, "the balance read again");
-    assert.equal(calls.filter((c) => c.type === "task/me").length, 2);
+    assert.equal(calls.filter((c) => c.type === "acme/work/me").length, 2);
     await h.unmount();
   });
 
@@ -1008,13 +1141,13 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
       [TASK_STEPS.next]: () => new Promise((resolve) => setTimeout(() => resolve({ none: true }), 30)),
     });
     const h = await renderHook(() => ({ me: useWorker(), t: useTask() }), { client, host });
-    await until(() => calls.some((c) => c.type === "task/me") && calls.some((c) => c.type === "task/next"), "asked without one");
-    assert.deepEqual(calls.find((c) => c.type === "task/me")!.config, {}, "no invite: nothing sent");
-    assert.equal((calls.find((c) => c.type === "task/next")!.config as { invite?: string }).invite, undefined);
+    await until(() => calls.some((c) => c.type === "acme/work/me") && calls.some((c) => c.type === "acme/work/next"), "asked without one");
+    assert.deepEqual(calls.find((c) => c.type === "acme/work/me")!.config, {}, "no invite: nothing sent");
+    assert.equal((calls.find((c) => c.type === "acme/work/next")!.config as { invite?: string }).invite, undefined);
     await act(async () => { host.setToolInput({ invite: "strut-invite.x.y" }); });
-    await until(() => calls.filter((c) => c.type === "task/me").length >= 2 && calls.some((c) => (c.config as { invite?: string } | undefined)?.invite && c.type === "task/next"), "asked with it");
-    assert.deepEqual(calls.filter((c) => c.type === "task/me").at(-1)!.config, { invite: "strut-invite.x.y" });
-    assert.equal((calls.filter((c) => c.type === "task/next").at(-1)!.config as { invite?: string }).invite, "strut-invite.x.y");
+    await until(() => calls.filter((c) => c.type === "acme/work/me").length >= 2 && calls.some((c) => (c.config as { invite?: string } | undefined)?.invite && c.type === "acme/work/next"), "asked with it");
+    assert.deepEqual(calls.filter((c) => c.type === "acme/work/me").at(-1)!.config, { invite: "strut-invite.x.y" });
+    assert.equal((calls.filter((c) => c.type === "acme/work/next").at(-1)!.config as { invite?: string }).invite, "strut-invite.x.y");
     await h.unmount();
   });
 
@@ -1028,9 +1161,67 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     assert.equal(h.result().me.data!.status, "active");
     assert.equal(h.result().file.data!.text, "hi");
     assert.equal(h.result().none.fetchStatus, "idle");
-    assert.deepEqual(calls.map((c) => c.type).sort(), ["task/file", "task/me"]);
-    assert.deepEqual(calls.find((c) => c.type === "task/file")!.config, { lease: "l1", path: "found.jpg" });
+    assert.deepEqual(calls.map((c) => c.type).sort(), ["acme/work/file", "acme/work/me"]);
+    assert.deepEqual(calls.find((c) => c.type === "acme/work/file")!.config, { lease: "l1", path: "found.jpg" });
     await h.unmount();
+  });
+
+  it("useTaskFileUrl: where the page loads file links, the file's own link (its small copy asked for); elsewhere, or from a server that answers the file, a blob: URL", async () => {
+    const LINK = "/public/files/run-1/tasks/t1/found.jpg?u=1&t=x";
+    const linked = fakeClient({ [TASK_STEPS.file]: (c) => ({ path: c.config?.path, mediaType: "image/jpeg", url: LINK, small: `${LINK}&size=small` }) });
+    const old = fakeClient({ [TASK_STEPS.file]: (c) => ({ path: c.config?.path, mediaType: "image/jpeg", bytes: 2, base64: "aGk=" }) });
+    // No meta: the page loads no link, so it asks for none.
+    assert.equal(fileLinkUrl(LINK), undefined);
+    const before = await renderHook(() => useTaskFileUrl(TASK, "found.jpg"), { client: old.client });
+    await until(() => before.result().url !== null, "a blob URL");
+    assert.match(before.result().url!, /^blob:/);
+    assert.deepEqual(old.calls[0]!.config, { lease: "l1", path: "found.jpg" });
+    await before.unmount();
+    const meta = document.createElement("meta");
+    meta.setAttribute("name", FILES_META);
+    meta.setAttribute("content", "https://box.example/lab/public/files/");
+    document.head.appendChild(meta);
+    try {
+      assert.equal(fileLinkUrl(LINK), "https://box.example/lab/public/files/run-1/tasks/t1/found.jpg?u=1&t=x");
+      assert.equal(fileLinkUrl("https://elsewhere.example/x.jpg"), undefined, "only a link strut handed out");
+      const h = await renderHook(() => ({ full: useTaskFileUrl(TASK, "found.jpg"), small: useTaskFileUrl(TASK, "found.jpg", { small: true }) }), { client: linked.client });
+      await until(() => h.result().full.url !== null && h.result().small.url !== null, "links");
+      assert.equal(h.result().full.url, "https://box.example/lab/public/files/run-1/tasks/t1/found.jpg?u=1&t=x");
+      assert.equal(h.result().small.url, "https://box.example/lab/public/files/run-1/tasks/t1/found.jpg?u=1&t=x&size=small");
+      assert.deepEqual(linked.calls[0]!.config, { lease: "l1", path: "found.jpg", link: true });
+      assert.equal(linked.calls.length, 1, "one ask, both sizes");
+      await h.unmount();
+      // A server or package from before links answers the file itself: shown as before.
+      const fallback = fakeClient({ [TASK_STEPS.file]: (c) => ({ path: c.config?.path, mediaType: "image/jpeg", bytes: 2, base64: "aGk=" }) });
+      const f = await renderHook(() => useTaskFileUrl(TASK, "found.jpg", { small: true }), { client: fallback.client });
+      await until(() => f.result().url !== null, "a blob URL");
+      assert.match(f.result().url!, /^blob:/);
+      await f.unmount();
+    } finally {
+      meta.remove();
+    }
+  });
+
+  it("a page names its package (`worker:`, its document's meta) and every hook calls that package's worker steps; a page that names none has none", async () => {
+    assert.deepEqual([workerSteps("acme/work").next, workerSteps(" acme/work ").withdraw], ["acme/work/next", "acme/work/withdraw"]);
+    assert.throws(() => workerSteps(""), /^Error: no_worker: this page names no package for its worker steps/);
+    assert.throws(() => workerSteps(undefined), /no_worker:/);
+    assert.equal(workerPackage(), "acme/work");
+    const { client, calls } = fakeClient({
+      "acme/work/me": () => ({ actor: "p256:ab", status: "active", types: [], balance: { totalMsat: 0, heldMsat: 0, withdrawableMsat: 0 } }),
+      "acme/work/next": () => TASK,
+      "acme/work/file": () => ({ path: "found.jpg", mediaType: "text/plain", bytes: 2, text: "hi" }),
+      "acme/work/history": () => ({ items: [] }),
+      "acme/work/submit": () => ({ ok: true }),
+    });
+    const h = await renderHook(() => ({ steps: useWorkerSteps(), me: useWorker(), work: useTask(), file: useTaskFile(TASK, "found.jpg"), history: useTaskHistory() }), { client });
+    await until(() => !!h.result().work.task && h.result().me.data !== undefined && h.result().file.data !== undefined && h.result().history.data !== undefined, "all four");
+    assert.equal(h.result().steps.skip, "acme/work/skip");
+    await h.result().work.submit({ guess: "dog" });
+    assert.deepEqual([...new Set(calls.map((c) => c.type))].sort(), ["acme/work/file", "acme/work/history", "acme/work/me", "acme/work/next", "acme/work/submit"]);
+    await h.unmount();
+    workerMeta.remove();
+    assert.equal(workerPackage(), undefined);
   });
 
   it("useTaskHistory is task/history; a skip reads it and useWorker again, as an answer does", async () => {
@@ -1052,7 +1243,7 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     await until(() => h.result().history.data?.items.length === 1, "the history read again");
     await until(() => h.result().me.data?.types[0]?.waiting === 0, "the counts read again");
     assert.equal(h.result().history.data!.items[0]!.status, "skipped");
-    assert.equal(calls.filter((c) => c.type === "task/history").length, 2);
+    assert.equal(calls.filter((c) => c.type === "acme/work/history").length, 2);
     await h.unmount();
   });
 
@@ -1071,24 +1262,24 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     const h = await renderHook(() => ({ open: useOpenTasks("errand"), t: useTask("errand", { enabled: !!picked, task: picked }) }), { client });
     await until(() => h.result().open.data !== undefined, "the list");
     assert.deepEqual(h.result().open.data, { tasks: open });
-    assert.deepEqual(calls, [{ type: "task/list", config: { type: "errand" } }], "nothing is taken by listing");
+    assert.deepEqual(calls, [{ type: "acme/work/list", config: { type: "errand" } }], "nothing is taken by listing");
 
     // The viewer picks the second: that one, with no wait.
     picked = "t2";
     await h.rerender();
     await until(() => h.result().t.task?.lease === "l2", "the picked task");
-    assert.deepEqual(calls[1], { type: "task/next", config: { type: "errand", task: "t2" } });
+    assert.deepEqual(calls[1], { type: "acme/work/next", config: { type: "errand", task: "t2" } });
     await act(async () => { await h.result().t.submit({ same: true }); });
     await until(() => h.result().t.empty, "answered: nothing more of it");
     await until(() => h.result().open.data?.tasks.length === 1, "the list is read again");
-    assert.deepEqual(calls.filter((c) => c.type === "task/next").length, 1, "the picked task is never asked for again, and no other is taken");
+    assert.deepEqual(calls.filter((c) => c.type === "acme/work/next").length, 1, "the picked task is never asked for again, and no other is taken");
 
     // One that cannot be theirs: empty at once, and not asked again.
     picked = "t1";
     await h.rerender();
-    await until(() => h.result().t.empty && calls.filter((c) => c.type === "task/next").length === 2, "none");
+    await until(() => h.result().t.empty && calls.filter((c) => c.type === "acme/work/next").length === 2, "none");
     await act(async () => { await sleep(30); });
-    assert.deepEqual(calls.filter((c) => c.type === "task/next").map((c) => c.config), [{ type: "errand", task: "t2" }, { type: "errand", task: "t1" }]);
+    assert.deepEqual(calls.filter((c) => c.type === "acme/work/next").map((c) => c.config), [{ type: "errand", task: "t2" }, { type: "errand", task: "t1" }]);
     assert.equal(h.result().t.task, null);
     await h.unmount();
   });
@@ -1115,36 +1306,36 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     const h = await renderHook(() => ({ kept: useKept("scan"), one: useKeptTask("k1") }), { client });
     await until(() => !h.result().kept.loading && h.result().one.data !== undefined, "the list and the task");
     assert.deepEqual(h.result().kept.items.map((i) => i.lease), ["k1"], "this type's kept tasks alone");
-    assert.deepEqual(calls.find((c) => c.type === "task/history" && !c.config?.lease)?.config, { kept: true });
+    assert.deepEqual(calls.find((c) => c.type === "acme/work/history" && !c.config?.lease)?.config, { kept: true });
     assert.deepEqual(h.result().one.data, { files: [file("p1.jpg")] });
 
     // A new one: asked for by type, nothing waited for.
     let started: { lease: string; kept?: true } | undefined;
     await act(async () => { started = await h.result().kept.start(); });
     assert.equal(started?.lease, "k2");
-    assert.deepEqual(calls.find((c) => c.type === "task/next")?.config, { type: "scan" });
+    assert.deepEqual(calls.find((c) => c.type === "acme/work/next")?.config, { type: "scan" });
 
     // A page added, a retake put in the first one's place, the answer so far.
-    const reads = calls.filter((c) => c.type === "task/history" && c.config?.lease).length;
+    const reads = calls.filter((c) => c.type === "acme/work/history" && c.config?.lease).length;
     await act(async () => {
       await h.result().kept.save("k1", { add: [new File([new Uint8Array([1, 2, 3])], "p2.jpg", { type: "image/jpeg" })] });
       await h.result().kept.save("k1", { remove: ["tasks/t1/p1.jpg"], add: [{ file: new File([new Uint8Array([4])], "p1b.jpg", { type: "image/jpeg" }), at: 0 }], answer: { title: "On Scanning" } });
     });
-    const saves = calls.filter((c) => c.type === "task/save").map((c) => c.config);
+    const saves = calls.filter((c) => c.type === "acme/work/save").map((c) => c.config);
     assert.deepEqual(saves[0], { lease: "k1", add: [{ name: "p2.jpg", mediaType: "image/jpeg", data: "AQID" }] });
     assert.deepEqual(saves[1], { lease: "k1", answer: { title: "On Scanning" }, add: [{ name: "p1b.jpg", mediaType: "image/jpeg", data: "BA==", at: 0 }], remove: ["tasks/t1/p1.jpg"] });
     await until(() => h.result().one.data?.files.length === 2 && h.result().one.data?.answer !== undefined, "the save shown");
     assert.deepEqual(h.result().one.data, { answer: { title: "On Scanning" }, files: [file("p1b.jpg"), file("p2.jpg")] });
-    assert.equal(calls.filter((c) => c.type === "task/history" && c.config?.lease).length, reads, "what a save answers is shown as it is: no second read of the task");
+    assert.equal(calls.filter((c) => c.type === "acme/work/history" && c.config?.lease).length, reads, "what a save answers is shown as it is: no second read of the task");
     assert.deepEqual(h.result().kept.items[0]!.kept, { count: 2, first: file("p1b.jpg"), answer: { title: "On Scanning" }, files: [file("p1b.jpg"), file("p2.jpg")] }, "and on the list");
-    assert.equal(calls.filter((c) => c.type === "task/history" && !c.config?.lease).length, 2, "the list was read at the start and after starting one: never for a save");
+    assert.equal(calls.filter((c) => c.type === "acme/work/history" && !c.config?.lease).length, 2, "the list was read at the start and after starting one: never for a save");
 
     // Handed in with what was saved; the list is read again.
     await act(async () => { await h.result().kept.submit("k1"); });
-    assert.deepEqual(calls.find((c) => c.type === "task/submit")?.config, { lease: "k1" });
+    assert.deepEqual(calls.find((c) => c.type === "acme/work/submit")?.config, { lease: "k1" });
     await until(() => h.result().kept.items[0]?.status === "submitted", "the list read again");
     await act(async () => { await h.result().kept.discard("k2"); });
-    assert.deepEqual(calls.find((c) => c.type === "task/skip")?.config, { lease: "k2" });
+    assert.deepEqual(calls.find((c) => c.type === "acme/work/skip")?.config, { lease: "k2" });
     await h.unmount();
   });
 
@@ -1157,7 +1348,7 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     await until(() => h.result().task?.lease === "k1", "the kept task");
     await act(async () => { await sleep(60); });
     assert.equal(h.result().task?.lease, "k1", "still in hand");
-    assert.equal(calls.filter((c) => c.type === "task/next").length, 1, "never asked for again");
+    assert.equal(calls.filter((c) => c.type === "acme/work/next").length, 1, "never asked for again");
     await h.unmount();
   });
 
@@ -1206,7 +1397,7 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     const h = await renderHook(() => ({ t: useTask("pet-match", { practice: true }), me: useWorker(), history: useTaskHistory() }), { client });
     await until(() => h.result().t.task !== null && h.result().me.data !== undefined && h.result().history.data !== undefined, "loaded");
     assert.equal(h.result().t.task!.practice, true);
-    assert.deepEqual(calls.find((c) => c.type === "task/next")!.config, { type: "pet-match", practice: true });
+    assert.deepEqual(calls.find((c) => c.type === "acme/work/next")!.config, { type: "pet-match", practice: true });
     assert.equal(h.result().me.data!.completedTasks, 0);
     assert.equal(h.result().me.data!.types[0]!.phase, "practicing");
     assert.equal(h.result().me.data!.types[0]!.practice?.available, 3);
@@ -1221,6 +1412,72 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
       practice: { passed: true, expected: { same: true }, explain: { en: "Both photos show the same dog." } },
     });
     await h.unmount();
+  });
+  it("useWorkerLive follows the worker's channel: a task_updated reads useWorker, the history, the open list and the kept task again; no channel joins nothing", async () => {
+    // A host that carries channels: the test pushes what strut would relay.
+    const listeners = new Map<string, Set<(s: ChannelState, f?: ChannelFrame) => void>>();
+    const channels: ChannelsClient = {
+      available: () => true,
+      state: () => EMPTY_CHANNEL,
+      watch(name, listener) {
+        if (!listeners.has(name)) listeners.set(name, new Set());
+        listeners.get(name)!.add(listener);
+        return () => void listeners.get(name)!.delete(listener);
+      },
+      send: async () => {},
+    };
+    const push = (name: string, data: unknown) =>
+      act(async () => {
+        for (const l of listeners.get(name) ?? []) l(EMPTY_CHANNEL, { op: "message", channel: name, cursor: "e.1", message: { from: { code: "acme/work/verdict" }, data, at: Date.now() } });
+      });
+    const kept = (lease: string) => ({ items: [{ lease, type: "scan", taken: 1, status: "open", kept: { count: 0, files: [] } }] });
+    const live = (channel?: string) =>
+      fakeClient({
+        [TASK_STEPS.me]: () => ({ actor: "p256:ab", status: "active", types: [], balance: { totalMsat: 0, heldMsat: 0, withdrawableMsat: 0 }, ...(channel ? { channel } : {}) }),
+        [TASK_STEPS.history]: (c) => (c.config?.lease ? kept(c.config.lease as string) : { items: [] }),
+        [TASK_STEPS.list]: () => ({ tasks: [] }),
+      });
+    const use = () => {
+      const me = useWorker();
+      useWorkerLive(me.data?.channel);
+      return { me, history: useTaskHistory(), open: useOpenTasks(), k1: useKeptTask("k1"), k2: useKeptTask("k2") };
+    };
+
+    const { client, calls } = live("w-1");
+    const h = await renderHook(use, { client, channels });
+    const reads = () => ({
+      me: calls.filter((c) => c.type === "acme/work/me").length,
+      history: calls.filter((c) => c.type === "acme/work/history" && !c.config?.lease).length,
+      open: calls.filter((c) => c.type === "acme/work/list").length,
+      k1: calls.filter((c) => c.config?.lease === "k1").length,
+      k2: calls.filter((c) => c.config?.lease === "k2").length,
+    });
+    await until(() => !!h.result().me.data && !!h.result().history.data && !!h.result().open.data && !!h.result().k1.data && !!h.result().k2.data, "every read");
+    assert.deepEqual([...listeners.keys()], ["w-1"], "the channel `me` names, joined");
+    assert.deepEqual(reads(), { me: 1, history: 1, open: 1, k1: 1, k2: 1 });
+
+    await push("w-1", { kind: "something_else" });
+    await act(async () => { await sleep(30); });
+    assert.deepEqual(reads(), { me: 1, history: 1, open: 1, k1: 1, k2: 1 }, "only task_updated reads again");
+
+    await push("w-1", { kind: "task_updated", taskId: "t1", status: "approved", lease: "k1" });
+    await until(() => reads().me === 2 && reads().history === 2 && reads().open === 2 && reads().k1 === 2, "read again");
+    await act(async () => { await sleep(30); });
+    assert.equal(reads().k2, 1, "a lease reads that kept task alone");
+
+    await push("w-1", { kind: "task_updated", status: "cancelled" });
+    await until(() => reads().k1 === 3 && reads().k2 === 2 && reads().me === 3, "every kept task read again");
+
+    await h.unmount();
+    assert.equal(listeners.get("w-1")!.size, 0, "left on unmount");
+    listeners.clear();
+
+    const none = live();
+    const n = await renderHook(use, { client: none.client, channels });
+    await until(() => !!n.result().me.data, "me");
+    await act(async () => { await sleep(30); });
+    assert.deepEqual([...listeners.keys()], [], "no channel: nothing joined");
+    await n.unmount();
   });
 });
 

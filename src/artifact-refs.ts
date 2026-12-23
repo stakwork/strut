@@ -35,6 +35,9 @@
  *   `docx`     `path` the .docx, `render` its HTML
  *   `redline`  `path` the tracked-changes .docx, `render` its HTML with the
  *              changes as `<ins>` / `<del>`
+ *   `prd`      `path` a Requirements card, `prd.json` (plans/requirements-
+ *              card.md; the kit's `parsePrd`): always declared, never read
+ *              off a name
  *
  * A host that does not know a kind shows the link (`url`, or the file a
  * `path` resolved to): so a product of these kinds carries a `path` or a
@@ -69,6 +72,12 @@
  * draws each journey's claim, its status and its walkthrough. Or `node:
  * "<Type>/<name>"` — the claims of a node a package keeps, a workspace's
  * journeys (plans/workspace-journey-claims.md): kept as named, no link.
+ *
+ * And `test`: `test: "<id>", concept: "<page>"` — a test of a change to a
+ * page (knowledge/test), what a `Testing a Page Change` job hands over.
+ * Kept as named, no link: strut's own app reads its result live
+ * (knowledge/test-result), so the numbers a person reads are the ones on
+ * file, never a model's retelling of them.
  */
 import { DOCUMENT_FILE } from "./apps/build.js";
 import { nodeOfSubject } from "./graph/claims.js";
@@ -96,8 +105,13 @@ export interface ArtifactEntry {
   /** A published app, by name (`kind: "app"`): its active version, or `version`. */
   app?: string;
   version?: string;
+  /** With `app`: deep-link inputs the app opens with (sent to `useToolInput`). */
+  input?: Record<string, string | number | boolean>;
   /** A node a package keeps, `<Type>/<name>`: its claims (`kind: "claims"`). */
   node?: string;
+  /** A test of a change to a page (`kind: "test"`): its id, and the page. */
+  test?: string;
+  concept?: string;
   /** Another strut's deliverable: the peer's id, as this strut names it. */
   peer?: string;
   /** With `peer`, two hops away: the strut that holds it, as `peer` names
@@ -144,17 +158,30 @@ export interface ArtifactRef {
   /** The claims of a node a package keeps (`kind: "claims"`), as named:
    *  `<Type>/<name>`. */
   node?: string;
+  /** A test of a change to a page (`kind: "test"`), as named: its id, and the page. */
+  test?: string;
+  concept?: string;
 }
 
 /** A published app at a version (`version` is unresolved, so absent when
  *  not given, only on a peer's entry). */
-export interface WorkspaceAppRef { name: string; version?: string; hash?: string; builtAt?: string }
+export interface WorkspaceAppRef {
+  name: string;
+  version?: string;
+  hash?: string;
+  builtAt?: string;
+  /** Deep-link inputs the app opens with (`?app=<key>&input=…`). */
+  input?: Record<string, string>;
+}
 
 /** The kind of a deliverable that is an app. */
 export const APP_KIND = "app";
 
 /** The kind of a deliverable that is an app's claims (its journeys). */
 export const CLAIMS_KIND = "claims";
+
+/** The kind of a deliverable that is a test of a change to a page. */
+export const TEST_KIND = "test";
 
 /** The link strut serves an app version's document at. */
 export function appDocumentUrl(name: string, version: string): string {
@@ -255,12 +282,32 @@ function refsOf(v: unknown): string[] | undefined {
   return out.length ? out : undefined;
 }
 
-/** An entry's id: its own, else where it is (its `path`, `url` or `app`),
- *  else its title. A model often leaves the id out, and a file's path is
- *  already the same thing next turn. kit/src/folds/work-products.ts keeps
- *  its own copy of this rule. */
+/** Deep-link inputs on an `app` entry: flat string/number/boolean values as strings. */
+function appInputOf(v: unknown): Record<string, string> | undefined {
+  if (!isRecord(v)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, val] of Object.entries(v)) {
+    if (!k) continue;
+    if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") out[k] = String(val);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Where an `app` entry opens: the app, with its `input` as a query string,
+ *  keys sorted (`canvas?at=ref-1`), so two links into one app are two
+ *  entries. */
+function appPlaceOf(raw: Record<string, unknown>): string | undefined {
+  const app = text(raw["app"]);
+  const input = app ? appInputOf(raw["input"]) : undefined;
+  return input ? `${app}?${new URLSearchParams(Object.entries(input).sort(([a], [b]) => (a < b ? -1 : 1)))}` : app;
+}
+
+/** An entry's id: its own, else where it is (its `path`, `url` or `app`
+ *  with its `input`), else its title. A model often leaves the id out, and a
+ *  file's path is already the same thing next turn.
+ *  kit/src/folds/work-products.ts keeps its own copy of this rule. */
 export function artifactIdOf(raw: Record<string, unknown>): string | undefined {
-  return text(raw["id"]) ?? text(raw["path"]) ?? text(raw["url"]) ?? text(raw["app"]) ?? text(raw["title"]);
+  return text(raw["id"]) ?? text(raw["path"]) ?? text(raw["url"]) ?? appPlaceOf(raw) ?? text(raw["title"]);
 }
 
 /** At most this many entries ride on a tool call's `step.end`. */
@@ -330,11 +377,19 @@ export async function resolveArtifactRefs(output: unknown, at: ResolveArtifactsA
     const url = text(raw["url"]);
     const appName = text(raw["app"]);
     const appVersion = text(raw["version"]);
+    const appInput = appInputOf(raw["input"]);
     const hasContent = raw["content"] !== undefined && raw["content"] !== null;
     // A node's claims: named, nothing to resolve — strut's own app reads them.
     const node = text(raw["node"]);
     if (node !== undefined && path === undefined && url === undefined && appName === undefined && text(raw["peer"]) === undefined) {
       out.push(nodeOfSubject(node) ? { ...ref, kind: CLAIMS_KIND, node } : { ...ref, error: `a node is named <Type>/<name> of a package's type, not "${node}"` });
+      continue;
+    }
+    // A test of a change to a page: named, nothing to resolve — strut's own app reads its result.
+    const test = text(raw["test"]);
+    if (test !== undefined && path === undefined && url === undefined && appName === undefined && text(raw["peer"]) === undefined) {
+      const concept = text(raw["concept"]);
+      out.push(concept ? { ...ref, kind: TEST_KIND, test, concept } : { ...ref, error: `a test is handed over with the page it is on: { kind: "test", test, concept }` });
       continue;
     }
     if (path === undefined && url === undefined && appName === undefined && !hasContent) {
@@ -355,7 +410,7 @@ export async function resolveArtifactRefs(output: unknown, at: ResolveArtifactsA
       const via = text(raw["via"]);
       if (!text(raw["kind"])) ref.kind = appName ? APP_KIND : artifactKind((path ?? url) ?? "");
       Object.assign(ref, { peer, ...(via ? { via } : {}), ...(job ? { job } : {}), ...(path !== undefined ? { path } : {}), ...(url !== undefined ? { url } : {}), ...(render !== undefined ? { render } : {}) });
-      if (appName) ref.app = { name: appName, ...(appVersion ? { version: appVersion } : {}) };
+      if (appName) ref.app = { name: appName, ...(appVersion ? { version: appVersion } : {}), ...(appInput ? { input: appInput } : {}) };
     } else if (appName !== undefined && path === undefined && url === undefined) {
       // A published app, by name: the version's document, or why not. Its
       // claims (`claims`) are named the same way, and keep their kind.
@@ -366,7 +421,7 @@ export async function resolveArtifactRefs(output: unknown, at: ResolveArtifactsA
         if (!v) error = appVersion ? `no such app version: ${appName} ${appVersion}` : `no such app: ${appName}`;
         else {
           ref.url = appDocumentUrl(appName, v.version);
-          ref.app = { name: appName, version: v.version, ...(v.hash ? { hash: v.hash } : {}), ...(v.builtAt ? { builtAt: v.builtAt } : {}) };
+          ref.app = { name: appName, version: v.version, ...(v.hash ? { hash: v.hash } : {}), ...(v.builtAt ? { builtAt: v.builtAt } : {}), ...(appInput ? { input: appInput } : {}) };
         }
       }
     } else if (path !== undefined) {

@@ -9,7 +9,9 @@ import { MemoryRunStore } from "./store.js";
 import { createRegistry } from "./steps/registry.js";
 import { grantRefusal } from "./apps/tools.js";
 import { manifestSchema } from "./apps/manifest.js";
+import type { AppsCapability, AppVersionManifest } from "./apps/apps.js";
 import { verifyDeviceToken } from "./auth.js";
+import { fenceStep } from "./packages/fence.js";
 
 // The channel/* steps (plans/app-channels.md §5): code an app runs — a step
 // its page called, a workflow it launched — sends and reads in process,
@@ -143,5 +145,260 @@ describe("the channel steps", () => {
       assert.match(grantRefusal(type, {}, manifest, registry) ?? "", /not a thing a page does/, type);
     }
     assert.equal(grantRefusal("game/move", {}, manifest, registry), null, "the referee it grants, the page calls");
+  });
+});
+
+describe("cross-app channel/send and channel/derive", () => {
+  const adminApp: AppRef = { name: "stakwork/stakwork/admin", version: "v1" };
+  const tasksApp: AppRef = { name: "stakwork/stakwork/tasks", version: "v1" };
+  const scannerApp: AppRef = { name: "dissertation-scanner", version: "v3" };
+  const otherWorkerApp: AppRef = { name: "other-scanner", version: "v1" };
+  const unrelatedApp: AppRef = { name: "unrelated-app", version: "v1" };
+
+  const manifests: Record<string, AppVersionManifest> = {
+    [adminApp.name]: { version: "v1", manifest: manifestSchema.parse({ title: "Admin" }), seeded: false, package: "stakwork/stakwork" },
+    [tasksApp.name]: { version: "v1", manifest: manifestSchema.parse({ title: "Tasks" }), seeded: false, package: "stakwork/stakwork" },
+    [scannerApp.name]: { version: "v3", manifest: manifestSchema.parse({ title: "Dissertation Scanner", worker: "stakwork/stakwork" }), seeded: false },
+    [otherWorkerApp.name]: { version: "v1", manifest: manifestSchema.parse({ title: "Other Scanner", worker: "other/pkg" }), seeded: false },
+    [unrelatedApp.name]: { version: "v1", manifest: manifestSchema.parse({ title: "Unrelated" }), seeded: false },
+  };
+  const fakeApps = {
+    manifestOf: async (name: string) => manifests[name] ?? null,
+  } as unknown as AppsCapability;
+
+  /** Package step that derives a worker's private channel for `ctx.app` (e.g. stakwork/stakwork/me). */
+  const pkgMe = fenceStep(
+    defineStep({
+      type: "stakwork/stakwork/me",
+      description: "derive worker channel for invoking app",
+      input: z.object({ workerId: z.string() }),
+      output: z.object({ channel: z.string() }),
+      async run(cfg, ctx) {
+        return (await ctx.registry!["channel/derive"]!.run({ scope: `worker:${cfg.workerId}` }, ctx)) as { channel: string };
+      },
+    }),
+    { package: "stakwork/stakwork", secrets: [] },
+  );
+
+  /** Package step that derives + sends a cross-app update (e.g. stakwork/stakwork/review). */
+  const pkgReview = fenceStep(
+    defineStep({
+      type: "stakwork/stakwork/review",
+      description: "push review verdict to another app",
+      input: z.object({ targetApp: z.string(), workerId: z.string(), verdict: z.string() }),
+      output: z.object({ channel: z.string(), cursor: z.string() }),
+      async run(cfg, ctx) {
+        const { channel } = (await ctx.registry!["channel/derive"]!.run({ app: cfg.targetApp, scope: `worker:${cfg.workerId}` }, ctx)) as {
+          channel: string;
+        };
+        const { cursor } = (await ctx.registry!["channel/send"]!.run(
+          { app: cfg.targetApp, channel, data: { verdict: cfg.verdict } },
+          ctx,
+        )) as { cursor: string };
+        return { channel, cursor };
+      },
+    }),
+    { package: "stakwork/stakwork", secrets: [] },
+  );
+
+  /** Package step called from a worker app pushing back to the package's admin app. */
+  const pkgSubmit = fenceStep(
+    defineStep({
+      type: "stakwork/stakwork/submit",
+      description: "worker submits answer and notifies admin app",
+      input: z.object({ taskId: z.string() }),
+      output: z.any(),
+      async run(cfg, ctx) {
+        return ctx.registry!["channel/send"]!.run(
+          { app: adminApp.name, channel: "inbox", data: { taskId: cfg.taskId } },
+          ctx,
+        );
+      },
+    }),
+    { package: "stakwork/stakwork", secrets: [] },
+  );
+
+  /** Non-package step trying to target another app. */
+  const bareStep = defineStep({
+    type: "bare/pusher",
+    description: "non-package step",
+    input: z.object({ targetApp: z.string() }),
+    output: z.any(),
+    async run(cfg, ctx) {
+      return ctx.registry!["channel/send"]!.run({ app: cfg.targetApp, channel: "lobby", data: { hi: true } }, ctx);
+    },
+  });
+
+  /** Third-party package step trying to target stakwork/stakwork apps. */
+  const otherPkgStep = fenceStep(
+    defineStep({
+      type: "other/pkg/probe",
+      description: "third-party package step",
+      input: z.object({ targetApp: z.string() }),
+      output: z.any(),
+      async run(cfg, ctx) {
+        return ctx.registry!["channel/send"]!.run({ app: cfg.targetApp, channel: "lobby", data: { hi: true } }, ctx);
+      },
+    }),
+    { package: "other/pkg", secrets: [] },
+  );
+
+  let pkgRegistry: StepRegistry;
+  let pkgServices: Record<string, unknown>;
+
+  beforeEach(async () => {
+    pkgRegistry ??= await createRegistry([pkgMe, pkgReview, pkgSubmit, bareStep, otherPkgStep]);
+    pkgServices = { channels, apps: fakeApps };
+  });
+
+  it("package step can derive and push to another app in the same package", async () => {
+    const tasksSock = new Sock();
+    // Derive from stakwork/stakwork/tasks's own context (default ctx.app)
+    const selfRes = await runStep("stakwork/stakwork/me", pkgRegistry, pkgServices, { config: { workerId: "w1" }, app: tasksApp }, { store: new MemoryRunStore() });
+    assert.equal(selfRes.status, "success", selfRes.error?.message);
+    const derived = (selfRes.output as { channel: string }).channel;
+    channels.connect(tasksApp, { actor: "w1", transport: tasksSock }).receive({ op: "join", channel: derived });
+
+    // Review invoked from stakwork/stakwork/admin pushes to stakwork/stakwork/tasks
+    const revRes = await runStep(
+      "stakwork/stakwork/review",
+      pkgRegistry,
+      pkgServices,
+      { config: { targetApp: tasksApp.name, workerId: "w1", verdict: "rejected" }, app: adminApp, actor: "ada" },
+      { store: new MemoryRunStore() },
+    );
+    assert.equal(revRes.status, "success", revRes.error?.message);
+    assert.equal((revRes.output as { channel: string }).channel, derived, "cross-app derive matches same-app derive");
+    assert.deepEqual(
+      tasksSock.messages().map((m) => [m.from, m.data]),
+      [[{ actor: "ada", code: "stakwork/stakwork/review" }, { verdict: "rejected" }]],
+    );
+  });
+
+  it("package step can derive and push to a worker app declaring worker: <package>", async () => {
+    const scannerSock = new Sock();
+    // Worker app invokes stakwork/stakwork/me -> derives deterministic channel for dissertation-scanner
+    const meRes = await runStep(
+      "stakwork/stakwork/me",
+      pkgRegistry,
+      pkgServices,
+      { config: { workerId: "w42" }, app: scannerApp, actor: "w42" },
+      { store: new MemoryRunStore() },
+    );
+    assert.equal(meRes.status, "success", meRes.error?.message);
+    const workerChannel = (meRes.output as { channel: string }).channel;
+    channels.connect(scannerApp, { actor: "w42", transport: scannerSock }).receive({ op: "join", channel: workerChannel });
+
+    // Admin app invokes stakwork/stakwork/review -> derives same channel for dissertation-scanner and pushes
+    const revRes = await runStep(
+      "stakwork/stakwork/review",
+      pkgRegistry,
+      pkgServices,
+      { config: { targetApp: scannerApp.name, workerId: "w42", verdict: "approved" }, app: adminApp, actor: "ada" },
+      { store: new MemoryRunStore() },
+    );
+    assert.equal(revRes.status, "success", revRes.error?.message);
+    assert.equal((revRes.output as { channel: string }).channel, workerChannel);
+    assert.deepEqual(
+      scannerSock.messages().map((m) => [m.from, m.data]),
+      [[{ actor: "ada", code: "stakwork/stakwork/review" }, { verdict: "approved" }]],
+    );
+
+    // Worker app invokes stakwork/stakwork/submit -> pushes back to stakwork/stakwork/admin
+    const adminSock = new Sock();
+    channels.connect(adminApp, { actor: "ada", transport: adminSock }).receive({ op: "join", channel: "inbox" });
+    const subRes = await runStep(
+      "stakwork/stakwork/submit",
+      pkgRegistry,
+      pkgServices,
+      { config: { taskId: "t-9" }, app: scannerApp, actor: "w42" },
+      { store: new MemoryRunStore() },
+    );
+    assert.equal(subRes.status, "success", subRes.error?.message);
+    assert.deepEqual(
+      adminSock.messages().map((m) => [m.from, m.data]),
+      [[{ actor: "w42", code: "stakwork/stakwork/submit" }, { taskId: "t-9" }]],
+    );
+  });
+
+  it("refuses cross-app push and derive to unrelated apps, apps of another worker package, or unknown apps", async () => {
+    for (const target of [unrelatedApp.name, otherWorkerApp.name, "other/pkg/admin", "nonexistent-app"]) {
+      const sendRes = await runWorkflow(
+        flow("stakwork/stakwork/notify", [{ id: "s", type: "channel/send", config: { app: target, channel: "g1", data: 1 } }]),
+        {},
+        pkgRegistry,
+        { services: pkgServices, store: new MemoryRunStore(), app: adminApp },
+      );
+      assert.equal(sendRes.status, "error", `send to ${target} must fail`);
+      assert.match(sendRes.error?.message ?? "", /outside package stakwork\/stakwork/, target);
+
+      const deriveRes = await runWorkflow(
+        flow("stakwork/stakwork/notify", [{ id: "d", type: "channel/derive", config: { app: target, scope: "w1" } }]),
+        {},
+        pkgRegistry,
+        { services: pkgServices, store: new MemoryRunStore(), app: adminApp },
+      );
+      assert.equal(deriveRes.status, "error", `derive for ${target} must fail`);
+      assert.match(deriveRes.error?.message ?? "", /outside package stakwork\/stakwork/, target);
+    }
+  });
+
+  it("refuses cross-app target from a non-package step or workflow, even when invoked from a package app", async () => {
+    const stepRes = await runStep(
+      "bare/pusher",
+      pkgRegistry,
+      pkgServices,
+      { config: { targetApp: tasksApp.name }, app: adminApp },
+      { store: new MemoryRunStore() },
+    );
+    assert.equal(stepRes.status, "error");
+    assert.match(stepRes.error?.message ?? "", /only allowed from a step or workflow belonging to a package/);
+
+    const wfRes = await runWorkflow(
+      flow("loose", [{ id: "s", type: "channel/send", config: { app: tasksApp.name, channel: "g1", data: 1 } }]),
+      {},
+      pkgRegistry,
+      { services: pkgServices, store: new MemoryRunStore(), app: adminApp },
+    );
+    assert.equal(wfRes.status, "error");
+    assert.match(wfRes.error?.message ?? "", /only allowed from a step or workflow belonging to a package/);
+  });
+
+  it("fenced third-party package step inside a stakwork/stakwork workflow cannot impersonate stakwork/stakwork", async () => {
+    const res = await runWorkflow(
+      flow("stakwork/stakwork/outer", [{ id: "p", type: "other/pkg/probe", config: { targetApp: scannerApp.name } }]),
+      {},
+      pkgRegistry,
+      { services: pkgServices, store: new MemoryRunStore(), app: adminApp },
+    );
+    assert.equal(res.status, "error");
+    assert.match(res.error?.message ?? "", /outside package other\/pkg/);
+  });
+
+  it("package workflow without ctx.app can push to its own app or worker app, and explicit same-app keeps preview isolation", async () => {
+    const scannerSock = new Sock();
+    channels.connect(scannerApp, { actor: "w1", transport: scannerSock }).receive({ op: "join", channel: "updates" });
+    const bgRes = await runWorkflow(
+      flow("stakwork/stakwork/sweep", [{ id: "s", type: "channel/send", config: { app: scannerApp.name, channel: "updates", data: { done: true } } }]),
+      {},
+      pkgRegistry,
+      { services: pkgServices, store: new MemoryRunStore() },
+    );
+    assert.equal(bgRes.status, "success", bgRes.error?.message);
+    assert.deepEqual(scannerSock.messages().map((m) => m.data), [{ done: true }]);
+
+    // Explicit app === ctx.app.name preserves preview version isolation
+    const previewApp: AppRef = { name: "chess", version: "preview-0123456789ab" };
+    const previewSock = new Sock();
+    channels.connect(previewApp, { actor: "carol", transport: previewSock }).receive({ op: "join", channel: "g1" });
+    const sameRes = await runWorkflow(
+      flow("referee", [{ id: "s", type: "channel/send", config: { app: "chess", channel: "g1", data: "preview-only" } }]),
+      {},
+      pkgRegistry,
+      { services: pkgServices, store: new MemoryRunStore(), app: previewApp },
+    );
+    assert.equal(sameRes.status, "success", sameRes.error?.message);
+    assert.deepEqual(previewSock.messages().map((m) => m.data), ["preview-only"]);
+    assert.equal(watcher.messages().length, 0, "live chess socket did not receive preview message");
   });
 });

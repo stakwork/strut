@@ -61,6 +61,7 @@ import {
   isExactQuery,
   liftFactsOverEnds,
   overfetch,
+  readPast,
   parseLinks,
   pyRound,
   refIdOf,
@@ -84,10 +85,12 @@ import {
   type ReadScope,
   type SchemaEnvelope,
   type SearchParams,
+  type PastRead,
   type SearchResult,
   untypedOut,
 } from "../search.js";
 import { BRANCH_NAMESPACE_PREFIX, branchedNamespace, type BranchesHeld } from "../search.js";
+import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "../claims.js";
 import { THING_TYPE } from "../strut-schemas.js";
 
 /** The type a branch's namespace holds (`ReadScope.concepts`). */
@@ -126,6 +129,8 @@ const EDGE_LIVE = (alias: string) => `${alias}.deleted_at IS NULL`;
 const live = (alias: string, all?: boolean) => (all ? "true" : LIVE(alias));
 /** A data node: the ontology's Schema rows, the edges' search rows (`EdgeText`), merge records and dictation's mishearings are not read, walked or counted. */
 const DATA = (alias: string) => `NOT ${alias}.node_type IN [${HIDDEN_TYPES.map(lit).join(", ")}]`;
+/** A node or edge not in `SEALED_CLAIMS_NAMESPACE` (`"sealed"`). */
+const NOT_SEALED = (alias: string) => `(${alias}.namespace IS NULL OR ${alias}.namespace <> '${SEALED_CLAIMS_NAMESPACE}')`;
 
 /** Which temporal edges a read shows, as one condition on an edge or a
  *  search row (both hold the clocks; a plain edge has none, so it always
@@ -188,7 +193,9 @@ interface ScopeSql {
   edge(alias: string): string;
   params: Params;
 }
-const UNSCOPED: ScopeSql = { node: () => "", edge: () => "", params: {} };
+/** The default read scope: every namespace but `sealed`, an eval's claims
+ *  (src/graph/claims.ts), which no typed read shows. */
+const UNSCOPED: ScopeSql = { node: (a) => ` AND ${NOT_SEALED(a)}`, edge: (a) => ` AND ${NOT_SEALED(a)}`, params: {} };
 
 /** A fact search's filter over the search rows, and its full-text read. */
 interface FactQuery {
@@ -240,8 +247,8 @@ export class LadybugReader implements GraphReader {
     const branch = (a: string) =>
       concepts ? ` AND ((${a}.node_type = '${CONCEPT}' AND ${a}.namespace = $scope_concepts) OR (${a}.node_type <> '${CONCEPT}' AND ${a}.namespace <> $scope_concepts))` : "";
     return {
-      node: (a) => `${ns ? ` AND ${a}.namespace IN $scope_ns` : ""}${hidden.length ? ` AND NOT ${a}.node_type IN $scope_hidden` : ""}${branch(a)}`,
-      edge: (a) => (ns ? ` AND ${a}.namespace IN $scope_ns` : ""),
+      node: (a) => `${UNSCOPED.node(a)}${ns ? ` AND ${a}.namespace IN $scope_ns` : ""}${hidden.length ? ` AND NOT ${a}.node_type IN $scope_hidden` : ""}${branch(a)}`,
+      edge: (a) => `${UNSCOPED.edge(a)}${ns ? ` AND ${a}.namespace IN $scope_ns` : ""}`,
       params: { ...(ns ? { scope_ns: ns } : {}), ...(hidden.length ? { scope_hidden: hidden } : {}), ...(concepts ? { scope_concepts: concepts } : {}) },
     };
   }
@@ -283,6 +290,7 @@ export class LadybugReader implements GraphReader {
   async registerNamespace(name: string): Promise<{ namespace: string; created: boolean }> {
     const ns = namespaceName(String(name ?? ""), this.engine.namespace);
     if (!String(name ?? "").trim() || ns === null) throw new GraphReadError("INVALID_INPUT", `${String(name)} is not a namespace name`);
+    if (isSealedNamespace(ns)) throw new GraphReadError("INVALID_INPUT", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved`);
     const held = await this.engine.query(`MATCH (n:Node {namespace: $ns}) RETURN n.ref_id AS r LIMIT 1`, { ns });
     return { namespace: ns, created: held.length === 0 };
   }
@@ -290,6 +298,7 @@ export class LadybugReader implements GraphReader {
   async resolveNamespace(namespace: string | undefined): Promise<string> {
     const ns = namespaceName(namespace, this.engine.namespace);
     if (ns === null) throw new GraphReadError("INVALID_NAMESPACE", `${String(namespace)} is not a namespace name`);
+    if (isSealedNamespace(ns)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
     return ns;
   }
 
@@ -381,6 +390,7 @@ export class LadybugReader implements GraphReader {
   }
 
   async neighbors(ref_id: string, p: NeighborsParams = {}): Promise<{ nodes: NodeEnvelope[]; edges: EdgeEnvelope[] }> {
+    if (p.namespace !== undefined) await this.resolveNamespace(p.namespace);
     // A deleted source shows nothing, though it keeps its edges; deleted
     // edges are hidden. `include_deleted` shows them all.
     const sc = await this.sql();
@@ -457,7 +467,7 @@ export class LadybugReader implements GraphReader {
     if (ref_ids.length === 0) return { edges: [], truncated: false };
     const all = [...new Set([...ref_ids, ...among])];
     const sc = await this.sql();
-    const scoped = sc.node("a") + sc.node("b") + sc.edge("r");
+    const scoped = `` + sc.node("a") + sc.node("b") + sc.edge("r");
     const rows = [
       ...(await this.engine.query(
         `UNWIND $ids AS id MATCH (a:Node {ref_id: id})-[r]->(b:Node)
@@ -566,35 +576,39 @@ export class LadybugReader implements GraphReader {
     if (linked) clauses.push(linked);
     // An untyped search leaves out the types that say `untyped_search:
     // false` (`untypedOut`): the vector half never reads them (a projected
-    // graph without them), the keyword half drops them after its read.
+    // graph without them), the keyword half drops them after its read and
+    // reads wider only when they took places on the page (`readPast`).
     const out = types ? null : untypedOut((await this.engine.schemaSource.ontology()).schemas.map((s) => ({ type: s.type, ...s.props })));
-    if (out) {
-      clauses.push("NOT node.node_type IN $untyped_out");
-      base["untyped_out"] = out.types;
-    }
+    if (out) base["untyped_out"] = out.types;
     const vecGraph = out && this.opts.embedder ? await this.untypedGraph(out.types) : "Node";
     // Every other filter is a WHERE after the index's top-k (one index, no
     // routing), so any filter widens both halves.
     const widen = Boolean(types || excludeRe || linked || this.scope || notBranch);
-    const widenFts = widen || Boolean(out);
     const widenVec = widen || (Boolean(out) && vecGraph === "Node");
-    const filter = clauses.join(" AND ");
+    const kept = clauses.join(" AND ");
+    const filter = out ? `${kept} AND NOT node.node_type IN $untyped_out` : kept;
     const cap = fetchLimit(limit, skip);
     const warnings: string[] = [];
     const layer = retrieverLayer(warnings);
     const asHit = (r: Row): Hit => ({ node: hitNode(r["node"]), raw_score: Number(r["score"]) });
     const pnode = await this.project("node");
 
-    const runFts = async (terms: string, conjunctive: boolean, k: number): Promise<Hit[]> => {
+    const runFts = async (terms: string, conjunctive: boolean, k: number): Promise<PastRead<Hit>> => {
       const rows = await this.engine.query(
         `CALL QUERY_FTS_INDEX('Node', 'node_fts', $q, conjunctive := $conjunctive, top := $k)
-         WITH node, score WHERE ${filter}
-         RETURN ${pnode} AS node, score`,
+         WITH node, score WHERE ${kept}
+         RETURN ${pnode} AS node, score${out ? ", node.node_type IN $untyped_out AS left_out" : ""}`,
         { ...base, q: terms, conjunctive, k },
       );
-      return rows.map(asHit);
+      const hits = rows.filter((r) => r["left_out"] !== true).map(asHit);
+      return { hits, leftOut: rows.length - hits.length, full: rows.length >= k };
     };
-    const nodeFts = (terms: string, conjunctive: boolean) => (widenFts ? overfetch(cap, (k) => runFts(terms, conjunctive, k)) : runFts(terms, conjunctive, cap));
+    const nodeFts = async (terms: string, conjunctive: boolean): Promise<Hit[]> =>
+      widen
+        ? overfetch(cap, async (k) => (await runFts(terms, conjunctive, k)).hits)
+        : out
+          ? readPast(cap, (k) => runFts(terms, conjunctive, k))
+          : (await runFts(terms, conjunctive, cap)).hits;
 
     // Facts, through their search rows, unless the search asks for nodes of
     // some types (`type`, `domains`, `linked` say what a node is; a fact is none).
@@ -1049,8 +1063,8 @@ export class LadybugReader implements GraphReader {
   // ── ontology: the Schema rows ───────────────────────────────────────────
 
   async listSchemas(opts: { domains?: string[]; includeDeleted?: boolean } = {}): Promise<{ schemas: SchemaEnvelope[]; edges: OntologyEdge[] }> {
-    const ontology = await this.engine.schemaSource.ontology();
-    let schemas = ontology.schemas.filter((s) => s.type !== THING_TYPE).map((s) => splitSchema(s.props));
+    const ontology = await this.engine.schemaSource.ontology(opts.includeDeleted);
+    let schemas = ontology.schemas.filter((s) => opts.includeDeleted || s.type !== THING_TYPE).map((s) => splitSchema(s.props));
     // A parent link to the root is ontology structure, left out with Thing.
     let edges: OntologyEdge[] = ontology.edges
       .filter((e) => e.source !== THING_TYPE && e.target !== THING_TYPE)

@@ -5,9 +5,10 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { artifactRel, parseWalkthrough } from "@strut/kit/folds";
 import {
-  STEP_MS, elementChip, frameIndex, keyStep, pickFrame, playBeat, playFrom, recordingHost, seconds, servedPath, statusText, stepLine, stepSegments, stripScroll,
+  STEP_MS, centerScroll, elementChip, frameIndex, isTall, scrollBehavior, keyStep, pickFrame, playBeat, playFrom, recordingHost, seconds, servedPath, statusText, stepLine, stepSegments, stripScroll,
 } from "./views/src/lib/walkthrough-player.js";
 import { createFixtureClient } from "./views/src/fixtures/client.js";
+import { imageSize } from "./views/src/lib/png.js";
 
 describe("strut/views — WalkthroughPlayer: which frame shows", () => {
   it("follows the newest frame until one is picked, and stays within the frames", () => {
@@ -99,10 +100,69 @@ describe("strut/views — WalkthroughPlayer: the gallery's recording", () => {
       assert.ok(file?.base64, f.path);
     }
   });
+
+  it("a phone's recording reads as tall from its frames; the others as wide", async () => {
+    const client = createFixtureClient({ latencyMs: 0 });
+    const args = { workflow: "research", runId: "1790000000100" };
+    const shape = async (dir: string) => {
+      const manifest = await client.run<{ text: string }>("run/files", { ...args, path: `${dir}/walkthrough.json` });
+      const w = parseWalkthrough(manifest.text, servedPath(`${dir}/walkthrough.json`, args.runId));
+      const file = await client.run<{ base64: string }>("run/files", { ...args, path: artifactRel(w!.frames[0]!.path) });
+      return isTall(imageSize(file.base64));
+    };
+    assert.equal(await shape("walkthrough-phone"), true);
+    assert.equal(await shape("walkthrough-journey"), false);
+  });
+});
+
+describe("strut/views — WalkthroughPlayer: a phone's frame", () => {
+  it("the list of steps keeps the one shown in its middle, held at either end — 50 steps of 24px in a 300px list", () => {
+    const total = 50 * 24;
+    assert.equal(centerScroll(0, 24, 300, total), 0, "the first: at the top");
+    assert.equal(centerScroll(5 * 24, 24, 300, total), 0, "near the top: held");
+    assert.equal(centerScroll(25 * 24, 24, 300, total), 25 * 24 + 12 - 150, "the 26th: in the middle");
+    assert.equal(centerScroll(49 * 24, 24, 300, total), total - 300, "the last: held at the bottom");
+    assert.equal(centerScroll(3 * 24, 24, 300, 10 * 24), 0, "a list that fits never scrolls");
+  });
+
+  it("a step to the next or the one before glides; a jump goes straight there", () => {
+    assert.equal(scrollBehavior(4, 5), "smooth");
+    assert.equal(scrollBehavior(5, 4), "smooth");
+    assert.equal(scrollBehavior(0, 49), "auto", "the slider dragged to the end");
+    assert.equal(scrollBehavior(null, 12), "auto", "the first draw");
+    assert.equal(scrollBehavior(3, 3), "auto");
+  });
+
+  it("is tall when clearly taller than wide; square, wide or unknown is not", () => {
+    assert.equal(isTall({ width: 390, height: 844 }), true, "phone");
+    assert.equal(isTall({ width: 320, height: 568 }), true, "small phone");
+    assert.equal(isTall({ width: 1280, height: 800 }), false, "desktop");
+    assert.equal(isTall({ width: 600, height: 640 }), false, "nearly square");
+    assert.equal(isTall(undefined), false);
+  });
 });
 
 describe("ZoomImage's steps", async () => {
-  const { zoomStep } = await import("./views/src/lib/zoom.js");
+  const {
+    zoomStep,
+    modalZoomStep,
+    wheelZoomFactor,
+    fitScale,
+    centerPan,
+    clampPan,
+    zoomAroundPoint,
+    defaultModalRect,
+    clampModalRect,
+    resizeModalRect,
+    moveModalRect,
+    galleryStep,
+    MODAL_MIN_ZOOM,
+    MODAL_MAX_ZOOM,
+    MIN_MODAL_W,
+    MIN_MODAL_H,
+    MODAL_MARGIN,
+  } = await import("./views/src/lib/zoom.js");
+
   it("from fit, in is 100% and out is 50%; then a step at a time, held at 25% and 400%", () => {
     assert.equal(zoomStep(null, 1), 1);
     assert.equal(zoomStep(null, -1), 0.5);
@@ -110,6 +170,95 @@ describe("ZoomImage's steps", async () => {
     assert.equal(zoomStep(1, -1), 0.75);
     assert.equal(zoomStep(4, 1), 4);
     assert.equal(zoomStep(0.25, -1), 0.25);
+  });
+
+  it("modal zoom steps move to next/prev preset and clamp to [10%, 800%]", () => {
+    assert.equal(modalZoomStep(1, 1), 1.5);
+    assert.equal(modalZoomStep(1.2, 1), 1.5);
+    assert.equal(modalZoomStep(1.2, -1), 1);
+    assert.equal(modalZoomStep(MODAL_MAX_ZOOM, 1), MODAL_MAX_ZOOM);
+    assert.equal(modalZoomStep(MODAL_MIN_ZOOM, -1), MODAL_MIN_ZOOM);
+  });
+
+  it("wheelZoomFactor zooms in on negative deltaY and out on positive, with pinch stronger than plain wheel", () => {
+    const pinchIn = wheelZoomFactor(-20, true);
+    const wheelIn = wheelZoomFactor(-20, false);
+    const wheelOut = wheelZoomFactor(20, false);
+    assert.ok(pinchIn > wheelIn && wheelIn > 1);
+    assert.ok(wheelOut < 1 && wheelOut > 0);
+    assert.equal(wheelZoomFactor(0, false), 1);
+    // Line-mode wheel delta scales by 16px per line.
+    assert.ok(wheelZoomFactor(-3, false, 1) > wheelZoomFactor(-3, false, 0));
+  });
+
+  it("fitScale, centerPan, clampPan and zoomAroundPoint keep the cursor anchor steady", () => {
+    const vp = { w: 1000, h: 600 };
+    const img = { w: 2000, h: 1000 };
+    const fit = fitScale(vp, img, 0);
+    assert.equal(fit, 0.5);
+    const centered = centerPan(vp, img, fit);
+    assert.deepEqual(centered, { x: 0, y: 50 });
+
+    // Zooming to 2x around (500, 300) keeps image pixel (1000, 500) under (500, 300).
+    const zoomed = zoomAroundPoint({
+      pan: centered,
+      scale: fit,
+      nextScale: 2,
+      point: { x: 500, y: 300 },
+      viewport: vp,
+      image: img,
+    });
+    assert.equal(zoomed.scale, 2);
+    assert.deepEqual(zoomed.pan, { x: -1500, y: -700 });
+
+    // Panning past edges clamps cleanly to [vp - scaled, 0].
+    assert.deepEqual(clampPan({ x: 200, y: 100 }, vp, img, 2), { x: 0, y: 0 });
+    assert.deepEqual(clampPan({ x: -5000, y: -5000 }, vp, img, 2), { x: -3000, y: -1400 });
+  });
+
+  it("defaultModalRect fills most of the viewport centered, and resize/move stay bounded", () => {
+    const win = { w: 1280, h: 800 };
+    const rect = defaultModalRect(win);
+    assert.ok(rect.w >= win.w * 0.85 && rect.w <= win.w - MODAL_MARGIN * 2);
+    assert.ok(rect.h >= win.h * 0.85 && rect.h <= win.h - MODAL_MARGIN * 2);
+    assert.equal(rect.x, Math.round((win.w - rect.w) / 2));
+    assert.equal(rect.y, Math.round((win.h - rect.h) / 2));
+
+    // Resizing southeast shrinks width/height while keeping top-left anchored.
+    const shrunk = resizeModalRect(rect, "se", -200, -150, win);
+    assert.equal(shrunk.x, rect.x);
+    assert.equal(shrunk.y, rect.y);
+    assert.equal(shrunk.w, rect.w - 200);
+    assert.equal(shrunk.h, rect.h - 150);
+
+    // Resizing northwest keeps bottom-right anchored and respects minimum size.
+    const tiny = resizeModalRect(rect, "nw", 2000, 2000, win);
+    assert.equal(tiny.w, MIN_MODAL_W);
+    assert.equal(tiny.h, MIN_MODAL_H);
+    assert.equal(tiny.x + tiny.w, rect.x + rect.w);
+    assert.equal(tiny.y + tiny.h, rect.y + rect.h);
+
+    // Moving clamps within viewport margins.
+    const moved = moveModalRect(shrunk, -5000, 5000, win);
+    assert.equal(moved.x, MODAL_MARGIN);
+    assert.equal(moved.y, win.h - MODAL_MARGIN - shrunk.h);
+
+    // Clamping after a window shrink keeps modal inside.
+    const clamped = clampModalRect(rect, { w: 600, h: 400 });
+    assert.ok(clamped.w <= 600 - MODAL_MARGIN * 2);
+    assert.ok(clamped.h <= 400 - MODAL_MARGIN * 2);
+  });
+
+  it("galleryStep advances within [0, count - 1] and returns null for single images or at boundaries", () => {
+    assert.equal(galleryStep(0, 1, 1), null);
+    assert.equal(galleryStep(0, 1, -1), null);
+    assert.equal(galleryStep(0, 0, 1), null);
+    assert.equal(galleryStep(0, 5, -1), null, "at start");
+    assert.equal(galleryStep(0, 5, 1), 1);
+    assert.equal(galleryStep(2, 5, -1), 1);
+    assert.equal(galleryStep(2, 5, 1), 3);
+    assert.equal(galleryStep(4, 5, -1), 3);
+    assert.equal(galleryStep(4, 5, 1), null, "at end");
   });
 });
 
