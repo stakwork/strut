@@ -552,17 +552,29 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
   });
 
   it("an app is offered past the thousands of its runs that match its name better than it does", async () => {
-    // Linked to no one, and with Concepts enough that say its name to fill the
-    // search of every kind: only the search of the apps finds it.
-    await b.nodes.write({ type: "StrutApp", data: { name: "ledger", title: "Month end", description: "Every invoice of the month, what was paid and what is still owed, for whoever closes the books" } });
-    await b.nodes.writeMany(Array.from({ length: PICKED.seedsMax * 2 }, (_, i) => ({ type: "Concept", data: { name: `ledger ${i}`, description: "ledger", docs: "ledger" } })));
-    for (let i = 0; i < 3000; i += 500) {
-      await b.nodes.writeMany(Array.from({ length: 500 }, (_, k) => ({ type: "StrutRun", data: { run_id: `busy-${i + k}`, workflow_name: "ledger", run_status: "success", started_at: 1766000000, input_preview: "ledger" } })));
+    // In a LadybugDB file of its own: there the word index loses live rows once
+    // others were deleted, and every test before this one deleted its own.
+    const shared = b;
+    if (b.kind === "ladybug") {
+      b = await tb.open();
+      await seedConcepts(b, [ORGANIZATION_CONCEPTS, MEMORY_CONCEPTS]);
     }
-    if (b.kind === "neo4j") await b.bolt.run("CALL db.awaitIndexes(60)");
-    played = decisions({ relevant: { ledger: 0.9 } });
-    const out = await run({ message: "is ledger ok?", rootMs: 60_000 });
-    assert.match(out.text, /\n- app "Month end" \(ledger\)/, JSON.stringify(played.asked[0]?.state.candidates.map((c: any) => c.name)));
+    try {
+      // Linked to no one, and with Concepts enough that say its name to fill the
+      // search of every kind: only the search of the apps finds it.
+      await b.nodes.write({ type: "StrutApp", data: { name: "ledger", title: "Month end", description: "Every invoice of the month, what was paid and what is still owed, for whoever closes the books" } });
+      await b.nodes.writeMany(Array.from({ length: PICKED.seedsMax * 2 }, (_, i) => ({ type: "Concept", data: { name: `ledger ${i}`, description: "ledger", docs: "ledger" } })));
+      for (let i = 0; i < 3000; i += 500) {
+        await b.nodes.writeMany(Array.from({ length: 500 }, (_, k) => ({ type: "StrutRun", data: { run_id: `busy-${i + k}`, workflow_name: "ledger", run_status: "success", started_at: 1766000000, input_preview: "ledger" } })));
+      }
+      if (b.kind === "neo4j") await b.bolt.run("CALL db.awaitIndexes(60)");
+      played = decisions({ relevant: { ledger: 0.9 } });
+      const out = await run({ message: "is ledger ok?", rootMs: 60_000 });
+      assert.match(out.text, /\n- app "Month end" \(ledger\)/, JSON.stringify(played.asked[0]?.state.candidates.map((c: any) => c.name)));
+    } finally {
+      if (b !== shared) await tb.close(b);
+      b = shared;
+    }
   });
 
   it("the root is read before the pick's searches join the line, which are not made where there is none", async () => {
