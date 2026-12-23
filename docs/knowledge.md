@@ -795,6 +795,9 @@ index. A change in this area updates this file, not AGENTS.md.
   (sqlite/exec), a stored secret or a device's or a person's record, ask a
   person (the human step), stop a live run by its id (run/cancel), or start a
   job from a step of your own that calls `services.jobs.launch` itself.
+  The dream does none of its work in a replay: each `dream/*` step refuses
+  there (`notInReplay`), because its marks are a file under `dataDir`, which
+  no door above guards.
   A CHAT'S PAGE CHANGES are tested together (`test({ conversation })`,
   knowledge/test `conversation`; Jamie's "Test these changes" above a chat's
   reply box, which asks Jamie in the chat, or in the viewer's own copy of
@@ -1211,6 +1214,20 @@ index. A change in this area updates this file, not AGENTS.md.
   over 26 questions asked twice on one made-up server (LadybugDB, keyword
   search), the memory alone scored 94 of 100, Recent Work's step alone 76,
   both together 93, and the memory without its pick 87.
+
+  *What a turn waits for on a LadybugDB file* (traced 2026-12-23, ten turns on
+  a quiet machine, 28 apps). One read runs at a time there, and a turn's
+  opening steps ask for about 200 small ones: 1.1 of the 1.4 seconds before
+  the agent starts. A third of a read is preparing it. With the pick off the
+  turn starts at 0.8 s (160 reads). With it: the searches are asked once the
+  root and the lists are read, at 0.6 s, and answered at 0.75; the first
+  decision is asked at 0.95; two decisions take 0.36 in all, with 0.09 of
+  reads between them. On Neo4j, where reads run together, the turn starts
+  under 0.1 s with the pick off and the pick adds 0.7. Reading on four
+  connections brings LadybugDB to 0.4 and 0.85 s, and is NOT done: a read
+  that runs while the database rewrites its file (a checkpoint) can crash the
+  process. One connection can hit that too (LadybugDB 0.21.2), and four
+  looked more likely to.
 
   Defaults, each an input of the step: `maxHops` 3, `maxNodes` 12 lines (30
   at most), `maxMs` 1500, `inline` 3.
