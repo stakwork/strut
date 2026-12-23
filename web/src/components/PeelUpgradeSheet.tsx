@@ -210,6 +210,10 @@ export function PeelUpgradeSheet(props: {
 
                 <p class="pay-sheet-note peel-upgrade-hint">{platformHint}</p>
 
+                <p class="peel-upgrade-warning" role="note" data-testid="peel-upgrade-warning">
+                  {words.peelSheetPrivateWarning}
+                </p>
+
                 <div class="peel-upgrade-handoff-actions">
                   <button
                     type="button"

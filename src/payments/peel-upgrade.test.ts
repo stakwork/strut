@@ -17,9 +17,9 @@ import { FakePayer, FakeWallet } from "./fake-wallet.js";
 import { lightningCapability, LightningError } from "./lightning.js";
 import { INVITE_SATS_MAX } from "./ledger.js";
 import { NO_INVITES, type InviteStatus, type WalletInvite } from "./payer.js";
-import { ORPHAN_AFTER_MS, PEEL_INVITE_ADDRESS_PREFIX, createPayouts, peelInviteCodeOf } from "./payouts.js";
+import { ORPHAN_AFTER_MS, PEEL_INVITE_ADDRESS_PREFIX, PEEL_INVITE_STALE_MS, createPayouts, peelInviteCodeOf } from "./payouts.js";
 import { MemoryLedgerStore } from "./ledger-memory.js";
-import { createWithdrawals } from "./withdrawals.js";
+import { KEYSEND_STALE_MS, createWithdrawals } from "./withdrawals.js";
 import {
   computeUpgradeSats,
   PEEL_INVITE_FEE_MSAT,
@@ -49,6 +49,7 @@ class InviteFakePayer extends FakePayer {
   failNextInvite: Error | null = null;
   noInvitesRoute = false;
   cancelRefusesAsUsed = false;
+  cancelDelayMs = 0;
 
   override invite = async ({ sats }: { sats: number }): Promise<WalletInvite> => {
     if (this.noInvitesRoute) throw new LightningError("wallet_refused", "daemon has no POST /invite", NO_INVITES);
@@ -76,6 +77,7 @@ class InviteFakePayer extends FakePayer {
 
   override cancelInvite = async ({ code }: { code: string }): Promise<{ code: string; status: InviteStatus }> => {
     if (this.noInvitesRoute) throw new LightningError("wallet_refused", "daemon has no POST /invite/:code/cancel", NO_INVITES);
+    if (this.cancelDelayMs > 0) await new Promise((r) => setTimeout(r, this.cancelDelayMs));
     const inv = this.made.find((i) => i.code === code);
     if (!inv) throw new LightningError("wallet_refused", `unknown invite ${code}`, "not_found");
     if (this.cancelRefusesAsUsed) {
@@ -446,7 +448,8 @@ describe("web-to-Peel upgrade & account linking integration", () => {
     assert.equal(linked.status, 200, JSON.stringify(linked.body));
     assert.equal(linked.body.actor, w.actor, "Peel signs in as the original p256 actor");
 
-    // Invite payout settled automatically
+    // Background reconcile settles the invite payout automatically
+    await new Promise((r) => setTimeout(r, 20));
     const payoutsAfter = await (await strut.ledger()).payouts({ worker: w.actor });
     assert.equal(payoutsAfter[0]?.state, "paid");
     assert.equal((await balanceOf(w.actor)).withdrawableMsat, 19_990_000);
@@ -489,13 +492,144 @@ describe("web-to-Peel upgrade & account linking integration", () => {
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assert.equal(res.body.actor, w.actor);
 
-    // Unused invite was cancelled and full 5,000 sats refunded to withdrawable balance
+    // Background reconcile cancels unused invite and refunds full 5,000 sats to withdrawable balance
+    await new Promise((r) => setTimeout(r, 20));
     assert.equal(payer.made.find((i) => i.code === created.body.code)?.status, "cancelled");
     assert.equal((await balanceOf(w.actor)).withdrawableMsat, 5_000_000);
 
     // Worker can now withdraw via one-tap keysend in Peel
     const paid = await strut.payouts.of(w.actor, res.address).withdraw({ msat: 4_000_000 });
     assert.equal(paid.state, "settled");
+  });
+
+  it("cancelled or failed upgrade links are revoked and cannot link an attacker's Sphinx key", async () => {
+    const victim = await browserSignIn(5_000_000);
+    const created = await postUpgrade(victim, { msat: 4_990_000 });
+    assert.equal(created.status, 200);
+    const tok = tokenFromJoinLink(created.body.link);
+
+    // Victim cancels the upgrade invite and gets their sats back
+    const cancelled = await deleteUpgrade(victim, { code: created.body.code });
+    assert.equal(cancelled.status, 200);
+    assert.equal((await balanceOf(victim.actor)).withdrawableMsat, 5_000_000);
+
+    // Attacker presents the previously copied, still-HMAC-valid upgradeToken
+    const attackerPriv = secp256k1.utils.randomPrivateKey();
+    const takeover = await sphinxSignInWith(attackerPriv, { upgradeToken: tok });
+    assert.equal(takeover.status, 401, JSON.stringify(takeover.body));
+    assert.equal(takeover.body.code, "unauthorized");
+
+    // Attacker signing in normally is NOT linked to victim
+    const normal = await sphinxSignInWith(attackerPriv);
+    assert.equal(normal.status, 200);
+    assert.notEqual(normal.body.actor, victim.actor);
+
+    // Also verify a daemon-failed invite (without explicit DELETE) is rejected
+    const created2 = await postUpgrade(victim, { msat: 4_990_000 });
+    assert.equal(created2.status, 200);
+    const tok2 = tokenFromJoinLink(created2.body.link);
+    payer.setInviteStatus(created2.body.code, "failed");
+    const failedLink = await sphinxSignInWith(attackerPriv, { upgradeToken: tok2 });
+    assert.equal(failedLink.status, 401, JSON.stringify(failedLink.body));
+    assert.equal(failedLink.body.code, "unauthorized");
+    assert.equal((await balanceOf(victim.actor)).withdrawableMsat, 5_000_000);
+  });
+
+  it("linkSession does not block POST /visitors/session on a slow daemon cancelInvite (no 20s stall)", async () => {
+    const w = await browserSignIn(5_000_000);
+    const created = await postUpgrade(w, { msat: 4_990_000 });
+    assert.equal(created.status, 200);
+    const tok = tokenFromJoinLink(created.body.link);
+
+    // Simulate slow daemon cancelReady (would be up to 20s in production on brand-new Peel signup)
+    payer.cancelDelayMs = 400;
+    const peelPriv = secp256k1.utils.randomPrivateKey();
+    const t0 = Date.now();
+    const res = await sphinxSignInWith(peelPriv, { upgradeToken: tok });
+    const elapsedMs = Date.now() - t0;
+
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.actor, w.actor);
+    assert.ok(elapsedMs < 250, `expected non-blocking sign-in (<250ms), took ${elapsedMs}ms`);
+    // Wait for background task to settle before afterEach closes strut
+    await new Promise((r) => setTimeout(r, 450));
+  });
+
+  it("peel-invite: payouts use a 30-day stale window (not 24h) and accurate payout_out wording", async () => {
+    const ledger = new MemoryLedgerStore();
+    await ledger.setPayoutSettings({ ...ON, at: now });
+    const w = "p256:02" + "33".repeat(32);
+    await ledger.pay({ lease: "l-stale", task: "t-stale", worker: w, type: "scan", msat: 10_000_000, at: now - HOUR, releases: now });
+
+    const key = "3".repeat(64);
+    const inv = await payer.invite({ sats: 4_990 });
+    await ledger.reservePayout({
+      key,
+      worker: w,
+      address: `${PEEL_INVITE_ADDRESS_PREFIX}${inv.code}`,
+      msat: 4_990_000,
+      maxFeeMsat: PEEL_INVITE_FEE_MSAT,
+      flatFee: true,
+      at: now,
+    });
+
+    const withdrawals = createWithdrawals({ payer: async () => payer, ledger: async () => ledger, usdPerBtc: async () => 100_000 });
+    const payoutsSvc = createPayouts({
+      ledger: async () => ledger,
+      ledgerIfAny: async () => ledger,
+      withdrawals,
+      payer: async () => payer,
+      lightning: () => lightningCapability(wallet),
+      now: () => now,
+    });
+
+    // At 25h (past 24h KEYSEND_STALE_MS): still NOT stale
+    now += KEYSEND_STALE_MS + HOUR;
+    const list25h = await payoutsSvc.list({ state: "stale" });
+    assert.equal(list25h.payouts.length, 0, "peel-invite reserve must not be stale after 24h");
+    const view25h = await payoutsSvc.view(w, { balance: await ledger.payeeBalance(w, { now }) });
+    assert.equal(view25h.out?.stale, false);
+
+    // Refusal wording while open is accurate for Move to Peel (never "its invoice has run out")
+    await assert.rejects(
+      payoutsSvc.pay(w, { address: `${"02" + "44".repeat(32)}_03${"ab".repeat(32)}_1`, msat: 2_000_000 }),
+      /no_address:/,
+    );
+    // Test payout_out refusal directly via a linked address
+    const linkedPub = "02" + "44".repeat(32);
+    const linkedAddr = `${linkedPub}_03${"ab".repeat(32)}_1`;
+    const linkedPayoutsSvc = createPayouts({
+      ledger: async () => ledger,
+      ledgerIfAny: async () => ledger,
+      withdrawals,
+      payer: async () => payer,
+      lightning: () => lightningCapability(wallet),
+      now: () => now,
+      addressLinked: async (actor, pub) => actor === w && pub === linkedPub,
+    });
+    await assert.rejects(
+      linkedPayoutsSvc.pay(w, { address: linkedAddr, msat: 2_000_000 }),
+      (err: Error) => {
+        assert.match(err.message, /payout_out:.*Move to Peel invite/);
+        assert.doesNotMatch(err.message, /invoice has run out/);
+        return true;
+      },
+    );
+
+    // Past 30d (PEEL_INVITE_STALE_MS): now flagged stale with 30-day Peel invite wording
+    now = T0 + PEEL_INVITE_STALE_MS + HOUR;
+    const list30d = await linkedPayoutsSvc.list({ state: "stale" });
+    assert.equal(list30d.payouts.length, 1);
+    assert.equal(list30d.payouts[0]?.key, key);
+    assert.equal(list30d.payouts[0]?.stale, true);
+    await assert.rejects(
+      linkedPayoutsSvc.pay(w, { address: linkedAddr, msat: 2_000_000 }),
+      (err: Error) => {
+        assert.match(err.message, /payout_out:.*waiting over 30 days/);
+        assert.doesNotMatch(err.message, /invoice has run out/);
+        return true;
+      },
+    );
   });
 
   it("existing Peel account with history is refused (account_has_history) and unused invite is refunded", async () => {

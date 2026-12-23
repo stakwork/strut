@@ -213,7 +213,9 @@ describe("UI & i18n contracts", () => {
     assert.match(sheet, /data-testid="peel-upgrade-sheet"/);
     assert.match(sheet, /data-testid="peel-upgrade-confirm"/);
     assert.match(sheet, /data-testid="peel-upgrade-cancel-return"/);
+    assert.match(sheet, /data-testid="peel-upgrade-warning"/);
     assert.match(sheet, /peelSheetCarryoverNote/);
+    assert.match(sheet, /peelSheetPrivateWarning/);
 
     // AppHost only opens PeelUpgradeSheet via AccountWidget's onMoveToPeel callback.
     assert.match(host, /onMoveToPeel=\{\(status, rate\) => setPeelUpgrade/);
@@ -228,6 +230,7 @@ describe("UI & i18n contracts", () => {
       assert.ok(w.peelUpgradeTitle.length > 0, `${lang}.peelUpgradeTitle`);
       assert.ok(w.peelUpgradeContinue.length > 0, `${lang}.peelUpgradeContinue`);
       assert.ok(w.peelSheetCarryoverNote.length > 0, `${lang}.peelSheetCarryoverNote`);
+      assert.ok(w.peelSheetPrivateWarning.length > 0, `${lang}.peelSheetPrivateWarning`);
       assert.ok(w.peelSheetCancelReturn.length > 0, `${lang}.peelSheetCancelReturn`);
       assert.ok(w.peelUpgradeActiveBody("2,000 sats").includes("2,000 sats"), `${lang}.peelUpgradeActiveBody`);
       assert.ok(w.peelUpgradeProgressNote("500 sats").includes("500 sats"), `${lang}.peelUpgradeProgressNote`);

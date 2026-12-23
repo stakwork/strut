@@ -6827,6 +6827,16 @@ html.solo-light .app-rail-tile { color: hsl(var(--hue) 55% 36%); }
 .peel-upgrade-hint {
   color: var(--text-muted);
 }
+.peel-upgrade-warning {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
+}
 .peel-upgrade-handoff-actions {
   display: flex;
   gap: var(--sp-2);

@@ -248,8 +248,17 @@ export function createPeelUpgrade(deps: PeelUpgradeDeps): PeelUpgrade {
   const isLinkedToSphinx = async (actor: string): Promise<boolean> =>
     (await deps.people.accountsOf(actor)).some((a) => a.kind === "sphinx");
 
+  /** Mark an upgrade invite note revoked so its signed `upgrade_token` can no longer link an account. */
+  const markRevoked = async (code: string, note: InviteNote): Promise<void> => {
+    if (note.revokedAt) return;
+    const latest = (await deps.notes.all())[code] ?? note;
+    if (!latest.revokedAt) {
+      await deps.notes.set(code, { ...latest, revokedAt: new Date(now()).toISOString() });
+    }
+  };
+
   /** Reconcile any `out` `peel-invite:` payouts for `actor` against `byCode`. */
-  const reconcileActor = async (actor: string, byCode: ReadonlyMap<string, WalletInvite> | null): Promise<void> => {
+  const reconcileActor = async (actor: string, byCode: ReadonlyMap<string, WalletInvite> | null, noted?: Record<string, InviteNote>): Promise<void> => {
     if (!byCode) return;
     const ledger = await deps.ledgerIfAny();
     if (!ledger) return;
@@ -263,6 +272,8 @@ export function createPeelUpgrade(deps: PeelUpgradeDeps): PeelUpgrade {
         await ledger.payoutSettled({ key: p.key, feeMsat: p.maxFeeMsat, at: now() });
       } else if (inv.status === "cancelled" || inv.status === "failed") {
         await ledger.payoutFailed({ key: p.key, why: `Peel invite ${code} ${inv.status}`, at: now() });
+        const note = noted?.[code];
+        if (note) await markRevoked(code, note);
       }
     }
   };
@@ -336,12 +347,16 @@ export function createPeelUpgrade(deps: PeelUpgradeDeps): PeelUpgrade {
       return false;
     }
     if (inv.status === "cancelled" || inv.status === "failed") {
+      await markRevoked(code, note);
       return failPayout(refundWhy);
     }
     if (inv.status === "ready") {
       try {
         const r = await payer.cancelInvite({ code });
-        if (r.status === "cancelled" || r.status === "failed") return failPayout(refundWhy);
+        if (r.status === "cancelled" || r.status === "failed") {
+          await markRevoked(code, note);
+          return failPayout(refundWhy);
+        }
         if (r.status === "used") await settlePayout();
       } catch (err) {
         // A 409 not_cancellable (used meanwhile) or cancel_unconfirmed is fine: sweep reconciles it.
@@ -361,7 +376,7 @@ export function createPeelUpgrade(deps: PeelUpgradeDeps): PeelUpgrade {
         deps.notes.all(),
         deps.publicApps(),
       ]);
-      await reconcileActor(actor, daemon.byCode);
+      await reconcileActor(actor, daemon.byCode, noted);
 
       const at = now();
       const [balance, open, today] = ledger
@@ -435,7 +450,7 @@ export function createPeelUpgrade(deps: PeelUpgradeDeps): PeelUpgrade {
       }
 
       const [daemon, noted, apps] = await Promise.all([loadDaemonInvites(), deps.notes.all(), deps.publicApps()]);
-      await reconcileActor(actor, daemon.byCode);
+      await reconcileActor(actor, daemon.byCode, noted);
 
       // Idempotent: return any active upgrade invite instead of charging again.
       const existing = findActive(actor, noted, daemon.byCode, o.base, apps);
@@ -553,6 +568,7 @@ export function createPeelUpgrade(deps: PeelUpgradeDeps): PeelUpgrade {
 
       const ledger = await deps.ledgerIfAny();
       if (r.status === "cancelled" || r.status === "failed") {
+        await markRevoked(o.code, note);
         let refunded = false;
         if (ledger && note.payoutKey) {
           const p = await ledger.payoutOf(note.payoutKey);
@@ -590,11 +606,48 @@ export function createPeelUpgrade(deps: PeelUpgradeDeps): PeelUpgrade {
       const existingLink = await deps.people.linkOf(account);
       if (existingLink) {
         if (existingLink.actor === fromActor) {
-          // Idempotent retry: already linked to the same browser account.
-          const refunded = await settleOrRefundInvite(code, note, "existing Peel account linked; unused invite refunded").catch(() => false);
-          return { actor: fromActor, linked: true, alreadyLinked: true, ...(refunded ? { refunded } : {}) };
+          // Idempotent retry: this exact Peel account is already linked to `fromActor`.
+          void settleOrRefundInvite(code, note, "existing Peel account linked; unused invite refunded").catch((err) =>
+            console.warn(`peel-upgrade invite ${code}: background reconcile failed:`, err instanceof Error ? err.message : err),
+          );
+          return { actor: fromActor, linked: true, alreadyLinked: true };
         }
         throw new PeelUpgradeError("already_linked", "this Peel account is already linked to another account on this server");
+      }
+
+      // Require the invite and its payout reserve to still be active (never cancelled/failed).
+      if (note.revokedAt) {
+        throw new PeelUpgradeError("unauthorized", "this upgrade link has been cancelled");
+      }
+      const ledger = await deps.ledgerIfAny();
+      if (ledger && note.payoutKey) {
+        const payout = await ledger.payoutOf(note.payoutKey);
+        if (payout?.state === "failed") {
+          await markRevoked(code, note);
+          throw new PeelUpgradeError("unauthorized", "this upgrade link has been cancelled");
+        }
+      }
+      const payer = await deps.payer();
+      if (payer?.invites) {
+        let daemonList: WalletInvite[] | undefined;
+        try {
+          daemonList = await payer.invites();
+        } catch {
+          // Transient daemon error: fall back to local note/payout checks above.
+        }
+        if (daemonList) {
+          const inv = daemonList.find((i) => i.code === code);
+          if (!inv || inv.status === "cancelled" || inv.status === "failed") {
+            await markRevoked(code, note);
+            if (ledger && note.payoutKey) {
+              const payout = await ledger.payoutOf(note.payoutKey);
+              if (payout?.state === "out") {
+                await ledger.payoutFailed({ key: payout.key, why: `Peel invite ${code} ${inv?.status ?? "missing"}`, at: now() });
+              }
+            }
+            throw new PeelUpgradeError("unauthorized", "this upgrade link is no longer active");
+          }
+        }
       }
 
       // Guard against linking a second Sphinx key to an already-linked browser account.
@@ -605,7 +658,6 @@ export function createPeelUpgrade(deps: PeelUpgradeDeps): PeelUpgrade {
 
       // Guard against overwriting an existing Peel account that already has earnings or payouts here.
       const ownActor = `secp:${account.key.slice(2)}`;
-      const ledger = await deps.ledgerIfAny();
       if (ledger) {
         const [earned, bal, outs] = await Promise.all([
           ledger.payeeEarned(ownActor),
@@ -624,11 +676,15 @@ export function createPeelUpgrade(deps: PeelUpgradeDeps): PeelUpgrade {
         ...(o.name ? { name: o.name } : {}),
       });
 
-      // If this was an existing empty Peel account, Peel ignored the invite so it is still `ready`:
-      // cancel it and refund the reserved sats to `fromActor`'s withdrawable balance.
-      // If it was a brand-new Peel account, Peel redeemed it: settle if already `used`, else sweep will settle it.
-      const refunded = await settleOrRefundInvite(code, note, "existing Peel account linked; unused invite refunded").catch(() => false);
-      return { actor: fromActor, linked: true, ...(refunded ? { refunded } : {}) };
+      // Run invite settle/cancel in the background (matching invites.ts `take()`):
+      // on a brand-new Peel signup, the daemon may still report `ready` until
+      // the contact-add arrives, and `cancelInvite` can wait up to 20s before
+      // answering `cancel_unconfirmed`. Running in the background keeps sign-in
+      // instant while still refunding unused invites for existing Peel accounts.
+      void settleOrRefundInvite(code, note, "existing Peel account linked; unused invite refunded").catch((err) =>
+        console.warn(`peel-upgrade invite ${code}: background reconcile failed:`, err instanceof Error ? err.message : err),
+      );
+      return { actor: fromActor, linked: true };
     },
   };
 }

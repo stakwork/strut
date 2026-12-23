@@ -87,6 +87,8 @@ export const ORPHAN_AFTER_MS = 60_000;
 export const PEEL_INVITE_ADDRESS_PREFIX = "peel-invite:";
 /** Placeholder code while `payer.invite()` is in flight before the daemon returns its code. */
 export const PEEL_INVITE_PENDING = "pending";
+/** How long an open `peel-invite:` reserve waits before being flagged stale (30 days, not 24h). */
+export const PEEL_INVITE_STALE_MS = 30 * 24 * 60 * 60_000;
 
 /** Extract the invite code from a `peel-invite:<code>` payout address, or undefined. */
 export function peelInviteCodeOf(address: string): string | undefined {
@@ -338,7 +340,12 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
       return new Set();
     }
   };
-  const stale = (p: Pick<Payout, "key" | "state" | "at">, s: ReadonlySet<string>) => p.state === "out" && (s.has(p.key) || now() - p.at > KEYSEND_STALE_MS);
+  const stale = (p: Pick<Payout, "key" | "address" | "state" | "at">, s: ReadonlySet<string>) => {
+    if (p.state !== "out") return false;
+    if (s.has(p.key)) return true;
+    const limit = peelInviteCodeOf(p.address) !== undefined ? PEEL_INVITE_STALE_MS : KEYSEND_STALE_MS;
+    return now() - p.at > limit;
+  };
   const listed = (p: Payout, s: ReadonlySet<string>): PayoutListed => ({ ...p, stale: stale(p, s) });
   const outOf = (p: Payout, s: ReadonlySet<string>): PayoutOut => ({ key: p.key, msat: p.msat, maxFeeMsat: p.maxFeeMsat, at: p.at, stale: stale(p, s) });
   /** A payout paid by keysend: its row holds a Sphinx address. */
@@ -351,11 +358,20 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
   const refusal = (reason: PayoutRefusal, o: { msat: number; maxFeeMsat: number; maxMsat: number; settings: PayoutSettings; out?: Payout; stale: ReadonlySet<string> }): PayoutError => {
     const max = o.maxMsat > 0 ? ` You may ask for at most ${sats(o.maxMsat)} now (maxMsat ${o.maxMsat}).` : "";
     const out = o.out ? outOf(o.out, o.stale) : undefined;
-    const staleSaid = !out?.stale ? "" : o.out && !keysent(o.out) ? "; its invoice has run out, so staff look at it" : "; it is over a day old, so it is being cancelled, and staff look at it if the wallet cannot say";
+    const isPeelInvite = !!o.out && peelInviteCodeOf(o.out.address) !== undefined;
+    const staleSaid = !out?.stale
+      ? ""
+      : isPeelInvite
+        ? "; its Peel invite has been waiting over 30 days, so cancel it or ask staff to look at it"
+        : o.out && !keysent(o.out)
+          ? "; its invoice has run out, so staff look at it"
+          : "; it is over a day old, so it is being cancelled, and staff look at it if the wallet cannot say";
     const said: Record<PayoutRefusal, string> = {
       payouts_off: "withdrawing is turned off on this server",
       below_minimum: `the least one withdrawal may ask is ${sats(o.settings.minSats * 1000)}.${max}`,
-      payout_out: `your withdrawal of ${sats(out?.msat ?? 0)} (payout ${out?.key ?? "?"}) is still on its way: one at a time${staleSaid}`,
+      payout_out: isPeelInvite
+        ? `your Move to Peel invite of ${sats(out?.msat ?? 0)} (payout ${out?.key ?? "?"}) is still open: finish moving to Peel or cancel it before starting another withdrawal${staleSaid}`
+        : `your withdrawal of ${sats(out?.msat ?? 0)} (payout ${out?.key ?? "?"}) is still on its way: one at a time${staleSaid}`,
       over_balance: `${sats(o.msat)} and a fee of up to ${sats(o.maxFeeMsat)} is more than you may withdraw now.${max}`,
       over_worker_day: `that is over what one worker may withdraw in a day here.${max}`,
       over_server_day: `that is over what this server pays workers in a day.${max}`,
