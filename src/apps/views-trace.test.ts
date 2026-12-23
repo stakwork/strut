@@ -439,6 +439,24 @@ describe("strut/views — TraceTimeline model", () => {
     assert.equal(hit.compaction.summary, "Open summary text");
   });
 
+  it("a context/memory root shows on the turn whose prompt carried it, a continued one too, and not while the session already has it", () => {
+    const turn = (text: string): TraceEvent[] => [
+      { type: "run.start", ts: "2026-12-17T10:00:00.000Z" },
+      { type: "step.start", path: "wf/memory", stepType: "context/memory", ts: "2026-12-17T10:00:00.050Z", input: { name: "Organization" } },
+      { type: "step.end", path: "wf/memory", stepType: "context/memory", ts: "2026-12-17T10:00:00.100Z", output: { text, hash: "m" }, nodes: [{ ref_id: "c-org", node_type: "Concept", name: "Organization" }] },
+      { type: "step.start", path: "wf/agent", stepType: "agent", ts: "2026-12-17T10:00:00.200Z", input: { system: "You are Jamie.", prompt: "Follow up" } },
+      { type: "step.end", path: "wf/agent", stepType: "agent", ts: "2026-12-17T10:00:01.000Z", output: { text: "Done!", session: { id: "s1", turn: 1, offset: 4, keptSystem: true } } },
+      { type: "run.end", ts: "2026-12-17T10:00:01.100Z" },
+    ];
+    for (const [text, names] of [["[Memory: …]", ["Organization"]], ["", []]] as const) {
+      const model = foldAgentTrace(turn(text));
+      const { setup, otherHarnessSteps } = extractRunSetup(model);
+      assert.deepEqual(setup.injectedConcepts.map((c) => c.name), names);
+      assert.deepEqual(otherHarnessSteps, []);
+      assert.equal(modelHasConcepts(model), names.length > 0);
+    }
+  });
+
   it("extractRunSetup omits injected root Concepts, System Prompt, and empty Recent Work on Turn 2+ (keptSystem)", () => {
     // Continued turn with keptSystem: true and empty context/recent text -> setup is completely empty
     const turn2Empty: TraceEvent[] = [

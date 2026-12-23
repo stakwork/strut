@@ -139,13 +139,13 @@ export function renderRecent(root: { name: string; docs?: string }, pages: Recen
 export const recentHash = (text: string) => (text ? createHash("sha256").update(text).digest("hex").slice(0, 16) : "");
 
 /** Pure: whether a thread already has this section in what it replays: its
- *  last line carries `hash`, and the first of the trailing lines that do (the
+ *  last line carries `hash` under the section's `tag`, and the first of the trailing lines that do (the
  *  turn that sent it) starts at or after where the replay begins. */
-export function alreadySent(turns: Array<{ offset: number; replayFrom?: number; tags?: Record<string, string> }>, hash: string): boolean {
+export function alreadySent(turns: Array<{ offset: number; replayFrom?: number; tags?: Record<string, string> }>, hash: string, tag: string = RECENT.tag): boolean {
   let i = turns.length - 1;
-  if (!hash || i < 0 || turns[i]!.tags?.[RECENT.tag] !== hash) return false;
+  if (!hash || i < 0 || turns[i]!.tags?.[tag] !== hash) return false;
   const from = turns[i]!.replayFrom ?? 0;
-  while (i > 0 && turns[i - 1]!.tags?.[RECENT.tag] === hash) i--;
+  while (i > 0 && turns[i - 1]!.tags?.[tag] === hash) i--;
   return turns[i]!.offset >= from;
 }
 

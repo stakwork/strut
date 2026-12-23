@@ -110,6 +110,9 @@ export interface ConceptSet {
    *  no seeder stamped — a page made here — is taken as that page and
    *  stamped, so a page put in a repo by Create repo stays the same node. */
   adopt?: boolean;
+  /** Its pages name every parent they may hang under, and a server has one
+   *  of them (`MEMORY_CONCEPTS`): the others are skipped without a warning. */
+  anyParent?: boolean;
 }
 
 export interface ConceptFile {
@@ -183,19 +186,44 @@ export const STRUT_CONCEPTS: ConceptSet = {
   retired: ["Workflow Build.md", "Job App.md", "Worker Tasks.md", "HTML Artifact Design Style.md"],
 };
 
-/** The root page's name (src/concepts/personal/Personal.md). */
-export const PERSONAL_ROOT = "Personal";
-
 /** The root of a PERSON's own knowledge (`Personal`,
  *  src/concepts/personal/): the page a personal graph's assistant starts
- *  from, with every page they teach it under it. A host with a personal
- *  graph seeds it (`createStrut`'s `concepts: { personal: true }`); a
- *  company graph's roots are its own. Like strut's pages it always
- *  matches git: what the person teaches lives in the pages under it. */
+ *  from, with every page they teach it under it. Like strut's pages it
+ *  always matches git: what the person teaches lives in the pages under it. */
 export const PERSONAL_CONCEPTS: ConceptSet = {
   dir: fileURLToPath(new URL("./concepts/personal/", import.meta.url)),
   prefix: "strut/concepts/personal/",
 };
+
+/** The same for a server that serves an ORGANIZATION (`Organization`,
+ *  src/concepts/organization/). */
+export const ORGANIZATION_CONCEPTS: ConceptSet = {
+  dir: fileURLToPath(new URL("./concepts/organization/", import.meta.url)),
+  prefix: "strut/concepts/organization/",
+};
+
+/** The pages under either root (`Goals`, `Recent Events`,
+ *  src/concepts/memory/): one set of files, each naming both roots. */
+export const MEMORY_CONCEPTS: ConceptSet = {
+  dir: fileURLToPath(new URL("./concepts/memory/", import.meta.url)),
+  prefix: "strut/concepts/memory/",
+  anyParent: true,
+};
+
+/** Every set strut ships, whichever of them a server seeds: what a page's
+ *  stamp is matched against (src/concept-sources.ts). */
+export const SHIPPED_CONCEPTS: ConceptSet[] = [STRUT_CONCEPTS, PERSONAL_CONCEPTS, ORGANIZATION_CONCEPTS, MEMORY_CONCEPTS];
+
+/** What a host asks for with `createStrut`'s `concepts`: the sets to seed,
+ *  and the root of the server's memory (plans/organization-memory.md §3),
+ *  when it keeps one. A server has one root: both asked for is refused. */
+export function hostConcepts(concepts: false | { personal?: boolean; organization?: boolean } | undefined): { sets: ConceptSet[]; root?: string } {
+  const { personal, organization } = concepts || {};
+  if (personal && organization) throw new Error(`concepts: "personal" and "organization" are both true, and a server has one root: "personal" when its graph is one person's, "organization" when it serves an organization`);
+  if (personal) return { sets: [STRUT_CONCEPTS, PERSONAL_CONCEPTS, MEMORY_CONCEPTS], root: "Personal" };
+  if (organization) return { sets: [STRUT_CONCEPTS, ORGANIZATION_CONCEPTS, MEMORY_CONCEPTS], root: "Organization" };
+  return { sets: [STRUT_CONCEPTS] };
+}
 
 /** A page read from its FILE, in the shape a reader of the graph gets one. */
 export interface ConceptFilePage {
@@ -600,12 +628,15 @@ export async function seedConcepts(graph: GraphBackend | undefined, sets: Concep
     }
   }
   const edges: Array<{ parentName: string; childName: string; source_ref_id: string; target_ref_id: string }> = [];
+  const parentRef = (name: string) => refs.get(name) ?? parentsFound.get(name);
+  const anyParent = new Set(pages.filter((p) => p.set.anyParent).map((p) => p.name));
   for (const c of parsed) {
     const child = owned.get(c.name);
     if (!child) continue;
     for (const parentName of c.parents) {
-      const parent = refs.get(parentName) ?? parentsFound.get(parentName);
+      const parent = parentRef(parentName);
       if (!parent) {
+        if (anyParent.has(c.name) && c.parents.some(parentRef)) continue;
         console.warn(`[concepts] no live Concept "${parentName}" to parent "${c.name}" under`);
         continue;
       }

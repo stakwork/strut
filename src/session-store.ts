@@ -178,8 +178,9 @@ export interface NewTurn {
    *  host tells it from a person's message. Absent on a person's turn. */
   wake?: true;
   /** What the workflow asked to keep on the line (the agent step's `tags`),
-   *  read back by a later run of it, never by the step: the hash of the
-   *  Recent Work section the turn's prompt carried (`context/recent`).
+   *  read back by a later run of it, never by the step: the hashes of the
+   *  Recent Work section and of the server's memory the turn's prompt
+   *  carried (`context/recent`, `context/memory`).
    *  Absent when none were given. */
   tags?: Record<string, string>;
   provider: string;

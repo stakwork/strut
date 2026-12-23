@@ -140,6 +140,15 @@ export function hasRecentWorkText(step: Pick<TraceHarnessStep, "output">): boole
   return false;
 }
 
+/** A step that hands the agent a root Concept. */
+const isConceptStep = (step: Pick<TraceHarnessStep, "stepType">) => step.stepType === "context/concept" || step.stepType === "context/memory";
+
+/** Whether this turn carried what the step rendered: `context/concept` goes in
+ *  the system prompt, which a continued session keeps from its first turn;
+ *  `context/memory` in the turn's own, "" while the session already has it. */
+const injectsConcept = (step: Pick<TraceHarnessStep, "stepType" | "output">, keptSystem: boolean) =>
+  step.stepType === "context/memory" ? hasRecentWorkText(step) : !keptSystem;
+
 /**
  * Pure structural / control-flow / data-plumbing step types that fold into a
  * quiet expandable pill on the timeline (strictly by step type, never by duration).
@@ -224,6 +233,7 @@ export function groupHarnessSteps(steps: readonly TraceHarnessStep[], runId: str
  * Extract Session Setup / Turn Setup / Job Setup from a folded `AgentTraceModel`:
  * - `context/concept` steps → injected root Concepts (with `listed` TOC count),
  *   omitted on Turn 2+ when the session kept Turn 1's saved system prompt (`keptSystem`)
+ * - `context/memory` step → an injected root Concept ONLY when it produced non-empty `text`
  * - `context/recent` step → `recentWork` ONLY when it produced non-empty `text`
  * - First root agent session's `system` → `systemPrompt` (omitted when `keptSystem`)
  * Remaining workflow steps are returned chronologically in `otherHarnessSteps`.
@@ -243,8 +253,8 @@ export function extractRunSetup(model: AgentTraceModel): { setup: RunSetup; othe
   };
 
   for (const step of model.harnessSteps ?? []) {
-    if (step.stepType === "context/concept") {
-      if (keptSystem) continue;
+    if (isConceptStep(step)) {
+      if (!injectsConcept(step, keptSystem)) continue;
       trackTime(step);
       const out = isRecord(step.output) ? step.output : undefined;
       const inp = isRecord(step.input) ? step.input : undefined;
@@ -575,8 +585,8 @@ export function findFirstErrorSpan(model: AgentTraceModel, runId: string): { id:
 export function modelHasConcepts(model: AgentTraceModel): boolean {
   const keptSystem = model.agents.length > 0 && model.agents.every((a) => a.session.keptSystem === true);
   for (const step of model.harnessSteps ?? []) {
-    if (step.stepType === "context/concept") {
-      if (!keptSystem) return true;
+    if (isConceptStep(step)) {
+      if (injectsConcept(step, keptSystem)) return true;
       continue;
     }
     if (step.nodes?.some((n) => n.node_type === "Concept")) return true;
@@ -617,7 +627,7 @@ export function findActiveReplaySpan(
   };
 
   for (const step of model.harnessSteps ?? []) {
-    if (step.stepType === "context/concept") continue;
+    if (isConceptStep(step)) continue;
     if (step.stepType === "context/recent" && step.status !== "error" && !step.error && !hasRecentWorkText(step)) continue;
     if (step.startedAt !== null) {
       consider({ id: `${runId}:harness:${step.path}`, at: step.startedAt });

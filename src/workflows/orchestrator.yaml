@@ -99,17 +99,6 @@ steps:
       name: "{{ params.buildConcept }}"
       docs: false
       tool: graph_graph_get
-  # How the PERSON likes things done: a host that keeps their own pages
-  # (`createStrut({ concepts: { personal: true } })`) names the root in
-  # `params.personalConcept`, `Personal`. Unlike the two lists above, these
-  # pages are for THIS agent to follow, so they come with the root's docs and
-  # the tool that opens one (a host that keeps them grants graph/graph-get).
-  # None named (the default): nothing.
-  - id: personal
-    type: context/concept
-    config:
-      name: "{{ params.personalConcept }}"
-      tool: graph_graph_get
   # The other struts this one can ask (strut/list-peers: ids and labels),
   # read every turn and put before the person's message, so "ask acme…"
   # finds @acme-web by its label, and a peer added mid-conversation is
@@ -154,6 +143,19 @@ steps:
     config:
       name: "{{ params.recentConcept }}"
       session: "{{ input.session }}"
+  # This server's MEMORY (plans/organization-memory.md): the root a host
+  # seeds (`createStrut({ concepts: { personal: true } })` or
+  # `{ organization: true }`, named in `params.memoryConcept`), its docs, the
+  # Concepts under it and how to open one. Unlike the two lists above, these
+  # are for THIS agent to follow. At the head of the turn's prompt when it
+  # changed, as `recent` is, never in the system prompt: a conversation
+  # lasts for days and the memory changes under it. None named: nothing.
+  - id: memory
+    type: context/memory
+    depends: []
+    config:
+      name: "{{ params.memoryConcept }}"
+      session: "{{ input.session }}"
   # A PREPARED turn (plans/package-seams.md §7): `conversation/start` — a
   # package's workflow, or an app's page, starting work for a person — puts
   # the job in `$prepared`, a launch-level field strut alone sets, never in
@@ -191,7 +193,7 @@ steps:
         artifacts: []
   - id: turn
     type: agent
-    depends: [standing, recent, scripted]
+    depends: [standing, recent, memory, scripted]
     config:
       # A prepared turn's answer, scripted: no model call (above).
       reply: "{{ scripted?.reply }}"
@@ -211,27 +213,27 @@ steps:
       maxSteps: "{{ params.maxSteps }}"
       # The rules (the `Orchestrator` page),
       # then the reply's mechanics with the host's section, then the kinds
-      # of job, the kinds of build, and the person's own pages.
+      # of job and the kinds of build.
       system: |-
         {{ rules.text }}
 
         {{ params.system }}
         {{ concepts.text }}
         {{ builds.text }}
-        {{ personal.text }}
       retain: "{{ params.retain }}"
-      # The Recent Work section, when it changed, then `input.context.line`
+      # The memory and the Recent Work section, each when it changed, then `input.context.line`
       # (the host's per-turn line: the time, the device, "On a voice call:
       # answer in a sentence or two") head THIS turn's prompt — never the
       # system prompt, which the session froze at its first turn.
       # `context.where` is not read here: a wake puts it in its own line
       # (src/wake.ts), and a host keeps it in a person's line.
-      prompt: "{{ recent.text }}{{ input.context?.line || '' }}{{ standing.admin === true ? 'The person is an admin of this server: what needs an admin to approve, they approve themself. ' : '' }}{{ peers.peers.length ? (peers.self?.id ? 'This server is @' + peers.self?.id + (peers.self?.label ? ' (' + peers.self?.label + ')' : '') + '. Other servers' : 'Servers') + ' you can ask: ' +peers.peers.map(p => '@' + p.id + (p.label ? ' (' + p.label + ')' : '')).join(', ') + '. ' : '' }}{{ scripted?.prompt ?? input.prompt }}"
+      prompt: "{{ memory.text }}{{ recent.text }}{{ input.context?.line || '' }}{{ standing.admin === true ? 'The person is an admin of this server: what needs an admin to approve, they approve themself. ' : '' }}{{ peers.peers.length ? (peers.self?.id ? 'This server is @' + peers.self?.id + (peers.self?.label ? ' (' + peers.self?.label + ')' : '') + '. Other servers' : 'Servers') + ' you can ask: ' +peers.peers.map(p => '@' + p.id + (p.label ? ' (' + p.label + ')' : '')).join(', ') + '. ' : '' }}{{ scripted?.prompt ?? input.prompt }}"
       # The person's words alone, what the graph keeps as this turn's text.
       message: "{{ input.prompt }}"
-      # The Recent Work section's hash, kept on the turn's line: what tells
-      # the next turn's `recent` step the thread has it.
+      # Each section's hash, kept on the turn's line: what tells the next
+      # turn's `memory` and `recent` steps the thread has it.
       tags:
+        memory: "{{ memory.hash }}"
         recent: "{{ recent.hash }}"
       toolFilter: [none]
       agentTools: "{{ params.tools }}"
@@ -358,9 +360,10 @@ params:
   # The page the turn's rules are (the `rules` step): strut seeds it
   # (src/concepts/Orchestrator.md).
   rules: Orchestrator
-  # The root of the person's own pages (the `personal` step), when a host
-  # keeps one: createStrut names `Personal` with `concepts: { personal: true }`.
-  personalConcept: ""
+  # The root of this server's memory (the `memory` step), when a host keeps
+  # one: createStrut names `Personal` with `concepts: { personal: true }`,
+  # `Organization` with `{ organization: true }`.
+  memoryConcept: ""
   # The root of what the person most likely means (the `recent` step): strut
   # seeds it (src/concepts/Recent Work.md); a package hangs pages under it.
   recentConcept: Recent Work

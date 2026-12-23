@@ -312,17 +312,15 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     assert.deepEqual(await knowledge.opened("dream", quiet["runId"]), []);
     assert.deepEqual((await verified("dream", run["runId"]))["checks"], []);
 
-    // The conversation the correction was made in keeps its first turn's prompt, which holds the page as it
-    // was: its next turn never read the new wording, so it is not judged against it (verify.ts `keptSystem`).
+    // The root is in the turn's prompt, not the system prompt a conversation keeps from its first turn
+    // (context/memory): the page the dream added is new under it, so the conversation the correction was
+    // made in is sent it on its next turn, and the judge is handed that run.
     verdict = true;
     calls = [];
-    const same = await say("and Monday's again");
-    assert.equal(same["output"]["session"]["keptSystem"], true);
-    assert.deepEqual((await verified(ORCHESTRATOR_WORKFLOW, same["runId"]))["checks"], []);
-    assert.equal(judged.length, 0);
-
-    // A new conversation's first turn reads the new page, and the judge is handed that run.
-    const next = await say("summarise Tuesday's notes", "c-2");
+    const next = await say("summarise Tuesday's notes");
+    assert.equal(next["output"]["session"]["keptSystem"], undefined, "the system prompt did not move");
+    const sent = (await json<Array<Record<string, any>>>(`/workflows/${ORCHESTRATOR_WORKFLOW}/runs/${next["runId"]}/events`)).find((e) => e["type"] === "step.end" && e["stepType"] === "context/memory")!["output"] as { text: string };
+    assert.match(sent.text, /- Summaries — How long a summary may be/);
     const pass = await verified(ORCHESTRATOR_WORKFLOW, next["runId"]);
     assert.deepEqual(pass["checks"].map((k: any) => [k.path, k.lastVerify]), [["concept:Personal", { ran: true }]]);
     assert.equal(judged.length, 1);
@@ -534,7 +532,7 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
 
     // A page as a tender reads it: its own claims, and which of the pages under it carry any.
     const page = await knowledge.page("Personal");
-    assert.deepEqual([page!.parents, page!.children, page!.claims], [[], [{ name: "Communication Style", description: "tone", has_claims: true }], []]);
+    assert.deepEqual([page!.parents, page!.children.map((c) => [c.name, c.name === "Communication Style" ? c.description : undefined, ...(c.has_claims ? [true] : [])]), page!.claims], [[], [["Communication Style", "tone", true], ["Goals", undefined], ["Recent Events", undefined]], []]);
     const style = await knowledge.page("Communication Style");
     assert.deepEqual([style!.parents, style!.docs, style!.claims.map((c) => [c.text, c.status, c.speaker])], [["Personal"], "No greeting.", [["Messages have no greeting", "unknown", "ai"]]]);
     assert.equal(await knowledge.page("Nope"), null);
@@ -544,7 +542,7 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
 
     // What a person said is evidence only about a run that opened the claim's page.
     const turn = await say("write to Sam");
-    assert.deepEqual(await knowledge.opened(ORCHESTRATOR_WORKFLOW, turn["runId"]), ["Orchestrator", "Job", "Workflow Builder", "Personal"], "its own rules, and the three roots an orchestrator turn reads");
+    assert.deepEqual((await knowledge.opened(ORCHESTRATOR_WORKFLOW, turn["runId"]))!.sort(), ["Job", "Orchestrator", "Personal", "Workflow Builder"], "its own rules, and the three roots an orchestrator turn reads");
     assert.equal(await knowledge.opened(ORCHESTRATOR_WORKFLOW, "1"), null, "no such run: its log does not say");
     const unread = await knowledge.addEvidence({ claim: (made as { id: string }).id, workflow: ORCHESTRATOR_WORKFLOW, runId: turn["runId"], supports: false, said: "no greeting, I said" });
     assert.match((unread as { error: string }).error, /did not execute a subject of this claim[^]*only about a run that OPENED "Communication Style"/);

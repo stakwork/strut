@@ -35,14 +35,14 @@ const ruleUnder = async (name: string) => parseConceptFile(`${name}.md`, await r
 const quiet = () => ({ serveUi: false, enableChat: false, scheduler: false as const, stt: false as const, store: new MemoryRunStore() });
 
 describe("the orchestrator workflow strut ships", () => {
-  it("the template is a valid workflow over strut's own registry: job/dir → context/concept four times (the rules, a page; the kinds of job, the kinds of build, no docs; the person's own pages) → strut/list-peers → (a prepared turn's scripted reply) → agent (session, no built-ins) → pack, every grant a strut step", async () => {
+  it("the template is a valid workflow over strut's own registry: job/dir → context/concept three times (the rules, a page; the kinds of job, the kinds of build, no docs) → strut/list-peers → (a prepared turn's scripted reply) → agent (session, no built-ins) → pack, every grant a strut step", async () => {
     const text = await orchestratorWorkflowYaml();
     const registry = await createRegistry([]);
     const v = validateWorkflowYaml(text, { registry });
     assert.equal(v.ok, true, JSON.stringify(v.errors, null, 2));
 
     const flow = flowFromYaml(ORCHESTRATOR_WORKFLOW, "v1", text);
-    assert.deepEqual(flow.steps.map((s) => s.type), ["job/dir", "context/concept", "context/concept", "context/concept", "context/concept", "strut/list-peers", "proposal/standing", "context/recent", "if", "pack", "agent", "if", "job/start", "pack"]);
+    assert.deepEqual(flow.steps.map((s) => s.type), ["job/dir", "context/concept", "context/concept", "context/concept", "strut/list-peers", "proposal/standing", "context/recent", "context/memory", "if", "pack", "agent", "if", "job/start", "pack"]);
     // The rules are a Concept page (plans/claim-trials.md §1): read as it
     // is, so the turn opens it and its claims judge the turn. The workflow
     // carries no copy of it: where no graph holds the page, the step reads
@@ -52,9 +52,9 @@ describe("the orchestrator workflow strut ships", () => {
     assert.equal(paramsOf(text).rulesText, undefined, "no copy of the page in the workflow");
     assert.match(RULES, /^You are a person's assistant, in one long conversation with them\./);
     assert.ok(RULES.length < 20000, "the page fits the step's max");
-    const personalOf = (t: string) => (yaml.load(t) as { params: { personalConcept?: string } }).params.personalConcept;
-    assert.equal(personalOf(text), "", "no person's pages unless the host keeps them");
-    assert.equal(personalOf(await orchestratorWorkflowYaml({ personalConcept: "Personal" })), "Personal");
+    const memoryOf = (t: string) => (yaml.load(t) as { params: { memoryConcept?: string } }).params.memoryConcept;
+    assert.equal(memoryOf(text), "", "no memory unless the host keeps a root");
+    assert.equal(memoryOf(await orchestratorWorkflowYaml({ memoryConcept: "Personal" })), "Personal");
     assert.equal(flow.inputBlock?.["prompt"]?.required ?? true, true);
     for (const k of ["session", "context"]) assert.equal(flow.inputBlock?.[k]?.required, false, `${k} is optional`);
     // Two lists, children alone: the kinds of work a job does here (Job)
@@ -83,8 +83,6 @@ describe("the orchestrator workflow strut ships", () => {
     assert.ok(hosted.includes("graph/graph-search"));
     const params = (yaml.load(text) as { params: { concept: string; buildConcept: string } }).params;
     assert.deepEqual([params.concept, params.buildConcept], ["Job", "Workflow Builder"]);
-    // The person's own pages are this agent's to follow: their root's docs, and how to open one.
-    assert.deepEqual(flow.steps.find((st) => st.id === "personal")!.config, { name: "{{ params.personalConcept }}", tool: "graph_graph_get" });
     const turn = flow.steps.find((st) => st.id === "turn")!.config as Record<string, unknown>;
     // A launch that names an agent hands it the turn (plans/agent-containers.md §9.1).
     assert.equal(flow.inputBlock?.["agent"]?.required, false);
@@ -101,8 +99,8 @@ describe("the orchestrator workflow strut ships", () => {
     // (Peel, the daemon: a person, never a role) and a host's launch with the
     // key (Hive, voice) add nothing, so every other host reads as before.
     // `scripted` is in every run's scope: undefined but on a prepared turn.
-    const message = (standing: { admin?: boolean }, scripted?: { prompt: string }, recent = { text: "", hash: "" }) =>
-      resolveTemplate(turn["prompt"] as string, { input: { prompt: "make it public", context: { line: "Tue 17 Nov 11:34. " } }, peers: { peers: [] }, standing, scripted, recent });
+    const message = (standing: { admin?: boolean }, scripted?: { prompt: string }, recent = { text: "", hash: "" }, memory = { text: "", hash: "" }) =>
+      resolveTemplate(turn["prompt"] as string, { input: { prompt: "make it public", context: { line: "Tue 17 Nov 11:34. " } }, peers: { peers: [] }, standing, scripted, recent, memory });
     assert.equal(message({ admin: true }), "Tue 17 Nov 11:34. The person is an admin of this server: what needs an admin to approve, they approve themself. make it public");
     assert.equal(message({ admin: false }), "Tue 17 Nov 11:34. make it public");
     assert.equal(message({}), "Tue 17 Nov 11:34. make it public");
@@ -112,18 +110,21 @@ describe("the orchestrator workflow strut ships", () => {
     // message when it changed, and the turn keeps its hash on its line.
     assert.equal(message({}, undefined, { text: "RECENT\n\n", hash: "h" }), "RECENT\n\nTue 17 Nov 11:34. make it public");
     assert.deepEqual(flow.steps.find((st) => st.id === "recent")!.config, { name: "{{ params.recentConcept }}", session: "{{ input.session }}" });
-    // It needs nothing before it, so it runs beside the rest; the turn waits for it.
-    assert.deepEqual(flow.steps.find((st) => st.id === "recent")!.depends, []);
-    assert.deepEqual(flow.steps.find((st) => st.id === "turn")!.depends, ["standing", "recent", "scripted"]);
-    assert.deepEqual(turn["tags"], { recent: "{{ recent.hash }}" });
+    // This server's memory (plans/organization-memory.md) before it, the same way.
+    assert.equal(message({}, undefined, { text: "RECENT\n\n", hash: "h" }, { text: "MEMORY\n\n", hash: "m" }), "MEMORY\n\nRECENT\n\nTue 17 Nov 11:34. make it public");
+    assert.deepEqual(flow.steps.find((st) => st.id === "memory")!.config, { name: "{{ params.memoryConcept }}", session: "{{ input.session }}" });
+    // Neither needs anything before it, so they run beside the rest; the turn waits for both.
+    for (const id of ["recent", "memory"]) assert.deepEqual(flow.steps.find((st) => st.id === id)!.depends, []);
+    assert.deepEqual(flow.steps.find((st) => st.id === "turn")!.depends, ["standing", "recent", "memory", "scripted"]);
+    assert.deepEqual(turn["tags"], { memory: "{{ memory.hash }}", recent: "{{ recent.hash }}" });
     assert.equal((yaml.load(text) as { params: { recentConcept: string } }).params.recentConcept, "Recent Work");
     assert.match((await ruleUnder("Public View")).docs!, /approves it there — the person themself, when the line before their\s+message says they are an admin\./);
     assert.equal(turn["systemAtCompaction"], undefined, "a session keeps its first turn's prompt");
     assert.deepEqual(turn["toolFilter"], ["none"]);
     assert.equal(
       turn["system"],
-      "{{ rules.text }}\n\n{{ params.system }}\n{{ concepts.text }}\n{{ builds.text }}\n{{ personal.text }}",
-      "the rules (the page), the mechanics, then the two lists and the person's pages",
+      "{{ rules.text }}\n\n{{ params.system }}\n{{ concepts.text }}\n{{ builds.text }}",
+      "the rules (the page), the mechanics, then the two lists; the memory is in the turn's prompt",
     );
 
     const { tools } = paramsOf(text);

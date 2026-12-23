@@ -81,6 +81,16 @@ steps:
     config:
       name: "{{ params.recentConcept }}"
       session: "{{ input.session || $job }}"
+  # This server's MEMORY (plans/organization-memory.md): the root a host
+  # seeds (`params.memoryConcept`), its docs, the Concepts under it and how
+  # to open one, at the head of the turn's prompt when it changed since the
+  # job's thread last saw it, as `recent` is. None named: nothing.
+  - id: memory
+    type: context/memory
+    depends: []
+    config:
+      name: "{{ params.memoryConcept }}"
+      session: "{{ input.session || $job }}"
   # The turn. With the launch's `agent`, a coding agent over ACP takes it:
   # its own login, model (the launch's `model`, when it offers that one) and
   # tools, in `mode`, with strut's tools below over MCP; `system` opens its
@@ -90,7 +100,7 @@ steps:
   # a job's turn has no one to ask (an `edit` turn's refusals had no way back).
   - id: work
     type: agent
-    depends: [kindPage, recent]
+    depends: [kindPage, recent, memory]
     config:
       agent: "{{ input.agent }}"
       mode: "{{ input.mode || 'auto' }}"
@@ -107,14 +117,15 @@ steps:
       system: |-
         {{ params.system }}
         {{ concepts.text }}
-      # The Recent Work section when it changed, the server line, then the
+      # The memory and the Recent Work section, each when it changed, the server line, then the
       # job's id (what a claim's subject and the builder's thread are named
       # by), then the checkouts, then the kind's page, then the message.
-      prompt: "{{ recent.text }}{{ input.workspace ? 'This job runs on this server, @' + input.workspace + '. ' : '' }}{{ $job ? 'Your job id: ' + $job + '. ' : '' }}{{ checkouts.length ? 'Repositories checked out in your directory, one subdirectory each: ' + checkouts.map(c => c.repo).join(', ') + '. ' : '' }}{{ kindPage.text ? params.kindLead + kindPage.text + params.kindEnd : '' }}{{ input.prompt }}"
+      prompt: "{{ memory.text }}{{ recent.text }}{{ input.workspace ? 'This job runs on this server, @' + input.workspace + '. ' : '' }}{{ $job ? 'Your job id: ' + $job + '. ' : '' }}{{ checkouts.length ? 'Repositories checked out in your directory, one subdirectory each: ' + checkouts.map(c => c.repo).join(', ') + '. ' : '' }}{{ kindPage.text ? params.kindLead + kindPage.text + params.kindEnd : '' }}{{ input.prompt }}"
       # The message alone, what the graph keeps as this turn's text.
       message: "{{ input.prompt }}"
-      # The Recent Work section's hash, what the next turn's `recent` reads.
+      # Each section's hash, what the next turn's `memory` and `recent` read.
       tags:
+        memory: "{{ memory.hash }}"
         recent: "{{ recent.hash }}"
       agentTools: "{{ params.tools }}"
       approve: "{{ params.approve }}"
@@ -180,6 +191,9 @@ params:
   # The root of what the person most likely means (the `recent` step): strut
   # seeds it (src/concepts/Recent Work.md); a package hangs pages under it.
   recentConcept: Recent Work
+  # The root of this server's memory (the `memory` step), when a host keeps
+  # one: createStrut names the one its `concepts` seeds.
+  memoryConcept: ""
   # Around the page of the job's KIND (`input.kind`) at the head of a turn's
   # prompt. Text, so the framing evolves like `system`.
   kindLead: "\n\nThis job is the kind of work below, and its Concept is how that work is done here:\n\n"

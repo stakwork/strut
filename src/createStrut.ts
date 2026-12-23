@@ -131,7 +131,7 @@ import { ACTOR_SECRETS_FILE, actorSecretStore, connectRefresher, isValidProvider
 import { packageJobGrants, seedJobWorkflow, strutGrantProblem, withJobGrants, type JobSeedOptions } from "./job-seed.js";
 import { installedSchedules } from "./packages/schedules.js";
 import { eventMatches, installedTriggers, jobEndedInput, matches, ON_CHAIN_MAX, payoutMatches, payoutPaidInput, type EventBy, type InstalledTrigger, type PaidPayout } from "./packages/on.js";
-import { conceptFiles, findConcept, PERSONAL_CONCEPTS, PERSONAL_ROOT, STRUT_CONCEPTS, seedConcepts } from "./concept-seed.js";
+import { conceptFiles, findConcept, hostConcepts, seedConcepts, SHIPPED_CONCEPTS, STRUT_CONCEPTS } from "./concept-seed.js";
 import { builderSystem } from "./ai/builder-system.js";
 import { ORCHESTRATOR_WORKFLOW, seedOrchestratorWorkflow, type OrchestratorSeedOptions } from "./orchestrator-seed.js";
 import { seedBuilderWorkflow, type BuilderSeedOptions } from "./builder-seed.js";
@@ -644,11 +644,14 @@ export interface StrutOptions<TServices = unknown> {
    *  graph. A host seeds its own pages under them with
    *  `seedConcepts` once this returned. `false` seeds nothing.
    *  `{ personal: true }` also seeds `Personal`, the root of a person's
-   *  own knowledge (`PERSONAL_CONCEPTS`), for a host whose graph is one
-   *  person's. `{ claims: false }` seeds the pages without the claims and
+   *  own knowledge, for a host whose graph is one person's;
+   *  `{ organization: true }` seeds `Organization` instead, for a server
+   *  that serves one. Either brings `Goals` and `Recent Events` under it,
+   *  and the assistant and its jobs are handed that root (`context/memory`).
+   *  Both at once is refused. `{ claims: false }` seeds the pages without the claims and
    *  cases their files carry (src/trials.ts): the checks of strut's own
    *  pages are not recorded, so nothing judges work against them. */
-  concepts?: false | { personal?: boolean; claims?: boolean };
+  concepts?: false | { personal?: boolean; organization?: boolean; claims?: boolean };
   /** The `orchestrator` workflow strut ships (`src/orchestrator-seed.ts`):
    *  one conversation turn that answers with its tools and starts jobs
    *  detached. Seeded as `job` is, with the same host delta (`{ tools,
@@ -1234,6 +1237,10 @@ export async function createStrut<TServices = unknown>(
   // first, so a bad value fails the boot before anything opens; installed
   // once the boot is done.
   const bootPackages = [...parseBootPackagesEnv(bootEnv()["STRUT_PACKAGES"]), ...checkBootPackages(opts.packages ?? [])];
+  // The Concept pages the host asks for, and the root of the memory its
+  // agents are handed (src/concept-seed.ts): two roots fail the boot.
+  const { sets: conceptSets, root: memoryRoot } = hostConcepts(opts.concepts);
+  const memory = memoryRoot ? { memoryConcept: memoryRoot } : {};
   // The package this box SERVES (src/packages/serve.ts), checked as early.
   const serveRef = serveRefOf(opts.serve, bootEnv());
   // Who a public request is from: the socket's peer, or `x-forwarded-for`
@@ -1394,7 +1401,7 @@ export async function createStrut<TServices = unknown>(
   // or the dream; a change to one is a proposal into its checkout — strut's
   // own in dev mode (STRUT_DEV_CONCEPTS=1, strut run from a git checkout),
   // or a package opened here as a repo — and skipped where there is none.
-  const devSets = graph && opts.concepts !== false ? await devConcepts([STRUT_CONCEPTS, PERSONAL_CONCEPTS]) : undefined;
+  const devSets = graph && opts.concepts !== false ? await devConcepts(SHIPPED_CONCEPTS) : undefined;
   if (devSets && "sets" in devSets) console.log(`[concepts] dev: a change to strut's own pages is proposed into ${STRUT_CONCEPTS.dir} (${DEV_CONCEPTS_ENV}=1)`);
   else if (devSets && bootEnv()[DEV_CONCEPTS_ENV] === "1") console.log(`[concepts] ${DEV_CONCEPTS_ENV}=1 is not honoured: ${devSets.off}`);
   let reposForSources: Repos | undefined;
@@ -2094,7 +2101,7 @@ export async function createStrut<TServices = unknown>(
     // name answers where no graph holds the page (graph/graph-get), so an
     // agent whose instructions are one (`Job`, `Orchestrator`) has them on
     // a server with no graph too.
-    conceptFiles: conceptFiles(opts.concepts && opts.concepts.personal ? [STRUT_CONCEPTS, PERSONAL_CONCEPTS] : [STRUT_CONCEPTS]),
+    conceptFiles: conceptFiles(conceptSets),
     ...(graphChanges ? { graphChanges } : {}),
     // The box's git hosts and their forge steps (src/git-hosts.ts), as the
     // last package write left them.
@@ -2867,7 +2874,7 @@ export async function createStrut<TServices = unknown>(
       const grants = await packageJobGrants({ workspace, cache: packageStore, ...(graph ? { graph } : {}) }, (t) => strutGrantProblem(t, registry, stepSources));
       const key = JSON.stringify(grants);
       if (key === jobGrants) return;
-      const { version, changed } = await seedJobWorkflow(workspace, withJobGrants(opts.job, grants));
+      const { version, changed } = await seedJobWorkflow(workspace, { ...withJobGrants(opts.job, grants), ...memory });
       jobGrants = key;
       const n = grants.tools.length;
       if (changed) console.log(`[job] seeded workflow: job @ ${version}${n ? ` (${n} tool${n === 1 ? "" : "s"} from packages)` : ""}`);
@@ -2893,9 +2900,7 @@ export async function createStrut<TServices = unknown>(
   await syncGitHosts();
   if (opts.orchestrator !== false) {
     try {
-      // A host that keeps the person's own pages: the orchestrator follows them.
-      const personal = opts.concepts !== false && opts.concepts?.personal ? { personalConcept: PERSONAL_ROOT } : {};
-      const { version, changed } = await seedOrchestratorWorkflow(workspace, { ...opts.orchestrator, ...personal });
+      const { version, changed } = await seedOrchestratorWorkflow(workspace, { ...opts.orchestrator, ...memory });
       if (changed) console.log(`[orchestrator] seeded workflow: orchestrator @ ${version}`);
     } catch (err) {
       console.warn(`[orchestrator] could not seed the orchestrator workflow:`, err instanceof Error ? err.message : err);
@@ -3034,7 +3039,7 @@ export async function createStrut<TServices = unknown>(
   // page that will not seed is a warning.
   if (graph && opts.concepts !== false) {
     try {
-      const seeded = await seedConcepts(graph, opts.concepts?.personal ? [STRUT_CONCEPTS, PERSONAL_CONCEPTS] : [STRUT_CONCEPTS]);
+      const seeded = await seedConcepts(graph, conceptSets);
       // Every page that is the seed's, a block or none: a sentence its file no longer carries is retired.
       if (opts.concepts?.claims !== false) for (const p of seeded) if (p.action !== "error" && p.action !== "skip") seededClaims.push({ name: p.name, claims: p.claims ?? [] });
     } catch (err) {

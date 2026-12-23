@@ -44,8 +44,8 @@ let strutInstance: Strut | null = null;
  *  `automation?: { workflow, approve?, grants? }`, and `graphReaders?`, who
  *  may read which namespaces of the graph (src/graph/scope.ts), and
  *  `memory?: "graph"`, accepted and ignored (the memory is always the
- *  graph), and `concepts?: false | { personal?: boolean; claims?: boolean }`,
- *  the Concept pages seeded (`StrutOptions.concepts`), and `assistant?: false
+ *  graph), and `concepts?: false | { personal?: boolean; organization?: boolean;
+ *  claims?: boolean }`, the Concept pages seeded (`StrutOptions.concepts`), and `assistant?: false
  *  | { title? }`, strut's own assistant app (`StrutOptions.assistant`), and
  *  `jamieConnect?: false`, Jamie offers no Connect because the host links
  *  Peel in its own settings (`StrutOptions.jamieConnect`; a key of its own,
@@ -101,8 +101,8 @@ export function hostConfigFromEnv(env: NodeJS.ProcessEnv = bootEnv()): Pick<Stru
   const concepts = (raw as Record<string, unknown> | null)?.["concepts"];
   if (
     concepts !== undefined && concepts !== false &&
-    !(concepts && typeof concepts === "object" && !Array.isArray(concepts) && Object.entries(concepts).every(([k, v]) => (k === "personal" || k === "claims") && typeof v === "boolean"))
-  ) throw new Error(`STRUT_HOST_CONFIG: ${file}: "concepts" must be false or { personal?: boolean, claims?: boolean }`);
+    !(concepts && typeof concepts === "object" && !Array.isArray(concepts) && Object.entries(concepts).every(([k, v]) => (k === "personal" || k === "organization" || k === "claims") && typeof v === "boolean"))
+  ) throw new Error(`STRUT_HOST_CONFIG: ${file}: "concepts" must be false or { personal?: boolean, organization?: boolean, claims?: boolean }`);
   if (concepts !== undefined) out.concepts = concepts as StrutOptions["concepts"];
   const jamie = (raw as Record<string, unknown> | null)?.["jamie"];
   if (jamie !== undefined && jamie !== false) throw new Error(`STRUT_HOST_CONFIG: ${file}: "jamie" must be false`);
