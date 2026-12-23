@@ -489,7 +489,8 @@ function servedVisit(): boolean {
  * (if any) is traded: `GET /auth/session` — the cookie is HttpOnly, so the
  * server is the one that knows whether it is a member's (./page
  * `pickPage`). Null for a browser that holds the key (the operator's), or
- * with no session; the marker follows the answer.
+ * with no session; the marker follows the answer. Peel's web view holds its
+ * link's token instead: a member's page.
  */
 export const pageSession: Promise<SessionInfo | null> = ticketSignIn.then(async (signedIn) => {
   const session = await askSession(signedIn);
@@ -497,15 +498,20 @@ export const pageSession: Promise<SessionInfo | null> = ticketSignIn.then(async 
   return session;
 });
 
-async function askSession(signedIn: TicketSignIn): Promise<SessionInfo | null> {
+/** `pageSession`, once the ticket is settled. Exported for tests. */
+export async function askSession(signedIn: TicketSignIn): Promise<SessionInfo | null> {
   if (signedIn === "refused" || servedVisit()) return null;
-  if (!getSession() && getApiKey()) return null;
+  // Peel opens this page with its link's token in the key's place: the
+  // server says whose it is. The token stays the credential, so no marker.
+  const linked = !getSession() && getApiKey().startsWith("strut-person.");
+  if (!linked && !getSession() && getApiKey()) return null;
   try {
-    const res = await fetch(`${BASE}/auth/session`, { headers: { "x-strut-ui": "1" } });
+    const res = await fetch(`${BASE}/auth/session`, { headers: authHeaders() });
     if (!res.ok) return null;
     const body = (await res.json().catch(() => null)) as SessionInfo | null;
     // A visitor's session is the public apps' (./visitor-signin), never this page's.
     if (typeof body?.exp !== "number" || body.role === "visitor") return null;
+    if (linked) return markerOf(body);
     setSession(markerOf(body));
     return getSession();
   } catch {

@@ -44,7 +44,7 @@ import { bindPrincipal, runWorkflow, settleUnfinishedRun, summaryFromLog } from 
 import { RunController, runLineage } from "./run-control.js";
 import { buildJournal, changedSteps, invalidateFrom, invalidateSteps, readRunStart } from "./journal.js";
 import { principalRequired } from "./auth.js";
-import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, deviceTokenOf, DEVICE_SOCKET_PATH, DEVICE_HOST, pairedOf, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, namedAppsOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, signInUrl, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
+import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, deviceTokenOf, DEVICE_SOCKET_PATH, DEVICE_HOST, pairedOf, actorFromHeader, inProcessOf, inProcessRequest, lookRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, namedAppsOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, signInUrl, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
 import { createTests, testsPath, TEST_HEADER, TEST_MINUTES_MAX } from "./tests.js";
 import { appStateOf, clearTestPeople, graphOf, runsOf, sessionOfPeople, type CleanupDeps } from "./test-cleanup.js";
 import { VISITOR_SESSION_DAYS } from "./auth.js";
@@ -109,7 +109,7 @@ import { runStep, runSingleStep, cassettePath, RUN_STEP_FLOW } from "./run-step.
 import { applyScreenshots, screenshotsProblem, type ScreenshotEntry } from "./apps/screenshots.js";
 import { shotProblem } from "./steps/lib/app/look.js";
 import { buildProvenance } from "./provenance.js";
-import { RUN_GET_MAX_WAIT_MS, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, launchedAt, listEntryOf, matchesRunFilter, runsPage, sinceMs, type RunCaller, type RunLaunchBy, type RunListEntry, type RunTranscript, type RunsCapability } from "./runs.js";
+import { RUN_GET_MAX_WAIT_MS, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, launchedAt, listEntryOf, matchesRunFilter, ofSample, runSeen, runsAsOf, runsPage, sinceMs, type RunCaller, type RunLaunchBy, type RunListEntry, type RunTranscript, type RunsCapability } from "./runs.js";
 import { blankSecrets, launchedBy, runSecrets, secretsReader } from "./run-secrets.js";
 import type { AppManifest } from "./apps/manifest.js";
 import type { GraphReader } from "./graph/search.js";
@@ -131,7 +131,7 @@ import { ACTOR_SECRETS_FILE, actorSecretStore, connectRefresher, isValidProvider
 import { packageJobGrants, seedJobWorkflow, strutGrantProblem, withJobGrants, type JobSeedOptions } from "./job-seed.js";
 import { installedSchedules } from "./packages/schedules.js";
 import { eventMatches, installedTriggers, jobEndedInput, matches, ON_CHAIN_MAX, payoutMatches, payoutPaidInput, type EventBy, type InstalledTrigger, type PaidPayout } from "./packages/on.js";
-import { conceptFiles, findConcept, hostConcepts, seedConcepts, SHIPPED_CONCEPTS, STRUT_CONCEPTS } from "./concept-seed.js";
+import { conceptFiles, findConcept, hostConcepts, seedConcepts, SHIPPED_CONCEPTS, STRUT_CONCEPTS, type ConceptFiles } from "./concept-seed.js";
 import { builderSystem } from "./ai/builder-system.js";
 import { ORCHESTRATOR_WORKFLOW, seedOrchestratorWorkflow, type OrchestratorSeedOptions } from "./orchestrator-seed.js";
 import { seedBuilderWorkflow, type BuilderSeedOptions } from "./builder-seed.js";
@@ -148,7 +148,7 @@ import { createAppMonitor, type AppCallStatus, type AppMonitor } from "./apps/mo
 import { pulse, waited } from "./pulse.js";
 import { seedViewsApp } from "./apps/views-seed.js";
 import { createAppDatabases } from "./apps/data.js";
-import { RETIRED_APP, seedJamieApp } from "./apps/jamie-seed.js";
+import { JAMIE_APP, RETIRED_APP, seedJamieApp } from "./apps/jamie-seed.js";
 import { renamedApp } from "./apps/renamed.js";
 import { carryRenamedRecords, retireRenamedApps } from "./apps/renamed-boot.js";
 import { seedKnowledgeApp } from "./apps/knowledge-seed.js";
@@ -3256,6 +3256,7 @@ export async function createStrut<TServices = unknown>(
       store,
       ...(branchesCap ? { branches: branchesCap } : {}),
       ...(conceptSources ? { sources: conceptSources } : {}),
+      conceptFiles: (services as { conceptFiles?: ConceptFiles }).conceptFiles,
       ...(history ? { history } : {}),
       hasWorkflow: async (name) => !!(await workspace.getWorkflow(name).catch(() => null)),
       validateParams: async (workflow, params) => {
@@ -3446,9 +3447,10 @@ export async function createStrut<TServices = unknown>(
   // Past the credential, the SCOPE (plans/federation.md §3): a `peer` —
   // another strut, holding `STRUT_PEER_KEY` or a person token (scope
   // `peer:person`) or whatever the host's `resolveScope` maps (mcp's
-  // `lab:peer` JWT) — may read every route,
-  // launch a run, and cancel / pause / resume one; the control routes then
-  // refuse it a run no peer launched. Anything else is 403, a route a host
+  // `lab:peer` JWT) — may read every route (a token Peel holds for a link
+  // reads the list below alone, `LINK_READS`), launch a run, and cancel /
+  // pause / resume one; the control routes then refuse it a run no peer
+  // launched. Anything else is 403, a route a host
   // mounts later included. Launch is not narrowed by workflow: a workflow
   // whose agent has `bash` reaches whatever the server can (decided
   // 2026-10-09, plan as written).
@@ -3535,6 +3537,55 @@ export async function createStrut<TServices = unknown>(
    *  the file token its listing minted (`?t=`, open to whoever holds it),
    *  never by naming a run. */
   const appsTokenMay = (method: string, path: string) => memberMay(method, path) && !/^\/(?:artifacts|jobs)\//.test(path);
+  /** What a token on a LINK reads beside a member's routes (docs/security.md
+   *  "Peel links to a box"): what Peel, and a strut of the person's own that
+   *  holds the token for this one, call here. An admin's link reads the
+   *  same. A read that is not listed is refused, one a host mounts later
+   *  included. Each answers for the token's own person, or says what this
+   *  server runs, which is nobody's; `linkRefusal` holds runs and jobs to
+   *  the person's own. */
+  const LINK_READS: RegExp[] = [
+    /^\/(?:people\/places|proposals(?:\/[^/]+)?|conversations(?:\/item)?|inbox(?:\/changes)?|rooms|channels|voice\/calls|tests)$/,
+    /^\/workflows(?:\/[^/]+(?:\/(?!(?:versions|keys|export)$)[^/]+)?)?$/,
+    /^\/steps(?:\/.+\/(?:schema|source))?$/,
+    /^\/(?:apps\/[^/]+\/usage|graph\/get|publisher|packages\/catalog|packages\/[^/]+\/[^/]+\/archive)$/,
+    // Its route keeps this to the apps and files of a peer (`READ_THROUGH`).
+    /^\/peers\/[^/]+\/.+$/,
+  ];
+  const LINK_RUN = /^\/workflows\/([^/]+)\/runs\/([^/]+)(?:\/.+)?$/;
+  const LINK_JOB = /^\/jobs\/([^/]+)(?:\/updates)?$/;
+  /** Is the person in this job (its record's `actors`)? */
+  const inJob = async (job: string, actor: string): Promise<boolean> => {
+    const rec = idProblem(job) ? null : await readJobRecord(jobRoot(dataDir, job)).catch(() => null);
+    return !!rec && (rec.actors ?? [rec.createdBy]).includes(actor);
+  };
+  /** Is this run one the person may read on a link: what strut's own page
+   *  shows them (`ownRun`: theirs, or a turn of a conversation they may
+   *  read), or a run of a job they are in? */
+  const linkRun = async (workflow: string, runId: string, actor: string): Promise<boolean> => {
+    if (await ownRun(workflow, runId, { actor, app: { name: JAMIE_APP, version: "", firstParty: true } })) return true;
+    const job = (await store.getRunStart(workflow, runId).catch(() => null))?.job;
+    return !!job && (await inJob(job, actor));
+  };
+  /** Why a link's token may not make this read, or null. Another person's
+   *  run or job is not there, as one that does not exist is not. */
+  const linkRefusal = async (c: Context, actor: string): Promise<Response | null> => {
+    const path = c.req.path;
+    if (memberMay("GET", path) || LINK_READS.some((re) => re.test(path)) || (path === "/jobs" && c.req.query("mine") === "1")) return null;
+    const segments = (path.match(LINK_RUN) ?? path.match(LINK_JOB))?.slice(1);
+    if (!segments) {
+      return c.json({ error: "forbidden: a Peel link reads the apps here, what this server runs, and its person's own runs, jobs (GET /jobs?mine=1), conversations and proposals — nothing else" }, 403);
+    }
+    let named: string[];
+    try {
+      named = segments.map(decodeURIComponent);
+    } catch {
+      return c.json({ error: "malformed path" }, 400);
+    }
+    const [first, runId] = named as [string, string?];
+    if (runId === undefined) return (await inJob(first, actor)) ? null : c.json({ error: `No job "${first}"` }, 404);
+    return (await linkRun(first, runId, actor)) ? null : c.json({ error: `Run "${runId}" not found for workflow "${first}"` }, 404);
+  };
   /** The app a route under `/apps/<name>/…` names, its segment decoded
    *  (`stakwork%2Fstakwork%2Fcustomer`); `""` for one that does not decode,
    *  which names no app a token was minted for; undefined for any other
@@ -3669,6 +3720,13 @@ export async function createStrut<TServices = unknown>(
         return c.json({ error: `forbidden: this person token opens ${named.join(", ")} here and nothing else` }, 403);
       }
     }
+    // A token on a link reads what Peel reads and its person's own, an
+    // admin's link the same (`LINK_READS`); what it may POST is below, as
+    // for any person token.
+    if (person?.account && read) {
+      const refused = await linkRefusal(c, person.actor);
+      if (refused) return refused;
+    }
     // A PAIRED DEVICE (src/devices.ts, auth.ts "Paired devices"): its token
     // holds while the device is still paired with the app it names, not a
     // request longer, and opens `POST /mcp` alone — a host's call, host
@@ -3727,6 +3785,12 @@ export async function createStrut<TServices = unknown>(
         await people.setAccountName(account, name).catch((err) => console.error(`[people] ${accountText(account)}'s name was not kept:`, err));
       }
       return next();
+    }
+    // The page of an app look (auth.ts `lookRequest`): an app and its calls,
+    // an admin's too, and no other route.
+    if (inProcessOf(c)?.look) {
+      if (memberMay(c.req.method, path)) return next();
+      return c.json({ error: "forbidden: a look opens the apps here and nothing else" }, 403);
     }
     if (memberOnly(c) || inProcessOf(c)?.scope === "member") {
       if (memberMay(c.req.method, path)) return next();
@@ -3793,9 +3857,11 @@ export async function createStrut<TServices = unknown>(
 
   // The session this request spends, for the UI to show who is signed in
   // and as what (`role`: a host's ticket's; none for the key login); 404
-  // for a request the key or nothing authenticated.
+  // for a request the key or nothing authenticated. A token on a link has
+  // none, and is told what this page is to it: a member's.
   app.get("/auth/session", (c) => {
-    const session = sessionOf(c) ?? visitorOf(c);
+    const person = personOf(c);
+    const session = person?.account ? { actor: person.actor, role: "member", exp: person.exp } : (sessionOf(c) ?? visitorOf(c));
     return session ? c.json(session) : c.json({ error: "no session" }, 404);
   });
 
@@ -4183,7 +4249,19 @@ export async function createStrut<TServices = unknown>(
   // read from its own file, so only the page's are read.
   app.get("/workflows/:name/runs", async (c) => {
     const name = c.req.param("name");
-    const page = runsPage(await store.listRuns(name), { limit: c.req.query("limit"), before: c.req.query("before") });
+    const q = { limit: c.req.query("limit"), before: c.req.query("before") };
+    const all = await store.listRuns(name);
+    let page = runsPage(all, q);
+    // A link's token lists its person's own, of the newest `RUN_LIST_MAX_LIMIT` runs.
+    const linked = personOf(c);
+    if (linked?.account) {
+      const own: string[] = [];
+      for (const runId of runsPage(all, { ...q, limit: RUN_LIST_MAX_LIMIT })) {
+        if (own.length >= page.length) break;
+        if (await linkRun(name, runId, linked.actor)) own.push(runId);
+      }
+      page = own;
+    }
     const reader = await httpReader(c);
     const runs = await Promise.all(page.map(async (runId) => {
       const summary = await store.getRunSummary(name, runId);
@@ -4272,8 +4350,9 @@ export async function createStrut<TServices = unknown>(
     runId: string,
     path: string,
     full: boolean,
+    runs: Pick<RunStore, "getRunEvents"> = store,
   ): Promise<{ messages: unknown[]; full?: true } | { error: string }> => {
-    const events = await store.getRunEvents(workflow, runId);
+    const events = await runs.getRunEvents(workflow, runId);
     const end = events.filter((e) => e.type === "step.end" && e.path === path && e.messages).pop();
     if (!end) return { error: `No transcript at "${path}" in run "${runId}"` };
     const at = (end.output as { session?: { id?: unknown; offset?: unknown } } | null | undefined)?.session;
@@ -5806,6 +5885,11 @@ export async function createStrut<TServices = unknown>(
     const rec = await workspace.getApp(name, version).catch(() => null);
     return rec?.manifest.admin ? c.json({ error: `App "${name}" is an admin's: the deployment key or an admin's session` }, 403) : null;
   };
+  /** Is who asks for a look an admin of this server, for sure? The key's own
+   *  holder, an admin's session or an admin's link. The key naming someone
+   *  (`x-strut-actor`) says who, never their role. */
+  const adminLooks = async (c: Context): Promise<boolean> =>
+    linkedAdmins.has(c.req.raw) || ((await scopeOf(c)) === "full" && !c.req.header("x-strut-actor"));
 
   app.get("/apps/:name", async (c) => {
     const at = appRoute(c);
@@ -5828,7 +5912,9 @@ export async function createStrut<TServices = unknown>(
     const admin = await adminAppRefusal(c, at.name);
     if (admin) return admin;
     if (!(await workspace.getApp(at.name))) return c.json({ error: `App "${at.name}" not found` }, 404);
-    return c.json(appMonitor.report(at.name));
+    const report = appMonitor.report(at.name);
+    // A warning's `example` is the config of somebody's call: not a link's to read.
+    return c.json(personOf(c)?.account ? { ...report, warnings: report.warnings.map(({ example: _example, ...w }) => w) } : report);
   });
 
   app.get("/apps/:name/versions", async (c) => {
@@ -6082,7 +6168,10 @@ export async function createStrut<TServices = unknown>(
     if (body.viewport && typeof body.viewport === "object") config.viewport = body.viewport;
     if (body.input && typeof body.input === "object") config.input = body.input;
     if (body.fullPage === true) config.fullPage = true;
-    const looked = await runSingleStep("app/look", registry, services, { config, ...(await actorStamp(c)) });
+    // The look asks whether its person is an admin; no run says, so this request does.
+    const admin = await adminLooks(c);
+    const asked = { ...(services as Record<string, unknown>), proposals: { ...(services as { proposals?: ProposalsCapability }).proposals, personIsAdmin: async () => admin } };
+    const looked = await runSingleStep("app/look", registry, asked, { config, ...(await actorStamp(c)) });
     if (looked.status !== "success") return c.json({ error: looked.error?.message ?? "the look did not finish" }, 400);
     const out = looked.output as { dir: string; path: string; width: number; height: number; rendered: boolean; hostError?: string; stopped?: { message: string } };
     const shot = join(out.dir, out.path);
@@ -6170,8 +6259,10 @@ export async function createStrut<TServices = unknown>(
       // As this actor reaches it: their own token, else the box's.
       if (!(await peerRecords.reach(peer, actor))) return c.json({ error: `no peer "${peer}" on file` }, 404);
       if (!/^v\d+$/.test(version) && !isPreviewLabel(version)) return c.json({ error: `"${version}" is not a version label` }, 404);
-    } else if (!(await channelAppOf(at.name, version))) {
-      return c.json({ error: `App "${at.name}" has no version ${version}` }, 404);
+    } else {
+      const admin = await adminAppRefusal(c, at.name, version);
+      if (admin) return admin;
+      if (!(await channelAppOf(at.name, version))) return c.json({ error: `App "${at.name}" has no version ${version}` }, 404);
     }
     return c.json(channelTicket({ ...(actor ? { actor } : {}), app: at.name, version, ...(peer ? { peer } : {}) }));
   });
@@ -10033,6 +10124,7 @@ export async function createStrut<TServices = unknown>(
     if (!named) return { status: 400, error: "app=<name>@<version> is required with a credential (a browser host uses ?ticket=)" };
     const app = await channelAppOf(named[1]!, named[2]!);
     if (!app) return { status: 404, error: `App "${named[1]}" has no version ${named[2]}` };
+    if (await adminAppRefusal(c, app.name, app.version)) return { status: 403, error: `App "${app.name}" is an admin's: the deployment key or an admin's session` };
     const actor = await resolveActor(c);
     return { app, ...(actor ? { actor } : {}) };
   };
@@ -10050,12 +10142,12 @@ export async function createStrut<TServices = unknown>(
 
   /** A channel socket answered in this process — app/look's page
    *  (src/browser/service.ts), whose socket no server sees: admitted by the
-   *  same route as an upgrade, as the run's person, then handed to the
-   *  channels. A peer's app is not relayed there. */
-  const channelSocketInProcess = async (url: string, actor: string | undefined, transport: ChannelTransport) => {
+   *  same route as an upgrade, as the run's person with their role, then
+   *  handed to the channels. A peer's app is not relayed there. */
+  const channelSocketInProcess = async (url: string, actor: string | undefined, transport: ChannelTransport, admin?: boolean) => {
     const search = new URL(url).search;
     const slot: ChannelSlot = {};
-    const res = await app.fetch(inProcessRequest(new Request(`http://localhost/channels${search}`), actor), { [CHANNEL_SLOT]: slot });
+    const res = await app.fetch(lookRequest(new Request(`http://localhost/channels${search}`), actor, admin), { [CHANNEL_SLOT]: slot });
     if (res.status !== 204 || !slot.app) return { error: `the channel socket was refused: ${res.status} ${await res.text()}` };
     if (slot.peer) return { error: "a peer's app's channels are not relayed in app/look" };
     const rejoin = new URL(url).searchParams.get("client");
@@ -10164,12 +10256,16 @@ export async function createStrut<TServices = unknown>(
     if (!browser || !serveUi || browser.cdp) {
       return c.json({ error: "no browser here streams a look: it takes strut's own browser on a Playwright server or a local Chrome, and the UI served" }, 503);
     }
+    // The page has this person's role, as a look's (src/steps/lib/app/look.ts).
+    const admin = await adminLooks(c);
+    if (found.manifest.admin && !admin) return c.json({ error: `App "${found.name}" is an admin's: the deployment key or an admin's session` }, 403);
     const actor = await resolveActor(c);
     const input = c.req.query("input");
     slot.look = {
       name: found.name,
       version: found.version,
       ...(actor ? { actor } : {}),
+      ...(admin ? { admin } : {}),
       ...(input ? { link: Object.fromEntries(new URLSearchParams(input)) } : {}),
     };
     slot.browser = browser;
@@ -11641,11 +11737,23 @@ export async function createStrut<TServices = unknown>(
     if (by?.actor === launcher || by?.admin === true || (!by?.actor && !by?.app && !by?.host)) return null;
     return `run "${runId}" is a robot's: only that robot, an admin or this server's key cancels it`;
   };
-  /** `openFlow` for one run: a scoped caller's own runs only — any other is
-   *  not there, as a run that does not exist is not. */
+  /** Whether the trial asking may read the run (`runSeen`): one of its own
+   *  it has just launched has no `run.start` yet. */
+  const trialSees = async (workflow: string, runId: string, by: RunCaller | undefined): Promise<boolean> => {
+    if (!by?.trial?.cut) return true;
+    const live = controllers.get(`${workflow}/${runId}`);
+    return ofSample(live && { trial: live.trial, job: live.job?.id }, by) || !!(await runSeen(store, by, workflow, runId));
+  };
+  /** The status of a run the asker sees no summary of: a test on a past job
+   *  sees none of a run that ended since, which was going then. */
+  const statusUnended = async (workflow: string, runId: string, by: RunCaller | undefined): Promise<string> =>
+    by?.trial?.cut && (await store.getRunSummary(workflow, runId)) ? "running" : liveStatus(workflow, runId);
+  /** `openFlow` for one run: a scoped caller's own runs only, and in a test
+   *  on a past job those of then — any other is not there, as a run that
+   *  does not exist is not. */
   const openRun = async (workflow: string, runId: string, by: RunCaller | undefined): Promise<{ flow: Flow; visible: boolean }> => {
     const { flow, scoped } = await openFlow(workflow, by);
-    return { flow, visible: !scoped || (await ownRun(workflow, runId, by)) };
+    return { flow, visible: (!scoped || (await ownRun(workflow, runId, by))) && (await trialSees(workflow, runId, by)) };
   };
   /** A job's runs, newest first, off its record — every workflow it ran;
    *  a sealed workflow's runs left out (a model's door). */
@@ -11665,11 +11773,15 @@ export async function createStrut<TServices = unknown>(
     async list(q, by) {
       if (!q.workflow && !q.job) throw new Error("run/list needs `workflow`, or `job` for a job's runs");
       const scoped = q.workflow ? (await openFlow(q.workflow, by)).scoped : false;
+      const runs = runsAsOf(store, by);
       const limit = Math.min(RUN_LIST_MAX_LIMIT, Math.max(1, q.limit ?? RUN_LIST_DEFAULT_LIMIT));
       // One workflow's runs, or a job's across its workflows (its record).
-      const rows = q.workflow
+      const all = q.workflow
         ? (await store.listRuns(q.workflow)).map((runId) => ({ workflow: q.workflow!, runId }))
         : await jobRunLines(q.job!);
+      // Left out before the scan's cap: the runs since a past job may be more than it reads.
+      const rows: typeof all = by?.trial?.cut ? [] : all;
+      if (rows !== all) for (const line of all) if (await trialSees(line.workflow, line.runId, by)) rows.push(line);
       const from = sinceMs(q.since);
       const out: RunListEntry[] = [];
       for (const [read, { workflow, runId }] of rows.entries()) {
@@ -11677,13 +11789,13 @@ export async function createStrut<TServices = unknown>(
         // A workflow's ids are newest first: the first launched before
         // `since` ends the list (a job's lines are in record order).
         if (q.workflow && from !== undefined && (launchedAt({ runId }) ?? from) < from) break;
-        const summary = await store.getRunSummary(workflow, runId);
+        const summary = await runs.getRunSummary(workflow, runId);
         const row: RunListEntry & { jobTitle?: string } = summary
           ? listEntryOf(summary)
           : ({
               runId,
               workflow,
-              status: liveStatus(workflow, runId),
+              status: await statusUnended(workflow, runId, by),
               ...liveJob(controllers.get(`${workflow}/${runId}`)),
               ...liveVisitor(controllers.get(`${workflow}/${runId}`)),
               ...(q.workflow ? {} : { job: q.job }),
@@ -11697,13 +11809,14 @@ export async function createStrut<TServices = unknown>(
     },
     async get(q, by) {
       if (!(await openRun(q.workflow, q.runId, by)).visible) return null;
+      const runs = runsAsOf(store, by);
       const deadline = Date.now() + Math.min(RUN_GET_MAX_WAIT_MS, Math.max(0, q.wait ?? 0));
       // A run launched a moment ago may not have written `run.start` yet: a
       // read right after `run/launch` waits for it rather than answer that
       // the run does not exist.
       const firstEvent = Date.now() + RUN_FIRST_EVENT_WAIT_MS;
       for (;;) {
-        const summary = await store.getRunSummary(q.workflow, q.runId);
+        const summary = await runs.getRunSummary(q.workflow, q.runId);
         if (summary) {
           const artifacts = (await artifactRefs(q.runId, summary.output, summary.job).catch(() => undefined)) ?? [];
           return asReadBy(q.workflow, q.runId, by, { ...summary, artifacts });
@@ -11714,18 +11827,18 @@ export async function createStrut<TServices = unknown>(
           await new Promise((r) => setTimeout(r, 250));
           continue;
         }
-        const events = await store.getRunEvents(q.workflow, q.runId);
+        const events = await runs.getRunEvents(q.workflow, q.runId);
         if (!events.length && liveKey(q.workflow, q.runId) && Date.now() < firstEvent) {
           await new Promise((r) => setTimeout(r, 50));
           continue;
         }
-        const partial = summarizeFromEvents(q.workflow, q.runId, events, liveStatus(q.workflow, q.runId));
+        const partial = summarizeFromEvents(q.workflow, q.runId, events, await statusUnended(q.workflow, q.runId, by));
         return partial ? asReadBy(q.workflow, q.runId, by, { ...partial, partial: true }, events) : null;
       }
     },
     async events(q, by) {
       if (!(await openRun(q.workflow, q.runId, by)).visible) return [];
-      const events = await store.getRunEvents(q.workflow, q.runId);
+      const events = await runsAsOf(store, by).getRunEvents(q.workflow, q.runId);
       return asReadBy(q.workflow, q.runId, by, capEvents(events.map((e) => withTranscriptLink(q.workflow, e)), q.skip), events);
     },
     async launch(q, by) {
@@ -11834,9 +11947,11 @@ export async function createStrut<TServices = unknown>(
     },
     async files(q, by) {
       if (!(await openRun(q.workflow, q.runId, by)).visible) return null;
-      const summary = await store.getRunSummary(q.workflow, q.runId);
+      const summary = await runsAsOf(store, by).getRunSummary(q.workflow, q.runId);
       let job = summary?.job;
       if (!summary) {
+        // In a test on a past job, a run that ended since: a file has no time to tell which it had by then.
+        if (by?.trial?.cut && (await store.getRunSummary(q.workflow, q.runId))) return null;
         const events = await store.getRunEvents(q.workflow, q.runId);
         if (!events.length) return null;
         job = events.find((e) => e.type === "run.start")?.job;
@@ -11854,13 +11969,13 @@ export async function createStrut<TServices = unknown>(
     },
     async transcript(q, by) {
       if (!(await openRun(q.workflow, q.runId, by)).visible) throw new Error(`Run "${q.runId}" not found for workflow "${q.workflow}"`);
-      const t = await readTranscript(q.workflow, q.runId, q.path, !!q.full);
+      const t = await readTranscript(q.workflow, q.runId, q.path, !!q.full, runsAsOf(store, by));
       if ("error" in t) throw new Error(t.error);
       return asReadBy(q.workflow, q.runId, by, { path: q.path, ...capTranscript(t.messages as RunTranscript["messages"]), ...(t.full ? { full: true as const } : {}) });
     },
     async provenance({ workflow, runId, ...subject }, by) {
       if (!(await openRun(workflow, runId, by)).visible) return null;
-      const events = await store.getRunEvents(workflow, runId);
+      const events = await runsAsOf(store, by).getRunEvents(workflow, runId);
       return events.length ? asReadBy(workflow, runId, by, buildProvenance(events, subject), events) : null;
     },
   };
@@ -13683,6 +13798,7 @@ export async function createStrut<TServices = unknown>(
         ...(actor ? { actor } : {}),
         ...(named ? { onlyApps: named } : {}),
         admin: scope === "full",
+        ...(inProcessOf(c)?.look ? { look: true } : {}),
         workspace,
         // And the `sphinx` capability (plans/people-and-hosts.md §4): Support's
         // sends from the Workers app's page. A package's own admin app gets the
@@ -13918,7 +14034,8 @@ export async function createStrut<TServices = unknown>(
      *  holds for this strut. The viewer is the token's own subject. A
      *  MEMBER's session gets the same (scope `member`,
      *  plans/member-rights.md): strut's own page relays its app's calls.
-     *  Neither is an admin here. */
+     *  Neither is an admin here. Nor does a look's page get more than this
+     *  one tool, whoever it is for (auth.ts `lookRequest`). */
     const personAppHandler = async (c: Context) => {
       const { createMcpDoor, toolsetServer } = await import("./ai/mcp.js");
       const { appTools, appMeta } = await appDoor(c, await resolveActor(c), await scopeOf(c));
@@ -14028,7 +14145,7 @@ export async function createStrut<TServices = unknown>(
     app.post("/mcp", async (c) => {
       const scope = await scopeOf(c);
       if (scope === "host") return hostAppHandler(c);
-      return ["peer:person", "member"].includes(scope) ? personAppHandler(c) : assistantDoor ? assistantHandler(c) : builderHandler(c);
+      return ["peer:person", "member"].includes(scope) || inProcessOf(c)?.look ? personAppHandler(c) : assistantDoor ? assistantHandler(c) : builderHandler(c);
     });
     // Stateless: no SSE stream to open, no session to end.
     const notAllowed = (c: Context) => c.json({ error: "method not allowed: /mcp takes POST (JSON-RPC over HTTP, stateless)" }, 405);
@@ -14223,8 +14340,9 @@ export async function createStrut<TServices = unknown>(
 
     // `app/look`'s page (BrowserService `lookAtApp`): this UI hosting an
     // app, every request it makes answered here, in process, as the run's
-    // actor — the browser needs no address for strut and holds no key.
-    playwrightOf((services as Record<string, unknown>)["browser"])?.serveStrut(async (req, actor) => app.fetch(inProcessRequest(req, actor)), channelSocketInProcess);
+    // actor with that person's role — the browser needs no address for strut
+    // and holds no key.
+    playwrightOf((services as Record<string, unknown>)["browser"])?.serveStrut(async (req, actor, admin) => app.fetch(lookRequest(req, actor, admin)), channelSocketInProcess);
   }
 
   // ── Programmatic run helper ──────────────────────────────────────────────

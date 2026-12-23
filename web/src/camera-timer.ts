@@ -29,11 +29,12 @@ export function initialAutoShutter(defaultSec = 0): AutoShutterState {
   return { paceSec: defaultSec > 0 ? defaultSec : 0, paused: false, elapsedMs: 0 };
 }
 
-/** User selects a pace (0 = Off, > 0 = interval in seconds). Always resets the
- *  countdown so a full interval elapses before the first auto-shot fires. */
+/** User selects a pace (0 = Off, > 0 = interval in seconds). Picking a pace
+ *  arms the timer in the paused/ready state (elapsedMs = 0) so the user taps
+ *  the shutter (▶) when ready to start the continuous countdown loop. */
 export function selectPace(state: AutoShutterState, sec: number): AutoShutterState {
   if (sec <= 0) return { paceSec: 0, paused: false, elapsedMs: 0 };
-  return { paceSec: sec, paused: false, elapsedMs: 0 };
+  return { paceSec: sec, paused: true, elapsedMs: 0 };
 }
 
 /** Tapping the shutter while auto-shutter is active toggles pause/resume,

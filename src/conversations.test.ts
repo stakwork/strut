@@ -16,6 +16,8 @@ import { countReads } from "./test-util/count-reads.js";
 import { encodeId, MemorySessionStore } from "./session-store.js";
 import listStep from "./steps/lib/conversation/list.js";
 import { createProposal, proposalsRoot } from "./proposals.js";
+import { conversationsAsOf } from "./job-case.js";
+import { jobRoot } from "./jobs.js";
 
 describe("conversations: the pure parts", () => {
   it("titleOf: Hive's leading @<workspace> line left out, whitespace as one space, cut", () => {
@@ -597,6 +599,54 @@ describe("conversations: reads bounded by what is returned", () => {
     assert.equal((await c.changed(new Date(Date.now() - 12.5 * 86_400_000).toISOString())).length, 2 + 18);
     // No mark: every one on file.
     assert.equal((await c.changed()).length, 31);
+  });
+
+  it("as of a time: none begun then or later, no turn begun then or later, and a row says what it said before them", async () => {
+    const day = (n: number) => `2026-01-${String(n).padStart(2, "0")}T00:00:00.000Z`;
+    const cut = day(10);
+    const at = (runId: string, n: number, by = "alice") => ({ runId, workflow: "orchestrator", at: day(n), by, status: "success" as const });
+    const rec = (id: string, made: number, last: number, turns: ReturnType<typeof at>[], extra: Partial<ConversationRecord> = {}) =>
+      older(id, 0, { createdAt: day(made), updatedAt: day(last), turns, ...extra });
+    await mkdir(join(dir, "jobs"), { recursive: true });
+    for (const [job, n] of [["then", 3], ["since", 12]] as const) await writeFile(`${jobRoot(dir, job)}.json`, JSON.stringify({ name: job, createdAt: day(n), usedAt: day(n), ttlDays: 14, repos: {} }));
+    await rec("before", 1, 2, [at("r1", 1)]);
+    await rec("both", 3, 12, [at("r2", 3), at("r3", 10), at("r4", 12, "bo")], {
+      jobs: ["then", "since"], cacheModel: "anthropic/x", asking: { text: "Which?", at: day(12) }, lastUserAt: day(12),
+      deliverable: { id: "d", kind: "html", title: "D", at: day(11) } as never,
+    });
+    await rec("later", 11, 11, [at("r5", 11)]);
+    // One asked for before the cut whose first turn on file came after it.
+    await rec("no-turn-then", 9, 12, [at("r6", 12)]);
+    // Her list: a row each, as the records' last write left them.
+    const rows = Object.fromEntries(([["before", 1, 2], ["both", 3, 12], ["later", 11, 11], ["no-turn-then", 9, 12]] as const).map(([id, made, last]) => [id, { id, title: id, createdAt: day(made), updatedAt: day(last), turns: 9, jobs: [], seenAt: day(13) }]));
+    await mkdir(join(dir, "conversations", "viewers"), { recursive: true });
+    await writeFile(join(dir, "conversations", "viewers", "alice.json"), JSON.stringify({ conversations: rows }));
+    const c = index();
+    const by = { actor: "alice" };
+
+    assert.deepEqual((await c.list({}, by)).conversations.map((x) => x.id), ["no-turn-then", "both", "later", "before"], "with no time, as they are");
+    const was = (await c.list({ asOf: cut }, by)).conversations;
+    assert.deepEqual(was.map((x) => [x.id, x.turns, x.updatedAt]), [["both", 1, day(3)], ["before", 1, day(2)]]);
+    assert.deepEqual((was[0]!.jobs ?? []).map((j) => j.job), ["then"]);
+    assert.deepEqual([was[0]!.asking, was[0]!.deliverable, was[0]!.cacheModel], [undefined, undefined, undefined]);
+    assert.deepEqual((await c.list({ asOf: cut, limit: 1 }, by)).conversations.map((x) => x.id), ["both"], "a full page of then, not of now less what came since");
+
+    const view = (await c.get({ session: "both", asOf: cut, wait: 5_000 }, by))!;
+    assert.deepEqual([view.turns.map((t) => t.runId), view.participants, view.conversation.turns], [["r2"], ["alice"], 1]);
+    for (const id of ["later", "no-turn-then", "nowhere"]) assert.equal(await c.get({ session: id, asOf: cut }, by), null, id);
+    assert.equal((await c.get({ session: "both" }, by))!.turns.length, 3);
+
+    assert.deepEqual((await c.changed(day(2), cut)).map((x) => [x.id, x.turns]).sort(), [["before", 1], ["both", 1]]);
+
+    // What a run with the cut is handed.
+    const held = conversationsAsOf(c, cut);
+    assert.deepEqual((await held.list({}, by)).conversations.map((x) => x.id), ["both", "before"]);
+    assert.equal(await held.get({ session: "later" }, by), null);
+    assert.deepEqual((await held.changed()).map((x) => x.id).sort(), ["before", "both"]);
+    await assert.rejects(held.update({ session: "both", title: "x" } as never, by), /changes no conversation/);
+    await assert.rejects(held.fork({ session: "both" }, by), /changes no conversation/);
+    await assert.rejects(held.link({ session: "both" } as never, {} as never), /changes no conversation/);
+    assert.equal(held.start, undefined, "none where the bag has none");
   });
 
   it("a list reads the viewer's file and one file of the shared ones, never their records", async () => {

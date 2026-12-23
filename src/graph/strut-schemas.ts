@@ -230,7 +230,7 @@ export const PACKAGE_STAMPS = "package_stamps";
 
 /** Attribute names a schema may not declare (jarvis reserved keys, plus the
  *  delete markers `deletion.ts` owns). */
-export const RESERVED_ATTRIBUTE_NAMES = new Set(["type", "parent", "node_key", "key_spec", "index", "deleted_at", "deleted_at_backfilled", "deleted_reason"]);
+export const RESERVED_ATTRIBUTE_NAMES = new Set(["type", "parent", "node_key", "key_spec", "index", "deleted_at", "deleted_at_backfilled", "deleted_reason", "deleted_from", "deleted_until"]);
 
 /** Preview fields are capped so search/embedding text stays light; full
  *  payloads stay in the run/chat log behind `log_ref`. */

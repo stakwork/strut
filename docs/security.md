@@ -443,9 +443,10 @@ container in the compose (strut and any service that registers steps).
   only then (one someone only saw cannot be burned), links `sphinx:<key>`
   to the challenge's actor (`409 linked_elsewhere:` when the key is another
   person's; a challenge naming nobody is refused) and answers `{ actor,
-  name?, token, exp }`. The TOKEN is a person token (scope `peer:person`,
-  what any person token may do) whose claims also name the account
-  (`PersonToken.account`), for `LINKED_TOKEN_DAYS` (7). **The gate checks
+  name?, token, exp }`. The TOKEN is a person token (scope `peer:person`) whose claims also
+  name the account (`PersonToken.account`), for `LINKED_TOKEN_DAYS` (7). It
+  sends what any person token may, and reads less ("What a link reads",
+  below). **The gate checks
   it on every request:** a person token that names an account holds only
   while that account is linked to its actor (`people.linkOf`), so
   `account/unlink` ends it at once (401). **The link carries the role**
@@ -459,7 +460,30 @@ container in the compose (strut and any service that registers steps).
   passes `admin`) and reads `viewer: { admin: true }` on the proposal reads.
   The token itself names no role, so a renewal keeps the link's; a link
   made again with no role is a member's, and a host whose person's role
-  changes unlinks them. Peel renews by signing again:
+  changes unlinks them.
+  **What a link reads** (createStrut `LINK_READS`, `linkRefusal`; the list
+  is what Peel calls, kept in `people-link-reads.test.ts`, and a new route
+  Peel needs is added to both). A phone holds the token for a week, so it
+  opens its person's own things and what this server runs, an admin's link
+  the same: reading every conversation is full scope alone, and a run's log
+  or a job's thread holds one. On a GET it passes `MEMBER_ROUTES`;
+  `/people/places`, `/proposals[/:id]`, `/conversations`, `/inbox`,
+  `/rooms`, `/channels`, `/voice/calls` and `/tests`, which answer for the
+  request's actor; the workflows (not their keys, version list or export),
+  the steps with their schema and source, `/graph/get`, an app's `/usage`
+  (less a warning's `example`), `/publisher` and the package catalog and
+  archives; and a peer's read-through. `GET /jobs` needs `mine=1`, `GET
+  /jobs/:id` a job the person launched a run in (`JobRecord.actors`), and a
+  run, with everything under it, one that is theirs, a turn of a
+  conversation they may read (`ownRun`) or of a job they are in; `GET
+  /workflows/:name/runs` lists those of the newest 500. Another person's run
+  or job is a 404, as one that does not exist. Every other read is 403, a
+  host's later routes included: agent sessions, builder chats, the lists of
+  everyone's jobs and live runs, people, secrets, peers. `GET /auth/session`
+  answers it as a member's, so strut's page opened in Peel shows the
+  person's apps (`askSession`, web/src/api.ts). A file of a run or a job is
+  read by its id, as a member's session reads it.
+  Peel renews by signing again:
   `GET /people/challenge` (`{ host, nonce }`, a minute) then `POST
   /people/token { challenge, key, sig }` — a linked key gets a new token,
   an unlinked one `403 not_linked:`. **These three routes are open** (the
@@ -1177,21 +1201,41 @@ instead of baked into env at deploy time.
   the person's servers; it can never copy the key out. Revoking is taking
   the public half out of `authorized_keys`, or deleting the actor secret.
 
+- **The server's own credentials are not secrets a step reads**
+  (`hiddenFromSteps`, env.ts). Every `STRUT_` name is hidden but the
+  settings strut's own steps read (`STEP_READABLE_STRUT`: the default
+  model, the host's models and providers, the memory db, the graph's
+  namespace and embeddings, the privacy vault's key), so STRUT_API_KEY
+  (the admin key, which also signs sessions, invites and file links),
+  STRUT_SECRET_KEY, STRUT_PEER_KEY, STRUT_HOST_KEYS, STRUT_PEERS,
+  STRUT_VOICE_TOKEN, STRUT_MOTHERSHIP_GRANTS_TOKEN and any server
+  credential added later are hidden unless listed. A test in env.test.ts
+  keeps the list equal to the `STRUT_` names strut's code reads through a
+  step's secrets. `NEO4J_PASSWORD` (the whole graph, past every reader
+  list) and `BROWSER_WS_PATH` (the browser server's path) are hidden by
+  name; `graph/*` with no graph on the bag opens Neo4j with the boot env's
+  password. A hidden name answers nothing through `ctx.services.secrets` —
+  from the env snapshot, the deployment's store or an actor's — and
+  createStrut wraps a host's own `secrets` the same way (`hideSecrets`);
+  `PUT /secrets` and an app's `secret/add` refuse one. Not isolation: a
+  step is TypeScript in this process, and `exec` or an agent's bash can
+  read the process's exec-time environment on Linux (`/proc/<pid>/environ`,
+  env.ts "Known limit"). What it closes is a workflow naming one
+  (`secretsEnv`, `http/verify`, `storageStateSecret`, a package's
+  `requires.secrets`).
+
 - **The wallet's credentials are not secrets a step reads**
   (plans/paid-runs.md decision 20; `src/payments/settings.ts`). The server's
   wallet (`LIGHTNING_*`, `PUT /earnings/wallet`) lives in `payments.json`,
   its own encrypted file, never `secrets.json`. Every name the
   `HIDDEN_FROM_STEPS_PREFIXES` cover (`env.ts`: `LIGHTNING_`, any case),
-  and `STRUT_SECRET_KEY` (`HIDDEN_FROM_STEPS_NAMES`: it decrypts that file),
-  answers nothing through `ctx.services.secrets` — from the env snapshot,
-  the deployment's store or an actor's — and createStrut wraps a host's
-  own `secrets` the same way (`hideSecrets`); `PUT /secrets` and an app's
-  `secret/add` refuse one. What a step gets is `ctx.services.lightning`,
-  the receive side, which cannot pay. The run archive's settings
-  (`STRUT_ARCHIVE_S3_*`: a bucket and a key pair that reads every archived
-  run log) are hidden by the same prefix list; only the server's object
-  store (`src/object-store.ts`) uses them, handed to the S3 client directly
-  and never put in `process.env`, so no child inherits them.
+  and `STRUT_SECRET_KEY` (it decrypts that file) are hidden as above. What
+  a step gets is `ctx.services.lightning`, the receive side, which cannot
+  pay. The run archive's settings (`STRUT_ARCHIVE_S3_*`: a bucket and a
+  key pair that reads every archived run log) are hidden as `STRUT_`
+  names; only the server's object store (`src/object-store.ts`) uses
+  them, handed to the S3 client directly and never put in `process.env`,
+  so no child inherits them.
 
 - **Credit bought at another strut is not a secret a step reads either**
   (plans/paid-runs.md §10; `src/remote.ts`). The L402 token this strut

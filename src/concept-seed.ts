@@ -6,6 +6,7 @@ import yaml from "js-yaml";
 import type { GraphBackend } from "./graph/backend.js";
 import type { RawNode } from "./graph/engine.js";
 import type { NodeSchema } from "./graph/schema-resolver.js";
+import { madeAt } from "./graph/edge-writer.js";
 import { composeNodeKey } from "./graph/node-writer.js";
 import { GENERIC_NODE_PROPERTIES } from "./graph/strut-schemas.js";
 import { dumpYaml } from "./yaml.js";
@@ -672,25 +673,33 @@ export async function seedConcepts(graph: GraphBackend | undefined, sets: Concep
   // file declares goes.
   const names = new Map([...owned].map(([name, ref]) => [ref, name]));
   const parentRefs = [...new Set([...owned.values(), ...edges.map((e) => e.source_ref_id), ...former.keys()])];
-  const present = new Map<string, Array<{ other: string; edge_ref_id: string }>>();
-  const unread = new Set<string>();
+  const present = new Map<string, Array<{ other: string; edge_ref_id: string; props: Record<string, unknown> }>>();
   for (let i = 0; i < parentRefs.length; i += CHUNK) {
     const chunk = parentRefs.slice(i, i + CHUNK);
     try {
       const out = await graph.tx((tx) => graph.edgeEngine.liveEdgesOfMany(tx, chunk, EDGE, true));
       for (const ref of chunk) present.set(ref, out.get(ref)?.edges ?? []);
     } catch (err) {
-      for (const ref of chunk) unread.add(ref);
       const owners = chunk.filter((r) => names.has(r)).map((r) => names.get(r)!);
       if (owners.length) console.warn(`[concepts] could not reconcile ${EDGE} edges under ${someOf(owners)}:`, errorText(err));
     }
   }
   const isThere = (e: (typeof edges)[number]) => present.get(e.source_ref_id)?.some((x) => x.other === e.target_ref_id) ?? false;
   const toWrite = edges.filter((e) => !isThere(e));
+  // The links between two pages we own that no file declares any more, and
+  // those of a former root to the pages that moved from it: they go below. A
+  // page that leaves one for another place is moved: its new link is dated as
+  // the one it leaves.
+  const undeclared = [...names, ...former].flatMap(([parent, name]) =>
+    (present.get(parent) ?? []).flatMap((e) => {
+      const child = names.get(e.other);
+      return child && !declared.has(`${parent}>${e.other}`) && (!former.has(parent) || underOwn.has(child)) ? [{ ...e, name, child }] : [];
+    }),
+  );
   const linked: string[] = [];
   for (let i = 0; i < toWrite.length; i += CHUNK) {
     const chunk = toWrite.slice(i, i + CHUNK);
-    const input = (e: (typeof edges)[number]) => ({ edge: EDGE, source_ref_id: e.source_ref_id, target_ref_id: e.target_ref_id });
+    const input = (e: (typeof edges)[number]) => ({ edge: EDGE, source_ref_id: e.source_ref_id, target_ref_id: e.target_ref_id, ...madeAt(...undeclared.filter((u) => u.other === e.target_ref_id)) });
     try {
       const out = await graph.edges.writeMany(chunk.map(input));
       chunk.forEach((e, k) => out[k]!.created && linked.push(`${e.parentName} → ${e.childName}`));
@@ -709,17 +718,12 @@ export async function seedConcepts(graph: GraphBackend | undefined, sets: Concep
   // Between two Concepts we own, the files are the whole truth; under a
   // former root, what they say of the pages that moved from it.
   const unlinked: string[] = [];
-  for (const [parent, name] of [...names, ...former]) {
-    if (unread.has(parent)) continue;
-    for (const e of present.get(parent) ?? []) {
-      const child = names.get(e.other);
-      if (!child || declared.has(`${parent}>${e.other}`) || (former.has(parent) && !underOwn.has(child))) continue;
-      try {
-        await graph.edges.delete({ ref_id: e.edge_ref_id, edge: EDGE });
-        unlinked.push(`${name} → ${child}`);
-      } catch (err) {
-        console.warn(`[concepts] could not unlink ${name} -${EDGE}-> ${child}:`, errorText(err));
-      }
+  for (const e of undeclared) {
+    try {
+      await graph.edges.delete({ ref_id: e.edge_ref_id, edge: EDGE });
+      unlinked.push(`${e.name} → ${e.child}`);
+    } catch (err) {
+      console.warn(`[concepts] could not unlink ${e.name} -${EDGE}-> ${e.child}:`, errorText(err));
     }
   }
 

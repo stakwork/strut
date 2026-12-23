@@ -59,6 +59,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { CassetteMode } from "../cassette.js";
 import type { JobIndex } from "../job-index.js";
 import type { GraphBackend } from "./backend.js";
+import { cutSql, type GraphCut } from "./cut.js";
 import type { Dialect } from "./engine.js";
 import { isStrutType, THING_TYPE, typeValue } from "./strut-schemas.js";
 import { readConceptTreeVersion, readConceptVersion } from "./concept-version.js";
@@ -499,6 +500,8 @@ export interface TestCaseRow {
   cut?: string;
   /** The pages the case read (`Case.pages`): its past job's and its runs'. */
   pages?: string[];
+  /** With a `cut`: the pages that job's own turn read (`Case.read`). */
+  read?: string[];
   created_at: number;
 }
 
@@ -792,7 +795,7 @@ const CHECK_FIELDS = [
   "ref_id", "id", "name", "description", "step_type", "step_config", "run_when", "policy", "freshness_days",
   "sample_rate", "publisher", "created_at", "retired_at", "namespace",
 ] as const;
-const TESTCASE_FIELDS = ["ref_id", "id", "name", "case_workflow", "case_input", "case_params", "case_cut", "case_pages", "created_at"] as const;
+const TESTCASE_FIELDS = ["ref_id", "id", "name", "case_workflow", "case_input", "case_params", "case_cut", "case_pages", "case_read", "created_at"] as const;
 const EVIDENCE_FIELDS = [
   "ref_id", "id", "name", "description", "content", "evidence_mode", "evidence_status", "observed_at", "created_at",
 ] as const;
@@ -1044,27 +1047,30 @@ export class ClaimsReader {
   /** The names of every subject of `kind` with an active claim about it, in
    *  one read (the history's snapshot, src/history.ts: one query for the
    *  whole workspace, then `claimsFor` only where there are some). */
-  async claimedSubjects(kind: Exclude<SubjectRef["kind"], "node">, opts: { includeSealed?: boolean } = {}): Promise<string[]> {
+  async claimedSubjects(kind: Exclude<SubjectRef["kind"], "node">, opts: { includeSealed?: boolean; cut?: GraphCut } = {}): Promise<string[]> {
     const n = SUBJECT_NODE[kind];
     const d = this.d;
+    const cut = cutSql(d.kind, opts.cut);
     const rows = await this.graph.query(
       `MATCH ${d.node("c", CLAIM_TYPE)}-[a:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("s", n.label, { namespace: "$ns" })}
-       WHERE c.namespace IN $claimNs AND ${d.edgeLive("a")} AND ${d.live("c")} AND ${d.live("s")} AND c.belief_valid_to IS NULL
+       WHERE c.namespace IN $claimNs AND ${d.edgeLive("a")} AND ${d.live("c")} AND ${d.live("s")} AND c.belief_valid_to IS NULL${cut.node("c")}${cut.edge("a")}
        RETURN DISTINCT s.${n.key} AS name`,
-      { ns: this.ns, claimNs: this.claimNamespaces(opts.includeSealed) },
+      { ns: this.ns, claimNs: this.claimNamespaces(opts.includeSealed), ...cut.params },
     );
     return rows.map((r) => r["name"]).filter((v): v is string => typeof v === "string" && !!v).sort();
   }
 
-  /** Claims `ABOUT` a subject — active ones unless `includeRetired`. */
-  async claimsFor(subject: SubjectRef, opts: { includeRetired?: boolean; includeSealed?: boolean } = {}): Promise<ClaimRow[]> {
+  /** Claims `ABOUT` a subject — active ones unless `includeRetired`; with
+   *  a run's `cut`, those made and linked before it. */
+  async claimsFor(subject: SubjectRef, opts: { includeRetired?: boolean; includeSealed?: boolean; cut?: GraphCut } = {}): Promise<ClaimRow[]> {
     const n = nodeOf(subject.kind, subjectName(subject));
     const d = this.d;
+    const cut = cutSql(d.kind, opts.cut);
     const rows = await this.graph.query(
       `MATCH ${d.node("c", CLAIM_TYPE)}-[a:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("s", n.label, { namespace: "$ns", [n.key]: "$name" })}
-       WHERE c.namespace IN $claimNs AND ${d.edgeLive("a")} AND ${d.live("c")} AND ${d.live("s")}${opts.includeRetired ? "" : " AND c.belief_valid_to IS NULL"}
+       WHERE c.namespace IN $claimNs AND ${d.edgeLive("a")} AND ${d.live("c")} AND ${d.live("s")}${opts.includeRetired ? "" : " AND c.belief_valid_to IS NULL"}${cut.node("c")}${cut.edge("a")}
        RETURN ${d.project("c", CLAIM_FIELDS)} AS claim`,
-      { ns: this.ns, claimNs: this.claimNamespaces(opts.includeSealed), name: n.value },
+      { ns: this.ns, claimNs: this.claimNamespaces(opts.includeSealed), name: n.value, ...cut.params },
     );
     return rows.map((r) => claimRow(r["claim"] as Record<string, unknown>)).sort(byBelief);
   }
@@ -1584,15 +1590,17 @@ function parseTestCaseFields(t: Record<string, unknown>): Omit<TestCaseRow, "edg
   }
   const name = typeof t["name"] === "string" && t["name"].trim() ? (t["name"] as string) : undefined;
   const cut = typeof t["case_cut"] === "string" && t["case_cut"] ? t["case_cut"] : undefined;
-  let pages: string[] | undefined;
-  if (typeof t["case_pages"] === "string" && t["case_pages"]) {
+  const namesIn = (json: unknown): string[] | undefined => {
+    if (typeof json !== "string" || !json) return undefined;
     try {
-      const parsed: unknown = JSON.parse(t["case_pages"]);
-      if (Array.isArray(parsed)) pages = parsed.filter((p): p is string => typeof p === "string" && !!p);
+      const parsed: unknown = JSON.parse(json);
+      return Array.isArray(parsed) ? parsed.filter((p): p is string => typeof p === "string" && !!p) : undefined;
     } catch {
-      // A list that does not read is no list: the case always runs.
+      return undefined; // A list that does not read is no list: the case always runs.
     }
-  }
+  };
+  const pages = namesIn(t["case_pages"]);
+  const read = namesIn(t["case_read"]);
   return {
     ref_id: String(t["ref_id"]),
     id: String(t["id"]),
@@ -1602,6 +1610,7 @@ function parseTestCaseFields(t: Record<string, unknown>): Omit<TestCaseRow, "edg
     ...(params ? { params } : {}),
     ...(cut ? { cut } : {}),
     ...(pages ? { pages } : {}),
+    ...(read ? { read } : {}),
     created_at: typeof t["created_at"] === "number" ? (t["created_at"] as number) : 0,
   };
 }

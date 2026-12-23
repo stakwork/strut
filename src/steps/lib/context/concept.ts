@@ -32,10 +32,13 @@ import graphGet from "../graph/graph-get.js";
  * A page strut SHIPS (`Job`, `Orchestrator`, the pages under them) is always
  * there: where no graph holds it (a server with none, a graph without the
  * node) graph/graph-get reads it from its file, so an agent whose
- * instructions are a page has them on plain files too.
+ * instructions are a page has them on plain files too. In a test on a past
+ * job, a page made since that job is not there, shipped or not, unless the
+ * test is about it or the job read it (src/job-case.ts).
  *
  * Never fails a run: no such page, or a read that throws, is `{ text: "" }`
- * (the reason logged), and the agent goes on without it.
+ * (the reason logged), and the agent goes on without it. A test on a past
+ * job is not started when a page that job read is gone (src/trials.ts).
  */
 const DOCS_MAX = 6000;
 

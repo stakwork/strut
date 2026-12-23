@@ -176,6 +176,15 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
     restoreEnv();
     await tb.close(b);
   });
+  /** The moment a past job began, with everything written so far before it. */
+  const cutNow = async () => {
+    const tick = () => new Promise((r) => setTimeout(r, 5));
+    await tick();
+    const cut = new Date().toISOString();
+    await tick();
+    return cut;
+  };
+
   beforeEach(async () => {
     await tb.wipe(b);
     if (b.kind === "neo4j") await seedStrutDomain(b);
@@ -566,10 +575,27 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
     });
 
     it("in a past job's case, what came after that job is left out, as Recent Work leaves it out", async () => {
-      const trial = { case: "c", claims: [], cut: "2026-12-21T00:00:00Z" };
-      const out = await run({ ...lists, picked: false }, await listing({}, { trial }));
-      assert.ok(out.text.includes('- app "Checkout desk"'), "opened before it");
-      assert.ok(!out.text.includes("Tidy the invoices") && !out.text.includes('"Ledger"'), out.text);
+      const cut = await cutNow();
+      // Since: a goal, an event, and a use of a job the list has.
+      refs["Tills"] = (await b.nodes.write({ type: "Concept", data: { name: "Tills in every shop", description: "The checkout in every shop", docs: "TILLS DOCS." } })).ref_id;
+      refs["Outage"] = (await b.nodes.write({ type: "Concept", data: { name: "The checkout was down", description: "The checkout was down for an hour", docs: "OUTAGE DOCS." } })).ref_id;
+      await b.edges.write({ edge: "PARENT_OF", source_ref_id: refs["Goals"]!, target_ref_id: refs["Tills"]! });
+      await b.edges.write({ edge: "PARENT_OF", source_ref_id: refs["Recent Events"]!, target_ref_id: refs["Outage"]! });
+      jobs = [{ ...jobs[0]!, usedAt: new Date(Date.now() + 3_600_000).toISOString() }];
+      const since = ["Tills in every shop", "The checkout was down", "- Tidy the invoices:", "Recent Apps (all 2)"];
+      const turn = async (more: Record<string, unknown>) => {
+        played?.restore();
+        played = decisions({ relevant: ALL, next: ["Goals"] });
+        const out = await run(lists, await listing({}, more));
+        return { text: out.text, offered: played.asked.flatMap((a) => a.state.candidates.map((c: any) => c.name)) };
+      };
+      const today = await turn({});
+      for (const there of since) assert.ok(today.text.includes(there), `${there}\n\n${today.text}`);
+      const then = await turn({ trial: { case: "c", claims: [], cut } });
+      assert.ok(then.text.includes('Under "Organization"') && then.text.includes("Sell online"), then.text);
+      assert.ok(then.text.includes('- app "Checkout desk"'), "opened before it");
+      for (const later of [...since, '"Ledger"']) assert.ok(!then.text.includes(later), `${later}\n\n${then.text}`);
+      assert.ok(then.offered.length && !then.offered.some((n) => since.includes(n)), then.offered.join(", "));
     });
 
     for (const [name, yaml] of [["orchestrator", orchestratorWorkflowYaml], ["job", jobWorkflowYaml]] as const) {
@@ -803,7 +829,7 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
     assert.ok((await lineIn(services())).includes("Where orders are paid. (Ada Park's"));
     // The sentence is of today: a past job's case has the app without it.
     const trial = { case: "c", claims: [] };
-    assert.ok((await lineIn(services({ graph }), { trial: { ...trial, cut: "2026-12-01T00:00:00Z" } })).includes("Where orders are paid. (Ada Park's"));
+    assert.ok((await lineIn(services({ graph }), { trial: { ...trial, cut: await cutNow() } })).includes("Where orders are paid. (Ada Park's"));
     assert.ok((await lineIn(services({ graph }), { trial })).includes("Used by 4 people"));
   });
 

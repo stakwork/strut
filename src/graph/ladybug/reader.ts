@@ -93,6 +93,7 @@ import {
 } from "../search.js";
 import { BRANCH_NAMESPACE_PREFIX, branchedNamespace, type BranchesHeld } from "../search.js";
 import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "../claims.js";
+import { NO_CUT, cutSql, refuseInReplay, type CutSql } from "../cut.js";
 import { THING_TYPE } from "../strut-schemas.js";
 
 /** The type a branch's namespace holds (`ReadScope.concepts`). */
@@ -154,11 +155,14 @@ export function timeClause(alias: string, p: { include_ended?: boolean; as_of?: 
 
 const msOf = (v: unknown): number | undefined => (v === null || v === undefined ? undefined : Number(v));
 
-/** A node as a struct of every column but the vector: 384 floats on every
- *  row of an over-fetch are weight the response strips anyway. */
+/** What no answer carries: the vector (384 floats on every row of an
+ *  over-fetch), and when a row was last gone, which only a cut's condition reads. */
+const UNREAD_COLUMNS: ReadonlySet<string> = new Set(["text_embeddings", "deleted_from", "deleted_until"]);
+
+/** A node as a struct of every column but those. */
 function projection(alias: string, columns: Record<string, string>): string {
   return `{${Object.keys(columns)
-    .filter((c) => c !== "text_embeddings")
+    .filter((c) => !UNREAD_COLUMNS.has(c))
     .map((c) => `${q(c)}: ${alias}.${q(c)}`)
     .join(", ")}}`;
 }
@@ -173,11 +177,11 @@ function hitNode(row: unknown): HitNode {
 /** `links` as one condition on `node`: a live edge of the type, in its
  *  direction, to a live node of the type. An edge type the file has no
  *  table for is `false` — `EXISTS` over a missing table is a binder error. */
-export function ladybugLinkedClause(links: Link[], tables: ReadonlySet<string>): string | null {
+export function ladybugLinkedClause(links: Link[], tables: ReadonlySet<string>, cut: CutSql = NO_CUT): string | null {
   const alts = links.map(({ edge, direction, type }) => {
     if (!tables.has(edge)) return "false";
     const rel = direction === ">" ? `-[e:${q(edge)}]->` : `<-[e:${q(edge)}]-`;
-    return `EXISTS { MATCH (node)${rel}(x:Node) WHERE x.node_type = ${lit(type)} AND ${LIVE("x")} AND ${EDGE_LIVE("e")} }`;
+    return `EXISTS { MATCH (node)${rel}(x:Node) WHERE x.node_type = ${lit(type)} AND ${LIVE("x")} AND ${EDGE_LIVE("e")}${cut.node("x")}${cut.edge("e")} }`;
   });
   return alts.length ? `(${alts.join(" OR ")})` : null;
 }
@@ -258,13 +262,14 @@ export class LadybugReader implements GraphReader {
       : [];
     const ns = this.scope.namespaces;
     const concepts = this.scope.concepts;
+    const cut = cutSql("ladybug", this.scope.cut);
     // On a branch: a node is a Concept exactly when it is in the branch's namespace.
     const branch = (a: string) =>
       concepts ? ` AND ((${a}.node_type = '${CONCEPT}' AND ${a}.namespace = $scope_concepts) OR (${a}.node_type <> '${CONCEPT}' AND ${a}.namespace <> $scope_concepts))` : "";
     return {
-      node: (a) => `${UNSCOPED.node(a)}${ns ? ` AND ${a}.namespace IN $scope_ns` : ""}${hidden.length ? ` AND NOT ${a}.node_type IN $scope_hidden` : ""}${branch(a)}`,
-      edge: (a) => `${UNSCOPED.edge(a)}${ns ? ` AND ${a}.namespace IN $scope_ns` : ""}`,
-      params: { ...(ns ? { scope_ns: ns } : {}), ...(hidden.length ? { scope_hidden: hidden } : {}), ...(concepts ? { scope_concepts: concepts } : {}) },
+      node: (a) => `${UNSCOPED.node(a)}${ns ? ` AND ${a}.namespace IN $scope_ns` : ""}${hidden.length ? ` AND NOT ${a}.node_type IN $scope_hidden` : ""}${branch(a)}${cut.node(a)}`,
+      edge: (a) => `${UNSCOPED.edge(a)}${ns ? ` AND ${a}.namespace IN $scope_ns` : ""}${cut.edge(a)}`,
+      params: { ...(ns ? { scope_ns: ns } : {}), ...(hidden.length ? { scope_hidden: hidden } : {}), ...(concepts ? { scope_concepts: concepts } : {}), ...cut.params },
     };
   }
 
@@ -306,6 +311,7 @@ export class LadybugReader implements GraphReader {
     const ns = namespaceName(String(name ?? ""), this.engine.namespace);
     if (!String(name ?? "").trim() || ns === null) throw new GraphReadError("INVALID_INPUT", `${String(name)} is not a namespace name`);
     if (isSealedNamespace(ns)) throw new GraphReadError("INVALID_INPUT", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved`);
+    if (this.scope?.cut) return refuseInReplay();
     const held = await this.engine.query(`MATCH (n:Node {namespace: $ns}) RETURN n.ref_id AS r LIMIT 1`, { ns });
     return { namespace: ns, created: held.length === 0 };
   }
@@ -591,7 +597,7 @@ export class LadybugReader implements GraphReader {
       clauses.push(excluding);
       base["exclude_re"] = excludeRe;
     }
-    const linked = ladybugLinkedClause(links, (await this.engine.catalog.get()).edges);
+    const linked = ladybugLinkedClause(links, (await this.engine.catalog.get()).edges, cutSql("ladybug", this.scope?.cut));
     if (linked) clauses.push(linked);
     // An untyped search leaves out the types that say `untyped_search:
     // false` (`untypedOut`): the vector half never reads them (a projected
@@ -1051,7 +1057,7 @@ export class LadybugReader implements GraphReader {
     // Each edge's claim evidence (plans/memory-truth-layer.md); an edge written
     // before claims has none, and is read from its sources.
     const claimOf = (type: string, subject: string, e: SlotEdge) => factClaimId(subject, type, e.target);
-    const evidence = await factEvidence(run, [...new Set(held.flatMap((h) => h.edges.map((e) => claimOf(h.type, h.subject, e))))]);
+    const evidence = await factEvidence(run, [...new Set(held.flatMap((h) => h.edges.map((e) => claimOf(h.type, h.subject, e))))], cutSql("ladybug", this.scope?.cut));
     for (const h of held) {
       for (const e of h.edges) {
         const ev = evidence.get(claimOf(h.type, h.subject, e));

@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { z } from "zod";
-import { bytesToHex, ecdsaPublicKey, verify, type Policy } from "gatekey";
+import { bytesToHex, ecdsaPublicKey } from "gatekey";
 import * as v1 from "gatekey-v1";
 
 import {
@@ -37,6 +37,7 @@ import {
 import { createJobIndex } from "./job-index.js";
 import { createMothership, explainJobSpent, jobLinkId } from "./mothership.js";
 import { MemorySecretStore } from "./secret-store.js";
+import { SESSION_ID_MAX } from "./session-store.js";
 import { MemoryRunStore } from "./store.js";
 import { createWakes, type WakeEnd } from "./wake.js";
 import { createStrut } from "./createStrut.js";
@@ -44,7 +45,8 @@ import { WorkspaceManager, type WorkspaceStore } from "./workspace.js";
 import type { LlmAuthContext } from "./llm.js";
 import { defineStep, flow, step, withUsage, type StepRegistry } from "./core.js";
 import { runWorkflow } from "./runner.js";
-import { mintDelegation, mintDelegationV1 } from "./test-util/mint-delegation.js";
+import { gatewayCheck, layersIn } from "./test-util/gateway-check.js";
+import { FORMATS, mintDelegation, mintDelegationV1 } from "./test-util/mint-delegation.js";
 
 let dataDir: string;
 beforeEach(async () => {
@@ -213,7 +215,7 @@ const ACTOR = "evan-cmx123";
 const orgPriv = randomBytes(32);
 orgPriv[0] = 1;
 const userPriv = randomBytes(32);
-const policy: Policy = { type: "single", key: { alg: "ecdsa-secp256k1-sha256", key: bytesToHex(ecdsaPublicKey(orgPriv)) } };
+const check = (token: string) => gatewayCheck(token, orgPriv);
 const policyV1: v1.Policy = { type: "single", key: { alg: "ecdsa-secp256k1-sha256", key: bytesToHex(ecdsaPublicKey(orgPriv)) } };
 
 const stepCtx = (over: Partial<LlmAuthContext> = {}): LlmAuthContext => ({
@@ -238,62 +240,120 @@ describe("job budget: the gateway", () => {
     else process.env["STRUT_RUN_MAX_COST_USD"] = savedCap;
   });
 
-  const build = async (o: { v1?: boolean; ceiling?: number; runCap?: number; grantsUrl?: string; fetch?: typeof globalThis.fetch } = {}) => {
+  const build = async (o: { mint?: (typeof FORMATS)[number]["mint"] | typeof mintDelegationV1; ceiling?: number; runCap?: number; grantsUrl?: string; fetch?: typeof globalThis.fetch } = {}) => {
     const ms = createMothership({ dataDir, store: new MemorySecretStore(), ...(o.grantsUrl ? { grantsUrl: o.grantsUrl, fetch: o.fetch } : {}) });
     const meta = o.runCap ? { active: "v1", versions: {}, maxRunCostUsd: o.runCap } : null;
     ms.mount({ app: new Hono(), workspace: { getWorkflowMetadata: async () => meta } as unknown as WorkspaceStore });
-    const d = o.v1
-      ? mintDelegationV1({ actor: ACTOR, orgPriv, userPriv, ...(o.ceiling ? { ceiling: o.ceiling } : {}) })
-      : mintDelegation({ actor: ACTOR, orgPriv, userPriv, ...(o.ceiling ? { ceiling: o.ceiling } : {}) });
+    const d = (o.mint ?? mintDelegation)({ actor: ACTOR, orgPriv, userPriv, ...(o.ceiling ? { ceiling: o.ceiling } : {}) });
     await ms.delegations.put(ACTOR, { macaroon: d.macaroon, delegationId: d.delegationId, apiKey: "vk", baseUrl: "https://gw.example", exp: d.exp });
     return { ms, d };
   };
 
-  it("a run with no job, or a job with no budget: the chain is as before — delegation, run, step", async () => {
-    const { ms } = await build();
-    const plain = verify((await ms.llmAuth(stepCtx()))!.headers!["x-macaroon"]!, policy, new Date());
-    assert.equal(plain.chain.length, 4);
-    const noBudget = verify((await ms.llmAuth(stepCtx({ budgetJob: "no-budget", runId: "2" })))!.headers!["x-macaroon"]!, policy, new Date());
-    assert.equal(noBudget.chain.length, 4);
+  for (const { name, mint } of FORMATS) describe(name, () => {
+    it("a run with no job, or a job with no budget: the chain is as before — delegation, run, step", async () => {
+      const { ms } = await build({ mint });
+      const plain = check((await ms.llmAuth(stepCtx()))!.headers!["x-macaroon"]!);
+      assert.equal(plain.chain.length, 4);
+      const noBudget = check((await ms.llmAuth(stepCtx({ budgetJob: "no-budget", runId: "2" })))!.headers!["x-macaroon"]!);
+      assert.equal(noBudget.chain.length, 4);
+    });
+
+    it("a job with a budget: a block of the job's own above the run, the same for every run, capped at the budget; the run capped at what is left", async () => {
+      const { ms, d } = await build({ mint });
+      const jobs = jobsCapability(dataDir);
+      await jobs.setBudget!("exp/1", 100);
+      await jobs.recordRun("exp/1", { workflow: "job", runId: "r-old" });
+      await recordJobRunCost(jobRoot(dataDir, "exp/1"), "r-old", 64);
+
+      const chainOf = async (runId: string) =>
+        check((await ms.llmAuth(stepCtx({ budgetJob: "exp/1", runId })))!.headers!["x-macaroon"]!).chain.map((l) => [l.run_id, l.max_cost_usd]);
+      const a = await chainOf("r-a");
+      assert.deepEqual(a.slice(1), [[d.delegationId, 10_000], [jobLinkId("exp/1"), 100], ["r-a", 36], ["r-a", 36]]);
+      assert.ok(!jobLinkId("exp/1").includes("/"), "no slash reaches a gateway route");
+      const b = await chainOf("r-b");
+      assert.deepEqual(b[2], a[2], "every run of the job shares the job's counter");
+
+      // The run's OWN recorded cost (a resume) is not taken off what it has left.
+      await jobs.recordRun("exp/1", { workflow: "job", runId: "r-a" });
+      await recordJobRunCost(jobRoot(dataDir, "exp/1"), "r-a", 30);
+      assert.equal((await chainOf("r-a"))[3]![1], 36);
+      // A raised budget links the run again: $136 left, so the run's own cap
+      // (the $100 default) is the smaller.
+      await jobs.setBudget!("exp/1", 200);
+      assert.deepEqual((await chainOf("r-a")).slice(2, 4), [[jobLinkId("exp/1"), 200], ["r-a", 100]]);
+    });
+
+    it("a job that has spent its budget gets no link: the call fails job_budget_spent: before it leaves", async () => {
+      const { ms } = await build({ mint });
+      const jobs = jobsCapability(dataDir);
+      await jobs.setBudget!("spent", 10);
+      await jobs.recordRun("spent", { workflow: "job", runId: "r1" });
+      await recordJobRunCost(jobRoot(dataDir, "spent"), "r1", 10);
+      await assert.rejects(() => ms.llmAuth(stepCtx({ budgetJob: "spent", runId: "r2" })), /^Error: job_budget_spent: job "spent" has spent \$10 of its \$10 budget/);
+    });
+
+    it("a grant made in a job's run sits under the job's link, capped at what is left", async () => {
+      const posted: Array<{ macaroon: string; max_cost_usd: number }> = [];
+      const fetch = (async (_url: string, init: RequestInit) => {
+        const body = JSON.parse(init.body as string);
+        posted.push(body);
+        return Response.json({ id: `pk-${posted.length}`, key: "sk", address: "https://gw.example/" });
+      }) as unknown as typeof globalThis.fetch;
+      const { ms } = await build({ mint, grantsUrl: "https://host.example/keys", fetch });
+      const jobs = jobsCapability(dataDir);
+      await jobs.setBudget!("pods", 20);
+      await jobs.recordRun("pods", { workflow: "job", runId: "r1" });
+      await recordJobRunCost(jobRoot(dataDir, "pods"), "r1", 5);
+      await ms.grants!.forPrincipal!(ACTOR, "pods").grant({ name: "pod", hours: 1 });
+      const chain = check(posted[0]!.macaroon).chain.map((l) => [l.run_id, l.max_cost_usd]);
+      assert.deepEqual(chain[2], [jobLinkId("pods"), 20]);
+      assert.equal(chain[3]![1], 15);
+      assert.equal(posted[0]!.max_cost_usd, 15, "the host holds the key to the same cap");
+      await recordJobRunCost(jobRoot(dataDir, "pods"), "r1", 25);
+      await assert.rejects(() => ms.grants!.forPrincipal!(ACTOR, "pods").grant({ name: "pod", hours: 1 }), /job_budget_spent:/);
+    });
   });
 
-  it("a job with a budget: a block of the job's own above the run, the same for every run, capped at the budget; the run capped at what is left", async () => {
-    const { ms, d } = await build();
-    const jobs = jobsCapability(dataDir);
-    await jobs.setBudget!("exp/1", 100);
-    await jobs.recordRun("exp/1", { workflow: "job", runId: "r-old" });
-    await recordJobRunCost(jobRoot(dataDir, "exp/1"), "r-old", 64);
+  describe("Baklava only", () => {
+    const { mint } = FORMATS[1];
 
-    const chainOf = async (runId: string) =>
-      verify((await ms.llmAuth(stepCtx({ budgetJob: "exp/1", runId })))!.headers!["x-macaroon"]!, policy, new Date()).chain.map((l) => [l.run_id, l.max_cost_usd]);
-    const a = await chainOf("r-a");
-    assert.deepEqual(a.slice(1), [[d.delegationId, 10_000], [jobLinkId("exp/1"), 100], ["r-a", 36], ["r-a", 36]]);
-    assert.ok(!jobLinkId("exp/1").includes("/"), "no slash reaches a gateway route");
-    const b = await chainOf("r-b");
-    assert.deepEqual(b[2], a[2], "every run of the job shares the job's counter");
+    it("less than a millionth of a dollar left is nothing left: job_budget_spent:, for a call and for a grant, and the host is asked for nothing", async () => {
+      const { ms } = await build({ mint, grantsUrl: "https://host.example/keys", fetch: (async () => assert.fail("asked the host")) as unknown as typeof globalThis.fetch });
+      const jobs = jobsCapability(dataDir);
+      await jobs.setBudget!("crumbs", 10);
+      await jobs.recordRun("crumbs", { workflow: "job", runId: "r1" });
+      await recordJobRunCost(jobRoot(dataDir, "crumbs"), "r1", 9.9999999);
+      await assert.rejects(() => ms.llmAuth(stepCtx({ budgetJob: "crumbs", runId: "r2" })), /^Error: job_budget_spent:/);
+      await assert.rejects(() => ms.grants!.forPrincipal!(ACTOR, "crumbs").grant({ name: "pod", hours: 1 }), /^Error: job_budget_spent:/);
+    });
 
-    // The run's OWN recorded cost (a resume) is not taken off what it has left.
-    await jobs.recordRun("exp/1", { workflow: "job", runId: "r-a" });
-    await recordJobRunCost(jobRoot(dataDir, "exp/1"), "r-a", 30);
-    assert.equal((await chainOf("r-a"))[3]![1], 36);
-    // A raised budget links the run again: $136 left, so the run's own cap
-    // (the $100 default) is the smaller.
-    await jobs.setBudget!("exp/1", 200);
-    assert.deepEqual((await chainOf("r-a")).slice(2, 4), [[jobLinkId("exp/1"), 200], ["r-a", 100]]);
-  });
+    it("a job's layer lasts as long as the delegation and passes on one less; the run's one less again, the step's nothing", async () => {
+      const { ms, d } = await build({ mint });
+      await jobsCapability(dataDir).setBudget!("exp/2", 1.5);
+      const layers = layersIn((await ms.llmAuth(stepCtx({ budgetJob: "exp/2" })))!.headers!["x-macaroon"]!);
+      assert.deepEqual(layers.map((l) => [l.proof, l.pass]), [["sign", 15], ["carry", 14], ["carry", 13], ["carry", 12], ["carry", 0]]);
+      assert.deepEqual(layers.slice(2).map((l) => l.terms), [
+        { run_id: jobLinkId("exp/2"), max_usd_micros: 1_500_000 },
+        { run_id: "1700000000000", max_usd_micros: 1_500_000 },
+        { run_id: "1700000000000", agent: "job.agent", max_usd_micros: 1_500_000 },
+      ]);
+      assert.equal(layers[2].until, Math.floor(Date.parse(d.exp) / 1000));
+      assert.equal(layers[3].until - layers[3].from, 8 * 3600);
+      assert.equal(layers[4].until, layers[3].until);
+    });
 
-  it("a job that has spent its budget gets no link: the call fails job_budget_spent: before it leaves", async () => {
-    const { ms } = await build();
-    const jobs = jobsCapability(dataDir);
-    await jobs.setBudget!("spent", 10);
-    await jobs.recordRun("spent", { workflow: "job", runId: "r1" });
-    await recordJobRunCost(jobRoot(dataDir, "spent"), "r1", 10);
-    await assert.rejects(() => ms.llmAuth(stepCtx({ budgetJob: "spent", runId: "r2" })), /^Error: job_budget_spent: job "spent" has spent \$10 of its \$10 budget/);
+    it("the longest job id there is, every other character a slash, is a name the gateway takes", async () => {
+      const { ms } = await build({ mint });
+      const job = `${"a/".repeat(59)}aa`;
+      assert.equal(job.length, SESSION_ID_MAX);
+      await jobsCapability(dataDir).setBudget!(job, 1);
+      assert.equal(check((await ms.llmAuth(stepCtx({ budgetJob: job })))!.headers!["x-macaroon"]!).chain[2]!.run_id, jobLinkId(job));
+    });
   });
 
   it("v1: the job's link narrows the delegation (never above its ceiling) and the run's narrows the job's", async () => {
     // A budget above the ceiling: the job's link stops at the ceiling.
-    const { ms } = await build({ v1: true, ceiling: 50, runCap: 20 });
+    const { ms } = await build({ mint: mintDelegationV1, ceiling: 50, runCap: 20 });
     const jobs = jobsCapability(dataDir);
     await jobs.setBudget!("exp", 80);
     let header = (await ms.llmAuth(stepCtx({ budgetJob: "exp" })))!.headers!["x-macaroon"]!;
@@ -315,32 +375,11 @@ describe("job budget: the gateway", () => {
   });
 
   it("v1, no workflow cap: the $100 default above a $50 ceiling is still refused — unless the job has less than that left", async () => {
-    const { ms } = await build({ v1: true, ceiling: 50 });
+    const { ms } = await build({ mint: mintDelegationV1, ceiling: 50 });
     await assert.rejects(() => ms.llmAuth(stepCtx()), /exceeds the delegation ceiling/);
     await jobsCapability(dataDir).setBudget!("small", 30);
     const header = (await ms.llmAuth(stepCtx({ budgetJob: "small", runId: "3" })))!.headers!["x-macaroon"]!;
     assert.deepEqual(v1.decodeMacaroon(header).attenuations.map((a) => a.caveats.max_cost_usd), [30, 30, 30]);
-  });
-
-  it("a grant made in a job's run sits under the job's link, capped at what is left", async () => {
-    const posted: Array<{ macaroon: string; max_cost_usd: number }> = [];
-    const fetch = (async (_url: string, init: RequestInit) => {
-      const body = JSON.parse(init.body as string);
-      posted.push(body);
-      return Response.json({ id: `pk-${posted.length}`, key: "sk", address: "https://gw.example/" });
-    }) as unknown as typeof globalThis.fetch;
-    const { ms } = await build({ grantsUrl: "https://host.example/keys", fetch });
-    const jobs = jobsCapability(dataDir);
-    await jobs.setBudget!("pods", 20);
-    await jobs.recordRun("pods", { workflow: "job", runId: "r1" });
-    await recordJobRunCost(jobRoot(dataDir, "pods"), "r1", 5);
-    await ms.grants!.forPrincipal!(ACTOR, "pods").grant({ name: "pod", hours: 1 });
-    const chain = verify(posted[0]!.macaroon, policy, new Date()).chain.map((l) => [l.run_id, l.max_cost_usd]);
-    assert.deepEqual(chain[2], [jobLinkId("pods"), 20]);
-    assert.equal(chain[3]![1], 15);
-    assert.equal(posted[0]!.max_cost_usd, 15, "the host holds the key to the same cap");
-    await recordJobRunCost(jobRoot(dataDir, "pods"), "r1", 25);
-    await assert.rejects(() => ms.grants!.forPrincipal!(ACTOR, "pods").grant({ name: "pod", hours: 1 }), /job_budget_spent:/);
   });
 
   it("the gateway's refusal naming the job's link reads job_budget_spent:; any other is left alone", () => {

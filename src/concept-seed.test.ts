@@ -631,6 +631,14 @@ for (const tb of testBackends()) {
     it("a server that changes roots moves Goals and Recent Events under the new one, and what a person wrote stays where it is", async () => {
       const personal = byName(await seedConcepts(b, [PERSONAL_CONCEPTS, MEMORY_CONCEPTS]));
       const [old, goals, events] = [personal["Personal"]!.ref_id!, personal["Goals"]!.ref_id!, personal["Recent Events"]!.ref_id!];
+      /** When each of the two was put under a root, as its link there says. */
+      const dated = async (root: string) => {
+        const { edges } = (await b.tx((tx) => b.edgeEngine.liveEdgesOf(tx, root, "PARENT_OF", true)))!;
+        return Object.fromEntries(edges.filter((e) => e.other === goals || e.other === events).map((e) => [e.other, Number(e.props["date_added_to_graph"] ?? e.props["created_at"])]));
+      };
+      const was = await dated(old);
+      assert.equal(Object.values(was).filter((at) => at > 0).length, 2);
+      await new Promise((r) => setTimeout(r, 5));
       const own = async (name: string, parent: string) => {
         const { ref_id } = await b.nodes.write({ type: "Concept", data: { name, docs: name } }, "create");
         await b.edges.write({ edge: "PARENT_OF", source_ref_id: parent, target_ref_id: ref_id });
@@ -646,6 +654,7 @@ for (const tb of testBackends()) {
         assert.deepEqual(await children(out["Organization"]!.ref_id!), [goals, events].sort(), `${boot} boot`);
         assert.deepEqual(await children(old), [routine], `${boot} boot: the former root keeps what was written under it, and neither of the two`);
         assert.deepEqual([await children(goals), await children(work)], [[goal], [goals]]);
+        assert.deepEqual(await dated(out["Organization"]!.ref_id!), was, `${boot} boot: under it since they were under the former one`);
       }
       const back = byName(await seedConcepts(b, [PERSONAL_CONCEPTS, MEMORY_CONCEPTS]));
       assert.deepEqual(await children(old), [routine, goals, events].sort(), "and back again");
@@ -789,6 +798,24 @@ for (const tb of testBackends()) {
       await b.edges.write({ edge: "PARENT_OF", source_ref_id: root, target_ref_id: foreign });
       await seedConcepts(b, [set()]);
       assert.deepEqual(await children(root), [child, foreign].sort());
+    });
+
+    it("a page whose file names another parent is moved: its new link is dated as the one it leaves", async () => {
+      await page("Root", "r");
+      await page("Other", "o");
+      await page("Child", "c", { parent: "Root" });
+      const out = byName(await seedConcepts(b, [set()]));
+      const made = async (ref_id: string) => {
+        const at = (await b.tx((tx) => b.edgeEngine.liveEdgesOf(tx, ref_id, "PARENT_OF", true)))!.edges.map((e) => e.props["date_added_to_graph"] ?? e.props["created_at"]);
+        return at.map((x) => typeof x === "number" && x);
+      };
+      const [root, other] = [out["Root"]!.ref_id!, out["Other"]!.ref_id!];
+      const was = await made(root);
+      assert.equal(was.length, 1);
+      await new Promise((r) => setTimeout(r, 5));
+      await page("Child", "c", { parent: "Other" });
+      await seedConcepts(b, [set()]);
+      assert.deepEqual([await made(root), await made(other)], [[], was]);
     });
 
     it("retires a file's page only while it still carries that file's stamp", async () => {

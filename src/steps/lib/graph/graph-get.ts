@@ -108,7 +108,7 @@ export default defineStep({
 export async function conceptVersion(b: GraphBackend, raw: { ref_id: string; node_type?: string }, tree: boolean): Promise<{ version?: string; treeVersion?: string }> {
   if (raw.node_type !== "Concept") return {};
   try {
-    const g = { query: boundsOf(b)?.query ?? b.query.bind(b), dialect: b.dialect };
+    const g = { query: boundsOf(b)?.whole ?? b.query.bind(b), dialect: b.dialect };
     const [version, treeVersion] = await Promise.all([readConceptVersion(g, raw.ref_id), tree ? readConceptTreeVersion(g, raw.ref_id) : null]);
     return { ...(version ? { version } : {}), ...(treeVersion ? { treeVersion } : {}) };
   } catch {
@@ -170,7 +170,9 @@ const cutDescription = (d: string) => (d.length > CHILD_DESCRIPTION_MAX ? `${d.s
  * the page. So a server with no graph still has the pages its agents'
  * instructions are (`context/concept` reads through here), and the pages
  * under them open with the same call. `ref_id` is the file's (`file:…`),
- * which only this lookup takes.
+ * which only this lookup takes. In a test on a past job, a page the graph
+ * holds and the job had not is not answered from its file either
+ * (`conceptFilesAsOf`, src/job-case.ts).
  */
 async function shipped(cfg: Lookup, ctx: StepContext<StrutCapabilities> | undefined): Promise<unknown | undefined> {
   const files = ctx?.services?.conceptFiles;
