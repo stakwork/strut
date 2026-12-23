@@ -978,7 +978,9 @@ index. A change in this area updates this file, not AGENTS.md.
   `context/recent` puts in the turn beside this. Each thing kept is one
   line: what it is, its name, its one line, an app's sentence about its last
   seven days (`usage_week`, when the app has it; never in a run that carries
-  a past-job case's cut, `ctx.trial.cut`, since it is about today), whose it is (its `owner`,
+  a past-job case's cut, `ctx.trial.cut`, since it is about today), a job's
+  id (`job <id>`, what `job/get` takes, as a line of `Recent Jobs` gives it),
+  whose it is (its `owner`,
   the person its own `…_BY` link names, or who STARTED it), its date (an app's
   is its live version's: its use is written on its node every day) and its
   ref. The most relevant Concepts that fit whole (2,000 characters) come with
@@ -1000,7 +1002,13 @@ index. A change in this area updates this file, not AGENTS.md.
   walk's first decision. Until 2026-12-23 those reads came after the root and
   on the pick's own time, which was gone before the first decision in most
   real turns. The step now ends up to a second after the turn's other opening
-  steps.
+  steps: up to six decisions at 0.2 to 0.3 s each, one after another, and the
+  reads between them.
+
+  *Why Recent Work stays beside it.* A pick answers "which one", a list
+  "which ones". Asked which apps are for finance, the pick kept the best
+  match alone, and the assistant started a job to find the rest; with
+  `Recent Apps` in the prompt it answered at once.
   Defaults, each an input of the step: `maxHops` 6, `maxNodes` 12 lines (30
   at most), `maxMs` 3000, `inline` 3.
 

@@ -253,6 +253,10 @@ pages" came back as tests and a function named `page`.
     types. Its keyword half cannot: the FTS extension reads no projected
     graph, and a file has one keyword index over every node. There the
     keyword half drops them after the read.
+- **A LadybugDB file pays for each column a query names**, about 200 for a
+  whole node, more than for the rows it reads. So `neighbors` reads the node
+  it starts from once, after its edges: on every row beside the other end it
+  doubled the time (50 ms against 19 for one direction, 2026-12-23).
 - **A LadybugDB file's keyword half asks once per word.** Its reads wait in
   one line, so a search asks all of a message's words at once, and a search
   by type (or with `exclude_types`, `domains`, `exclude`, `linked`) reads each

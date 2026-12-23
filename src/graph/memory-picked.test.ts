@@ -186,7 +186,7 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
 
     const line = (name: string) => out.text.split("\n").find((l) => l.startsWith("- ") && l.includes(`"${name}"`));
     assert.match(line("Checkout desk")!, new RegExp(`^- app "Checkout desk" \\(checkout\\): Where orders are paid\\. \\(Ada Park's, \\d{4}-\\d\\d-\\d\\d, ref ${refs["app"]}\\)$`));
-    assert.match(line("Tidy the invoices")!, new RegExp(`^- job "Tidy the invoices": Sorted by month\\. \\(started by Ada Park, 2025-12-18, ref ${refs["job"]}\\)$`));
+    assert.match(line("Tidy the invoices")!, new RegExp(`^- job "Tidy the invoices": Sorted by month\\. \\(job j1, started by Ada Park, 2025-12-18, ref ${refs["job"]}\\)$`));
     assert.match(line("Shipping")!, /^- Concept "Shipping": How parcels go out\. \(\d{4}-\d\d-\d\d, ref /);
     assert.equal(line("Ada Park"), undefined, "not kept, not a line");
     assert.equal(line("Organization"), undefined, "the root is the part always loaded, never a line");
@@ -302,7 +302,7 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
   it("one read that hangs after the walk takes its own part of the pick and no more: a page's text always comes", async () => {
     const versionless = new Proxy(b, { get: (g: any, k) => (k === "query" ? (c: string, p: any) => (p?.ref === refs["refunds"] ? new Promise(() => {}) : g.query(c, p)) : typeof g[k] === "function" ? g[k].bind(g) : g[k]) });
     const cases = [
-      ["whose the job is", hung("neighbors", (_ref, p) => p?.node_types?.[0] === "Person"), (text: string) => /- job "Tidy the invoices": Sorted by month\. \(2025-12-18, ref /.test(text), true],
+      ["whose the job is", hung("neighbors", (_ref, p) => p?.node_types?.[0] === "Person"), (text: string) => /- job "Tidy the invoices": Sorted by month\. \(job j1, 2025-12-18, ref /.test(text), true],
       ["a page's version", versionless, (text: string) => text.includes("REFUND DOCS"), false],
     ] as const;
     for (const [what, graph, holds, versioned] of cases) {

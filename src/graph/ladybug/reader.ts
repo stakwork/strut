@@ -412,23 +412,24 @@ export class LadybugReader implements GraphReader {
       params["edge_types"] = p.edge_types.map((e) => e.replace(/[<>]/g, ""));
       where.push("label(r) IN $edge_types");
     }
-    const [pn, ps] = [await this.project("node"), await this.project("source")];
+    const pn = await this.project("node");
+    // The source is read once, after: on the rows, its 200 or so columns
+    // make each half take two to three times as long.
     const half = async (dir: "forward" | "reverse"): Promise<Row[]> =>
       this.engine.query(
         `MATCH (source:Node {ref_id: $ref_id})${dir === "forward" ? "-[r]->" : "<-[r]-"}(node:Node)
          WHERE ${where.join(" AND ")}
-         RETURN label(r) AS type, r AS rel, ${pn} AS node, ${ps} AS source`,
+         RETURN label(r) AS type, r AS rel, ${pn} AS node`,
         params,
       );
     const dirs: Array<"forward" | "reverse"> = p.direction ? [p.direction] : ["forward", "reverse"];
-    type Edge = { type: string; props: Record<string, unknown>; src: string; tgt: string; node: HitNode; source: HitNode };
+    type Edge = { type: string; props: Record<string, unknown>; src: string; tgt: string; node: HitNode };
     let rels: Edge[] = [];
     for (const dir of dirs) {
       for (const r of await half(dir)) {
         const node = hitNode(r["node"]);
-        const source = hitNode(r["source"]);
-        const [src, tgt] = dir === "forward" ? [refIdOf(source), refIdOf(node)] : [refIdOf(node), refIdOf(source)];
-        rels.push({ type: String(r["type"]), props: (r["rel"] as Record<string, unknown>) ?? {}, src, tgt, node, source });
+        const [src, tgt] = dir === "forward" ? [ref_id, refIdOf(node)] : [refIdOf(node), ref_id];
+        rels.push({ type: String(r["type"]), props: (r["rel"] as Record<string, unknown>) ?? {}, src, tgt, node });
       }
     }
     if (rels.length === 0) return { nodes: [], edges: [] };
@@ -436,9 +437,10 @@ export class LadybugReader implements GraphReader {
     // engine's order among equals.
     rels = rels.map((e, i) => [e, i] as const).sort(([a, i], [b, j]) => (Number(b.props["importance"]) || 0) - (Number(a.props["importance"]) || 0) || i - j).map(([e]) => e);
     if (p.limit && p.limit > 0) rels = rels.slice(0, p.limit);
+    const source = await this.engine.query(`MATCH (source:Node {ref_id: $ref_id}) RETURN ${await this.project("source")} AS node`, { ref_id });
     const nodes: NodeEnvelope[] = [];
     const seen = new Set<string>();
-    for (const n of [...rels.map((e) => e.node), rels[0]!.source]) {
+    for (const n of [...rels.map((e) => e.node), ...source.map((r) => hitNode(r["node"]))]) {
       const id = refIdOf(n);
       if (!id || seen.has(id)) continue;
       seen.add(id);

@@ -59,6 +59,7 @@ export const PICKED = {
  *  line about one tells a reader nothing. */
 export const LOG_TYPES = ["StrutRun", "StrutAgentSession", "StrutToolCall", "StrutChat", "StrutTurn", "StrutWorkflowStep"];
 const APP_TYPE = "StrutApp";
+const JOB_TYPE = "StrutJob";
 /** A step matches the plain words of any message, and a turn has its own as
  *  tools: the search leaves them out, and a hop still reaches one from the
  *  workflow that uses it. */
@@ -84,6 +85,8 @@ export interface PickedItem {
   text?: string;
   /** How much it was used lately, a sentence. */
   use?: string;
+  /** A job's id: what `job/get` takes, as a line of Recent Jobs gives it. */
+  job?: string;
   /** Whose it is, in words ("Kate's", "started by Kate"). */
   whose?: string;
   /** Epoch ms. */
@@ -107,10 +110,10 @@ export function kindWords(type: string): string {
     .toLowerCase();
 }
 
-/** One line: what it is, its name, its one line, its use, whose, its date, its ref. */
+/** One line: what it is, its name, its one line, its use, a job's id, whose, its date, its ref. */
 export function pickedLine(i: PickedItem): string {
   const said = [i.text, i.use].filter(Boolean).map((s) => (/[.!?…]$/.test(s!) ? s! : `${s}.`)).join(" ");
-  const about = [i.whose, i.at ? new Date(i.at).toISOString().slice(0, 10) : undefined, `ref ${i.ref_id}`].filter(Boolean).join(", ");
+  const about = [i.job ? `job ${i.job}` : undefined, i.whose, i.at ? new Date(i.at).toISOString().slice(0, 10) : undefined, `ref ${i.ref_id}`].filter(Boolean).join(", ");
   return `- ${kindWords(i.node_type)} "${i.title}"${i.name ? ` (${i.name})` : ""}${said ? `: ${said}` : ""} (${about})`;
 }
 
@@ -325,6 +328,7 @@ async function itemOf(b: GraphBackend, ctx: Ctx, n: WalkOutput["nodes"][number],
   const title = cut(flat(nodeTitle(p, schema?.title_key) || n.name || n.ref_id), PICKED.textMax);
   const name = string(p["name"]);
   const text = string(p[schema?.description_key || "description"]);
+  const job = n.node_type === JOB_TYPE ? string(p["job_id"]) : undefined;
   // Rewritten as the days pass: in a past job's case it says what came after that job.
   const use = app && !ctx.trial?.cut ? string(p[PICKED.use]) : undefined;
   // A job says when it was last worked on (epoch seconds); any other node when it last changed.
@@ -338,6 +342,7 @@ async function itemOf(b: GraphBackend, ctx: Ctx, n: WalkOutput["nodes"][number],
     ...(name && flat(name) !== title ? { name: cut(flat(name), PICKED.textMax) } : {}),
     ...(text && flat(text) !== title ? { text: cut(flat(text), PICKED.textMax) } : {}),
     ...(use ? { use: cut(flat(use), PICKED.textMax) } : {}),
+    ...(job ? { job: flat(job) } : {}),
     ...(whose ? { whose } : {}),
     ...(at ? { at } : {}),
     ...(docs ? { docs } : {}),
