@@ -6,9 +6,9 @@
 
 sha256 `ea034d07af150e2286dddb025eab7b869ce6995737230b49496cae7b73feceae`
 
-It is a copy because that repo is private: the image build and CI could not
-fetch it. **Never change it here:** change it there, then copy again. Once it is
-public, a normal dependency replaces this folder.
+It is a copy because the package is not published on npm. **Never change it
+here:** change it there, then copy again. Once it is published, a normal
+dependency replaces this folder.
 
 `src/mothership.ts` uses it, to hold and extend delegations in that format.
 
