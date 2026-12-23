@@ -11,6 +11,9 @@
  *   - Package fencing in `src/packages/fence.ts` restricts `node/add-claim` and
  *     `node/verify` (for both workflows and custom steps) to graph types declared in
  *     that package's `graph/*.yaml`.
+ *   - `node/claims`, `node/attach-claim` and `node/remove-claim` read, share and take
+ *     off a node's claims behind the same fence, changing only which claims are about
+ *     the node named.
  */
 import { describe, it, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
@@ -35,6 +38,9 @@ import { parseTypeFile } from "../packages/graph-types.js";
 import { registerTypes } from "../apps/graph-types.js";
 import nodeAddClaim from "../steps/lib/node/add-claim.js";
 import nodeVerify from "../steps/lib/node/verify.js";
+import nodeClaimsStep from "../steps/lib/node/claims.js";
+import nodeAttachClaim from "../steps/lib/node/attach-claim.js";
+import nodeRemoveClaim from "../steps/lib/node/remove-claim.js";
 import type { GraphBackend } from "./backend.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
 import { testBackends } from "./test-util.js";
@@ -95,6 +101,9 @@ for (const tb of testBackends()) describe(`writable & verifiable node claims on 
       ...coreRegistry(),
       [nodeAddClaim.type]: nodeAddClaim,
       [nodeVerify.type]: nodeVerify,
+      [nodeClaimsStep.type]: nodeClaimsStep,
+      [nodeAttachClaim.type]: nodeAttachClaim,
+      [nodeRemoveClaim.type]: nodeRemoveClaim,
     } as StepRegistry;
     const getRegistry = async () => registry;
     claims = buildClaimsAuthoring({ graph: backend, workspace: ws, getRegistry });
@@ -502,5 +511,129 @@ for (const tb of testBackends()) describe(`writable & verifiable node claims on 
     // A person still writes them.
     const byPerson = await claims.addClaim({ subjects: [{ kind: "node", name: "EnvTask/sample-1" }], text: "A person's claim", checks: execCheck("person") }, { publisher: "person", scoped: false });
     assert.ok("ok" in byPerson, JSON.stringify(byPerson));
+  });
+
+  it("lets a package read, share and take off the Claims on its declared nodes, each node keeping its own status, and never reach past the node it names", async () => {
+    const pkgRoot = join(dir, "pkgs-manage");
+    const flow = (type: string, config: string[]) => ["steps:", "  - id: s", `    type: ${type}`, "    config:", ...config.map((l) => `      ${l}`)].join("\n") + "\n";
+    const NODE = 'node: "{{ input.node }}"';
+    const CLAIM = 'claim: "{{ input.claim }}"';
+    const manage = {
+      "workflows/list.yaml": flow("node/claims", [NODE]),
+      "workflows/attach.yaml": flow("node/attach-claim", [NODE, CLAIM]),
+      "workflows/remove.yaml": flow("node/remove-claim", [NODE, CLAIM]),
+    };
+    await writeFiles(join(pkgRoot, "keeper"), {
+      "strut.yaml": `package: acme/keeper\nversion: 0.1.0\n`,
+      "graph/EnvTask.yaml": ENVTASK_YAML,
+      "workflows/add.yaml": flow("node/add-claim", [NODE, 'text: "{{ input.text }}"', 'checks: "{{ input.checks }}"']),
+      "workflows/verify.yaml": flow("node/verify", [NODE, 'version: "{{ input.version }}"', 'input: "{{ input.checkInput }}"']),
+      ...manage,
+    });
+    await writeFiles(join(pkgRoot, "outsider"), {
+      "strut.yaml": `package: acme/outsider\nversion: 0.1.0\n`,
+      "graph/OtherType.yaml": OTHERTYPE_YAML,
+      ...manage,
+    });
+    const installDeps = { workspace: ws, cache: packageCache(join(dir, "cache-manage")), graph: backend, claims, getRegistry: async () => registry };
+    await installPackage(installDeps, `file:${join(pkgRoot, "keeper")}`);
+    await installPackage(installDeps, `file:${join(pkgRoot, "outsider")}`);
+    backend.schemas.invalidate();
+    for (const name of ["a", "b"]) await backend.nodes.write({ type: "EnvTask", data: { name, domain: "legal" } }, "upsert");
+    await backend.nodes.write({ type: "OtherType", data: { name: "o-1" } }, "upsert");
+
+    const nodeClaims = nodeClaimsCapability({ claims, verifier, workspace: ws });
+    const services = { dataDir: dir, graph: backend, shell: shellCapability(), artifacts: artifactsCapability(dir), nodeClaims };
+    const run = async (name: string, input: Record<string, unknown>) => runWorkflow(await ws.getWorkflow(name), input, registry, { store, workspace: ws, services, workflowName: name });
+    const ok = async <T>(name: string, input: Record<string, unknown>): Promise<T> => {
+      const r = await run(name, input);
+      assert.equal(r.status, "success", `${name}: ${r.error?.message}`);
+      return r.output as T;
+    };
+    type Listed = { node: string; claims: Array<{ id: string; text: string; speaker?: string; status: string; checks: Array<{ name: string; type?: string }> }> };
+    const listed = (node: string) => ok<Listed>("acme/keeper/list", { node });
+    const execCheck = (name: string) => [{ type: "exec", name, config: { cmd: "test", args: ["{{ input.ok }}", "=", "yes"] } }];
+
+    // 1. What it wrote on a node reads back, with its checks and its status.
+    const { id: claim } = await ok<{ id: string }>("acme/keeper/add", { node: "EnvTask/a", text: "Pages are in order", checks: execCheck("order") });
+    const onA = await listed("EnvTask/a");
+    assert.equal(onA.node, "EnvTask/a");
+    assert.deepEqual(onA.claims.map((c) => [c.id, c.text, c.speaker, c.status]), [[claim, "Pages are in order", "acme/keeper", "unknown"]]);
+    assert.deepEqual(onA.claims[0]!.checks.map((k) => [k.name, k.type]), [["order", "exec"]]);
+    assert.deepEqual((await listed("EnvTask/b")).claims, []);
+
+    // 2. Shared with a second node, never copied: one claim, and each node its own status.
+    assert.deepEqual(await ok("acme/keeper/attach", { node: "EnvTask/b", claim }), { ok: true, id: claim, attached: true });
+    assert.deepEqual(await ok("acme/keeper/attach", { node: "EnvTask/b", claim }), { ok: true, id: claim, attached: false });
+    await ok("acme/keeper/verify", { node: "EnvTask/b", version: "v1", checkInput: { ok: "yes" } });
+    assert.deepEqual((await listed("EnvTask/b")).claims.map((c) => [c.id, c.status]), [[claim, "supported"]]);
+    assert.deepEqual((await listed("EnvTask/a")).claims.map((c) => [c.id, c.status]), [[claim, "unknown"]]);
+
+    // 3. The fence holds for every one of them: another package's workflows reach none of EnvTask's claims,
+    // and this one shares nothing onto a type it does not declare.
+    for (const name of ["acme/outsider/list", "acme/outsider/attach", "acme/outsider/remove"]) {
+      const r = await run(name, { node: "EnvTask/a", claim });
+      assert.equal(r.status, "error", name);
+      assert.match(r.error?.message ?? "", /node_claims_fenced:.*acme\/outsider.*declares only OtherType.*EnvTask/, name);
+    }
+    const cross = await run("acme/keeper/attach", { node: "OtherType/o-1", claim });
+    assert.equal(cross.status, "error");
+    assert.match(cross.error?.message ?? "", /node_claims_fenced:.*acme\/keeper.*declares only EnvTask.*OtherType/);
+
+    // 4. Taken off one node, a shared claim stays on the other; off its last node, it is retired (never deleted).
+    assert.deepEqual(await ok("acme/keeper/remove", { node: "EnvTask/b", claim }), { ok: true, id: claim, retired: false });
+    assert.deepEqual((await listed("EnvTask/b")).claims, []);
+    assert.deepEqual((await listed("EnvTask/a")).claims.map((c) => c.id), [claim]);
+    const again = await run("acme/keeper/remove", { node: "EnvTask/b", claim });
+    assert.equal(again.status, "error");
+    assert.match(again.error?.message ?? "", /is not on EnvTask\/b/);
+    assert.deepEqual(await ok("acme/keeper/remove", { node: "EnvTask/a", claim }), { ok: true, id: claim, retired: true });
+    assert.deepEqual((await listed("EnvTask/a")).claims, []);
+    assert.deepEqual((await claims.reader.claimsFor({ kind: "node", name: "EnvTask/a" }, { includeRetired: true })).map((c) => c.id), [claim]);
+    const dead = await run("acme/keeper/attach", { node: "EnvTask/b", claim });
+    assert.equal(dead.status, "error", "a retired claim is not shared");
+
+    // 5. A claim a person put on its node and on another package's too: taking it off here leaves it there,
+    // and one that is only there is not this package's to take off.
+    const PERSON = { publisher: "person", scoped: false };
+    const theirs = await claims.addClaim({ subjects: [{ kind: "node", name: "OtherType/o-1" }], text: "A person's rule", checks: execCheck("rule") }, PERSON);
+    assert.ok("ok" in theirs, JSON.stringify(theirs));
+    const notHere = await run("acme/keeper/remove", { node: "EnvTask/a", claim: theirs.id });
+    assert.equal(notHere.status, "error");
+    assert.match(notHere.error?.message ?? "", /is not on EnvTask\/a/);
+    assert.ok("ok" in (await claims.attachClaim(theirs.id, { kind: "node", name: "EnvTask/a" }, PERSON)));
+    assert.deepEqual(await ok("acme/keeper/remove", { node: "EnvTask/a", claim: theirs.id }), { ok: true, id: theirs.id, retired: false });
+    const stillThere = await claims.listClaims({ kind: "node", name: "OtherType/o-1" });
+    assert.ok("ok" in stillThere && stillThere.claims.some((c) => c.id === theirs.id), "the claim stays on the other package's node");
+
+    // 6. A custom step behind `fenceStep` holds the same three, bound to its own package; an agent that calls it
+    // as a tool speaks as the AI, and takes off only the claims the AI wrote.
+    const step = defineStep({
+      type: "acme/keeper/manage",
+      input: z.object({ op: z.enum(["add", "list", "attach", "remove"]), node: z.string(), claim: z.string().optional() }),
+      output: z.any(),
+      async run(cfg, ctx: StepContext<any>) {
+        const cap = ctx.services.nodeClaims;
+        if (cfg.op === "add") return cap.addClaim({ node: cfg.node, text: "Written through the step", checks: execCheck("step") });
+        if (cfg.op === "list") return cap.list({ node: cfg.node });
+        return cfg.op === "attach" ? cap.attach({ node: cfg.node, claim: cfg.claim }) : cap.remove({ node: cfg.node, claim: cfg.claim });
+      },
+    }) as AnyStepDef;
+    const fenced = fenceStep(step, { package: "acme/keeper", secrets: [], graphTypes: ["EnvTask"] });
+    const ctx = { runId: "r-step", path: "wf/manage", scope: {}, input: {}, emit: async () => {}, services } as unknown as StepContext<any>;
+    const asAgent = { ...ctx, agentTool: true } as StepContext<any>;
+    for (const op of ["list", "attach", "remove"] as const) {
+      await assert.rejects(() => fenced.run({ op, node: "OtherType/o-1", claim: theirs.id }, ctx), /node_claims_fenced: acme\/keeper\/manage came from the package acme\/keeper, which declares only EnvTask/, op);
+    }
+    const byPackage = (await fenced.run({ op: "add", node: "EnvTask/a" }, ctx)) as { id: string };
+    const byAgent = (await fenced.run({ op: "add", node: "EnvTask/a" }, asAgent)) as { id: string };
+    const viaStep = (await fenced.run({ op: "list", node: "EnvTask/a" }, ctx)) as { ok: true } & Listed;
+    assert.deepEqual(viaStep.claims.map((c) => [c.id, c.speaker]).sort(), [[byPackage.id, "acme/keeper"], [byAgent.id, "ai"]].sort());
+    assert.deepEqual(await fenced.run({ op: "attach", node: "EnvTask/b", claim: byPackage.id }, asAgent), { ok: true, id: byPackage.id, attached: true });
+    const refused = (await fenced.run({ op: "remove", node: "EnvTask/a", claim: byPackage.id }, asAgent)) as { error?: string };
+    assert.match(refused.error ?? "", /written by "acme\/keeper": a model takes off a node only the claims it wrote/);
+    assert.deepEqual(await fenced.run({ op: "remove", node: "EnvTask/a", claim: byAgent.id }, asAgent), { ok: true, id: byAgent.id, retired: true });
+    assert.deepEqual(await fenced.run({ op: "remove", node: "EnvTask/a", claim: byPackage.id }, ctx), { ok: true, id: byPackage.id, retired: false });
+    assert.deepEqual((await listed("EnvTask/b")).claims.map((c) => c.id), [byPackage.id]);
   });
 });

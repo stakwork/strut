@@ -87,7 +87,14 @@ export function carriesApiKey(c: Context): boolean {
 // (the gate, `requireApiKey`, scope `full` unless narrowed) and names its
 // actor itself, whatever its headers say — the browser never holds a credential.
 
-const IN_PROCESS = new WeakMap<Request, { actor?: string; scope?: Scope }>();
+/** `look`: the page `app/look` opened (`lookRequest`). */
+interface InProcess {
+  actor?: string;
+  scope?: Scope;
+  look?: true;
+}
+
+const IN_PROCESS = new WeakMap<Request, InProcess>();
 
 /** Mark `req` as strut's own, made for `actor` (default scope `"full"`); returns it. */
 export function inProcessRequest(req: Request, actor?: string, scope?: Scope): Request {
@@ -95,8 +102,17 @@ export function inProcessRequest(req: Request, actor?: string, scope?: Scope): R
   return req;
 }
 
-/** The mark `inProcessRequest` left on this request, if any. */
-export function inProcessOf(c: Context): { actor?: string; scope?: Scope } | undefined {
+/** Mark `req` as made by the page of an app LOOK, shown to `actor`: with the
+ *  role that person has here, a member's unless they are an admin. The gate
+ *  holds it to what a member's page calls, whichever it is, and the app door
+ *  to reads where an admin's rights are used (src/apps/tools.ts `look`). */
+export function lookRequest(req: Request, actor?: string, admin?: boolean): Request {
+  IN_PROCESS.set(req, { ...(actor ? { actor } : {}), scope: admin === true ? "full" : "member", look: true });
+  return req;
+}
+
+/** The mark `inProcessRequest` or `lookRequest` left on this request, if any. */
+export function inProcessOf(c: Context): InProcess | undefined {
   return IN_PROCESS.get(c.req.raw);
 }
 

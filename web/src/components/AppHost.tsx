@@ -18,7 +18,7 @@ import { CameraSheet } from "./CameraSheet";
 import { LiveVideoLayer } from "./LiveVideoLayer";
 import type { LiveVideoSpots } from "../live-video";
 import { CAMERA_KEEP_OPEN_MS, staysOpen } from "../camera-pile";
-import type { CameraActionResult, CameraCapture, CameraPhoto, CameraScanResult } from "@strut/kit/camera";
+import type { CameraActionResult, CameraCapture, CameraPhoto, CameraScanResult, CameraUndoLastResult } from "@strut/kit/camera";
 import { SignInSheet } from "./SignInSheet";
 import { WithdrawSheet } from "./WithdrawSheet";
 import { useHostWords } from "../use-host-words";
@@ -172,7 +172,7 @@ export function AppHost(props: {
   /** The photo the page asked for (@strut/kit/camera), and where it goes.
    *  `ask` counts the page's asks; a photo handed over at once (`review:
    *  false`) leaves the sheet up for the next ask (../camera-pile). */
-  const [camera, setCamera] = useState<(CameraCapture & { app: string; ask: number; done: (p: CameraPhoto | CameraActionResult | CameraScanResult | null) => void }) | null>(null);
+  const [camera, setCamera] = useState<(CameraCapture & { app: string; ask: number; done: (p: CameraPhoto | CameraActionResult | CameraScanResult | CameraUndoLastResult | null) => void }) | null>(null);
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
   const cameraAsks = useRef(0);
@@ -318,7 +318,7 @@ export function AppHost(props: {
             // after each photo, the next ask taking it over, so the camera
             // never blinks between pages and the pile of shots stays in sight.
             onCapture: (params) =>
-              new Promise<CameraPhoto | CameraActionResult | CameraScanResult | null>((resolve) => {
+              new Promise<CameraPhoto | CameraActionResult | CameraScanResult | CameraUndoLastResult | null>((resolve) => {
                 clearTimeout(cameraLinger.current);
                 cameraRef.current?.done(null);
                 const ask = ++cameraAsks.current;
@@ -673,6 +673,7 @@ export function AppHost(props: {
           {...(camera.actions ? { actions: camera.actions } : {})}
           {...(camera.scan ? { scan: camera.scan } : {})}
           {...(camera.autoShutter ? { autoShutter: camera.autoShutter } : {})}
+          {...(camera.pileReview ? { pileReview: true } : {})}
           onDone={camera.done}
           {...(camera.title ? { title: camera.title } : {})}
         />

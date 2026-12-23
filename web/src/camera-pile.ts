@@ -42,10 +42,69 @@ export const CARD_WIDTH = 300;
 export const CARD_HEIGHT = 400;
 
 /** Whether the sheet stays up after this answer: a photo the shutter handed
- *  over at once (`review: false`), the next one likely asked for at once.
- *  Never after a cancel, an action's tap, a code read, or a reviewed photo. */
+ *  over at once (`review: false`), or an undo-last signal (`{ undoLast: true }`),
+ *  the next ask coming right after. Never after a cancel, an action's tap, a
+ *  code read, or a reviewed photo. */
 export function staysOpen(capture: { review: boolean }, answer: unknown): boolean {
-  return !capture.review && typeof answer === "object" && answer !== null && typeof (answer as { data?: unknown }).data === "string";
+  if (capture.review || typeof answer !== "object" || answer === null) return false;
+  const a = answer as { data?: unknown; undoLast?: unknown };
+  return typeof a.data === "string" || a.undoLast === true;
+}
+
+/** One card in the bottom-right pile: newest last, `fly` while landing. */
+export interface PileCard {
+  id: number;
+  src: string;
+  fly: { x: number; y: number; s: number } | null;
+}
+
+/** Pure state for tapping the pile to preview & optionally delete the single
+ *  most recent shot (`pileReview: true`). */
+export interface PilePreviewState {
+  /** The card currently shown in the full-screen preview overlay, or null. */
+  previewing: PileCard | null;
+  /** True after a new shot lands on the pile; becomes false once that last shot
+   *  is deleted so earlier shots in the pile cannot be deleted until another
+   *  shot is taken. */
+  canUndoLast: boolean;
+}
+
+export function initialPilePreview(): PilePreviewState {
+  return { previewing: null, canUndoLast: false };
+}
+
+/** A new shot was added to the pile: the newest card can now be previewed/deleted. */
+export function onPileShotAdded(state: PilePreviewState): PilePreviewState {
+  return state.canUndoLast ? state : { ...state, canUndoLast: true };
+}
+
+/** Whether the bottom-right pile is tappable right now. */
+export function canOpenPilePreview(enabled: boolean, pile: readonly PileCard[], state: PilePreviewState): boolean {
+  return enabled && pile.length > 0 && state.canUndoLast && !state.previewing;
+}
+
+/** Tap the pile: open the full-screen preview of the single most recent shot. */
+export function openPilePreview(pile: readonly PileCard[], state: PilePreviewState): PilePreviewState {
+  if (!pile.length || !state.canUndoLast || state.previewing) return state;
+  return { ...state, previewing: pile[pile.length - 1]! };
+}
+
+/** Tap Keep (or Escape / disable): close the preview, keeping `canUndoLast` intact. */
+export function keepPilePreview(state: PilePreviewState): PilePreviewState {
+  return state.previewing ? { ...state, previewing: null } : state;
+}
+
+/** Tap Delete: close the preview, pop the last card off the pile, and disallow
+ *  deleting earlier shots until another shot is taken. */
+export function deletePilePreview(pile: readonly PileCard[], state: PilePreviewState): { pile: PileCard[]; state: PilePreviewState; deleted: boolean } {
+  if (!state.previewing || !state.canUndoLast || !pile.length) {
+    return { pile: [...pile], state, deleted: false };
+  }
+  return {
+    pile: pile.slice(0, -1),
+    state: { previewing: null, canUndoLast: false },
+    deleted: true,
+  };
 }
 
 /** How many shots may be on their way to the page at once. Past it the

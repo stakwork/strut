@@ -153,7 +153,7 @@ export function assertNodeTypeInFence(node: string, caller: string, fence: Pick<
 
 /** `nodeClaims` bound to `held`, the context of the step that holds it as
  *  the runner made it: what the step passes is the content alone (node,
- *  text, checks, version, input), never who asks. */
+ *  text, checks, version, input, claim), never who asks. */
 function boundNodeClaims(cap: NodeClaimsCapability, held: StepContext<any>, check?: (node: string) => void): NodeClaimsCapability {
   return Object.freeze<NodeClaimsCapability>({
     addClaim({ node, text, checks, sealed }) {
@@ -163,6 +163,18 @@ function boundNodeClaims(cap: NodeClaimsCapability, held: StepContext<any>, chec
     verify({ node, version, input, claims, explicit }) {
       check?.(node);
       return cap.verify({ node, version, input, ...(claims ? { claims } : {}), ...(explicit !== undefined ? { explicit } : {}) }, held);
+    },
+    list({ node }) {
+      check?.(node);
+      return cap.list({ node }, held);
+    },
+    attach({ node, claim }) {
+      check?.(node);
+      return cap.attach({ node, claim }, held);
+    },
+    remove({ node, claim }) {
+      check?.(node);
+      return cap.remove({ node, claim }, held);
     },
   });
 }

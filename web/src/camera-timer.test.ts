@@ -18,21 +18,26 @@ describe("camera auto-shutter state machine", () => {
     assert.deepEqual(initialAutoShutter(3), { paceSec: 3, paused: false, elapsedMs: 0 });
   });
 
-  it("selecting a pace resets elapsedMs so one full interval waits before the first shot", () => {
+  it("selecting a pace arms the timer paused/ready until the user taps the shutter to start", () => {
     const s0 = initialAutoShutter();
-    const s1 = selectPace(s0, 3);
-    assert.deepEqual(s1, { paceSec: 3, paused: false, elapsedMs: 0 });
-    const mid = advanceAutoShutter(s1, 1500);
+    const armed = selectPace(s0, 3);
+    assert.deepEqual(armed, { paceSec: 3, paused: true, elapsedMs: 0 });
+    // Armed timer does not advance until started via toggleAutoPause (shutter tap)
+    assert.deepEqual(advanceAutoShutter(armed, 5000), { state: armed, fire: false });
+    const started = toggleAutoPause(armed);
+    assert.deepEqual(started, { paceSec: 3, paused: false, elapsedMs: 0 });
+    const mid = advanceAutoShutter(started, 1500);
     assert.equal(mid.fire, false);
     assert.equal(mid.state.elapsedMs, 1500);
-    // Switching pace resets elapsedMs to 0
-    assert.deepEqual(selectPace(mid.state, 2), { paceSec: 2, paused: false, elapsedMs: 0 });
+    // Switching pace from running or paused always re-arms paused with elapsedMs reset to 0
+    assert.deepEqual(selectPace(mid.state, 2), { paceSec: 2, paused: true, elapsedMs: 0 });
+    assert.deepEqual(selectPace(armed, 4), { paceSec: 4, paused: true, elapsedMs: 0 });
     // Turning Off clears pace and pause
     assert.deepEqual(selectPace(pauseAutoShutter(mid.state), 0), { paceSec: 0, paused: false, elapsedMs: 0 });
   });
 
   it("fires when elapsedMs reaches paceSec * 1000 and resets cleanly for the next shot", () => {
-    let s = selectPace(initialAutoShutter(), 2);
+    const s = toggleAutoPause(selectPace(initialAutoShutter(), 2));
     let r = advanceAutoShutter(s, 1999);
     assert.equal(r.fire, false);
     assert.equal(r.state.elapsedMs, 1999);
@@ -42,7 +47,7 @@ describe("camera auto-shutter state machine", () => {
   });
 
   it("toggles pause/resume and auto-pauses cleanly with reset countdown", () => {
-    const running = advanceAutoShutter(selectPace(initialAutoShutter(), 3), 2400).state;
+    const running = advanceAutoShutter(toggleAutoPause(selectPace(initialAutoShutter(), 3)), 2400).state;
     const paused = toggleAutoPause(running);
     assert.deepEqual(paused, { paceSec: 3, paused: true, elapsedMs: 0 });
     // Does not advance while paused
@@ -57,8 +62,10 @@ describe("camera auto-shutter state machine", () => {
   });
 
   it("freezes countdown when not ready, blocked (backpressure/error), hidden, or paused", () => {
-    const running = selectPace(initialAutoShutter(), 3);
+    const armed = selectPace(initialAutoShutter(), 3);
+    const running = toggleAutoPause(armed);
     const ok = { enabled: true, ready: true, blocked: false, hidden: false };
+    assert.equal(canAutoTick(armed, ok), false);
     assert.equal(canAutoTick(running, ok), true);
     assert.equal(canAutoTick(running, { ...ok, enabled: false }), false);
     assert.equal(canAutoTick(running, { ...ok, ready: false }), false);
@@ -70,7 +77,7 @@ describe("camera auto-shutter state machine", () => {
 
   it("computes radial remainingRatio and whole-second remainingSec", () => {
     assert.deepEqual(autoShutterProgress(initialAutoShutter()), { remainingRatio: 0, remainingSec: 0 });
-    const start = selectPace(initialAutoShutter(), 3);
+    const start = toggleAutoPause(selectPace(initialAutoShutter(), 3));
     assert.deepEqual(autoShutterProgress(start), { remainingRatio: 1, remainingSec: 3 });
     const mid = advanceAutoShutter(start, 1500).state;
     assert.deepEqual(autoShutterProgress(mid), { remainingRatio: 0.5, remainingSec: 2 });

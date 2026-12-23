@@ -62,7 +62,7 @@ import type { BranchesCapability } from "./branches.js";
 import type { ConceptSources } from "./concept-sources.js";
 import type { ConceptFiles } from "./concept-seed.js";
 import type { NodeFilesCapability } from "./node-files.js";
-import type { CheckSpecInput, ClaimsResult } from "./claims-authoring.js";
+import type { CheckSpecInput, ClaimListing, ClaimsResult } from "./claims-authoring.js";
 import type { NodeVerifyResult } from "./verify.js";
 import type { StepContext } from "./core.js";
 
@@ -652,15 +652,23 @@ export function shellCapability(start: StartProgram = startLocal): ShellCapabili
 
 // ── standard bag ───────────────────────────────────────────────────────────
 
-/** Claims on package-owned graph nodes (`kind: "node"`): what `node/add-claim`
- *  and `node/verify` call. WHO asks is the step's context as the runner made
+/** Claims on package-owned graph nodes (`kind: "node"`): what the `node/*`
+ *  claim steps call. WHO asks is the step's context as the runner made
  *  it, never the input: strut's admin page and a sealed harness may seal a
  *  claim and read sealed ones (`sealedCaller`, src/sealed.ts); a package's
  *  workflow or app is held to the graph types its package declares. A custom
- *  step holds this bound to its own context (src/packages/fence.ts). */
+ *  step holds this bound to its own context (src/packages/fence.ts).
+ *  Every call names the node, and changes only which claims are about it. */
 export interface NodeClaimsCapability {
   addClaim(input: { node: string; text: string; checks: CheckSpecInput[]; sealed?: boolean }, ctx: StepContext): Promise<ClaimsResult<{ id: string; checks: string[] }>>;
   verify(input: { node: string; version: string; input: Record<string, unknown>; claims?: readonly string[]; explicit?: boolean }, ctx: StepContext): Promise<NodeVerifyResult>;
+  /** The node's active claims, each with its checks and its status. */
+  list(input: { node: string }, ctx: StepContext): Promise<ClaimsResult<{ node: string; claims: ClaimListing[] }>>;
+  /** Share an existing claim with this node too: its checks come along. */
+  attach(input: { node: string; claim: string }, ctx: StepContext): Promise<ClaimsResult<{ id: string; attached: boolean }>>;
+  /** Take a claim off this node. About another subject too, it stays
+   *  there; about nothing else, it is retired (`retired`). */
+  remove(input: { node: string; claim: string }, ctx: StepContext): Promise<ClaimsResult<{ id: string; retired: boolean }>>;
 }
 
 /** The standard capability shape adapters rely on. Consumers extend this with

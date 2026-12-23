@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { apiFetch, artifactUrl, fileScope, onHostSignInEnd, onUnauthorized, signOut, watchedFetch } from "./api";
+import { apiFetch, apiHeaders, artifactUrl, askSession, fileScope, onHostSignInEnd, onUnauthorized, signOut, watchedFetch } from "./api";
 
 // The page is told ONCE that the server refused its credential, whichever
 // request met the 401: one of the UI's own (`apiFetch`) or the app host's
@@ -52,6 +52,33 @@ describe("a refused credential", () => {
   });
 });
 
+
+// Peel opens strut's page with its link's token where the key would be: the
+// server says it is a member's page, and the token stays the credential.
+describe("the session of a page Peel opened", () => {
+  const g = globalThis as { fetch: typeof fetch; sessionStorage?: unknown };
+  const saved = { fetch: g.fetch, sessionStorage: g.sessionStorage };
+  afterEach(() => {
+    g.fetch = saved.fetch;
+    g.sessionStorage = saved.sessionStorage;
+  });
+
+  it("is a member's by the token it holds; the key's own holder is asked nothing", async () => {
+    const asked: Array<string | null> = [];
+    const exp = Date.now() + 60_000;
+    g.fetch = (async (_url: string, init: RequestInit) => {
+      asked.push(new Headers(init.headers).get("authorization"));
+      return new Response(JSON.stringify({ actor: "ada", role: "member", exp }));
+    }) as unknown as typeof fetch;
+    let key = "strut-person.claims.sig";
+    g.sessionStorage = { getItem: (k: string) => (k === "strut/apiKey" ? key : null), setItem() {}, removeItem() {} };
+    assert.deepEqual(await askSession("none"), { actor: "ada", exp, role: "member" });
+    assert.deepEqual(apiHeaders(), { "x-strut-ui": "1", Authorization: `Bearer ${key}` }, "still what every request carries");
+    key = "deploy-key";
+    assert.equal(await askSession("none"), null);
+    assert.deepEqual(asked, ["Bearer strut-person.claims.sig"]);
+  });
+});
 
 describe("artifact reload helpers", () => {
   const g = globalThis as { fetch: typeof fetch };
