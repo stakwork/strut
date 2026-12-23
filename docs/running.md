@@ -18,7 +18,7 @@ index. A change in this area updates this file, not AGENTS.md.
 cd strut
 npm install
 npm test                    # ~4,800 tests; a test still running after 2 minutes fails with its name, and a file that left something open still ends
-STRUT_TEST_SHARD=1/3 npm test   # one shard of the files (node's --test-shard), as CI's unit job runs three
+STRUT_TEST_SHARD=1/6 npm test   # one shard of the files (node's --test-shard), as CI's unit job runs six
 npm run render:concepts     # after changing the builder's rules (src/ai/prompts.ts): rewrites src/concepts/Workflow Language.md, which a test holds to them
 npm run dev                 # starts Hono server on :3000 (workspace in Neo4j — see Environment)
 STRUT_WORKSPACE_BACKEND=ladybug npm run dev   # the workspace on one LadybugDB file instead, <workspace>/graph/graph.lbug (the desktop's default; a filesystem workspace there is imported at this boot)
@@ -31,7 +31,7 @@ STRUT_WORKSPACE_BACKEND=ladybug npm run dev   # the workspace on one LadybugDB f
 # (scripts/test-graph.mjs) — a bare `tsx --test` on a graph file skips that lock.
 # One file: `npm run test:graph -- src/graph/claims.test.ts`. CI's graph job
 # runs the Neo4j half only (STRUT_TEST_LADYBUG=off: the unit job runs Ladybug)
-# in three shards (STRUT_TEST_SHARD=1/3 …, node's --test-shard), a Neo4j each.
+# in six shards (STRUT_TEST_SHARD=1/6 …, node's --test-shard), a Neo4j each.
 # 5.19.0 is what the swarms run: a newer 5.x parses Cypher 5.19 refuses
 # (`coalesce(all(…))`, 2026-10-22 — every node write failed on a swarm).
 docker run -d --name strut-neo4j-test -p 7688:7687 -e NEO4J_AUTH=neo4j/struttest neo4j:5.19.0
