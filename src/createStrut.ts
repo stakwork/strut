@@ -647,8 +647,10 @@ export interface StrutOptions<TServices = unknown> {
    *  `{ personal: true }` also seeds `Personal`, the root of a person's
    *  own knowledge, for a host whose graph is one person's;
    *  `{ organization: true }` seeds `Organization` instead, for a server
-   *  that serves one. Either brings `Goals` and `Recent Events` under it,
-   *  and the assistant and its jobs are handed that root (`context/memory`).
+   *  that serves one (what strut's own server asks for when its host names no
+   *  root: src/server.ts). Either brings `Goals` and `Recent Events` under it,
+   *  and the assistant and its jobs are handed that root (`context/memory`);
+   *  with an organization's the dream is on until a person switches it off.
    *  Both at once is refused. `{ claims: false }` seeds the pages without the claims and
    *  cases their files carry (src/trials.ts): the checks of strut's own
    *  pages are not recorded, so nothing judges work against them. */
@@ -1240,7 +1242,7 @@ export async function createStrut<TServices = unknown>(
   const bootPackages = [...parseBootPackagesEnv(bootEnv()["STRUT_PACKAGES"]), ...checkBootPackages(opts.packages ?? [])];
   // The Concept pages the host asks for, and the root of the memory its
   // agents are handed (src/concept-seed.ts): two roots fail the boot.
-  const { sets: conceptSets, root: memoryRoot } = hostConcepts(opts.concepts);
+  const { sets: conceptSets, root: memoryRoot, dream } = hostConcepts(opts.concepts);
   const memory = memoryRoot ? { memoryConcept: memoryRoot } : {};
   // The package this box SERVES (src/packages/serve.ts), checked as early.
   const serveRef = serveRefOf(opts.serve, bootEnv());
@@ -3038,6 +3040,8 @@ export async function createStrut<TServices = unknown>(
   // The claims and cases those pages' files carry (plans/claim-trials.md
   // §3): recorded once the claims layer is up (`trials.seed`, below).
   const seededClaims: Array<{ name: string; claims: PageClaim[] }> = [];
+  // Whether the dream is on here by default: it writes claims, so it needs that layer.
+  let dreams = !!dream && !!workspace.graph && (opts.claims ?? bootEnv()["STRUT_CLAIMS"] !== "0");
   // The Concept pages strut ships (src/concepts/): the `Workflow Builder`
   // page the builder's prompt reads, the `Job` page the job agent opens
   // first, and the `Dream` pages the dream's rules are. On a graph only; a
@@ -3045,6 +3049,8 @@ export async function createStrut<TServices = unknown>(
   if (graph && opts.concepts !== false) {
     try {
       const seeded = await seedConcepts(graph, conceptSets);
+      // A Concept somebody made here under the root's name is theirs: no tree of strut's to tend.
+      dreams &&= seeded.some((p) => p.name === memoryRoot && p.action !== "skip");
       // Every page that is the seed's, a block or none: a sentence its file no longer carries is retired.
       if (opts.concepts?.claims !== false) for (const p of seeded) if (p.action !== "error" && p.action !== "skip") seededClaims.push({ name: p.name, claims: p.claims ?? [] });
     } catch (err) {
@@ -3092,11 +3098,12 @@ export async function createStrut<TServices = unknown>(
   }
 
   // The built-in automations strut ships (src/system-workflows.ts): each a
-  // workflow of category "system" plus its automation, installed off. Before
+  // workflow of category "system" plus its automation, installed off, but for
+  // the dream where strut seeded an organization's root (`dreams`). Before
   // the scheduler's first load, so a new one is scheduled once turned on.
   if (opts.systemWorkflows !== false) {
-    for (const w of await installSystemWorkflows(workspace)) {
-      if (w.action !== "unchanged" || w.automation) console.log(`[system] ${w.name} @ ${w.version}: ${w.action}${w.automation ? `, automation ${w.automation} (off)` : ""}`);
+    for (const w of await installSystemWorkflows(workspace, { on: dreams ? ["dream"] : [], store })) {
+      if (w.action !== "unchanged" || w.automation) console.log(`[system] ${w.name} @ ${w.version}: ${w.action}${w.automation ? `, automation ${w.automation} (${w.on ? "on" : "off"})` : ""}`);
     }
   }
 

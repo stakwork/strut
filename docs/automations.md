@@ -9,7 +9,7 @@ index. A change in this area updates this file, not AGENTS.md.
 
 - **Automations — run a workflow on a schedule** (`plans/automations.md`;
   `src/automations.ts` pure, `src/scheduler.ts` stateful). An automation is
-  `{ id, name, enabled, trigger, input, callback?, package? }`, stored as **workflow-level
+  `{ id, name, enabled, trigger, input, callback?, package?, setBy? }` (`setBy`: on a workflow strut ships, strut or a person; docs/jobs.md), stored as **workflow-level
   metadata beside `category`** (`WorkflowMetadata.automations`:
   `_metadata.json` on the filesystem, one JSON-string `automations`
   property on the `StrutWorkflow` node in the graph;

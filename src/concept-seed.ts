@@ -224,12 +224,14 @@ export const SHIPPED_CONCEPTS: ConceptSet[] = [STRUT_CONCEPTS, PERSONAL_CONCEPTS
 
 /** What a host asks for with `createStrut`'s `concepts`: the sets to seed,
  *  and the root of the server's memory (plans/organization-memory.md §3),
- *  when it keeps one. A server has one root: both asked for is refused. */
-export function hostConcepts(concepts: false | { personal?: boolean; organization?: boolean } | undefined): { sets: ConceptSet[]; root?: string } {
+ *  when it keeps one. A server has one root: both asked for is refused.
+ *  `dream`: the dream that tends that root is on unless a person switches it
+ *  off. An organization's is; a person's own waits for them to switch it on. */
+export function hostConcepts(concepts: false | { personal?: boolean; organization?: boolean } | undefined): { sets: ConceptSet[]; root?: string; dream?: true } {
   const { personal, organization } = concepts || {};
   if (personal && organization) throw new Error(`concepts: "personal" and "organization" are both true, and a server has one root: "personal" when its graph is one person's, "organization" when it serves an organization`);
   if (personal) return { sets: [STRUT_CONCEPTS, PERSONAL_CONCEPTS, MEMORY_CONCEPTS], root: "Personal" };
-  if (organization) return { sets: [STRUT_CONCEPTS, ORGANIZATION_CONCEPTS, MEMORY_CONCEPTS], root: "Organization" };
+  if (organization) return { sets: [STRUT_CONCEPTS, ORGANIZATION_CONCEPTS, MEMORY_CONCEPTS], root: "Organization", dream: true };
   return { sets: [STRUT_CONCEPTS] };
 }
 

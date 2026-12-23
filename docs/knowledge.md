@@ -273,9 +273,12 @@ index. A change in this area updates this file, not AGENTS.md.
 - **The dream — a tree of Concepts kept in step with what people say and
   what happens**
   (`src/workflows/system/dream/`, `src/knowledge.ts`, the `knowledge/*` and
-  `dream/*` steps). A system workflow, off until its automation is switched
-  on (every hour on a new server; a schedule a server has is never
-  overwritten), one per tree: its input `root` names the tree
+  `dream/*` steps). A system workflow, every hour, ON by default where strut
+  seeded the root `Organization` on a graph with claims ("A server's memory"
+  below), so on every server of its own; anywhere else, a personal strut
+  included, off until its automation is switched on. A person's change to
+  the schedule is the last word (`Automation.setBy`, docs/jobs.md
+  `src/system-workflows.ts`). One per tree: its input `root` names the tree
   and `review` whether a person accepts each change
   (off by default), so a second tree is a second automation. With no `root`
   (the schedule strut installs gives none) it tends the root this server
@@ -482,6 +485,34 @@ index. A change in this area updates this file, not AGENTS.md.
   other workflows open pages too, and a busy server has more turns than are
   read. `Dream` says what to do with it: a page used on almost every turn
   goes directly under the root.
+
+  **What it costs** (measured 2026-12-23 on a LadybugDB file with real models,
+  two runs each). An hour in which nothing happened calls no model: nothing,
+  in about a second. Any other hour is one agent run over what is new:
+
+  | One dream over | Gemini 4 Neon | Claude Sonnet 5.5 |
+  | --- | --- | --- |
+  | nothing new | $0 | $0 |
+  | one short turn | $0.03 | $0.03 |
+  | 8 turns | $0.10–0.12 | $0.04 |
+  | 60 turns, the most one reads | $0.17–0.25 | $0.09–0.11 |
+
+  Sonnet's figures for one turn and for 8 are worked out for a cold prompt
+  cache, as an hour apart leaves it; minutes after another dream they measured
+  $0.005 and $0.013. The 8 turns themselves cost $0.51–0.54 and $0.13–0.39. A
+  claim it writes also has a judge, one small call per version of the page for
+  work that opened it: $0.01–0.03 each on Gemini and under $0.01 on Sonnet,
+  three to five in the 8 turns after a dream that learned something. The first dreams of a server
+  already in use read its last 14 days, 60 turns an hour until they have
+  caught up. A day an app was used is read once, when it is over.
+
+  **Whom it runs as.** Its workflow's owner, like any schedule
+  (docs/automations.md). Where every model call needs someone to bill
+  (`STRUT_MOTHERSHIP_REQUIRED=1`, as on a Stadeum box) and the `dream`
+  workflow has no owner, it is on and launches NOTHING: the automations list
+  says so (`nobodyToRunAs`), until an admin gives it an owner
+  (`PUT /workflows/dream/owner`). Strut picks nobody: whose budget it is on is
+  not strut's to decide.
 
 - **Concept branches — a copy of the tree a run can be pointed at**
   (`src/branches.ts`, plans/concept-evals.md item b; rulings 2, 3 and 10).
@@ -1054,7 +1085,16 @@ index. A change in this area updates this file, not AGENTS.md.
   })`, or the same in `STRUT_HOST_CONFIG`) when it is one person's,
   `Organization` (`{ organization: true }`) when the server serves an
   organization. Both at once fails the boot; neither, and nothing is handed
-  over (`hostConcepts`, src/concept-seed.ts). A root is a short page put back
+  over (`hostConcepts`, src/concept-seed.ts).
+  STRUT'S OWN SERVER asks for `Organization` when its host config names no
+  root (`serverConcepts`, src/server.ts; ruled 2026-12-23), so a server has a
+  memory, and its dream runs, with nothing set. `personal: true` keeps
+  `Personal`; `organization: false` has no root and `concepts: false` no page
+  at all; and a strut that says it is one person's (`STRUT_SOLO=1`, the
+  desktop package's default) gets none unasked. A host that EMBEDS strut
+  (`createStrut`) gets one only by asking. A server already in use gets it at
+  its next update: the pages are added, its next turn is handed them, and its
+  dream goes on unless a person has set that schedule. A root is a short page put back
   on every start, and what is learned goes under it. Either comes with the
   same two pages under it, one set of files (`src/concepts/memory/`) naming
   both roots as `parents`: `Goals` (a goal per Concept, pointing at the
@@ -1068,7 +1108,10 @@ index. A change in this area updates this file, not AGENTS.md.
   root of this boot and no other root.
   A Concept someone here already made under one of these names is left as it
   is, as with any seed, and the boot log says so, a package's page of the
-  name included. Then the server has no memory: `context/memory` renders
+  name included. When it is `Goals` or `Recent Events`, the root is there
+  without that one. When it is the root's, the server has no memory, nor its
+  dream on by default (it would have no tree), until theirs has another name:
+  `context/memory` renders
   only the page main holds under strut's own stamp for that root
   (`MEMORY_ROOTS`, `conceptSources.fromGit`), so a page of the same name
   never heads a turn. createStrut names the root in `params.memoryConcept`

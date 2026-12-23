@@ -15,6 +15,7 @@ import { z } from "zod";
 import { createRegistry } from "./steps/registry.js";
 import { buildRegistryTools } from "./steps/core/agent.js";
 import { createStrut } from "./createStrut.js";
+import { serverConcepts } from "./server.js";
 import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
 import { MemoryChatStore } from "./chat-store.js";
@@ -443,8 +444,13 @@ describe("concept files (pure)", () => {
 
   it("a host asks for one root: its sets and its name; none for neither, and both is refused", () => {
     assert.deepEqual(hostConcepts({ personal: true }), { sets: [STRUT_CONCEPTS, PERSONAL_CONCEPTS, MEMORY_CONCEPTS], root: "Personal" });
-    assert.deepEqual(hostConcepts({ organization: true, personal: false }), { sets: [STRUT_CONCEPTS, ORGANIZATION_CONCEPTS, MEMORY_CONCEPTS], root: "Organization" });
+    assert.deepEqual(hostConcepts({ organization: true, personal: false }), { sets: [STRUT_CONCEPTS, ORGANIZATION_CONCEPTS, MEMORY_CONCEPTS], root: "Organization", dream: true });
     for (const none of [undefined, false, {}, { claims: false }] as const) assert.deepEqual(hostConcepts(none), { sets: [STRUT_CONCEPTS] });
+    // Strut's own server asks for an organization's where its host names no root; a host that embeds strut asks for itself.
+    for (const none of [undefined, {}, { personal: false }] as const) assert.deepEqual(serverConcepts(none, false), { ...none, organization: true });
+    assert.deepEqual(serverConcepts({ claims: false }, false), { claims: false, organization: true });
+    for (const said of [false, { personal: true }, { organization: true }, { organization: false }] as const) assert.equal(serverConcepts(said, false), said);
+    assert.equal(serverConcepts(undefined, true), undefined, "one person's strut (STRUT_SOLO) is no organization");
     assert.throws(() => hostConcepts({ personal: true, organization: true }), /"personal" and "organization" are both true, and a server has one root/);
   });
 
