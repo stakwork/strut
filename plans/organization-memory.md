@@ -233,8 +233,8 @@ pointing at it with `ABOUT`. It is the paid-runs ledger's `daily` row
 - A pass writes the day's line and, on the app's own record, the last
   seven days as one sentence, so the filter, `app/list` and a person all
   read the same line.
-- `Person -USED-> StrutApp` with the last day and a count of days, for
-  members. Visitors stay numbers.
+- Everyone stays a number, members and visitors alike: a member may not
+  see who uses an app (owner, 2026-12-23), so no `Person -USED-> StrutApp`.
 - **Tests do not count:** trial runs and check runs are marked on the
   run, and a load test's people are known to strut.
 - **Ranking uses people and days in use.** Raw calls reward a page that
@@ -343,7 +343,7 @@ Each is its own pull request to `main`.
    person.
 5. `Error`, its three sources, `CAUSED` and `FIXED`.
 6. Usage: people, opens and visitor crashes at the door; the daily line;
-   the sentence on the app; `Person -USED->`.
+   the sentence on the app.
 7. The dream: its root, `types` on a source page, `dream/changes`, the
    three source pages, `Dream.md`, `about` on the two page steps.
 8. Each new type and attribute declared in the schema and in

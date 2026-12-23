@@ -675,6 +675,15 @@ export type RunEventType =
  *  — a person's click in the viewer's name, so the run carries `app` too. */
 export type RunOrigin = "verify" | "schedule" | "peer" | "app" | "public" | "host";
 
+/** How a PUBLIC run came in, beside who paid and which visit: the app whose
+ *  page a visitor launched it from (never `app`, whose runs act for the app),
+ *  and whether it is nobody's use: a load test's token carried it
+ *  (src/tests.ts), or strut's own browser opened that page. */
+export interface PublicVia {
+  app?: string;
+  test?: true;
+}
+
 /** The APP a run or a step works for (plans/apps.md §5): what `step_run`
  *  sets as `ctx.app` for the page's call, and what a run the app launches
  *  records on `run.start` as a job run records `job`. A workspace app at a
@@ -750,6 +759,11 @@ export interface WorkspaceAppRef {
    *  (src/apps/peer-pages.ts), never from a request: what lets a worker
    *  package answer such a page for that peer's work alone. */
   peer?: string;
+  /** false: NOBODY'S USE of the app, a load test's call or strut's own
+   *  browser looking at the page (app/look). Set by the app door alone and
+   *  carried by every run the page launches, which the usage lines
+   *  (src/usage.ts) then leave out. */
+  use?: false;
 }
 
 /** A HOST's call of an app's tool (plans/people-and-hosts.md §3), as a step
@@ -902,6 +916,10 @@ export interface RunEvent {
    *  own run back, and nothing else. Never shown to a visitor
    *  (`PRIVATE_RUN_FIELDS`). Read back by a resume. */
   visitor?: string;
+  /** On a PUBLIC run's `run.start`: how it came in (`PublicVia`), for the
+   *  usage lines (src/usage.ts). Never shown to a visitor
+   *  (`PRIVATE_RUN_FIELDS`). Read back by a resume. */
+  via?: PublicVia;
   /** On a CHECK run's `run.start`: which check ran, over what. Lets the
    *  verify budget be computed from the run store alone (plans/claims.md
    *  §4.1): a subject's spend today is the cost of today's runs in its
@@ -1349,6 +1367,8 @@ export interface RunSummary {
    *  plans/paid-runs.md §10) — on the summary so a visit's own runs are a
    *  summary scan. */
   visitor?: string;
+  /** How a public run came in, as on `run.start`. */
+  via?: PublicVia;
   /** Content hash of the workflow version the run executed (as on
    *  `run.start`) — on the summary so "runs per version" is a summary scan. */
   workflowHash?: string;

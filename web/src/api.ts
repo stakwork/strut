@@ -2294,6 +2294,9 @@ export interface AppView {
   stale: boolean;
   inertGrants: string[];
   errors?: AppError[];
+  /** What visitors' pages said went wrong, yesterday and today: for the
+   *  app's owner and an admin. */
+  visitorErrors?: string[];
 }
 
 // ── What an app's pages cost the server (src/apps/monitor.ts) ───────────────

@@ -4,7 +4,7 @@
 // it is on: `OWNS` forward is "Owns", backward "Owned by".
 
 /** Graph plumbing and strut's own records: never listed, searched or drawn as knowledge. */
-const SYSTEM = new Set(["Claim", "EdgeText", "Merge", "Mishearing", "Check", "Evidence", "Schema"]);
+const SYSTEM = new Set(["Claim", "EdgeText", "Merge", "Mishearing", "Check", "Evidence", "Schema", "Usage"]);
 export const isSystemType = (type: string) => type.startsWith("Strut") || SYSTEM.has(type);
 
 export interface OntologyType {

@@ -860,6 +860,10 @@ describe("the /apps routes", () => {
       assert.equal(await asked.text(), "");
       assert.equal(asked.headers.get("etag"), etag);
       assert.equal((await strut.app.request(`/apps/hello/v1/files/dist/index.html?t=${t}`, { headers: { "if-none-match": '"other"' } })).status, 200);
+      // Each was the page opened (src/apps/monitor.ts): the 304 too. A file beside it is not.
+      await strut.appMonitor.flush();
+      const opened = await strut.appMonitor.day("hello", new Date().toISOString().slice(0, 10));
+      assert.deepEqual([opened?.opens, opened?.visitorOpens], [3, 0]);
       // By key: no meta, no script.
       const keyed = await strut.app.request(`/apps/hello/v1/files/dist/index.html?key=${KEY}`);
       assert.equal(keyed.status, 200);

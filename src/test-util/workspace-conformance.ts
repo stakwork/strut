@@ -502,6 +502,26 @@ export function workspaceConformance(impl: WorkspaceImpl): void {
       await assert.rejects(ws.setAppPinned("nope", true), /not found/);
     });
 
+    it("setAppUsageWeek: the app's last seven days in a sentence — listed and read back, kept by a publish, cleared by null and by a delete", async () => {
+      await ws.publishApp("used", "u1", APP("One"));
+      assert.equal((await ws.listApps()).some((a) => "usageWeek" in a), false, "absent until used");
+      await ws.setAppUsageWeek!("used", "2 people on 1 of the last 7 days");
+      await ws.setAppUsageWeek!("used", "3 people on 2 of the last 7 days");
+      assert.equal((await ws.listApps()).find((a) => a.name === "used")?.usageWeek, "3 people on 2 of the last 7 days");
+      await ws.publishApp("used", "u2", APP("Two"));
+      await ws.setAppPinned("used", true);
+      assert.equal((await ws.getApp("used"))?.usageWeek, "3 people on 2 of the last 7 days", "the record's, whatever is published");
+      await ws.setAppUsageWeek!("used", null);
+      await ws.setAppUsageWeek!("used", null);
+      assert.equal((await ws.getApp("used"))?.usageWeek, undefined);
+      assert.equal((await ws.getApp("used"))?.pinned, true, "and nothing else of the record");
+      await ws.setAppUsageWeek!("used", "1 person on 1 of the last 7 days");
+      assert.equal(await ws.deleteApp("used"), true);
+      await ws.publishApp("used", "u3", APP("Three"));
+      assert.equal((await ws.getApp("used"))?.usageWeek, undefined, "the name starts over unused");
+      await assert.rejects(ws.setAppUsageWeek!("nope", "x"), /not found/);
+    });
+
     it("releases (plans/app-releases.md §1): a release holds the app, a publish is then a draft, setAppLive rolls back or follows latest", async () => {
       await ws.publishApp("held", "rh1", APP("One"));
       await ws.publishApp("held", "rh2", APP("Two"));

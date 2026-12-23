@@ -84,6 +84,7 @@ import { reservedAppType } from "./graph-types.js";
 import type { AppManifest } from "./manifest.js";
 import type { AppCallStatus, AppMonitor } from "./monitor.js";
 import { relayed, type PeerPage, type PeerPages } from "./peer-pages.js";
+import { LAUNCHING_STEPS } from "./releases.js";
 import { saysWorkers } from "./workers-app.js";
 
 export const STEP_RUN_TOOL = "step_run";
@@ -363,6 +364,25 @@ export function keptFromApp(type: string, registry?: StepRegistry): boolean {
   return GRAPH_WRITES.has(type) || SQLITE_WRITES.has(type) || type === "app/report-error";
 }
 
+/** Strut's own steps that do something for the person at the page and say no
+ *  `effect`. */
+const DOES_SOMETHING: ReadonlySet<string> = new Set([
+  "run/cancel", "automation/create", "automation/update", "automation/delete", "job/upload", "job/delete-upload", "app/upload",
+]);
+
+/** Does a call of this step say someone is using the app, for the usage
+ *  lines (`AppCall.did`)? One that writes, sends a file or starts or stops a
+ *  run; never a read, which an open tab repeats with nobody there, nor a
+ *  crash report. A builder's own step counts when it says `effect: "write"`. */
+export function usesApp(type: string, registry?: StepRegistry): boolean {
+  if (type === "app/report-error") return false;
+  return registry?.[type]?.effect === "write" || GRAPH_WRITES.has(type) || LAUNCHING_STEPS.includes(type) || DOES_SOMETHING.has(type);
+}
+
+/** What a visitor's call of a step this server does not have is counted as:
+ *  the name is the visitor's own words, and any length. */
+const NO_SUCH_STEP = "(no such step)";
+
 export interface AppToolDeps {
   apps: AppsCapability;
   registry: StepRegistry;
@@ -430,6 +450,9 @@ export interface AppToolDeps {
   runStepDeps: RunStepDeps;
   /** Where every call is counted (./monitor.ts): what an app costs the server. */
   monitor?: Pick<AppMonitor, "record">;
+  /** Is this door's caller nobody using the app (`AppCall.use`)? A load
+   *  test's request, strut's own browser looking at the app (app/look). */
+  notUse?: boolean;
   /** When the request reached strut (`Date.now()`, before the gate): a
    *  call's `doorMs` in the monitor's log is the time from here to its step. */
   arrivedAt?: number;
@@ -725,6 +748,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
       version: named.version,
       ...(firstPartyApp(named, found.seeded, deps.actor, !!deps.visitor) && effect !== "write" ? { firstParty: true as const } : {}),
       ...(deps.admin && !deps.visitor && (!deps.look || effect === "read") ? { admin: true as const } : {}),
+      ...(deps.notUse ? { use: false as const } : {}),
     };
     if (!deps.visitor && packageAdminOf(app, found.manifest, found.package)) app.packageAdmin = true;
     // A copy of a linked box's page: the peer it lives on, from the copy's
@@ -757,25 +781,31 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
         const { app, manifest } = found;
         const started = Date.now();
         const call = await dispatch(app, manifest, type, config, input, found.package, found.page);
+        const base = baseType(type);
+        const noSuchStep = !!deps.visitor && call.status === "refused" && !deps.registry[base];
         deps.host?.outcome?.(call.status);
         // A preview is the builder looking: not what the app costs people.
         if (!isPreviewLabel(app.version)) deps.monitor?.record({
           app: app.name,
           version: app.version,
-          type: baseType(type),
+          type: noSuchStep ? NO_SUCH_STEP : base,
           // What the monitor keeps of a call (a failing or fanning-out
           // call's example) never holds a field its step redacts: a test's
           // expected answer (plans/human-steps.md §7.9), a typed secret.
-          config: redactedConfig(deps.registry, baseType(type), config),
+          config: redactedConfig(deps.registry, base, config),
           ...(deps.visitor?.viewer ?? deps.actor ? { viewer: (deps.visitor?.viewer ?? deps.actor)! } : {}),
           status: call.status,
           ms: Date.now() - started,
           ...(deps.arrivedAt !== undefined ? { doorMs: Math.max(0, started - deps.arrivedAt) } : {}),
           bytes: call.bytes,
-          ...("error" in call.out ? { error: call.out.error } : {}),
+          ...("error" in call.out && !noSuchStep ? { error: call.out.error } : {}),
           // An anonymous visitor's call: no run is ever that visitor, so
           // none could read it back from the log.
           ...(deps.visitor && !deps.actor ? { log: false as const } : {}),
+          // Whose use of the app it is: a host's account is neither.
+          ...(deps.visitor ? { from: "visitor" as const } : deps.host ? {} : { from: "member" as const }),
+          ...(call.status === "ok" && usesApp(base, deps.registry) ? { did: true as const } : {}),
+          ...(deps.notUse ? { use: false as const } : {}),
         });
         return call.out;
       },

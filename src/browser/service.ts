@@ -196,8 +196,9 @@ export const STRUT_ORIGIN = "https://strut.invalid";
 
 /** Strut's own app in this process, answering a request as `actor`
  *  (createStrut: `app.fetch` on a request marked in-process). `admin`: that
- *  person is an admin of this server; anything but true is a member. */
-export type StrutFetch = (req: Request, actor: string | undefined, admin?: boolean) => Promise<Response>;
+ *  person is an admin of this server; anything but true is a member.
+ *  `replay`: the run that looks replays a past job (auth.ts `lookRequest`). */
+export type StrutFetch = (req: Request, actor: string | undefined, admin?: boolean, replay?: boolean) => Promise<Response>;
 
 /** An app's channel socket answered in this process (plans/app-channels.md
  *  item 7): the page's `wss://strut.invalid/channels?ticket=…` URL, admitted
@@ -1421,6 +1422,7 @@ export class BrowserService {
       version: string;
       actor?: string;
       admin?: boolean;
+      replay?: boolean;
       link?: Record<string, string>;
       steps?: CaptureStep[];
       wait?: number;
@@ -1605,6 +1607,7 @@ export class BrowserService {
       version?: string;
       actor?: string;
       admin?: boolean;
+      replay?: boolean;
       link?: Record<string, string>;
       viewport?: Viewport;
       timeoutMs?: number;
@@ -1623,7 +1626,7 @@ export class BrowserService {
         const mode = network?.() ?? "normal";
         if (mode === "offline") return route.abort("internetdisconnected").catch(() => {});
         if (mode === "slow") await sleep(SLOW_NETWORK_MS);
-        return answerFromStrut(route, strut, input.actor, input.admin);
+        return answerFromStrut(route, strut, input.actor, input.admin, input.replay);
       });
       // The app's channel socket: `page.route` sees no WebSocket, and the
       // origin resolves nowhere. Answered here, so a multiplayer app looks
@@ -1807,13 +1810,13 @@ const HOP_HEADERS = new Set(["host", "connection", "keep-alive", "content-length
 /** Answer one of the page's requests to `STRUT_ORIGIN` from strut in this
  *  process, as `actor`. A request strut cannot answer is a 502 the page
  *  sees, as from a proxy; a page that closed meanwhile is nobody's to tell. */
-async function answerFromStrut(route: Route, strut: StrutFetch, actor: string | undefined, admin?: boolean): Promise<void> {
+async function answerFromStrut(route: Route, strut: StrutFetch, actor: string | undefined, admin?: boolean, replay?: boolean): Promise<void> {
   const req = route.request();
   const headers = new Headers();
   for (const [k, v] of Object.entries(req.headers())) if (!HOP_HEADERS.has(k)) headers.set(k, v);
   const data = req.method() === "GET" || req.method() === "HEAD" ? null : req.postDataBuffer();
   try {
-    const res = await strut(new Request(req.url(), { method: req.method(), headers, ...(data ? { body: new Uint8Array(data) } : {}) }), actor, admin);
+    const res = await strut(new Request(req.url(), { method: req.method(), headers, ...(data ? { body: new Uint8Array(data) } : {}) }), actor, admin, replay);
     const out: Record<string, string> = {};
     res.headers.forEach((v, k) => {
       if (!HOP_HEADERS.has(k)) out[k] = v;

@@ -151,6 +151,9 @@ that does not exist is a build
 error; a graph WRITE is refused on a type the manifest does not declare,
 so an app can never rewrite a Concept.
 
+A step of your own that saves something says `effect: "write"` in its
+`defineStep`; without it, the people who use it are not counted as using the app.
+
 Every app may use what a game needs: `element.requestFullscreen()` (and
 `screen.orientation.lock()` on a phone, which needs fullscreen),
 `element.requestPointerLock()` for mouse-look, the gamepad
