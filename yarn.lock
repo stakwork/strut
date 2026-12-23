@@ -877,6 +877,13 @@
     zod "^3.25 || ^4.0"
     zod-to-json-schema "^3.25.1"
 
+"@noble/curves@2.5.1":
+  version "2.5.1"
+  resolved "https://registry.yarnpkg.com/@noble/curves/-/curves-2.5.1.tgz#b482bf4cdde2fd5ee30d98b57de0dbb7597041ff"
+  integrity sha512-1FShlPp+nntgIrpGmAShGLiF/hOJGFV7oP99Wckc1VQEXnt9NURZQqXwdAe9f/1lC3tbYs30ca3tiGI/Kg0wdQ==
+  dependencies:
+    "@noble/hashes" "2.5.1"
+
 "@noble/curves@^1.6.0":
   version "1.9.7"
   resolved "https://registry.npmjs.org/@noble/curves/-/curves-1.9.7.tgz"
@@ -888,6 +895,11 @@
   version "1.8.0"
   resolved "https://registry.npmjs.org/@noble/hashes/-/hashes-1.8.0.tgz"
   integrity sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A==
+
+"@noble/hashes@2.5.1":
+  version "2.5.1"
+  resolved "https://registry.yarnpkg.com/@noble/hashes/-/hashes-2.5.1.tgz#28ca68ac4244b2f989330d09c70d9d9e28acf594"
+  integrity sha512-mhnBGOEFngMqupzVZ3fN0kiDrb5SMM9mXnG3FE4FlUSR+wRlaUr1P5GGvTc7aaiZfW5ZtDwPMILuy7IyNpIE4g==
 
 "@octokit/auth-token@^6.0.0":
   version "6.0.0"
@@ -1099,6 +1111,13 @@
   integrity sha512-lCA6QG22dPk9ecHbv91jDQZsmtPUjdS1aE2Il6NNPqe7DrYc0dZQi6DhcESk2KYXH2sp5xbAcGdYMZDFnuzA2A==
   dependencies:
     tslib "^2.6.2"
+
+"@stakwork/baklava@file:./third_party/baklava/stakwork-baklava-0.1.0.tgz":
+  version "0.1.0"
+  resolved "file:./third_party/baklava/stakwork-baklava-0.1.0.tgz#87ea82e2458052ed6c3be20c936a967032f5bf51"
+  dependencies:
+    "@noble/curves" "2.5.1"
+    "@noble/hashes" "2.5.1"
 
 "@standard-schema/spec@^1.1.0":
   version "1.1.0"

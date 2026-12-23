@@ -92,6 +92,7 @@ strut/
 ├── fixer/            # node-llama-cpp for dictation's fixer (a package of its own)
 ├── images/browser/   # the Playwright server image
 ├── deploy/           # the index, voice and app deployments
+├── third_party/      # packages kept as files (Baklava, whose repo is private)
 └── scripts/          # dev, packaging and test scripts
 ```
 

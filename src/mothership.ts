@@ -11,7 +11,14 @@
  * headers }` to core's `llmAuth` seam (llm.ts). The gateway verifies the
  * chain and bills the LAST agent name — the step.
  *
- * Two formats, picked by the delegation's `v`:
+ * Three formats, picked by what the delegation is (`openDelegation`):
+ * - **Baklava**, `v: 3` (`@stakwork/baklava`, third_party/baklava; for
+ *   Stadeum's mothership gateway, to replace v2): text that starts `bklv1_`.
+ *   Built as v2 is, in layers: the org's, the person's, then strut's own,
+ *   each for a fresh key and signed with the one before it. Caps are whole
+ *   millionths of a dollar and times whole seconds; a layer says how many
+ *   more may follow (`pass`), and a step's, a chat turn's or a grant's says
+ *   none. A draft format: the host mints it only where the gateway takes it.
  * - **v2** (gatekey 1.x, Stadeum's mothership gateway): a chain of signed
  *   blocks plus a proof key. The delegation is two blocks, the org's grant
  *   to the person and the person's to `strut-agent`, and its proof is the
@@ -55,6 +62,7 @@
 
 import type { Hono } from "hono";
 import type { Caveats, Token } from "gatekey";
+import type { JsonObject, Token as BaklavaToken } from "@stakwork/baklava";
 import { randomBytes } from "node:crypto";
 import { principalRequired, requireApiKey } from "./auth.js";
 import { FileSecretStore, type SecretStore } from "./secret-store.js";
@@ -83,10 +91,10 @@ const RELINK_BEFORE_MS = 3600_000;
 /** What the host pushes for one person, plus what strut copies out of the
  *  macaroon on `PUT` so listing is one decrypt per entry. */
 export interface Delegation {
-  /** The base64url macaroon, as the host minted it (strut appends its own links). */
+  /** The token's text (a macaroon, or a Baklava token), as the host minted it (strut appends its own links). */
   macaroon: string;
-  /** Its format. Absent: stored before v2, so v1. */
-  v?: 1 | 2;
+  /** Its format, 3 for Baklava. Absent: stored before v2, so v1. */
+  v?: 1 | 2 | 3;
   /** The run id of the person's grant to strut — the gateway's key for this
    *  person's cumulative strut spend and its kill switch. */
   delegationId: string;
@@ -97,12 +105,24 @@ export interface Delegation {
   exp: string;
 }
 
+/** What one layer of a delegation says of itself: never its proof or secret. */
+export interface DelegationLayer {
+  runId: string;
+  nonce: string;
+  iat: string;
+  exp: string;
+}
+
 export interface DelegationSummary {
   actor: string;
   exp: string;
   delegationId: string;
-  /** The macaroon's format, so the host can re-mint an old one. */
-  v: 1 | 2;
+  /** The token's format, so the host can re-mint an old one. */
+  v: 1 | 2 | 3;
+  /** The org's layer, then the person's, so the host can mint the SAME
+   *  delegation in the other format: what was spent, revoked or killed still
+   *  is. None for v1, or for a token that cannot be read. */
+  layers?: DelegationLayer[];
 }
 
 export interface DelegationStore {
@@ -142,7 +162,9 @@ export function delegationStore(secrets: SecretStore): DelegationStore {
         if (!name.startsWith(NAME_PREFIX)) continue;
         const actor = actorFor(name);
         const d = await this.get(actor);
-        if (d) out.push({ actor, exp: d.exp, delegationId: d.delegationId, v: d.v ?? 1 });
+        if (!d) continue;
+        const layers = await openDelegation(d.macaroon).then((o) => o.layers, () => undefined);
+        out.push({ actor, exp: d.exp, delegationId: d.delegationId, v: d.v ?? 1, ...(layers ? { layers } : {}) });
       }
       return out;
     },
@@ -171,20 +193,23 @@ export interface Link {
 
 /** A delegation, decoded and checked. */
 export interface OpenDelegation {
-  v: 1 | 2;
+  v: 1 | 2 | 3;
   delegationId: string;
   /** The earliest expiry in it. */
   exp: string;
   /** The most the person lets strut spend in all. */
   ceilingUsd: number;
+  /** `DelegationSummary.layers`. */
+  layers?: DelegationLayer[];
   root: Link;
 }
 
-/** Decodes a delegation and checks its SHAPE, by its `v`. Signatures cannot
+/** Decodes a delegation and checks its SHAPE, by its format. Signatures cannot
  *  be checked here (strut has no org pubkey; the gateway is the verifier):
- *  this catches the wrong kind of macaroon — one already extended, minted
+ *  this catches the wrong kind of token — one already extended, minted
  *  for another agent, or with no ceiling. */
 export async function openDelegation(encoded: string): Promise<OpenDelegation> {
+  if (encoded.startsWith("bklv1_")) return openBaklava(encoded);
   let v: unknown;
   try {
     v = (JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as { v?: unknown } | null)?.v;
@@ -233,6 +258,74 @@ async function openV2(encoded: string): Promise<OpenDelegation> {
     delegationId: own.run_id,
     exp: Date.parse(grant.exp!) <= Date.parse(own.exp!) ? grant.exp! : own.exp!,
     ceilingUsd: own.max_cost_usd,
+    layers: layersOf([grant, own].map((c) => ({ runId: c.run_id, nonce: c.nonce, iat: c.iat, exp: c.exp }))),
+    root: link(t),
+  };
+}
+
+/** Every layer whole, or none: v2 is not checked for what only `layers` needs. */
+function layersOf(layers: Array<Partial<DelegationLayer>>): DelegationLayer[] | undefined {
+  return layers.every((l) => [l.runId, l.nonce, l.iat, l.exp].every((s) => typeof s === "string" && s)) ? (layers as DelegationLayer[]) : undefined;
+}
+
+/** Dollars as Baklava's caps say them: whole millionths, rounded down, and no more than JSON can hold. */
+const toMicros = (usd: number) => Math.min(Math.floor(usd * 1e6), Number.MAX_SAFE_INTEGER);
+const toSeconds = (iso: string) => Math.floor(Date.parse(iso) / 1000);
+const fromSeconds = (s: number) => new Date(s * 1000).toISOString();
+
+async function openBaklava(encoded: string): Promise<OpenDelegation> {
+  const bk = await import("@stakwork/baklava");
+  // The key kinds the gateway takes. That the token's secret is the last
+  // layer's key, and a carried one, is checked by reading it.
+  const t = bk.Token.parse(encoded, ["ed25519", "secp256k1"]);
+  if (t.grant.app !== "mothership") throw new Error(`the token is for the app "${t.grant.app}", not "mothership"`);
+  const { layers } = t.grant;
+  if (layers.length !== 2) {
+    throw new Error("a delegation must be two layers, the org's and the person's to strut — strut appends its own");
+  }
+  const [grant, own] = layers.map((l) => l.terms) as [JsonObject, JsonObject];
+  const isText = (v: unknown): v is string => typeof v === "string" && v !== "";
+  if (!isText(grant["user_id"])) throw new Error("layer 1 must name the person (user_id)");
+  if (!isText(grant["run_id"])) throw new Error("layer 1 must carry a run_id");
+  if (own["agent"] !== STRUT_AGENT) throw new Error(`layer 2 must hand the run to agent "${STRUT_AGENT}"`);
+  const ceiling = own["max_usd_micros"];
+  if (typeof ceiling !== "number" || !(ceiling > 0)) {
+    throw new Error("layer 2's max_usd_micros (the delegation ceiling) must be a whole number above 0");
+  }
+  const delegationId = own["run_id"];
+  if (!isText(delegationId)) throw new Error("layer 2 must carry a run_id (the delegation id)");
+  if (layers[1]!.pass < 3) throw new Error("layer 2 must let three more follow (pass): a job's, a run's and a step's");
+
+  const link = (t: BaklavaToken): Link => ({
+    extend: (c) => {
+      const cap = toMicros(c.capUsd);
+      // 0 is refused at the gateway, and no cap would be no limit.
+      if (!(cap > 0)) throw new Error(`a cost cap must be at least a millionth of a dollar, got ${c.capUsd}`);
+      const key = bk.SecretKey.generate("ed25519");
+      return link(
+        t.passOn(
+          {
+            nonce: bk.newNonce(),
+            from: toSeconds(c.iat),
+            until: toSeconds(c.exp),
+            holder: bk.Signer.single(key.publicKey),
+            proof: "carry",
+            // Only a job's and a run's own link are built on, and those name no agent.
+            pass: c.agent ? 0 : t.grant.last.pass - 1,
+            terms: { run_id: c.runId, ...(c.agent ? { agent: c.agent } : {}), max_usd_micros: cap },
+          },
+          key,
+        ),
+      );
+    },
+    encode: () => t.toText(),
+  });
+  return {
+    v: 3,
+    delegationId,
+    exp: fromSeconds(Math.min(...layers.map((l) => l.until))),
+    ceilingUsd: ceiling / 1e6,
+    layers: layers.map((l) => ({ runId: l.terms["run_id"] as string, nonce: l.nonce, iat: fromSeconds(l.from), exp: fromSeconds(l.until) })),
     root: link(t),
   };
 }
@@ -242,7 +335,7 @@ async function openV2(encoded: string): Promise<OpenDelegation> {
 export async function checkDelegationMacaroon(
   encoded: string,
   now: Date = new Date(),
-): Promise<{ v: 1 | 2; delegationId: string; exp: string; ceilingUsd: number }> {
+): Promise<{ v: 1 | 2 | 3; delegationId: string; exp: string; ceilingUsd: number }> {
   const { v, delegationId, exp, ceilingUsd } = await openDelegation(encoded);
   if (Date.parse(exp) <= now.getTime()) throw new Error(`the delegation expired at ${exp}`);
   return { v, delegationId, exp, ceilingUsd };
@@ -366,7 +459,9 @@ export function createMothership(opts: MothershipOptions): Mothership {
   const clock = opts.now ?? (() => new Date());
   let workspace: WorkspaceStore | undefined;
   /** One run link per strut run, re-used by every step of it (cached by run
-   *  id, re-linked within an hour of its exp or when the delegation changed). */
+   *  id, re-linked within an hour of its exp or when the delegation changed).
+   *  A delegation the host moved to the other format is the same one: the run
+   *  goes on in the format it began in. */
   const runLinks = new Map<string, RunLink>();
 
   const required = principalRequired;
@@ -396,8 +491,8 @@ export function createMothership(opts: MothershipOptions): Mothership {
     return d;
   };
   /** The cap for a run. v1's gateway refuses a link above the delegation's
-   *  ceiling, so there fail here, loudly. v2 has no such rule: the
-   *  delegation's own block stops the spend at its ceiling. */
+   *  ceiling, so there fail here, loudly. v2 and Baklava have no such rule:
+   *  the delegation's own block stops the spend at its ceiling. */
   const capOrThrow = (workflowCap: number | undefined, o: OpenDelegation, principal: string, runCap?: number) => {
     const cap = resolveRunCap(workflowCap, bootEnv(), opts.runCapDefault ?? DEFAULT_RUN_CAP_USD, runCap);
     if (o.v === 1 && cap > o.ceilingUsd) {
@@ -417,6 +512,9 @@ export function createMothership(opts: MothershipOptions): Mothership {
     if (!job || idProblem(job)) return undefined;
     return jobBudgetOf(await readJobRecord(jobRoot(opts.dataDir, job)), runId);
   };
+  /** Whether a job has nothing left that a link could say: on Baklava, less
+   *  than a millionth of a dollar is nothing. */
+  const usedUp = (o: OpenDelegation, budget: JobBudget) => budget.leftUsd <= 0 || (o.v === 3 && toMicros(budget.leftUsd) <= 0);
   /** The job's own link off the delegation: its budget, under the one run id
    *  every run of the job shares (`jobLinkId`), so the gateway sums the job.
    *  It lives as long as the delegation, so the gateway's counter for it
@@ -433,7 +531,7 @@ export function createMothership(opts: MothershipOptions): Mothership {
   async function runLink(ctx: LlmAuthContext, o: OpenDelegation, principal: string, now: Date): Promise<RunLink> {
     const runId = ctx.runId!;
     const budget = await jobBudget(ctx.budgetJob, runId);
-    if (budget && budget.leftUsd <= 0) throw new Error(budgetSpentMessage(ctx.budgetJob!, budget));
+    if (budget && usedUp(o, budget)) throw new Error(budgetSpentMessage(ctx.budgetJob!, budget));
     const jobKey = budget ? `${ctx.budgetJob}:${budget.usd}:${budget.leftUsd}` : "";
     const cached = runLinks.get(runId);
     if (cached && cached.delegationId === o.delegationId && cached.jobKey === jobKey && cached.expMs - now.getTime() > RELINK_BEFORE_MS) return cached;
@@ -501,10 +599,10 @@ export function createMothership(opts: MothershipOptions): Mothership {
   // (stakwork/pods PLAN.md §3.2.) A link of the grant's own off the person's
   // delegation — its own run id, so the gateway caps its spend apart from any
   // run's, and its own expiry — then the host makes a virtual key under the
-  // person's gateway customer and joins the two. On v2 the link binds whoever
-  // holds the key: a chain cannot be shortened. On v1 it does not (dropping
-  // it leaves the person's whole delegation), so the host is sent the cap and
-  // the expiry too, and holds the key to them.
+  // person's gateway customer and joins the two. On v2 and Baklava the link
+  // binds whoever holds the key: a chain cannot be shortened. On v1 it does
+  // not (dropping it leaves the person's whole delegation), so the host is
+  // sent the cap and the expiry too, and holds the key to them.
 
   const grantsUrl = opts.grantsUrl?.replace(/\/+$/, "");
   const doFetch = opts.fetch ?? globalThis.fetch;
@@ -538,13 +636,13 @@ export function createMothership(opts: MothershipOptions): Mothership {
     if (!d || !principal) return null;
     const o = await openDelegation(d.macaroon);
     // Never above the person's ceiling (v1's gateway would refuse the link;
-    // on v2 the ceiling binds anyway): a person whose spending limit is under
-    // the cap still gets a grant.
+    // on v2 and Baklava the ceiling binds anyway): a person whose spending
+    // limit is under the cap still gets a grant.
     // Made in a job's run, a grant is held to the job's budget: its link sits
     // under the job's (so the machine's calls count toward the job at the
     // gateway) and is capped at what the job has left.
     const budget = await jobBudget(job, undefined);
-    if (budget && budget.leftUsd <= 0) throw new Error(budgetSpentMessage(job!, budget));
+    if (budget && usedUp(o, budget)) throw new Error(budgetSpentMessage(job!, budget));
     const capUsd = Math.min(resolveGrantCap(), o.ceilingUsd, budget?.leftUsd ?? Infinity);
     const exp = expFor(now, o.exp, hours * 3600_000);
     const parent = budget ? jobLink(o, job!, budget, now) : o.root;
@@ -580,10 +678,15 @@ export function createMothership(opts: MothershipOptions): Mothership {
     workspace = strut.workspace;
     const app = strut.app;
 
-    // Lets the UI know the run-cap field means something here.
-    app.get("/llm/mothership", (c) => c.json({ enabled: true }));
+    // Lets the UI know the run-cap field means something here, and the host
+    // which formats a delegation may have. A strut installed from git has no
+    // Baklava (third_party/baklava/README.md).
+    app.get("/llm/mothership", async (c) => {
+      const baklava = await import("@stakwork/baklava").then(() => true, () => false);
+      return c.json({ enabled: true, delegations: ["v1", "v2", ...(baklava ? ["baklava"] : [])] });
+    });
 
-    // What the host's reconciler diffs against: actors, expiries, delegation ids, formats.
+    // What the host's reconciler diffs against: actors, expiries, delegation ids, formats, layers.
     app.get("/llm/delegations", requireApiKey, async (c) => c.json(await delegations.list()));
 
     app.put("/llm/delegations/:actor", requireApiKey, async (c) => {
