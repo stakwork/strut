@@ -14,7 +14,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { EDGE_COLUMNS, LADYBUG_EDGE_TYPES, nodeColumns, ontologySeed } from "./registry.js";
-import { CORE_RENAME_MIGRATION, MIGRATIONS, NAMESPACES_MIGRATION, ONE_WAY_MIGRATIONS, SCHEMA_RULES_MIGRATION, SEARCH_TEXT_ONE_LINE_MIGRATION, backupPath, ddlStatements, indexCalls, openLadybug, type LadybugHandle } from "./db.js";
+import { CORE_RENAME_MIGRATION, MIGRATIONS, NAMESPACES_MIGRATION, ONE_WAY_MIGRATIONS, SCHEMA_RULES_MIGRATION, SEARCH_TEXT_ONE_LINE_MIGRATION, backupPath, ddlStatements, indexCalls, loadLadybug, openLadybug, type LadybugHandle } from "./db.js";
 import { openGraphBackend } from "../backend.js";
 import { testBackends } from "../test-util.js";
 
@@ -197,6 +197,65 @@ describe("ladybug handle", { skip }, () => {
     const again = await openLadybug(file);
     await again.close();
     assert.equal(existsSync(backupPath(file, CORE_RENAME_MIGRATION)), false, "a file this build made needs no backup");
+  });
+
+  it("close() lets the reads in hand end before it rewrites the file, and refuses the ones after", async (t) => {
+    const c = await openLadybug(join(dir, "reads", "graph.lbug"));
+    await c.withWrite((tx) => tx.run("CREATE (:Node {ref_id: 'a', name: 'one'})"));
+    const [ro, other] = [await c.readOnly(), await c.readOnly()];
+    // The addon's statements running when the CHECKPOINT is asked: a read
+    // beside it can end the process (a segfault in the addon).
+    const { Connection } = await loadLadybug();
+    let running = 0;
+    const beside: number[] = [];
+    for (const m of ["query", "prepare", "execute"] as const) {
+      const real = Connection.prototype[m] as (...a: unknown[]) => Promise<unknown>;
+      t.mock.method(Connection.prototype, m, function (this: unknown, ...a: unknown[]) {
+        if (a[0] === "CHECKPOINT") beside.push(running);
+        running++;
+        return real.apply(this, a).finally(() => running--);
+      });
+    }
+    const name = "MATCH (n:Node {ref_id: $id}) RETURN n.name AS name";
+    const reads = [c.query("MATCH (n:Node {ref_id: 'a'}) RETURN n.name AS name"), c.query(name, { id: "a" }), ro.query(name, { id: "a" }), other.run(name, { id: "a" }).then((r) => r.rows)];
+    const closed = c.close();
+    assert.equal(c.close(), closed, "one close, however often it is asked");
+    assert.deepEqual(await Promise.all(reads), Array(4).fill([{ name: "one" }]), "the reads in hand are answered");
+    await closed;
+    assert.deepEqual(beside, [0], "one CHECKPOINT, no read beside it");
+    for (const late of [() => c.query("RETURN 1 AS n"), () => ro.query("RETURN 1 AS n"), () => other.run("RETURN 1 AS n"), () => c.withWrite((tx) => tx.run("RETURN 1 AS n"))]) await assert.rejects(late, /the graph is closing/);
+    await Promise.all([ro.close(), other.close()]);
+  });
+
+  it("a read asked as the connections close is refused, and the process lives", () => {
+    // In a process of its own: without the refusal the addon runs one of these
+    // reads on a connection that is gone, and the process ends on SIGSEGV. The
+    // moment is one microtask wide, so a read is asked at each one before it.
+    const child = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "-e",
+        `import { loadLadybug, openLadybug } from ${JSON.stringify(fileURLToPath(new URL("./db.js", import.meta.url)))};
+         const { Connection } = await loadLadybug();
+         const h = await openLadybug(${JSON.stringify(join(dir, "late", "graph.lbug"))});
+         const real = Connection.prototype.close;
+         const late = [];
+         Connection.prototype.close = async function () {
+           for (let i = 0; i < 10; i++) {
+             late.push(h.query("RETURN 1 AS n").then(() => "answered", (e) => e.message));
+             await null;
+           }
+           return real.call(this);
+         };
+         await h.close();
+         console.log([...new Set(await Promise.all(late))].join("; "));`,
+      ],
+      { env: process.env, encoding: "utf-8" },
+    );
+    assert.deepEqual([child.signal, child.status, child.stdout.trim()], [null, 0, "the graph is closing"], child.stderr);
   });
 
   it("close() frees the native database: a GC during the next open of the file leaves that open's WAL alone", async () => {
