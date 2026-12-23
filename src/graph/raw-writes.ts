@@ -33,7 +33,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { GraphBackend } from "./backend.js";
 import type { GraphKind, GraphTx, Params, Row } from "./engine.js";
-import { CutRawQueryRefused, cutOf, keeperOf, ScopeRefused, UNCHECKED, unwritableFor, writersGuarded, type ReaderCtx } from "./scope.js";
+import { keeperOf, ScopeRefused, UNCHECKED, unwritableFor, writersGuarded, type ReaderCtx } from "./scope.js";
 
 export class RawWriteRefused extends ScopeRefused {
   constructor(why: string) {
@@ -441,17 +441,13 @@ function marked<W extends object>(w: W): W {
  * `g` as a step strut does not ship gets it (src/packages/fence.ts: a
  * package's step, a member's): its raw writes checked (`readRawWrite`), and
  * its typed writers refusing another package's private nodes. Reads, and
- * everything else on the graph, as they are — but in a run that replays a
- * past job (`withCut`), where no statement of its own runs, in a transaction
- * either, and the database handles are not there: each would read past the cut.
+ * everything else on the graph, as they are.
  */
 export function checkedGraph<B extends GraphBackend>(g: B, ctx: ReaderCtx | undefined): B {
   if (!g || typeof g !== "object" || typeof g.query !== "function" || (g as unknown as Record<symbol, unknown>)[UNCHECKED]) return g;
   const hidden = unwritableFor(g, ctx);
-  const cut = cutOf(g) !== undefined;
   const check = async (cypher: string): Promise<void> => {
     if (inWriter.getStore()) return;
-    if (cut) throw new CutRawQueryRefused();
     const v = readRawWrite(cypher, g.kind);
     if (v.refused) throw new RawWriteRefused(v.refused);
     if (!hidden.length) return;
@@ -467,7 +463,6 @@ export function checkedGraph<B extends GraphBackend>(g: B, ctx: ReaderCtx | unde
   };
   const base = {
     ...g,
-    ...(cut ? { bolt: undefined, lbug: undefined } : {}),
     ...(g.nodes && typeof g.nodes === "object" ? { nodes: marked(g.nodes) } : {}),
     ...(g.edges && typeof g.edges === "object" ? { edges: marked(g.edges) } : {}),
   } as B;

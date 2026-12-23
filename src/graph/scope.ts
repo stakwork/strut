@@ -30,8 +30,8 @@
  * No runtime imports: the steps and the runner load this beside `graphCtx`.
  */
 import type { GraphBackend } from "./backend.js";
-import type { GraphTx, Params, Row } from "./engine.js";
-import { CUT_PARAM, cutSql, graphCutOf, type CutSql, type GraphCut } from "./cut.js";
+import type { Params, Row } from "./engine.js";
+import { CUT_PARAM, cutSql, graphCutOf, readsOnly, refuseInReplay, type CutSql, type GraphCut } from "./cut.js";
 import { branchedNamespace, isBranchNamespace, type GraphReader, type ReadScope } from "./search.js";
 
 /** The namespace an eval's sealed claims are kept in (src/graph/claims.ts
@@ -401,12 +401,6 @@ export class CutRawQueryRefused extends ScopeRefused {
   }
 }
 
-export class CutAssertRefused extends ScopeRefused {
-  constructor() {
-    super("asserting a fact is off in a test on a past job: a fact is weighed against those held now, so its answer would tell what was learned since that job began, and it could end one of them. Say in your reply what you would have asserted");
-  }
-}
-
 /** Throw `RawQueryRefused` when the backend's list may not run raw queries
  *  (`readQuery` and every view's `query` call it), in a run with a cut
  *  (`withCut`), on a branch, or in an eval's run (`withEval`). */
@@ -579,71 +573,29 @@ export function withEval<B extends GraphBackend>(b: B, evalRun: () => boolean): 
   return scopedBackend(base as B, info?.list);
 }
 
-/**
- * The node writer of a run with a cut. What it writes is live and dated now,
- * as any test's is, so the run does not read it back. A name, or an
- * identifier, that a node the cut hides holds cannot be given: that node is
- * neither changed nor named, and the answer says why.
- */
-function writesPast<B extends GraphBackend>(b: B, cut: CutSql, query: GraphBackend["query"]): GraphBackend["nodes"] {
-  const { nodes } = b;
-  const label = b.kind === "neo4j" ? "Data_Bank" : "Node";
-  const hides = async (run: GraphBackend["query"], refs: string[]): Promise<boolean> => {
-    const ids = [...new Set(refs)];
-    if (!ids.length) return false;
-    const [seen] = await run(`MATCH (n:${label}) WHERE n.ref_id IN $ids${cut.node("n")} RETURN count(n) AS c`, { ids, ...cut.params });
-    return Number(seen!["c"]) < ids.length;
-  };
-  const taken = () =>
-    new ScopeRefused(
-      "this cannot be made in a test on a past job: something made since that job began has this name or identifier, and the run sees the graph as it was then, without it. If this run made it, go on with the ref_id that write answered",
-    );
-  /** A write's own refusal, said without the node it names when that one is hidden. */
-  const said = async (err: unknown, run: GraphBackend["query"]): Promise<unknown> => {
-    const { holder } = err as { holder?: string };
-    return holder && (await hides(run, [holder])) ? taken() : err;
-  };
-  const on = (tx: GraphTx): GraphBackend["query"] => (cypher, params) => tx.run(cypher, params);
-  // In a transaction of its own: refused, it is undone. In the caller's, it is
-  // when they let the refusal end that; one who catches it there keeps the write.
-  const writeMany: GraphBackend["nodes"]["writeMany"] = (inputs, mode, opts = {}) => {
-    const go = async (tx: GraphTx) => {
-      const out = await nodes.writeMany(inputs, mode, { ...opts, tx }).catch(async (err: unknown) => {
-        throw await said(err, on(tx));
-      });
-      if (await hides(on(tx), out.filter((r) => r.outcome === "existing" || r.outcome === "updated").map((r) => r.ref_id))) throw taken();
-      return out;
-    };
-    return opts.tx ? go(opts.tx) : b.tx(go);
-  };
-  const mine: Partial<GraphBackend["nodes"]> = {
-    writeMany,
-    write: async (input, mode, opts) => (await writeMany([input], mode, opts))[0]!,
-    update: (ref_id, patch, opts = {}) =>
-      nodes.update(ref_id, patch, opts).catch(async (err: unknown) => {
-        throw await said(err, opts.tx ? on(opts.tx) : query);
-      }),
-  };
-  return new Proxy(nodes, {
-    get(target, prop) {
-      if (prop in mine) return mine[prop as keyof typeof mine];
-      const v = Reflect.get(target, prop, target) as unknown;
-      return typeof v === "function" ? v.bind(target) : v;
-    },
-  });
-}
-
-/** The backend as a run that replays a past job reads it (./cut.ts): its
+/** The backend as a run that replays a past job has it (./cut.ts): its
  *  reader without what was made after the cut, on top of whatever list and
  *  branch it is held to, raw queries off, the cut carried so every
- *  `graph/*` step's view (`graphFor`) keeps it. A view that has a cut keeps
- *  its own; with no `cut`, the backend as it is. Its writes are live, but
- *  for a name the cut hides (`writesPast`). */
+ *  `graph/*` step's view (`graphFor`) keeps it. It writes nothing: the
+ *  writers and the engine under them refuse, a transaction does, and the
+ *  database handles are not there. A view that has a cut keeps its own; with
+ *  no `cut`, the backend as it is. */
 export function withCut<B extends GraphBackend>(b: B, cut: GraphCut | undefined): B {
   const info = infoOf(b);
   if (!cut || info?.cut) return b;
-  const query = info?.query ?? b.query.bind(b);
-  const base = { ...b, nodes: writesPast(b, cutSql(b.kind, cut), query), [SCOPE]: { ...(info ?? { readers: undefined, reader: b.reader, query }), cut } };
+  const base: object = {
+    ...b,
+    ...(b.nodes ? { nodes: readsOnly(b.nodes, ["prepare", "prepareMany"]) } : {}),
+    ...(b.edges ? { edges: readsOnly(b.edges, []) } : {}),
+    ...(b.schemas ? { schemas: readsOnly(b.schemas, ["invalidate", "resolveType", "schema", "edgeSchema"]) } : {}),
+    ...(b.nodeEngine ? { nodeEngine: readsOnly(b.nodeEngine, []) } : {}),
+    ...(b.edgeEngine ? { edgeEngine: readsOnly(b.edgeEngine, []) } : {}),
+    ...(b.schemaSource ? { schemaSource: readsOnly(b.schemaSource, []) } : {}),
+    tx: refuseInReplay,
+    bolt: undefined,
+    lbug: undefined,
+    [SCOPE]: { ...(info ?? { readers: undefined, reader: b.reader, query: b.query.bind(b) }), cut },
+  };
   return scopedBackend(base as B, info?.list);
 }
 

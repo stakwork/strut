@@ -29,11 +29,11 @@ import { addUsage, emptyUsage } from "./pricing.js";
 import { executedWorkflowHash } from "./journal.js";
 import { RunController, isCancelledError } from "./run-control.js";
 import { budgetSpentMessage, type JobsCapability } from "./jobs.js";
-import { conceptFilesAsOf, conversationsAsOf, jobsAsOf, pastTestRefusal } from "./job-case.js";
+import { conceptFilesAsOf, conversationsAsOf, doorsAsOf, jobsAsOf, pastTestRefusal } from "./job-case.js";
 import type { ConceptFiles } from "./concept-seed.js";
 import type { PeersCapability } from "./peers.js";
 import type { RunsCapability } from "./runs.js";
-import { graphCutOf } from "./graph/cut.js";
+import { graphCutOf, refuseInReplay } from "./graph/cut.js";
 import { mcpOrigins } from "./mcp-servers.js";
 import { resolveSettings } from "./extensions.js";
 import { reachPolicyOf, withinReach } from "./reach.js";
@@ -575,9 +575,9 @@ function parkRefusalFor(services: unknown, opts: Pick<RunOptions, "noPark" | "or
  *  with raw queries off (graph/scope.ts `withEval`). The consumer's bag is
  *  never mutated. What else a trial holds (a job, a proposal, a run on
  *  another strut) its steps hold themselves, from `ctx.trial`. */
-function bindTrial<TServices>(services: TServices, trial: RunTrial | undefined, job?: string): TServices {
+function bindTrial<TServices>(services: TServices, trial: RunTrial | undefined, job: string | undefined, store: RunStore): TServices {
   if (services == null || typeof services !== "object") return services;
-  const bag = services as { automations?: { api?: Record<string, unknown> }; graph?: GraphBackend; trials?: { isEvalJob?(job: string): boolean }; jobs?: JobsCapability; conversations?: ConversationsCapability; knowledge?: KnowledgeCapability; graphChanges?: object; history?: object; conceptFiles?: ConceptFiles; authoring?: AuthoringCapability; runs?: RunsCapability; peers?: PeersCapability };
+  const bag = services as { automations?: { api?: Record<string, unknown> }; graph?: GraphBackend; trials?: { isEvalJob?(job: string): boolean }; jobs?: JobsCapability; conversations?: ConversationsCapability; knowledge?: KnowledgeCapability; graphChanges?: object; history?: object; conceptFiles?: ConceptFiles; runs?: RunsCapability; peers?: PeersCapability };
   const trials = bag.trials;
   const evalRun = trial ? () => true : job && typeof trials?.isEvalJob === "function" ? () => trials.isEvalJob!(job) : undefined;
   if (!trial && !evalRun) return services;
@@ -596,15 +596,8 @@ function bindTrial<TServices>(services: TServices, trial: RunTrial | undefined, 
     if (bag.jobs) out["jobs"] = jobsAsOf(bag.jobs, trial.cut, job);
     // Its own sample's runs are told by the case and the job.
     const asks = { trial, ...(job ? { trialJob: job } : {}) };
-    if (bag.authoring) {
-      const a = bag.authoring;
-      out["authoring"] = {
-        ...a,
-        listRuns: (name, limit) => a.listRuns(name, limit, asks),
-        getRun: (name, runId, opts) => a.getRun(name, runId, opts, asks),
-        searchRuns: (name, pattern, opts) => a.searchRuns(name, pattern, opts, asks),
-      } satisfies AuthoringCapability;
-    }
+    // Nor does it write to the server or publish on it (`withCut` holds the graph's own writes).
+    Object.assign(out, doorsAsOf(services, asks, store));
     // Each of its methods is asked `(what, by)`.
     if (bag.runs) {
       out["runs"] = Object.fromEntries(
@@ -808,7 +801,7 @@ async function executeRun<TServices = unknown>(
         opts?.continues,
       ),
       branch,
-    ), opts?.trial, opts?.job), runId),
+    ), opts?.trial, opts?.job, store), runId, opts?.trial?.cut ? refuseInReplay : undefined),
     {
       runId,
       ...(opts?.job ? { job: opts.job } : {}),

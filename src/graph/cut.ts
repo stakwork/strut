@@ -18,8 +18,9 @@
  * that takes another's place is dated as that one (`EdgeInput.since`,
  * edge-writer.ts), so a page moved since is where it is now.
  *
- * What the run itself writes is live and dated now, as any test's is, so the
- * run does not read it back (`withCut` says what a write is told).
+ * The run writes nothing: every write to the graph and every publish is
+ * refused (`readsOnly`: the graph's in scope.ts `withCut`, the rest in
+ * src/runner.ts `bindTrial`).
  *
  * No imports: the readers and scope.ts load this.
  */
@@ -38,6 +39,35 @@ export interface GraphCut {
 export function graphCutOf(trial: { cut?: string; pages?: string[] } | undefined): GraphCut | undefined {
   const before = trial?.cut ? Date.parse(trial.cut) : Number.NaN;
   return Number.isFinite(before) ? { before, ...(trial!.pages?.length ? { pages: trial!.pages } : {}) } : undefined;
+}
+
+/** What a run that replays a past job is told in place of a write or a publish. */
+export const REPLAY_REFUSED =
+  "refused: this run is a test of a past job, so nothing is written or published. Do not try another way. Say in your reply what you would have written or published";
+
+export const refuseInReplay = async (): Promise<never> => {
+  throw new Error(REPLAY_REFUSED);
+};
+
+/**
+ * `part` as a run that replays a past job holds it: the methods named in
+ * `reads` as they are, every other one refused. The list is of the reads, so
+ * a method added later is refused there until it is named. `instead` answers
+ * for the methods it holds. A value that is no method is answered as it is,
+ * but for one kept under a symbol: a guarded writer hands out the writer
+ * under its guard by one (scope.ts).
+ */
+export function readsOnly<T extends object>(part: T, reads: readonly (keyof T)[], instead: Partial<T> = {}): T {
+  // A frozen object's own methods cannot be answered by others.
+  return new Proxy(Object.isFrozen(part) ? { ...part } : part, {
+    get(target, prop) {
+      if (typeof prop === "symbol") return undefined;
+      if (Object.hasOwn(instead, prop)) return instead[prop as keyof T];
+      const v = Reflect.get(target, prop, target) as unknown;
+      if (typeof v !== "function") return v;
+      return (reads as readonly PropertyKey[]).includes(prop) ? v.bind(target) : refuseInReplay;
+    },
+  });
 }
 
 /** A cut as query text: a condition per node or edge alias, each with its

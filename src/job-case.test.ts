@@ -17,6 +17,7 @@ import { standardServices } from "./capabilities.js";
 import { createJobIndex, type JobIndex, type JobListing, type JobView } from "./job-index.js";
 import { caseFromJob, jobsAsOf, pastCut } from "./job-case.js";
 import { jobRoot, type JobRecord } from "./jobs.js";
+import { nodeFilesCapability, nodeFileStore } from "./node-files.js";
 import { runWorkflow } from "./runner.js";
 import { MemoryRunStore } from "./store.js";
 import { runsAsOf } from "./runs.js";
@@ -238,6 +239,106 @@ describe("a run with a cut reads the runs of then and its own, and no other stru
     asked.length = 0;
     assert.doesNotMatch(JSON.stringify(await run()), /past job/);
     assert.deepEqual(asked[0], ["listRuns", "job", 5]);
+  });
+});
+
+describe("a run that replays a past job publishes nothing", () => {
+  const REFUSED = /this run is a test of a past job, so nothing is written or published\..*Say in your reply what you would have written or published/;
+  const OWN = "trial-b1-aa";
+  const cut = { case: "c1", claims: [], cut: CUT };
+
+  /** Every door as a fake, noting what reaches it. */
+  function setup() {
+    const reached: string[] = [];
+    const part = (names: string) => Object.fromEntries(names.split(" ").map((n) => [n, async () => (reached.push(n), { ok: true })]));
+    const claims = (job: string) => ({ claims: [{ id: `claim-${job}`, checks: [{ id: `check-${job}` }] }] });
+    const services = {
+      authoring: {
+        ...part("getWorkflow listSteps publishWorkflow editWorkflow createStep editStep setActiveVersion setWorkflowCategory verifyRun resumeRun controlRun verifyJob addClaim attachClaim detachClaim editClaim retireClaim addCheck editCheck retireCheck addEvidence publishLater"),
+        listClaims: async (s: { kind: string; name: string }) => claims(s.name),
+      },
+      apps: { ...part("list publish promote setLive pin delete grant revoke compact preview publishLater"), getDir: async (dir: string) => ({ manifest: dir.endsWith("graph") ? { data: { graph: {} } } : {} }) },
+      branches: part("list create drop land"),
+      conceptSources: part("fromGit edit"),
+      trials: part("checks trial test use addCheck setCases"),
+      nodeClaims: part("add"),
+      nodeFiles: nodeFilesCapability(nodeFileStore("/none")),
+    };
+    return { reached, services };
+  }
+  /** What a run answers for `calls`, `[door, method, ...args]` each. */
+  async function run(services: object, calls: unknown[][], trial?: object, store = new MemoryRunStore()): Promise<string[]> {
+    const ask = defineStep({
+      type: "ask",
+      input: z.object({}),
+      output: z.any(),
+      async run(_cfg, ctx: StepContext) {
+        const bag = ctx.services as Record<string, Record<string, (...a: unknown[]) => Promise<unknown>>>;
+        return Promise.all(calls.map(([door, method, ...args]) => bag[door as string]![method as string]!(...args).then((v) => JSON.stringify(v), (e: Error) => e.message)));
+      },
+    });
+    const f = flow("ask", { input: z.any(), steps: [step("ask", "ask", {})] });
+    return (await runWorkflow(f, {}, { ask } as StepRegistry, { services: services as never, store, job: OWN, ...(trial ? { trial: trial as never } : {}) })).output as string[];
+  }
+
+  const PUBLISH: string[][] = [
+    ...["publishWorkflow", "editWorkflow", "createStep", "editStep", "setActiveVersion", "setWorkflowCategory", "attachClaim", "detachClaim", "publishLater"].map((m) => ["authoring", m]),
+    ...["publish", "promote", "setLive", "pin", "delete", "grant", "revoke", "compact", "publishLater"].map((m) => ["apps", m]),
+    ...["create", "drop", "land"].map((m) => ["branches", m]),
+    ["conceptSources", "edit"],
+    ...["trial", "test", "use", "addCheck", "setCases"].map((m) => ["trials", m]),
+    ["nodeClaims", "add"],
+  ];
+
+  it("every door that makes something live is refused, one added later too, saying why; what it reads is not", async () => {
+    const { reached, services } = setup();
+    for (const said of await run(services, PUBLISH, cut)) assert.match(said, REFUSED);
+    assert.deepEqual(reached, []);
+    await run(services, [["authoring", "getWorkflow"], ["authoring", "listSteps"], ["apps", "list"], ["branches", "list"], ["conceptSources", "fromGit"], ["trials", "checks"]], cut);
+    assert.deepEqual(reached, ["getWorkflow", "listSteps", "list", "list", "fromGit", "checks"]);
+  });
+
+  it("lands in an ordinary run, and in a test that is not of a past job", async () => {
+    for (const trial of [undefined, { case: "c1", claims: [] }]) {
+      const { reached, services } = setup();
+      assert.ok((await run(services, PUBLISH, trial)).every((said) => said === '{"ok":true}'));
+      assert.deepEqual(reached, PUBLISH.map(([, m]) => m));
+    }
+  });
+
+  it("its own job's claims and its own sample's runs are its to change, and nobody else's", async () => {
+    const { reached, services } = setup();
+    const store = new MemoryRunStore();
+    for (const [runId, trial, job] of [["r-own", cut, OWN], ["r-sibling", cut, "trial-b1-bb"], ["r-live", undefined, "original"]] as const) {
+      await store.append("job", runId, { type: "run.start", runId, workflow: "job", ts: CUT, job, ...(trial ? { trial } : {}) } as never);
+    }
+    const about = (job: string, runId: string) => [
+      ["authoring", "addClaim", { subjects: [{ kind: "job", name: job }], text: "It shows." }],
+      ["authoring", "editClaim", `claim-${job}`, "It shows."],
+      ["authoring", "retireClaim", `claim-${job}`],
+      ["authoring", "addCheck", `claim-${job}`, {}],
+      ["authoring", "editCheck", `check-${job}`, {}],
+      ["authoring", "retireCheck", `check-${job}`],
+      ["authoring", "addEvidence", { claim: `claim-${job}` }],
+      ["authoring", "verifyJob", job],
+      ...["verifyRun", "resumeRun", "controlRun"].map((m) => ["authoring", m, "job", runId]),
+    ];
+    const own = about(OWN, "r-own");
+    assert.ok((await run(services, own, cut, store)).every((said) => said === '{"ok":true}'));
+    assert.deepEqual(reached.sort(), own.map(([, m]) => m as string).sort());
+    reached.length = 0;
+    const others = [...about("original", "r-live"), ...about("trial-b1-bb", "r-sibling"), ["authoring", "addClaim", { subjects: [{ kind: "job", name: OWN }, { kind: "workflow", name: "job" }], text: "Both." }]];
+    for (const said of await run(services, others, cut, store)) assert.match(said, REFUSED);
+    assert.deepEqual(reached, []);
+  });
+
+  it("an app is looked at, but not one whose look would make its types; a file on a node is not written", async () => {
+    const { reached, services } = setup();
+    const [plain, keeps, file] = await run(services, [["apps", "preview", "/none/plain"], ["apps", "preview", "/none/graph"], ["nodeFiles", "write", "n1", { "a.txt": "hi" }]], cut);
+    assert.equal(plain, '{"ok":true}');
+    assert.match(keeps!, REFUSED);
+    assert.match(file!, REFUSED);
+    assert.deepEqual(reached, ["preview"]);
   });
 });
 

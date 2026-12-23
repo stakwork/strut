@@ -3580,7 +3580,8 @@ judged by every claim its case tests: the jobs, proposals and runs on
 other servers a trial would start are held, and a case whose workflow is
 a job's runs as a job of its own, closed once judged; a trial's
 `run.start` and summary carry `trial: { case, claims, root?, cut?, pages? }`, and no launch
-body takes the field),
+body takes the field; one with a `cut`, a past job's, also writes nothing to
+the graph and publishes nothing: each is refused, saying so),
 `knowledge/cases { claim, cases?, fromJobs? }`, `knowledge/add-check { concept, text }`,
 `knowledge/test-result { concept, test }` (per check, how often it held before and after the change, and `settled`),
 `knowledge/test { concept, docs, n }` or `{ test, n }` (the page against a

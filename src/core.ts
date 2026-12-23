@@ -253,7 +253,8 @@ export interface RunTrial {
    *  asked, ISO. The run sees the server as it was then: the graph, its job
    *  lookups, its run reads and the conversations (src/runner.ts
    *  `bindTrial`), its Recent Work (context/recent) and its checkouts
-   *  (git/checkout). Inherited by every run it starts, as the trial is. */
+   *  (git/checkout). It writes nothing to the graph and publishes nothing.
+   *  Inherited by every run it starts, as the trial is. */
   cut?: string;
   /** With a `cut`: the Concepts the run reads as they are NOW, by name,
    *  whenever they were made: those the test is about (a page written because

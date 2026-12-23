@@ -8,8 +8,9 @@
  * now (`RunTrial.pages`): those the test is about, and those the job's own
  * turn read (`read`). Any other page made since is not there, one strut
  * ships included (`conceptFilesAsOf`), and a run that could not read one of
- * `read` is not started (src/trials.ts `sampleRun`). Like any trial it is
- * one turn and starts nothing, so a Plan job ends where it asks the person
+ * `read` is not started (src/trials.ts `sampleRun`). It writes nothing to the
+ * graph and publishes nothing (`doorsAsOf`). Like any trial it is one turn
+ * and starts nothing, so a Plan job ends where it asks the person
  * for their go, with its plan and Requirements card written.
  *
  * `pages`: the pages that turn touched and those the case's runs read since,
@@ -17,18 +18,28 @@
  *
  * Not carried: the files the person sent with the request.
  */
+import type { AppsCapability } from "./apps/apps.js";
+import { readMigrations } from "./apps/data.js";
+import type { AuthoringCapability } from "./authoring.js";
+import type { BranchesCapability } from "./branches.js";
+import type { NodeClaimsCapability } from "./capabilities.js";
+import type { ClaimListing } from "./claims-authoring.js";
 import type { Case } from "./claims-schemas.js";
 import type { ConceptFiles } from "./concept-seed.js";
+import type { ConceptSources } from "./concept-sources.js";
 import type { ConversationsCapability } from "./conversations.js";
 import type { RunEvent } from "./core.js";
 import type { GraphBackend } from "./graph/backend.js";
-import type { GraphCut } from "./graph/cut.js";
+import { readsOnly, refuseInReplay, type GraphCut } from "./graph/cut.js";
 import { composeNodeKey } from "./graph/node-writer.js";
 import { withCut } from "./graph/scope.js";
 import { CONCEPT_TYPE } from "./graph/seed-types.js";
 import type { JobIndex } from "./job-index.js";
 import { JOB_WORKFLOWS, jobRoot, readJobRecord } from "./jobs.js";
 import { conceptUse, runConcepts } from "./run-concepts.js";
+import { ofSample, type TrialCaller } from "./runs.js";
+import type { RunStore } from "./store.js";
+import type { TrialsCapability } from "./trials.js";
 
 /** What a turn's launch carries that ties it to that job, not to the
  *  request: its thread (the job's own, with the job's whole history) and a
@@ -153,6 +164,82 @@ export function jobsAsOf<J extends Partial<JobIndex>>(jobs: J, cut: string, own?
 /** Why a read is off in a run with a cut, for one that cannot be held to it. */
 export const pastTestRefusal = (what: string, instead = "") =>
   `${what} is off in a test on a past job: the run sees this server as it was when that job began, and this would show what came after${instead ? ` — ${instead}` : ""}`;
+
+/** The doors a run publishes and writes through, beside its graph. */
+interface Doors {
+  authoring?: AuthoringCapability;
+  apps?: AppsCapability;
+  branches?: BranchesCapability;
+  conceptSources?: ConceptSources;
+  trials?: TrialsCapability;
+  nodeClaims?: NodeClaimsCapability;
+}
+
+/**
+ * Those doors in a run with a cut, each left with its reads and the runs it
+ * starts, which replay the job too: any other method is refused, saying why
+ * (`readsOnly`, src/graph/cut.ts; the graph's own are scope.ts `withCut`'s).
+ * Two things stay the run's to do. The claims about its own job, their checks
+ * and evidence: every job is asked for them. And to verify, resume or stop a
+ * run of its own sample: one resumed that is not would go on live.
+ */
+export function doorsAsOf(bag: Doors, by: TrialCaller, store: Pick<RunStore, "getRunStart">): Doors {
+  /** `part`'s method `k` where `mine` says so of its arguments, refused elsewhere. */
+  const when = <T extends object, K extends keyof T>(part: T, k: K, mine: (...args: T[K] extends (...a: infer A) => unknown ? A : never) => boolean | Promise<boolean>) =>
+    ({ [k]: async (...args: Parameters<typeof mine>) => ((await mine(...args)) ? (part[k] as (...a: unknown[]) => unknown)(...args) : refuseInReplay()) }) as unknown as Pick<T, K>;
+  const a = bag.authoring;
+  const ownJob = (s: { kind: string; name: string }) => !!by.trialJob && s.kind === "job" && s.name === by.trialJob;
+  // By the id of a claim about the job, or of one of its checks. None about
+  // anything else is among them: `attachClaim` is refused.
+  const ownClaim = async (id: string) => {
+    if (!by.trialJob) return false;
+    const { claims } = (await a!.listClaims({ kind: "job", name: by.trialJob })) as { claims?: ClaimListing[] };
+    return !!claims?.some((c) => c.id === id || c.checks.some((k) => k.id === id));
+  };
+  const ownRun = async (workflow: string, runId: string) => ofSample(await store.getRunStart(workflow, runId).catch(() => null), by);
+  const apps = bag.apps;
+  return {
+    ...(a
+      ? {
+          authoring: readsOnly(
+            a,
+            ["listSteps", "searchSteps", "getStep", "runStep", "listWorkflows", "recentWorkflows", "getWorkflow", "validateWorkflow", "runWorkflow", "listSecrets", "listClaims"],
+            {
+              // Its own sample's runs are told by the case and the job.
+              listRuns: (name, limit) => a.listRuns(name, limit, by),
+              getRun: (name, runId, opts) => a.getRun(name, runId, opts, by),
+              searchRuns: (name, pattern, opts) => a.searchRuns(name, pattern, opts, by),
+              ...when(a, "verifyRun", ownRun),
+              ...when(a, "resumeRun", ownRun),
+              ...when(a, "controlRun", ownRun),
+              ...when(a, "verifyJob", (job) => job === by.trialJob),
+              ...when(a, "addClaim", (claim) => claim.subjects.every(ownJob)),
+              ...when(a, "editClaim", ownClaim),
+              ...when(a, "retireClaim", ownClaim),
+              ...when(a, "addCheck", ownClaim),
+              ...when(a, "editCheck", ownClaim),
+              ...when(a, "retireCheck", ownClaim),
+              ...when(a, "addEvidence", (e) => ownClaim(e.claim)),
+            },
+          ),
+        }
+      : {}),
+    ...(apps
+      ? {
+          apps: readsOnly(
+            apps,
+            ["list", "get", "manifestOf", "origin", "versionDir", "build", "getDir", "errorsOf", "calls", "previewOf", "checkout", "init", "releases", "grantsOf", "templates", "buildDeps"],
+            // A look at a directory makes the graph types and the tables it declares, as a publish does.
+            when(apps, "preview", async (dir) => !(await apps.getDir(dir)).manifest?.data?.graph && !(await readMigrations(dir)).length),
+          ),
+        }
+      : {}),
+    ...(bag.branches ? { branches: readsOnly(bag.branches, ["load", "list", "get"]) } : {}),
+    ...(bag.conceptSources ? { conceptSources: readsOnly(bag.conceptSources, ["fromGit", "fromGitByRef", "fromGitByRefs", "pageOf"]) } : {}),
+    ...(bag.trials ? { trials: readsOnly(bag.trials, ["checks", "sample", "isEvalJob", "markEval"]) } : {}),
+    ...(bag.nodeClaims ? { nodeClaims: readsOnly(bag.nodeClaims, []) } : {}),
+  };
+}
 
 /**
  * The pages strut ships, read from their files, in a run with a cut: a page

@@ -36,7 +36,8 @@
  * In a run that replays a past job (`asOf`) a page, its links and its claims
  * are those made before the cut. A claim's status is worked out from every
  * finding, those since the cut too, so there each reads `unknown`, and the
- * list of every claim with its status is off.
+ * list of every claim with its status is off. It adds no claim and records
+ * no word there.
  *
  * On a branch (`onBranch`) the door reads the branch's pages and each
  * claim's status there; a claim it adds is main's, shared (ruling 4), and a
@@ -48,7 +49,7 @@
  */
 import { toSubjectRef, type ClaimActor, type ClaimListing, type ClaimsAuthoring } from "./claims-authoring.js";
 import type { GraphBackend } from "./graph/backend.js";
-import { cutSql, type GraphCut } from "./graph/cut.js";
+import { cutSql, readsOnly, type GraphCut } from "./graph/cut.js";
 import { pastTestRefusal } from "./job-case.js";
 import {
   compareClaimStats,
@@ -571,7 +572,7 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
     return names;
   }
 
-  const door: KnowledgeCapability = {
+  const whole: KnowledgeCapability = {
     onBranch(namespace) {
       const branch = namespace.replace(/^branch-/, "");
       if (on.branch === branch) return door;
@@ -815,5 +816,7 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
       return { ok: true, evidence: r.evidence, concept: about.name };
     },
   };
+  // A run that replays a past job writes nothing.
+  const door = on.cut ? readsOnly(whole, ["onBranch", "asOf", "page", "claims", "opened", "cycles", "compare"]) : whole;
   return door;
 }

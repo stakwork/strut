@@ -134,9 +134,8 @@ export default defineStep({
         if (!ref) return (await b.schemas.schema(f[`${side}_type`]!))?.type ?? f[`${side}_type`]!;
         return (await b.reader.getNode(ref))?.node_type ?? "";
       };
-      // On Neo4j, and in a test on a past job, assertEdge refuses before reading anything: let it, before a node is made.
-      const { cutOf } = await import("../../../graph/scope.js");
-      if (b.kind !== "ladybug" || cutOf(b)) await assertEdge(b, b.schemas, { edge: edgeOf(facts[0]!), source_ref_id: "", target_ref_id: "", text: "" });
+      // On Neo4j assertEdge refuses before reading anything: let it, before a node is made.
+      if (b.kind !== "ladybug") await assertEdge(b, b.schemas, { edge: edgeOf(facts[0]!), source_ref_id: "", target_ref_id: "", text: "" });
       // A new end whose name is already an entity of another type is that thing, filed
       // under another type: refused, naming it, before anything is written.
       const { resolveAcross } = await import("../../../graph/resolve.js");

@@ -3,7 +3,7 @@
  * when that job began. Every read is made through the steps a run calls, on
  * both backends: a node or an edge made after the cut is not there, a hidden
  * node answers as one that does not exist, and what cannot be held to the cut
- * is refused.
+ * is refused. So is every write.
  */
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -13,12 +13,14 @@ import { join } from "node:path";
 import type { GraphBackend } from "./backend.js";
 import { ClaimsWriter } from "./claims-writer.js";
 import { ClaimsReader } from "./claims.js";
-import { NO_CUT, cutSql, graphCutOf } from "./cut.js";
+import { onBranch } from "./branch.js";
+import { NO_CUT, cutSql, graphCutOf, readsOnly } from "./cut.js";
 import { createBranches } from "../branches.js";
 import { landPages } from "../branch-merge.js";
 import { conceptFilesAsOf } from "../job-case.js";
 import { createKnowledge, type KnowledgeCapability } from "../knowledge.js";
 import { duplicatePairs } from "./merge.js";
+import { NodeWriter } from "./node-writer.js";
 import { checkedGraph } from "./raw-writes.js";
 import { boundsOf, graphFor, graphView, parseGraphReaders, withBranch, withCut, withEval } from "./scope.js";
 import { seedStrutDomain } from "./schema-seed.js";
@@ -27,7 +29,14 @@ import { seedConceptSchema, testBackends } from "./test-util.js";
 import concept from "../steps/lib/context/concept.js";
 import graphAssert from "../steps/lib/graph/assert.js";
 import graphCount from "../steps/lib/graph/count.js";
+import createBatchTriplet from "../steps/lib/graph/create-batch-triplet.js";
 import createNode from "../steps/lib/graph/create-node.js";
+import createSchema from "../steps/lib/graph/create-schema.js";
+import createTriplet from "../steps/lib/graph/create-triplet.js";
+import deleteEdge from "../steps/lib/graph/delete-edge.js";
+import deleteNode from "../steps/lib/graph/delete-node.js";
+import editEdge from "../steps/lib/graph/edit-edge.js";
+import editNode from "../steps/lib/graph/edit-node.js";
 import graphFind from "../steps/lib/graph/find.js";
 import graphEdges from "../steps/lib/graph/graph-edges.js";
 import graphGetBatched from "../steps/lib/graph/graph-get-batched.js";
@@ -35,7 +44,10 @@ import graphGet from "../steps/lib/graph/graph-get.js";
 import graphNeighbors from "../steps/lib/graph/graph-neighbors.js";
 import graphSearch from "../steps/lib/graph/graph-search.js";
 import graphQuery from "../steps/lib/graph/query.js";
+import graphMerge from "../steps/lib/graph/merge.js";
 import moveNode from "../steps/lib/graph/move-node.js";
+import registerNamespace from "../steps/lib/graph/register-namespace.js";
+import restoreNode from "../steps/lib/graph/restore-node.js";
 import graphResolve from "../steps/lib/graph/resolve.js";
 import { graphCtx } from "../steps/lib/graph/_shared.js";
 import { runWalk } from "../steps/lib/graph/walk.js";
@@ -238,28 +250,90 @@ for (const tb of testBackends()) describe(`a run with a cut reads the graph as i
     assert.deepEqual([await held().get("Tides"), (await held(["Tides"]).get("Tides"))?.docs], [undefined, "Tides, as shipped."]);
   });
 
-  it("what the run writes is live and hidden from it; a name something made since holds is refused, without saying which", async () => {
-    const make = (name: string, ctx: any, more: object = {}) => run(createNode, createNode.input.parse({ node_type: "Concept", node_data: { name, description: `${name}, noted`, docs: "The replay's.", ...more } }), ctx);
-    const lantern = (await b.reader.getNode(id["Lantern"]!))!.properties;
-    // Taken since: by someone's page, and by the run's own.
-    const buoy = await make("Buoy", then());
-    assert.equal(buoy.status, "Success");
-    assert.match(String(await run(graphGet, { ref_id: buoy.ref_id }, then())), /not found/, "the run does not read it back");
-    assert.equal((await run(graphGet, { ref_id: buoy.ref_id }, now())).properties.docs, "The replay's.", "everyone else does");
-    for (const [name, ref] of [["Lantern", id["Lantern"]!], ["Buoy", buoy.ref_id]] as const) {
-      const said = String(await make(name, then()));
-      assert.match(said, /cannot be made in a test on a past job: something made since that job began has this name/);
-      assert.ok(!said.includes(ref), said);
+  /** Every step that writes the graph, on the pages of `at`. */
+  const writes = (at: Record<"parent" | "child" | "other" | "gone", string>, name: string): Array<[string, { input: { parse(v: unknown): any }; run: (cfg: any, ctx: any) => Promise<unknown> }, Any]> => [
+    ["create a node", createNode, { node_type: "Concept", node_data: { name, description: `${name}, noted`, docs: "Mine." } }],
+    ["edit a node", editNode, { ref_id: at.other, node_data: { description: `${name} changed it` } }],
+    ["link two nodes", createTriplet, { source_ref_id: at.parent, edge_type: "PARENT_OF", target_ref_id: at.child }],
+    ["link many", createBatchTriplet, { triplets: [{ source_ref_id: at.parent, edge_type: "PARENT_OF", target_ref_id: at.other }] }],
+    ["edit a link", editEdge, { source_ref_id: at.parent, edge_type: "PARENT_OF", target_ref_id: at.child, edge_data: { weight: 2 } }],
+    ["move a node", moveNode, { ref_id: at.child, edge_type: "PARENT_OF", direction: "reverse", to_ref_id: at.other }],
+    ["delete a link", deleteEdge, { source_ref_id: at.parent, edge_type: "PARENT_OF", target_ref_id: at.other }],
+    ["make a type", createSchema, { type: `${name}Type`, attributes: { name: "string" }, key_spec: "name" }],
+    ["register a namespace", registerNamespace, { namespace: name.toLowerCase() }],
+    ["delete a node", deleteNode, { ref_id: at.gone }],
+    ...(tb.kind === "ladybug"
+      ? ([
+          ["bring a node back", restoreNode, { ref_id: at.gone }],
+          ["merge two nodes", graphMerge, { keep: at.other, duplicate: at.gone }],
+        ] as never[])
+      : []),
+  ];
+  const REFUSED = /this run is a test of a past job, so nothing is written or published\. Do not try another way\. Say in your reply what you would have written or published/;
+  /** All the graph holds, but for what is worked out in the background. */
+  const held = async () => {
+    const nodes = await b.query("MATCH (n) WHERE n.ref_id IS NOT NULL RETURN n.ref_id AS r ORDER BY r");
+    const said = await Promise.all(["Harbour", "Pier", "Beacon", "Moor", "Lantern"].map((name) => b.reader.getNode(id[name]!)));
+    const [links] = await b.query("MATCH ()-[r]->() RETURN count(r) AS c");
+    return JSON.stringify([nodes, said.map((n) => n!.properties), Number(links!["c"]), await b.reader.listNamespaces()]);
+  };
+
+  it("writes nothing: every step that writes the graph is refused, saying why, and nothing changed", async () => {
+    const at = { parent: id["Harbour"]!, child: id["Pier"]!, other: id["Beacon"]!, gone: id["Moor"]! };
+    const before = await held();
+    for (const [what, step, cfg] of writes(at, "Buoy")) {
+      const said = await run(step, step.input.parse(cfg), then()).catch((e: Error) => e.message);
+      assert.match(JSON.stringify(said), REFUSED, what);
     }
-    // An update to it is no way round, nor a batch: nothing of either is kept.
-    const graph = withCut(b, graphCutOf({ cut }));
-    await assert.rejects(graph.nodes.write({ type: "Concept", data: { name: "Lantern", docs: "Never." } }, "upsert"), /past job/);
-    await assert.rejects(graph.nodes.writeMany([{ type: "Concept", data: { name: "Gull" } }, { type: "Concept", data: { name: "Lantern" } }]), /past job/);
-    await assert.rejects(graph.nodes.update(id["Pier"]!, { set: { name: "Lantern" } }), (e: Error) => /past job/.test(e.message) && !e.message.includes(id["Lantern"]!));
-    assert.deepEqual([(await b.reader.getNode(id["Lantern"]!))!.properties, await b.reader.getNodeByKey("Concept", "concept-gull")], [lantern, null]);
-    // One the run sees is found, as ever; so is one it reads as it is now.
-    assert.deepEqual([(await make("Pier", then())).ref_id, (await make("Lantern", ctxOf(withCut(b, graphCutOf({ cut, pages: ["Lantern"] }))))).ref_id], [id["Pier"], id["Lantern"]]);
-    await b.nodes.deleteNode(buoy.ref_id);
+    // One given the name of a page it cannot see hears the same: not that there is one.
+    const taken = String(await run(createNode, createNode.input.parse({ node_type: "Concept", node_data: { name: "Lantern", description: "Lit.", docs: "Mine." } }), then()));
+    assert.match(taken, REFUSED);
+    assert.ok(!taken.includes(id["Lantern"]!));
+    assert.equal(await held(), before);
+  });
+
+  it("is refused whatever the writer: the writers and the engine themselves, one written later, and in every view", async () => {
+    const at = graphCutOf({ cut });
+    const vault = { all: () => new Map([["vault", "acme/vault"]]) };
+    const branch = "branch-none";
+    const views: Record<string, GraphBackend> = {
+      "the run's": withCut(b, at),
+      "one a step opened": graphFor(b, { trial: { cut } }),
+      "a list's, with a private domain": graphFor(withCut(graphView(b, undefined, undefined, vault), at), undefined),
+      "a cut on a guarded one": withCut(graphFor(graphView(b, undefined, undefined, vault), undefined), at),
+      "a branch's": withCut(onBranch(b, branch), at),
+      "a step strut does not ship": checkedGraph(withCut(b, at), undefined),
+    };
+    const before = await held();
+    const gull = { type: "Concept", data: { name: "Cormorant", description: "a bird", docs: "Never." } };
+    for (const [name, view] of Object.entries(views)) {
+      const { nodes, edges } = view;
+      for (const [what, write] of Object.entries<() => Promise<unknown>>({
+        write: () => nodes.write(gull),
+        upsert: () => nodes.write(gull, "upsert"),
+        writeMany: () => nodes.writeMany([gull]),
+        update: () => nodes.update(id["Pier"]!, { set: { docs: "Never." } }),
+        softDelete: () => nodes.softDelete(id["Pier"]!),
+        deleteNode: () => nodes.deleteNode(id["Pier"]!),
+        link: () => edges.write({ edge: "PARENT_OF", source_ref_id: id["Beacon"]!, target_ref_id: id["Moor"]! }),
+        unlink: () => edges.delete({ edge: "PARENT_OF", source_ref_id: id["Harbour"]!, target_ref_id: id["Pier"]! }),
+        move: () => edges.move({ edge: "PARENT_OF", ref_id: id["Pier"]!, to_ref_id: id["Beacon"]! } as never),
+        "an edge type": () => view.schemas.createEdgeSchema("Concept", "NEAR", "Concept"),
+        "a type": () => view.schemaSource.createSchema({ type: "Never" }),
+        "the engine's own delete": () => view.nodeEngine.softDelete(id["Pier"]!, b.namespace, {}),
+        "the engine's own unlink": () => view.edgeEngine.delete("none"),
+        "a transaction": () => view.tx((tx) => tx.run("MATCH (n) SET n.docs = 'Never.'")),
+        "a new writer on it": () => new NodeWriter(view, { resolver: view.schemas }).write(gull),
+      })) {
+        await assert.rejects(write(), REFUSED, `${name}: ${what}`);
+      }
+      assert.deepEqual([(view as Any)["bolt"], (view as Any)["lbug"]], [undefined, undefined], name);
+      assert.ok(await view.schemas.schema("Concept"), "what a type is, it reads");
+    }
+    const later = readsOnly({ found: async () => 1, writeLater: async () => 2, kind: "x" }, ["found"]);
+    assert.deepEqual([await later.found(), later.kind], [1, "x"]);
+    await assert.rejects(later.writeLater(), REFUSED);
+    assert.equal(await held(), before);
   });
 
   it("raw reads are refused, a read that forgets the cut too, and a step strut does not ship has no way round", async () => {
@@ -271,9 +345,7 @@ for (const tb of testBackends()) describe(`a run with a cut reads the graph as i
     await assert.rejects(bounds.query("MATCH (n) RETURN count(n) AS c"), why);
     const custom = checkedGraph(view, undefined);
     await assert.rejects(custom.query("MATCH (n) RETURN count(n) AS c"), why);
-    await assert.rejects(custom.tx((tx) => tx.run("MATCH (n) RETURN count(n) AS c")), why);
-    const handles = custom as unknown as Any;
-    assert.deepEqual([handles["bolt"], handles["lbug"]], [undefined, undefined]);
+    await assert.rejects(custom.tx((tx) => tx.run("MATCH (n) RETURN count(n) AS c")), REFUSED);
     assert.equal(await custom.reader.getNode(id["Lantern"]!), null);
     assert.equal(Number((await b.query("MATCH (n) RETURN count(n) > 0 AS c"))[0]!["c"]), 1);
   });
@@ -437,11 +509,25 @@ for (const tb of testBackends()) describe(`a run with a cut reads the graph as i
       { facts: [fact] },
     ]) {
       const said = JSON.stringify(await run(graphAssert, graphAssert.input.parse(cfg), was));
-      assert.match(said, /asserting a fact is off in a test on a past job/);
+      assert.match(said, REFUSED);
       assert.doesNotMatch(said, /spring|held_text|ref_id/);
     }
     assert.equal(await held(), before);
     assert.equal((await run(graphFind, { type: "Person", where: { name: "Fay Reed" } }, now())).nodes?.length ?? 0, 0, "no end of it made either");
-    await assert.rejects(assertEdge(was.services.graph, b.schemas, { edge: "RENTS_FROM", source_ref_id: cy, target_ref_id: eli, text: "Cy rents from Eli." }), /past job/, "a step strut does not ship, too");
+    await assert.rejects(assertEdge(was.services.graph, b.schemas, { edge: "RENTS_FROM", source_ref_id: cy, target_ref_id: eli, text: "Cy rents from Eli." }), REFUSED, "a step strut does not ship, too");
+  });
+
+  it("the same writes land in an ordinary run, and in a test that is not of a past job", async () => {
+    for (const [name, ctx] of [["Gull", now()], ["Tern", ctxOf(withEval(b, () => true), { case: "c1", claims: [] })]] as const) {
+      const [parent, child, other, gone] = (await b.nodes.writeMany(["parent", "child", "other", "gone"].map((x) => ({ type: "Concept", data: { name: `${name} ${x}`, description: x, docs: x } })))).map((n) => n.ref_id) as [string, string, string, string];
+      for (const [what, step, cfg] of writes({ parent, child, other, gone }, name)) {
+        const said = JSON.stringify(await run(step, step.input.parse(cfg), ctx));
+        assert.doesNotMatch(said, /refused|failed[ :]|"error"/i, `${name}: ${what}: ${said}`);
+      }
+      assert.equal((await b.reader.getNodeByKey("Concept", `concept-${name.toLowerCase()}`))?.properties?.["docs"], "Mine.");
+      assert.equal((await b.reader.getNode(other))!.properties!["description"], `${name} changed it`);
+      assert.deepEqual(names((await run(graphGet, { ref_id: other, children: "PARENT_OF" }, now())).children), [`${name} child`]);
+      assert.ok(await b.schemas.schema(`${name}Type`));
+    }
   });
 });

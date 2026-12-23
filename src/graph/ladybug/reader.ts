@@ -91,7 +91,7 @@ import {
 } from "../search.js";
 import { BRANCH_NAMESPACE_PREFIX, branchedNamespace, type BranchesHeld } from "../search.js";
 import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "../claims.js";
-import { NO_CUT, cutSql, type CutSql } from "../cut.js";
+import { NO_CUT, cutSql, refuseInReplay, type CutSql } from "../cut.js";
 import { THING_TYPE } from "../strut-schemas.js";
 
 /** The type a branch's namespace holds (`ReadScope.concepts`). */
@@ -296,6 +296,7 @@ export class LadybugReader implements GraphReader {
     const ns = namespaceName(String(name ?? ""), this.engine.namespace);
     if (!String(name ?? "").trim() || ns === null) throw new GraphReadError("INVALID_INPUT", `${String(name)} is not a namespace name`);
     if (isSealedNamespace(ns)) throw new GraphReadError("INVALID_INPUT", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved`);
+    if (this.scope?.cut) return refuseInReplay();
     const held = await this.engine.query(`MATCH (n:Node {namespace: $ns}) RETURN n.ref_id AS r LIMIT 1`, { ns });
     return { namespace: ns, created: held.length === 0 };
   }

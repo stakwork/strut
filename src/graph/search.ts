@@ -28,7 +28,7 @@ import { randomUUID } from "node:crypto";
 import type { ManagedTransaction } from "neo4j-driver";
 import { Bolt, int, txRows, type Row } from "./bolt.js";
 import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "./claims.js";
-import { NO_CUT, cutSql, type CutSql, type GraphCut } from "./cut.js";
+import { NO_CUT, cutSql, refuseInReplay, type CutSql, type GraphCut } from "./cut.js";
 import { EDGE_LIVE, NODE_LIVE, SCHEMA_LIVE } from "./deletion.js";
 import { typeLabelOf } from "./edge-writer.js";
 import { renderVectorField, type Embedder } from "./node-writer.js";
@@ -1021,6 +1021,7 @@ export class Neo4jReader implements GraphReader {
     const ns = String(name).toLowerCase();
     if (!ns) throw new GraphReadError("INVALID_INPUT", "namespace is required");
     if (isSealedNamespace(ns)) throw new GraphReadError("INVALID_INPUT", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved`);
+    if (this.scope?.cut) return refuseInReplay();
     return this.bolt.write(async (tx) => {
       const rows = await txRows(
         tx,

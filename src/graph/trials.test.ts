@@ -20,8 +20,9 @@ import { ClaimsWriter } from "./claims-writer.js";
 import { projectionsSettled } from "./projector.js";
 import { testBackends } from "./test-util.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
+import type { AuthoringCapability } from "../authoring.js";
 import { createStrut, type Strut } from "../createStrut.js";
-import { defineStep, withUsage, type AnyStepDef, type StepContext } from "../core.js";
+import { defineStep, flow, step, withUsage, type AnyStepDef, type StepContext } from "../core.js";
 import { jobRoot, readJobRecord, type JobsCapability } from "../jobs.js";
 import { ORCHESTRATOR_PAGE, ORCHESTRATOR_WORKFLOW, orchestratorRules } from "../orchestrator-seed.js";
 import { createRegistry } from "../steps/registry.js";
@@ -120,11 +121,12 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     await rm(dir, { recursive: true, force: true, maxRetries: 5 });
   });
 
-  const boot = async (steps: AnyStepDef[] = []): Promise<Strut> => {
+  /** `steps` null: strut's own registry, which a step may be published into. */
+  const boot = async (steps: AnyStepDef[] | null = []): Promise<Strut> => {
     const strut = await createStrut({
       workspace: new GraphWorkspaceStore(backend, { materializeDir: join(dir, "steps") }),
       store,
-      registry: await createRegistry(steps),
+      ...(steps ? { registry: await createRegistry(steps) } : {}),
       dataDir: dir,
       serveUi: false, enableChat: false, scheduler: false, stt: false, autoResume: false, wakeDelayMs: 0,
       job: false, builder: false, orchestrator: {},
@@ -600,6 +602,73 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.equal(seen?.cut, made!.cut);
     assert.equal(seen?.original, false, "the job being tested is not there");
     assert.deepEqual(seen?.listed.sort(), ["earlier", summary.job!].sort(), "the job from before, and its own");
+  });
+
+  it("a run of a past job's case writes and publishes nothing, by whichever door, and is told why; an ordinary run does, and so does a test of anything else", async () => {
+    const strut = await boot(null);
+    const { jobs, authoring } = strut.services as unknown as { jobs: JobsCapability; authoring: AuthoringCapability };
+    /** What a run on `job` is answered by one step, launched as a trial is. */
+    const ask = async (type: string, config: object, job: string, trial: object | undefined): Promise<any> => {
+      const r = await strut.run(flow("ask", { input: z.any(), steps: [step("s", type, config)] }), {}, { job, ...(trial ? { trial: trial as never } : {}) });
+      return r.status === "success" ? r.output : r.error?.message;
+    };
+    const yaml = (name: string, text: string) => `name: ${name}\nsteps:\n  - id: result\n    type: pack\n    config: { text: "${text}" }\n`;
+    // A workflow that writes a page: what a test may be OF, and a job may run.
+    await strut.workspace.publishWorkflowByContent("noter", `name: noter\ninput:\n  name: { type: string }\nsteps:\n  - id: note\n    type: graph/create-node\n    config:\n      node_type: Concept\n      node_data: { name: "{{ input.name }}", description: noted, docs: Noted. }\n`);
+    const code = (type: string) => `import { z, defineStep } from "strut";\nexport default defineStep({ type: "${type}", input: z.object({}), output: z.any(), async run() { return 1; } });\n`;
+    const REFUSED = /this run is a test of a past job, so nothing is written or published\..* Say in your reply what you would have written or published/;
+    const page = (name: string) => backend.reader.getNodeByKey("Concept", `concept-${name.toLowerCase()}`);
+    const active = async (name: string) => (await strut.workspace.getWorkflowMetadata(name))?.active;
+
+    const started = new Date().toISOString();
+    const kinds = { Replay: { case: "c1", claims: [], cut: started }, Trial: { case: "c2", claims: [] }, Live: undefined };
+    for (const [kind, trial] of Object.entries(kinds)) {
+      const low = kind.toLowerCase();
+      const job = `job-${low}`;
+      await jobs.recordRun!(job, { workflow: "job", runId: `r-${low}` });
+      await strut.workspace.publishWorkflowByContent(`greet-${low}`, yaml(`greet-${low}`, "One."));
+      await strut.workspace.publishWorkflowByContent(`greet-${low}`, yaml(`greet-${low}`, "Two."));
+      const call = (type: string, config: object) => ask(type, config, job, trial);
+      const doors: Array<[string, () => Promise<unknown>, () => Promise<unknown>]> = [
+        ["a write by meta/run-step", () => call("meta/run-step", { type: "graph/create-node", config: { node_type: "Concept", node_data: { name: `${kind}Step`, description: "noted", docs: "Noted." } } }), () => page(`${kind}Step`)],
+        ["a write by meta/run-workflow", () => call("meta/run-workflow", { name: "noter", input: { name: `${kind}Flow` } }), () => page(`${kind}Flow`)],
+        ["a write by the step itself", () => call("graph/create-node", { node_type: "Concept", node_data: { name: `${kind}Node`, description: "noted", docs: "Noted." } }), () => page(`${kind}Node`)],
+        ["meta/publish-workflow", () => call("meta/publish-workflow", { name: `made-${low}`, yaml: yaml(`made-${low}`, "Hi.") }), async () => (await active(`made-${low}`)) === "v1"],
+        ["meta/edit-workflow", () => call("meta/edit-workflow", { name: `greet-${low}`, edits: [{ old: "Two.", new: "Three." }] }), async () => (await active(`greet-${low}`)) === "v3"],
+        ["meta/set-active-version", () => call("meta/set-active-version", { kind: "workflow", name: `greet-${low}`, version: "v1" }), async () => (await active(`greet-${low}`)) === "v1"],
+        ["meta/create-step", () => call("meta/create-step", { name: `made/${low}`, code: code(`made/${low}`) }), async () => (await strut.workspace.getStepMetadata(`made/${low}`))?.active === "v1"],
+        ["meta/edit-step", () => call("meta/edit-step", { type: `made/${low}`, code: code(`made/${low}`).replace("return 1", "return 2") }), async () => (await strut.workspace.getStepMetadata(`made/${low}`))?.active === "v2"],
+        ["a claim on a live workflow", () => call("meta/add-claim", { subjects: [{ kind: "workflow", name: `made-${low}` }], text: `It is ${low}.`, checks: [{ type: "pack", config: { supports: true, content: "yes" } }] }), async () => JSON.stringify(await authoring.listClaims({ kind: "workflow", name: `made-${low}` })).includes(`It is ${low}.`)],
+      ];
+      for (const [what, door, there] of doors) {
+        const said = JSON.stringify(await door()) ?? "";
+        if (kind === "Replay") {
+          assert.match(said, REFUSED, `${kind}: ${what}`);
+          assert.ok(!(await there()), `${kind}: ${what}: nothing is there`);
+        } else {
+          assert.doesNotMatch(said, /past job/, `${kind}: ${what}`);
+          assert.ok(await there(), `${kind}: ${what}: ${said}`);
+        }
+      }
+      // Its own job's contract is the run's to write, in a replay too.
+      const check = { type: "pack", config: { supports: true, content: "yes" } };
+      const mine = await call("meta/add-claim", { subjects: [{ kind: "job", name: job }], text: "The page shows.", checks: [check] });
+      assert.ok(mine.ok, JSON.stringify(mine));
+      assert.ok((await call("meta/add-check", { claim: mine.id, check })).ok);
+    }
+    // A claim about something live is not its own by being asked by id, nor put on its job (an app that lands: src/job-case.test.ts).
+    const { claims } = (await authoring.listClaims({ kind: "workflow", name: "made-live" })) as { claims: Array<{ id: string }> };
+    const appDir = join(jobRoot(dir, "job-replay"), "app");
+    await mkdir(appDir, { recursive: true });
+    for (const [type, config] of [
+      ["meta/edit-claim", { id: claims[0]!.id, text: "Never." }],
+      ["meta/retire-claim", { id: claims[0]!.id }],
+      ["meta/attach-claim", { id: claims[0]!.id, subject: { kind: "job", name: "job-replay" } }],
+      ["meta/verify-job", { job: "job-live" }],
+      ["app/publish", { path: appDir, name: "never" }],
+    ] as const) {
+      assert.match(JSON.stringify(await ask(type, config, "job-replay", kinds.Replay)), REFUSED, type);
+    }
   });
 
   it("a sealed check with a root is judged though its runs never open the page, which their logs do not name", async () => {
