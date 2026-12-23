@@ -38,6 +38,8 @@ import {
 import {
   activeChildSchemas,
   canConfirmSchemaDelete,
+  DELETE_MODE_COPY,
+  formatSchemaDeleteError,
   schemaDeleteGuard,
   schemaProtection as uiSchemaProtection,
 } from "./knowledge/src/lib/schema-delete.js";
@@ -1700,17 +1702,36 @@ describe("strut/knowledge: node type delete guards and confirmation helpers", ()
     assert.equal(normalGuard.disabledReason, null);
   });
 
-  it("requires exact type name match to confirm permanent delete, and respects guard for both modes", () => {
+  it("requires exact type name match to confirm both soft and permanent delete, and respects guard for both modes", () => {
     const allowed = schemaDeleteGuard({ type: "Widget" });
-    assert.equal(canConfirmSchemaDelete("soft", allowed, "", "Widget"), true);
+    assert.equal(canConfirmSchemaDelete("soft", allowed, "", "Widget"), false);
+    assert.equal(canConfirmSchemaDelete("soft", allowed, "widget", "Widget"), false);
+    assert.equal(canConfirmSchemaDelete("soft", allowed, "Widget", "Widget"), true);
+    assert.equal(canConfirmSchemaDelete("soft", allowed, " Widget ", "Widget"), true);
+
     assert.equal(canConfirmSchemaDelete("permanent", allowed, "", "Widget"), false);
     assert.equal(canConfirmSchemaDelete("permanent", allowed, "widget", "Widget"), false);
     assert.equal(canConfirmSchemaDelete("permanent", allowed, "Widget", "Widget"), true);
     assert.equal(canConfirmSchemaDelete("permanent", allowed, " Widget ", "Widget"), true);
 
     const blocked = schemaDeleteGuard({ type: "StrutRun" });
-    assert.equal(canConfirmSchemaDelete("soft", blocked, "", "StrutRun"), false);
+    assert.equal(canConfirmSchemaDelete("soft", blocked, "StrutRun", "StrutRun"), false);
     assert.equal(canConfirmSchemaDelete("permanent", blocked, "StrutRun", "StrutRun"), false);
+
+    // Mode contrast copy distinguishes recoverable tombstone vs irreversible purge.
+    assert.match(DELETE_MODE_COPY.soft.badge, /recoverable/i);
+    assert.match(DELETE_MODE_COPY.permanent.badge, /irreversible/i);
+
+    // Backend error formatter strips internal step prefixes cleanly.
+    assert.equal(
+      formatSchemaDeleteError(new Error("knowledge/delete-schema: Cannot delete Parent: active child schemas")),
+      "Cannot delete Parent: active child schemas",
+    );
+    assert.equal(
+      formatSchemaDeleteError("knowledge/schema-impact: Schema not found"),
+      "Schema not found",
+    );
+    assert.equal(formatSchemaDeleteError(""), "Deletion failed.");
   });
 
   it("removeHistoryWhere drops all entries of a deleted node type and preserves cursor", () => {
