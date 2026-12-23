@@ -1,10 +1,28 @@
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { defineStep, type CardField, type EditableField, type StepContext } from "../../../core.js";
+import { defineStep, withAccessedNodes, type CardField, type EditableField, type StepContext } from "../../../core.js";
 import { applyTextEdits } from "../../../graph/text-edits.js";
 import { formatDiff } from "../../../proposal-card.js";
-import { graphCtx } from "../graph/_shared.js";
+import { stepFailed } from "../../../public-call.js";
+import { CONCEPT_TYPE } from "../../../graph/seed-types.js";
+import { describeNodes, graphCtx } from "../graph/_shared.js";
 import editNode from "../graph/edit-node.js";
+import { aboutField, aboutInput, withAbout } from "./_about.js";
 import { requireTree } from "./_shared.js";
+
+type Cfg = Parameters<typeof editNode.run>[0] & { about?: string[] };
+
+/** A call that changes nothing on the page and only says what it is about. */
+const onlyLinks = (cfg: Cfg) => !!cfg.about?.length && !cfg.edits?.length && !Object.keys(cfg.node_data ?? {}).length && !cfg.properties_to_be_deleted?.length;
+
+/** Why such a call links nothing, or undefined: what it names is no Concept,
+ *  or a page from git, which is not this server's to say more about. */
+async function linksRefused(cfg: Cfg, ctx: StepContext<StrutCapabilities>): Promise<Record<string, unknown> | string | undefined> {
+  const [node] = await describeNodes(await graphCtx(ctx), [cfg.ref_id]);
+  if (node?.node_type !== CONCEPT_TYPE) return `knowledge/edit-page: ${cfg.ref_id} is not a Concept`;
+  const source = ctx.branch ? null : await ctx.services.conceptSources?.fromGitByRef(cfg.ref_id);
+  if (!source) return undefined;
+  return { status: "skipped", page: source.name, note: `Nothing linked: ${source.name} comes from git (${source.set}${source.file}). Link a Concept made here instead.` };
+}
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
@@ -25,10 +43,10 @@ export default defineStep({
   sealed: true,
   description:
     "Change ONE Concept of the tree, by its ref_id (as knowledge_page or graph_graph_get gave it). Change its docs with `edits`: each quotes the text as it is (`old`, found exactly once) and what it becomes (`new`), so the rest of the Concept stays as it was; " +
-    "a Concept that already has docs refuses new docs in node_data. `node_data: { description }` is its one line; `properties_to_be_deleted` removes an attribute. " +
+    "a Concept that already has docs refuses new docs in node_data. `node_data: { description }` is its one line; `properties_to_be_deleted` removes an attribute; `about` links it to the records it is about, alone or beside a change. " +
     "A Concept whose text comes from git (one strut or a package ships) is never changed here: where this strut can write its file, the change becomes a proposal a person accepts (`status: pending`), " +
     "otherwise it is skipped (`status: skipped`); either way the answer's `note` says so, and so should you (in the lesson's change, when you are writing one).",
-  input: editNode.input,
+  input: editNode.input.extend({ about: aboutInput }),
   output: editNode.output,
   // The same card as graph/edit-node's (a person reviewing the tree sees the
   // same change), in a Concept's words: "Edit Concept: <name>", its text's change.
@@ -70,6 +88,8 @@ export default defineStep({
         fields = fields.map((f) => (f.label === "Change docs" ? { ...f, label: "Change text" } : f));
       }
     }
+    const about = await aboutField(cfg.about, ctx);
+    if (about.length) fields = [...(fields ?? []), ...about];
     return {
       ...card,
       ...(card.title ? { title: card.title.replace(/^Edit node /, "Edit Concept: ") } : {}),
@@ -106,17 +126,21 @@ export default defineStep({
     } else if (docs) {
       nodeData["docs"] = docs;
     }
-    if (!Object.keys(nodeData).length && !nextEdits.length && !cfg.properties_to_be_deleted?.length) {
+    if (!Object.keys(nodeData).length && !nextEdits.length && !cfg.properties_to_be_deleted?.length && !cfg.about?.length) {
       throw new Error("No changes to save — edit at least one field or cancel.");
     }
     return { ...cfg, node_data: nodeData, edits: nextEdits };
   },
   async answerGated(cfg, ctx: StepContext<StrutCapabilities>) {
     requireTree(ctx, "knowledge/edit-page");
-    return editNode.answerGated!(cfg, ctx);
+    return onlyLinks(cfg) ? linksRefused(cfg, ctx) : editNode.answerGated!(cfg, ctx);
   },
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     requireTree(ctx, "knowledge/edit-page");
-    return editNode.run(cfg, ctx);
+    if (!onlyLinks(cfg)) return withAbout(await editNode.run(cfg, ctx), cfg.ref_id, cfg.about, ctx);
+    const no = await linksRefused(cfg, ctx);
+    if (no) return typeof no === "string" ? stepFailed(no) : no;
+    const page = withAccessedNodes({ status: "Success", ref_id: cfg.ref_id }, await describeNodes(await graphCtx(ctx), [cfg.ref_id]));
+    return withAbout(page, cfg.ref_id, cfg.about, ctx);
   },
 });

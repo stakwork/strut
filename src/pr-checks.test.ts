@@ -92,7 +92,7 @@ describe("pull request checks: a pass", () => {
    *  each pull request's state is `states[url]`, read as anyone (`read`
    *  stands in for one that throws). `launch` records each turn, or throws
    *  while `refuse` is set. */
-  async function harness(o: { prs?: string[]; reporter?: PrChecksDeps["reporter"]; read?: PrChecksDeps["read"]; now?: () => number } = {}) {
+  async function harness(o: { prs?: string[]; ids?: boolean; reporter?: PrChecksDeps["reporter"]; read?: PrChecksDeps["read"]; now?: () => number } = {}) {
     await jobsCapability(dir).recordRun("j-1", { workflow: "job", runId: "r-1", actor: "alice" });
     const states: Record<string, PrStatus> = {};
     const reads: string[] = [];
@@ -101,7 +101,7 @@ describe("pull request checks: a pass", () => {
     const flags = { busy: false, refuse: false };
     const checks = createPrChecks({
       dataDir: dir,
-      artifacts: async () => (o.prs ?? [PR]).map((url) => ({ kind: "pull_request", url, runId: "r-1" })),
+      artifacts: async () => (o.prs ?? [PR]).map((url, i) => ({ kind: "pull_request", url, runId: "r-1", ...(o.ids ? { id: `pr-${i + 1}` } : {}) })),
       reporter: o.reporter ?? (async () => ({ conversation: "alice/c-1", actor: "alice", principal: "alice", model: "claude-sonnet-5-5" })),
       read: async (pr, who) => {
         reads.push(pr.url);
@@ -121,6 +121,21 @@ describe("pull request checks: a pass", () => {
     const turn = (runId: string) => jobsCapability(dir).recordRun("j-1", { workflow: "job", runId, actor: "alice" });
     return { checks, states, reads, launches, warnings, flags, fixes, turn };
   }
+
+  it("a pull request that is over is in the pass's answer, by the job's artifact: merged or closed, none still open, none of a trial's", async () => {
+    const h = await harness({ prs: [PR, PR2], ids: true });
+    h.states[PR] = prStatus(PR, [["build", "passed"]], "merged");
+    h.states[PR2] = prStatus(PR2, [["build", "passed"]]);
+    assert.deepEqual(await h.checks.check(), { jobs: 1, sent: 0, over: [{ job: "j-1", artifact: "pr-1", state: "merged" }] });
+    // Beside one whose checks failed: the turn is sent as before.
+    h.states[PR] = prStatus(PR, [["build", "failed"]], "closed");
+    h.states[PR2] = prStatus(PR2, [["build", "failed"]]);
+    assert.deepEqual(await h.checks.check(), { jobs: 1, sent: 1, over: [{ job: "j-1", artifact: "pr-1", state: "closed" }] });
+
+    const trial = await harness({ ids: true, reporter: async () => ({ conversation: "alice/c-1", actor: "alice", trial: { experiment: "e", case: "c" } }) as never });
+    trial.states[PR] = prStatus(PR, [], "merged");
+    assert.equal((await trial.checks.check()).over, undefined);
+  });
 
   it("nothing while a check runs, when all passed, or once merged — and the PR is read again next pass", async () => {
     const h = await harness();

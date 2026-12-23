@@ -297,13 +297,17 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
       get: (r: any, k) => (k === "search" ? async (p: unknown) => { const out = await r.search(p); return { ...out, nodes: out.nodes.map(used) }; } : typeof r[k] === "function" ? r[k].bind(r) : r[k]),
     });
     const graph = new Proxy(b, { get: (g: any, k) => (k === "reader" ? reader : typeof g[k] === "function" ? g[k].bind(g) : g[k]) });
-    const lineIn = async (s: unknown) => {
+    const lineIn = async (s: unknown, extra: Record<string, unknown> = {}) => {
       played?.restore();
       played = decisions({ relevant: ALL });
-      return (await run({}, ctxOf(s))).text.split("\n").find((l) => l.startsWith('- app "Checkout desk"'))!;
+      return (await run({}, ctxOf(s, extra))).text.split("\n").find((l) => l.startsWith('- app "Checkout desk"'))!;
     };
     assert.ok((await lineIn(services({ graph }))).includes("Where orders are paid. Used by 4 people on 6 of the last 7 days. (Ada Park's"));
     assert.ok((await lineIn(services())).includes("Where orders are paid. (Ada Park's"));
+    // The sentence is of today: a past job's case has the app without it.
+    const trial = { case: "c", claims: [] };
+    assert.ok((await lineIn(services({ graph }), { trial: { ...trial, cut: "2026-12-01T00:00:00Z" } })).includes("Where orders are paid. (Ada Park's"));
+    assert.ok((await lineIn(services({ graph }), { trial })).includes("Used by 4 people"));
   });
 
   it("someone strut does not know is no one in the goal, and still gets a pick", async () => {

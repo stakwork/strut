@@ -3,6 +3,7 @@ import { defineStep, type CardField, type ProposalDescription, type StepContext 
 import createTriplet from "../graph/create-triplet.js";
 import { describeNodes, namesOf } from "../graph/_shared.js";
 import { graphFor } from "../../../graph/scope.js";
+import { aboutField, aboutInput, withAbout } from "./_about.js";
 import { requireTree } from "./_shared.js";
 
 /**
@@ -22,9 +23,10 @@ import { requireTree } from "./_shared.js";
  * PARENT_OF. The triplet's input would take any node and any link, so a
  * call for an `Airport` made one hanging under a page, its card a bare
  * link; such a call is refused before it is proposed, and the answer says
- * other nodes go in through a workflow's graph/* steps.
+ * other nodes go in through a workflow's graph/* steps. The records a page
+ * is about are named in `about` (_about.ts), and nothing else is linked.
  */
-type Cfg = Parameters<typeof createTriplet.run>[0];
+type Cfg = Parameters<typeof createTriplet.run>[0] & { about?: string[] };
 const isConcept = (t: unknown) => typeof t === "string" && t.trim().toLowerCase() === "concept";
 
 /** The refusal for a call that is not a page under a page, or undefined.
@@ -71,13 +73,17 @@ async function touchesGit(cfg: Cfg, ctx: StepContext<StrutCapabilities>): Promis
 async function describePage(cfg: Cfg, ctx: StepContext<StrutCapabilities>): Promise<ProposalDescription | undefined> {
   const data = cfg.target_data as Record<string, unknown> | undefined;
   const name = typeof data?.["name"] === "string" ? data["name"].trim() : "";
-  if (!name || !isConcept(cfg.target_type) || String(cfg.edge_type ?? "").toUpperCase().replace(/ /g, "_") !== "PARENT_OF") return createTriplet.describe?.(cfg, ctx);
+  if (!name || !isConcept(cfg.target_type) || String(cfg.edge_type ?? "").toUpperCase().replace(/ /g, "_") !== "PARENT_OF") {
+    const card = await createTriplet.describe?.(cfg, ctx);
+    return card && cfg.about?.length ? { ...card, fields: [...(card.fields ?? []), ...(await aboutField(cfg.about, ctx))] } : card;
+  }
   const parent = (cfg.source_ref_id ? (await namesOf(ctx, [cfg.source_ref_id])).get(cfg.source_ref_id) : undefined) ?? (cfg.source_data as Record<string, unknown> | undefined)?.["name"];
   const text = (k: string) => (typeof data?.[k] === "string" && (data[k] as string).trim() ? (data[k] as string).trim() : undefined);
   // Its description is the line under the title; the rest is under Details.
   const fields: CardField[] = [];
   if (typeof parent === "string" && parent) fields.push({ label: "Under", value: parent });
   if (text("docs")) fields.push({ label: "Text", value: text("docs")! });
+  fields.push(...(await aboutField(cfg.about, ctx)));
   return {
     title: `Add Concept: ${name}`,
     ...(text("description") ? { summary: text("description")! } : {}),
@@ -97,8 +103,8 @@ export default defineStep({
   description:
     "Add ONE new Concept to the tree, under its parent: source_ref_id the parent's (as knowledge_page or graph_graph_get gave it), edge_type PARENT_OF, target_type Concept, target_data { name, description, docs }. " +
     "A new Concept is yours whatever its parent. A call that would change a Concept whose text comes from git (naming it, or moving it under another parent) is refused: change such a Concept with knowledge_edit_page. " +
-    "Concepts only: a node of another type, or another link, is refused.",
-  input: createTriplet.input,
+    "Concepts only: a node of another type, or another link, is refused; `about` links the Concept to the records it is about.",
+  input: createTriplet.input.extend({ about: aboutInput }),
   output: createTriplet.output,
   describe: describePage,
   applyEdits(cfg, _ctx, edits) {
@@ -119,6 +125,9 @@ export default defineStep({
   },
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     requireTree(ctx, "knowledge/add-page");
-    return (await notAPage(cfg, ctx)) ?? (await touchesGit(cfg, ctx)) ?? createTriplet.run(cfg, ctx);
+    const no = (await notAPage(cfg, ctx)) ?? (await touchesGit(cfg, ctx));
+    if (no) return no;
+    const out = await createTriplet.run(cfg, ctx);
+    return withAbout(out, (out as { target_ref_id?: string } | undefined)?.target_ref_id, cfg.about, ctx);
   },
 });

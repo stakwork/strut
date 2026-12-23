@@ -37,6 +37,7 @@ export function waitingFor(actor: string | undefined): string {
 const STEP_LABELS: Record<string, string> = {
   "knowledge/add-page": "Knowledge · add concept",
   "knowledge/edit-page": "Knowledge · edit concept",
+  "knowledge/delete-page": "Knowledge · delete concept",
   "knowledge/write-pages": "Knowledge · write concepts",
 };
 

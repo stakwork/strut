@@ -43,17 +43,17 @@ export const PICKED = {
   use: "usage_week",
 } as const;
 
-/** What the walk is never offered. Logs of what ran: a person's own runs
- *  alone would fill every hop, and a line about one tells a turn nothing.
- *  What judges the work: a claim on the root is one hop away on every turn,
- *  and the turn would read what it is judged by. Versions: the app or the
- *  workflow is the line. An app's use is read as its own sentence. */
-const NOT_OFFERED = [
-  ...["StrutRun", "StrutAgentSession", "StrutToolCall", "StrutChat", "StrutTurn", "StrutWorkflowStep"],
-  ...["Claim", "Check", "Evidence", "TestCase"],
-  ...["StrutAppVersion", "StrutWorkflowVersion", "StrutStepVersion"],
-  "Usage",
-];
+/** Logs of what ran: a person's own runs alone would fill every hop, and a
+ *  line about one tells a reader nothing. */
+export const LOG_TYPES = ["StrutRun", "StrutAgentSession", "StrutToolCall", "StrutChat", "StrutTurn", "StrutWorkflowStep"];
+/** Versions: the app or the workflow is the line. */
+export const VERSION_TYPES = ["StrutAppVersion", "StrutWorkflowVersion", "StrutStepVersion"];
+
+/** What the walk is never offered. Beside the two above, what judges the
+ *  work: a claim on the root is one hop away on every turn, and the turn
+ *  would read what it is judged by. An app's use is read as its own
+ *  sentence. */
+const NOT_OFFERED = [...LOG_TYPES, ...VERSION_TYPES, ...["Claim", "Check", "Evidence", "TestCase"], "Usage"];
 
 // ── the lines (pure) ───────────────────────────────────────────────────────
 
@@ -75,8 +75,8 @@ export interface PickedItem {
   docs?: string;
 }
 
-const flat = (s: string) => s.trim().replace(/\s+/g, " ");
-const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
+export const flat = (s: string) => s.trim().replace(/\s+/g, " ");
+export const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 const string = (v: unknown) => (typeof v === "string" && v.trim() ? v : undefined);
 
 /** A node type in plain words: `StrutApp` an app, `PullRequest` a pull
@@ -238,13 +238,14 @@ async function whoseIs(b: GraphBackend, ctx: Ctx, n: WalkOutput["nodes"][number]
   return undefined;
 }
 
-async function itemOf(b: GraphBackend, n: WalkOutput["nodes"][number], whose: string | undefined): Promise<PickedItem> {
+async function itemOf(b: GraphBackend, ctx: Ctx, n: WalkOutput["nodes"][number], whose: string | undefined): Promise<PickedItem> {
   const p = n.properties;
   const schema = await b.schemas.schema(n.node_type).catch(() => null);
   const title = cut(flat(nodeTitle(p, schema?.title_key) || n.name || n.ref_id), PICKED.textMax);
   const name = string(p["name"]);
   const text = string(p[schema?.description_key || "description"]);
-  const use = n.node_type === "StrutApp" ? string(p[PICKED.use]) : undefined;
+  // Rewritten as the days pass: in a past job's case it says what came after that job.
+  const use = n.node_type === "StrutApp" && !ctx.trial?.cut ? string(p[PICKED.use]) : undefined;
   // A job says when it was last worked on (epoch seconds); any other node when it last changed.
   const used = typeof p["last_used_at"] === "number" ? p["last_used_at"] * 1000 : undefined;
   const at = used ?? n.updated_at ?? n.created_at;
@@ -318,7 +319,7 @@ export async function pickMemory(cfg: PickInput, ctx: Ctx, root: PickRoot, seen:
   const nodes = walked.nodes.filter((n) => n.ref_id !== root.ref_id && !(shipped.has(n.ref_id) && listed.has(n.name))).slice(0, cfg.maxNodes);
   const pages = nodes.filter((n) => n.node_type === CONCEPT_TYPE).slice(0, cfg.inline);
   const [items, reads] = await Promise.all([
-    Promise.all(nodes.map(async (n) => itemOf(b, n, await soon(whoseIs(b, ctx, n), left())))),
+    Promise.all(nodes.map(async (n) => itemOf(b, ctx, n, await soon(whoseIs(b, ctx, n), left())))),
     Promise.all(pages.map((n) => soon(graphGet.run(graphGet.input.parse({ ref_id: n.ref_id }), ctx) as Promise<unknown>, left()))),
   ]);
   const opened: AccessedNode[] = [];

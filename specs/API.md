@@ -3610,16 +3610,19 @@ opening its Concept.
 
 WHAT THE DREAM LEARNED, afterwards, for an ADMIN: `knowledge/cycles { tree?,
 limit? }` (default 20, at most 100) answers `{ cycles: [{ run, status,
-startedAt, finishedAt, tree, source?, review, turns, more?, lessons: [{
-session, turn, said, concept, claim, claim_id?, recorded?, change? }],
+startedAt, finishedAt, tree, source?, review, turns, changes?, more?, lessons: [{
+session?, turn?, said?, happened?, concept, claim?, claim_id?, recorded?, change? }],
 stuck, error? }] }`, newest first: the dream's runs that read something
-(a quiet or parked run is none). Its lessons quote the conversations the
+(a quiet or parked run is none). `changes` is how many records it read that
+changed in the graph. A lesson has `session`, `turn` and `said` when a person
+said it, `happened` when nobody did, and no `claim` when nothing is asked of
+later work (an event, a goal, a Concept moved or deleted). Its lessons quote the conversations the
 sealed dream read, so it answers strut's own page shown to an admin, in the
 page's own call, and refuses everyone else (`… is an admin's`): the same
 viewer who sees the dream's proposals. **Learned** over the graph (shown
 only when the read answers) lists the recent cycles, each with when it ran,
 its tree, `reviewed` when its changes waited for a person, and its lessons
-(what a person said, the claim on which page, the change); opened, the diff
+(what a person said or what happened, the claim on which page, the change); opened, the diff
 of what its run changed (`history/read log { run, path: "concepts" }`, then
 the commit before the first: `ConceptDiff { from, to }`). A Concept's panel
 lists the cycles about it: a lesson's claim on it, or a run named on its

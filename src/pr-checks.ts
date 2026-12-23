@@ -25,7 +25,9 @@
  * - **One turn per job:** two failing pull requests are named in one turn.
  * - **Never beside a live turn:** a job with a run in flight is passed
  *   over, and the next pass is the retry.
- * - Merged, closed, still running or all passed: nothing.
+ * - Merged, closed, still running or all passed: no turn. One merged or
+ *   closed is in the pass's answer (`over`), which the step keeps on the
+ *   job's artifact in the graph: what tells a reader whether the work landed.
  *
  * Strut's half is what acts as a person. When to look is a caller's: the
  * `job/pr-checks` step, which strut-github's schedule runs (later its
@@ -126,7 +128,7 @@ export interface PrChecksDeps {
   dataDir: string;
   /** The job's current deliverables, each with the run that last reported
    *  it (`JobView.artifacts`). */
-  artifacts(job: string): Promise<ReadonlyArray<{ kind?: string; url?: string; content?: unknown; runId: string }>>;
+  artifacts(job: string): Promise<ReadonlyArray<{ id?: string; kind?: string; url?: string; content?: unknown; runId: string }>>;
   /** The `run.start` of one of the job's runs. */
   reporter(rec: JobRecord, runId: string): Promise<Reporter | undefined>;
   /** Read a pull request as the person whose turn delivered it:
@@ -140,10 +142,20 @@ export interface PrChecksDeps {
   warn?(message: string): void;
 }
 
-/** How many jobs a pass read a pull request of, and how many it sent a turn. */
+/** A pull request a pass found merged or closed, by the job's artifact that
+ *  is it: `job/pr-checks` keeps it on the artifact's node (`pr_state`). */
+export interface PrOver {
+  job: string;
+  artifact: string;
+  state: "merged" | "closed";
+}
+
+/** How many jobs a pass read a pull request of, how many it sent a turn, and
+ *  the pull requests that are over. */
 export interface PrChecksResult {
   jobs: number;
   sent: number;
+  over?: PrOver[];
 }
 
 /** `ctx.services.prChecks`: what the `job/pr-checks` step runs. */
@@ -153,7 +165,7 @@ export interface PrChecksCapability {
   check(o?: { url?: string }): Promise<PrChecksResult>;
 }
 
-export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { checkJob(rec: JobRecord, only?: string): Promise<{ read: boolean; sent: boolean }> } {
+export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { checkJob(rec: JobRecord, only?: string): Promise<{ read: boolean; sent: boolean; over: PrOver[] }> } {
   const now = () => deps.now?.() ?? Date.now();
   const warn = deps.warn ?? ((m: string) => console.warn(m));
   // A pull request that cannot be read is warned about once per process, not on every pass.
@@ -164,14 +176,14 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
     warn(message);
   };
 
-  async function checkJob(rec: JobRecord, only?: string): Promise<{ read: boolean; sent: boolean }> {
+  async function checkJob(rec: JobRecord, only?: string): Promise<{ read: boolean; sent: boolean; over: PrOver[] }> {
     const job = rec.name;
     const fixed = rec.prFixes ?? {};
-    const prs: Array<{ pr: PrRef; runId: string }> = [];
+    const prs: Array<{ pr: PrRef; id?: string; runId: string }> = [];
     for (const a of await deps.artifacts(job)) {
       const pr = prOf(a);
       if (!pr || fixesIn(fixed[pr.url]) >= PR_FIXES_MAX || (only && pr.url !== only) || prs.some((p) => p.pr.url === pr.url)) continue;
-      prs.push({ pr, runId: a.runId });
+      prs.push({ pr, runId: a.runId, ...(a.id ? { id: a.id } : {}) });
     }
 
     /** A turn of the job started since the failure was done, told to fix
@@ -188,8 +200,9 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
     };
 
     let didRead = false;
+    const over: PrOver[] = [];
     const failed: Array<{ status: PrStatus; url: string; since: number | undefined; who: Reporter & { conversation: string } }> = [];
-    for (const { pr, runId } of prs) {
+    for (const { pr, id, runId } of prs) {
       const who = await deps.reporter(rec, runId);
       // Nowhere for the reply to land: the person fixes it from the card.
       if (!who?.conversation) continue;
@@ -201,11 +214,12 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
         continue;
       }
       didRead = true;
+      if (id && !who.trial && (status.state === "merged" || status.state === "closed")) over.push({ job, artifact: id, state: status.state });
       if (outcomeOf(status) !== "failed") continue;
       const since = failedAt(status);
       if (!(await inHand(status, since))) failed.push({ status, url: pr.url, since, who: { ...who, conversation: who.conversation } });
     }
-    if (!failed.length || deps.busy(job)) return { read: didRead, sent: false };
+    if (!failed.length || deps.busy(job)) return { read: didRead, sent: false, over };
 
     // The fix, taken under the record's lock before the launch: a pass and
     // a webhook's call beside it send one turn.
@@ -222,7 +236,7 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
           return true;
         }),
       )) ?? [];
-    if (!taken.length) return { read: didRead, sent: false };
+    if (!taken.length) return { read: didRead, sent: false, over };
 
     const lead = taken[0]!.who;
     const prompt = [...taken.map((t) => checksFixPrompt(t.status)), STRUT_SENT].join("\n");
@@ -239,7 +253,7 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
       await editPrFixes(root, (fixes) => {
         for (const t of taken) if (fixes[t.url]) fixes[t.url] = { ...fixes[t.url]!, runId };
       });
-      return { read: didRead, sent: true };
+      return { read: didRead, sent: true, over };
     } catch (err) {
       // Refused (strut could not launch it): given back, so the next pass tries again.
       await editPrFixes(root, (fixes) => {
@@ -250,7 +264,7 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
         }
       });
       warn(`[pr-checks] job ${job}: the fix turn was not launched: ${err instanceof Error ? err.message : String(err)}`);
-      return { read: didRead, sent: false };
+      return { read: didRead, sent: false, over };
     }
   }
 
@@ -264,6 +278,7 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
         const r = await checkJob(rec, only);
         if (r.read) out.jobs++;
         if (r.sent) out.sent++;
+        if (r.over.length) out.over = [...(out.over ?? []), ...r.over];
       } catch (err) {
         warn(`[pr-checks] job ${rec.name}: ${err instanceof Error ? err.message : String(err)}`);
       }

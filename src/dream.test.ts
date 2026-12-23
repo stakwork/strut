@@ -10,10 +10,14 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { RunEvent } from "./core.js";
+import { conceptFiles, hostConcepts } from "./concept-seed.js";
+import type { RunEvent, RunSummary } from "./core.js";
 import type { ConversationEntry, ConversationTurn, ConversationView } from "./conversations.js";
+import { conceptsUsedIn, cycleOf } from "./knowledge.js";
 import contextRun from "./steps/lib/context/run.js";
+import { readState } from "./steps/lib/dream/_state.js";
 import done from "./steps/lib/dream/done.js";
+import dreamRoot from "./steps/lib/dream/root.js";
 import turns, { renderTurns, type DreamTurn } from "./steps/lib/dream/turns.js";
 import { conceptsOpenedIn } from "./verify.js";
 
@@ -183,6 +187,77 @@ describe("dream/turns", () => {
     root = false;
     await assert.rejects(read(), /there is no Concept "Personal" to tend/);
     await assert.rejects(() => turns.run(turns.input.parse({}), { services: { dataDir: dir } } as never) as Promise<unknown>, /needs the conversation index/);
+  });
+});
+
+describe("dream/root: the tree a dream tends", () => {
+  const rootOf = async (cfg: { root?: string }, concepts?: Parameters<typeof hostConcepts>[0]) =>
+    ((await dreamRoot.run(dreamRoot.input.parse(cfg), { services: { conceptFiles: conceptFiles(hostConcepts(concepts).sets) } } as never)) as { name: string }).name;
+
+  it("is the root this server seeded; `Personal` where it seeded none, as before; one it is given wins", async () => {
+    assert.equal(await rootOf({}, { personal: true }), "Personal");
+    assert.equal(await rootOf({}, { organization: true }), "Organization");
+    assert.equal(await rootOf({}, {}), "Personal", "a server with no root: dream/turns says there is none, as it did");
+    assert.equal(await rootOf({ root: "Job" }, { organization: true }), "Job");
+    assert.equal(await rootOf({ root: "  " }, { organization: true }), "Organization", "an empty one is none");
+    assert.deepEqual(await dreamRoot.run({}, { services: {} } as never), { name: "Personal" }, "no Concepts at all");
+  });
+});
+
+describe("dream/done keeps how far the graph was read, beside the turns", () => {
+  let dir = "";
+  beforeEach(async () => void (dir = await mkdtemp(join(tmpdir(), "strut-dream-marks-"))));
+  afterEach(() => rm(dir, { recursive: true, force: true }));
+  const ctxOn = (branch?: string) => ({ services: { dataDir: dir, branches: { get: async () => ({ createdAt: "2026-12-01T00:00:00.000Z" }) } }, ...(branch ? { branch } : {}) }) as never;
+  const mark = (cfg: Record<string, unknown>, ctx = ctxOn()) => done.run(done.input.parse({ cursor: {}, ...cfg }), ctx);
+  const state = (branch?: string) => readState(dir, "Personal", branch ? { name: branch, createdAt: "2026-12-01T00:00:00.000Z" } : undefined);
+  const [monday, tuesday, sunday] = ["2026-12-07T10:00:00.000Z", "2026-12-08T10:00:00.000Z", "2026-12-06T10:00:00.000Z"];
+  const use = (at: string) => ({ at, last: { Refunds: at } });
+
+  it("moves forward only, each mark on its own, and one left out stays where it was", async () => {
+    await mark({ cursor: { "c-1": 3 }, changes: { at: monday, use: use(monday) } });
+    assert.deepEqual([(await state())!.marks, (await state())!.changes, (await state())!.use], [{ "c-1": 3 }, monday, use(monday)]);
+    // An hour's dream that said nothing of the tree's use, and one whose caller gave no mark at all.
+    await mark({ changes: { at: tuesday } });
+    await mark({ cursor: { "c-1": 4 } });
+    assert.deepEqual([(await state())!.marks, (await state())!.changes, (await state())!.use], [{ "c-1": 4 }, tuesday, use(monday)]);
+    await mark({ changes: { at: sunday, use: use(sunday) } });
+    assert.deepEqual([(await state())!.changes, (await state())!.use], [tuesday, use(monday)], "never back");
+  });
+
+  it("a dream on a Concept branch starts from main's marks and never moves them", async () => {
+    await mark({ cursor: { "c-1": 1 }, changes: { at: monday, use: use(monday) } });
+    assert.deepEqual([(await state("try"))!.changes, (await state("try"))!.use], [monday, use(monday)]);
+    await mark({ changes: { at: tuesday } }, ctxOn("try"));
+    assert.deepEqual([(await state("try"))!.changes, (await state())!.changes], [tuesday, monday]);
+  });
+});
+
+describe("what a run used, and what a dream did, off the run store", () => {
+  const memory = (kept?: unknown[], opened: string[] = []): RunEvent => ({
+    ts: "t", runId: "r", path: "orchestrator/memory", type: "step.end", stepType: "context/memory",
+    output: { text: "…", ...(kept ? { kept } : {}) },
+    nodes: opened.map((name) => ({ ref_id: name, node_type: "Concept", name, version: "v" })),
+  });
+
+  it("conceptsUsedIn: the Concepts picked for the turn and those it opened, once each; null when nothing was picked", () => {
+    assert.deepEqual(conceptsUsedIn([memory([{ node_type: "Concept", name: "Refunds" }, { node_type: "StrutApp", name: "store" }], ["Organization", "Refunds"])]), ["Refunds", "Organization"]);
+    assert.deepEqual(conceptsUsedIn([memory([])]), [], "asked, and nothing bore on the message");
+    assert.equal(conceptsUsedIn([memory(undefined, ["Organization"])]), null, "no decision model, or a pick that failed: it says nothing about the tree");
+    assert.equal(conceptsUsedIn([]), null);
+  });
+
+  it("cycleOf: a dream that read turns or records is a cycle, with a lesson nobody said by what happened; one that read neither is none", () => {
+    const run = (output: Record<string, unknown>) => ({ runId: "1", workflow: "dream", status: "success", startedAt: "2026-12-08T10:00:00.000Z", input: { source: "Assistant Conversations" }, output: { root: "Organization", ...output } }) as unknown as RunSummary;
+    assert.equal(cycleOf(run({ turns: 0, changes: 0 })), null);
+    assert.equal(cycleOf(run({ turns: 0 })), null);
+    const c = cycleOf(run({ turns: 0, changes: 3, lessons: [{ concept: "Store", claim: "A field is renamed in the store too", happened: "a renamed field broke the store", change: "a line on Store" }, { concept: "Sell online", change: "a goal" }] }))!;
+    assert.deepEqual([c.tree, c.turns, c.changes], ["Organization", 0, 3]);
+    assert.deepEqual(c.lessons, [
+      { happened: "a renamed field broke the store", concept: "Store", claim: "A field is renamed in the store too", change: "a line on Store" },
+      { concept: "Sell online", change: "a goal" },
+    ]);
+    assert.ok(!("changes" in cycleOf(run({ turns: 2 }))!), "a dream from before it read the graph");
   });
 });
 

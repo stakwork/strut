@@ -387,6 +387,38 @@ describe("concept files (pure)", () => {
     for (const c of [dream, convs]) assert.doesNotMatch(c.docs!, /hive|@<slug>|\bpod\b|pull request|knowledge_|graph_/i, `${c.name}: no deployment, no tool's name (the workflow says how a tool is called)`);
   });
 
+  it("Dream says what happened is learned from too: a cause nobody named, events, goals, and how the tree is used", async () => {
+    const docs = parseConceptFile("Dream.md", await readFile(join(STRUT_CONCEPTS.dir, "Dream.md"), "utf-8"), STRUT_CONCEPTS.prefix).docs!;
+    assert.match(docs, /You learn only from what a person actually said and what actually\s+happened/);
+    assert.match(docs, /What caused an error\s+is one[^]*A cause you would have to guess is not one/);
+    assert.match(docs, /A lesson\s+nobody said has no words to record: it is the claim and the change, and the\s+Concept links the record it came from/);
+    // Pages the dream writes, only where the tree has a place for them (any other tree is tended as before).
+    assert.match(docs, /Where the tree has a `Recent Events` Concept/);
+    assert.match(docs, /Where the tree has a `Goals`\s+Concept/);
+    assert.match(docs, /A goal with no live work under\s+it\s+is merged into the goal it served, or dropped/);
+    assert.match(docs, /used on almost every turn belongs\s+directly under the root/);
+    assert.match(docs, /which none has for a month/);
+    assert.ok(docs.length < 6000, "a page read whole on every dream");
+  });
+
+  it("ships a source page under Dream for each kind of record strut keeps: the types it is made of, and what to look for in them", async () => {
+    const files = (await readdir(STRUT_CONCEPTS.dir)).filter((f) => f.endsWith(".md"));
+    const pages = await Promise.all(files.map(async (f) => parseConceptFile(f, await readFile(join(STRUT_CONCEPTS.dir, f), "utf-8"), STRUT_CONCEPTS.prefix)));
+    const sources = pages.filter((c) => c.parents.includes("Dream"));
+    assert.deepEqual(Object.fromEntries(sources.map((c) => [c.name, c.attributes["types"]])), {
+      "App Use": ["Usage"],
+      "Assistant Conversations": undefined,
+      Errors: ["Error"],
+      "Finished Work": ["StrutJob", "StrutArtifact", "StrutProposal"],
+    }, "the conversations are read by their turns, not by a type");
+    for (const c of sources.filter((x) => x.attributes["types"])) {
+      assert.match(c.docs!, /^The material is /, `${c.name}: what the source is`);
+      assert.match(c.docs!, /Look for /, `${c.name}: what to look for in it`);
+      assert.ok(c.description && c.docs!.length < 1800, c.name);
+      assert.doesNotMatch(`${c.description} ${c.docs}`, /hive|@<slug>|\bpod\b|workspace|\bbox\b|knowledge_|graph_|\bpages?\b/i, `${c.name}: names nothing one deployment or one agent has, and calls a Concept a Concept`);
+    }
+  });
+
   it("ships Personal and Organization, each a root of its own set, kept as shipped, and Goals and Recent Events under both", async () => {
     const read = async (set: ConceptSet) => Promise.all((await readdir(set.dir)).filter((f) => f.endsWith(".md")).sort().map(async (f) => parseConceptFile(f, await readFile(join(set.dir, f), "utf-8"), set.prefix)));
     const personal = await read(PERSONAL_CONCEPTS);
@@ -1072,7 +1104,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
     await make({ concepts: false });
     assert.deepEqual(await names(), []);
     const strut = await make();
-    assert.deepEqual(await names(), ["App", "App Grants", "Artifact Design Style", "Asking About Needs", "Assistant Conversations", "Browser", "Dream", "Game", "Installing Packages", "Job", "Journey Tests", "Orchestrator", "Packages", "Peers and Lookups", "Plan", "Problems Found", "Product Development", "Public View", "Recent Apps", "Recent Jobs", "Recent Packages", "Recent Work", "Recent Workflows", "Requirements First", "Secrets", "Testing a Page Change", "User Story Mappings", "Work for People", "Workflow Builder", "Workflow Language"]);
+    assert.deepEqual(await names(), ["App", "App Grants", "App Use", "Artifact Design Style", "Asking About Needs", "Assistant Conversations", "Browser", "Dream", "Errors", "Finished Work", "Game", "Installing Packages", "Job", "Journey Tests", "Orchestrator", "Packages", "Peers and Lookups", "Plan", "Problems Found", "Product Development", "Public View", "Recent Apps", "Recent Jobs", "Recent Packages", "Recent Work", "Recent Workflows", "Requirements First", "Secrets", "Testing a Page Change", "User Story Mappings", "Work for People", "Workflow Builder", "Workflow Language"]);
     // Each Recent Work page keeps the read step it names (`Concept.step`),
     // and context/recent renders the pages under the root from the graph.
     for (const [page, step] of [["Recent Apps", "app/recent"], ["Recent Jobs", "job/recent"], ["Recent Packages", "package/recent"], ["Recent Workflows", "meta/recent-workflows"]] as const) {
@@ -1087,7 +1119,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
   it("concepts: { personal: true } seeds Personal; an agent walks it with context/concept and graph_get, and the run records both reads", async () => {
     const store = new MemoryRunStore();
     const strut = await make({ concepts: { personal: true }, store });
-    assert.deepEqual(await names(), ["App", "App Grants", "Artifact Design Style", "Asking About Needs", "Assistant Conversations", "Browser", "Dream", "Game", "Goals", "Installing Packages", "Job", "Journey Tests", "Orchestrator", "Packages", "Peers and Lookups", "Personal", "Plan", "Problems Found", "Product Development", "Public View", "Recent Apps", "Recent Events", "Recent Jobs", "Recent Packages", "Recent Work", "Recent Workflows", "Requirements First", "Secrets", "Testing a Page Change", "User Story Mappings", "Work for People", "Workflow Builder", "Workflow Language"]);
+    assert.deepEqual(await names(), ["App", "App Grants", "App Use", "Artifact Design Style", "Asking About Needs", "Assistant Conversations", "Browser", "Dream", "Errors", "Finished Work", "Game", "Goals", "Installing Packages", "Job", "Journey Tests", "Orchestrator", "Packages", "Peers and Lookups", "Personal", "Plan", "Problems Found", "Product Development", "Public View", "Recent Apps", "Recent Events", "Recent Jobs", "Recent Packages", "Recent Work", "Recent Workflows", "Requirements First", "Secrets", "Testing a Page Change", "User Story Mappings", "Work for People", "Workflow Builder", "Workflow Language"]);
     const root = (await b.reader.namesLike("Concept", "Personal", 1))[0]!.ref_id;
     // A page the person taught, under the root.
     const cooking = (await b.nodes.write({ type: "Concept", data: { name: "Cooking", description: "How meals are planned", docs: "Plan on Sundays." } })).ref_id;

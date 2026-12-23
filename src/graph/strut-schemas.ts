@@ -699,6 +699,9 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       run_id: "?string",
       /** When that run started (the job record's line). */
       delivered_at: "?datetime",
+      /** A pull request that is over: `merged` or `closed` (`job/pr-checks`,
+       *  which reads it). Absent while it is open, or was never read. */
+      pr_state: "?string",
     },
   },
   {

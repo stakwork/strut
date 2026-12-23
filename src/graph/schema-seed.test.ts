@@ -79,9 +79,10 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     // StrutAppVersion; 23 since a Person's LAUNCHED and STARTED; 27 since a
     // plan's IN_JOB, HAS_STEP and AFTER and a step's IN_JOB. A package
     // node's two rules are registered when its first claim is, never seeded
-    // (plans/workspace-journey-claims.md). Last, a Jamie turn's speaker.
+    // (plans/workspace-journey-claims.md). 31 since what a Concept is ABOUT.
+    // Last, a Jamie turn's speaker.
     const seedRows = SEED_EDGES.filter((e) => e.edge !== "CHILD_OF").map((e) => `${e.source}-[${e.edge}]->${e.target}`);
-    assert.equal(seedRows.length, 30);
+    assert.equal(seedRows.length, 31);
     assert.deepEqual(r1.createdEdgeSchemas, [...STRUT_EDGES.filter((e) => !e.ladybugOnly).map((e) => `${e.source}-[${e.edge}]->${e.target}`), ...seedRows, "Person-[SENT]->StrutAgentSession"]);
     assert.deepEqual(r1.foreign, {});
     assert.ok(!r1.createdEdgeSchemas.includes("StrutRun-[ACCESSED]->Thing"));
@@ -192,12 +193,12 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
 
   it("standalone: a seed type's row from before an attribute was added gains it at the next boot, add-only", async () => {
     await seedStrutDomain(bolt);
-    // A graph seeded before `Concept.step` (plans/recent-work.md §2).
-    await bolt.run(`MATCH (s:Schema {type: 'Concept'}) REMOVE s.step`);
+    // A graph seeded before `Concept.step` (plans/recent-work.md §2) and `Concept.types`.
+    await bolt.run(`MATCH (s:Schema {type: 'Concept'}) REMOVE s.step, s.types`);
     const r = await seedStrutDomain(bolt);
-    assert.deepEqual(r.reconciled, { Concept: ["step"] });
-    const [row] = await bolt.run(`MATCH (s:Schema {type: 'Concept'}) RETURN s.step AS step`);
-    assert.equal(row!["step"], "?string");
+    assert.deepEqual(r.reconciled, { Concept: ["step", "types"] });
+    const [row] = await bolt.run(`MATCH (s:Schema {type: 'Concept'}) RETURN s.step AS step, s.types AS types`);
+    assert.deepEqual([row!["step"], row!["types"]], ["?string", "?list"]);
     assert.deepEqual((await seedStrutDomain(bolt)).reconciled, {});
   });
 

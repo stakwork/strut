@@ -2,7 +2,7 @@
 // src/apps/knowledge.test.ts). A CYCLE is one dream that read something
 // (`knowledge/cycles`, an admin's read): when it ran, the tree it tends,
 // whether a person reviewed its changes, and its LESSONS (what a person said,
-// the claim it wrote, the change it made). What it changed is the history's:
+// or what happened, the claim it wrote, the change it made). What it changed is the history's:
 // the commits carrying its run (`history/read log { run }`), drawn as one
 // diff from the commit before the first to the last.
 import type { HistoryCommit } from "strut/views";
@@ -12,11 +12,14 @@ export const CYCLES_STEP = "knowledge/cycles";
 
 /** One lesson as the dream answered it. */
 export interface DreamLesson {
-  session: string;
-  turn: number;
-  said: string;
+  session?: string;
+  turn?: number;
+  said?: string;
+  /** What happened, when nobody said it. */
+  happened?: string;
   concept: string;
-  claim: string;
+  /** Absent when nothing is asked of later work: an event, a goal, a page moved or deleted. */
+  claim?: string;
   claim_id?: string;
   recorded?: boolean;
   change?: string;
@@ -32,6 +35,8 @@ export interface DreamCycle {
   source?: string;
   review: boolean;
   turns: number;
+  /** The records it read. */
+  changes?: number;
   more?: true;
   lessons: DreamLesson[];
   stuck: string[];
@@ -60,11 +65,13 @@ export function cycleSpan(commits: readonly Pick<HistoryCommit, "id" | "time">[]
   return { from: before?.id ?? new Date(Date.parse(oldest.time) - 1000).toISOString(), to: newest.id };
 }
 
-/** "2 lessons · 14 turns read"; a dream that failed before it answered, "it did not finish". */
-export function cycleWords(c: Pick<DreamCycle, "status" | "lessons" | "turns" | "more">): string {
-  if (c.status !== "success" && !c.lessons.length && !c.turns) return "it did not finish";
-  const lessons = c.lessons.length ? `${c.lessons.length} lesson${c.lessons.length === 1 ? "" : "s"}` : "nothing learned";
-  return `${lessons} · ${c.turns} turn${c.turns === 1 ? "" : "s"} read${c.more ? ", more waiting" : ""}`;
+/** "2 lessons · 14 turns and 3 records read"; a dream that failed before it answered, "it did not finish". */
+export function cycleWords(c: Pick<DreamCycle, "status" | "lessons" | "turns" | "changes" | "more">): string {
+  if (c.status !== "success" && !c.lessons.length && !c.turns && !c.changes) return "it did not finish";
+  const many = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+  const lessons = c.lessons.length ? many(c.lessons.length, "lesson") : "nothing learned";
+  const read = [...(c.turns || !c.changes ? [many(c.turns, "turn")] : []), ...(c.changes ? [many(c.changes, "record")] : [])];
+  return `${lessons} · ${read.join(" and ")} read${c.more ? ", more waiting" : ""}`;
 }
 
 /** Why the cycles are not shown, as one line, from the step's refusal; null when the viewer is simply not an admin

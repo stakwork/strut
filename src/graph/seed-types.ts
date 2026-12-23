@@ -148,6 +148,9 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     // A read step whose items show under the page (`context/recent`,
     // plans/recent-work.md §2): a page under `Recent Work` names one.
     step: "?string",
+    // The node types a kind of source is made of (`dream/changes`,
+    // plans/organization-memory.md §5): a page under `Dream` names them.
+    types: "?list",
   }, { role: "concept" }),
   // Anyone: someone memory knows of, or someone who signs in here. Two
   // people may share a name, so a Person is keyed by its ref_id and found by
@@ -413,6 +416,9 @@ export const SEED_EDGES: readonly SeedEdgeDef[] = [
   // The tree as every reader walks it — a parent points at its children
   // (graph/graph-get `children: "PARENT_OF"`, the seeded pages).
   { edge: "PARENT_OF", source: CONCEPT_TYPE, target: CONCEPT_TYPE },
+  // The records a page is about (`about` on knowledge/add-page and
+  // edit-page): the job an event happened in, the apps under a goal.
+  { edge: "ABOUT", source: CONCEPT_TYPE, target: "Thing" },
   // Who launched a run, for the runs a person launches themself (the
   // projector, `personOf`): their Jamie turns, a page's or an app's runs.
   { edge: "LAUNCHED", source: PERSON_TYPE, target: "StrutRun" },

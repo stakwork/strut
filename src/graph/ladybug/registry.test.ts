@@ -67,8 +67,9 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
   it("edges: the kept Strut rows, the six claim edges, the Concept tree — and nothing to a dropped type", () => {
     const kept = new Set(LADYBUG_SCHEMAS.map((s) => s.type));
     for (const e of LADYBUG_EDGES) {
-      assert.ok(kept.has(e.source) && kept.has(e.target), `${e.source}-[${e.edge}]->${e.target}`);
+      assert.ok(kept.has(e.source) && (kept.has(e.target) || e.target === "Thing"), `${e.source}-[${e.edge}]->${e.target}`);
     }
+    assert.deepEqual(LADYBUG_EDGES.filter((e) => e.target === "Thing"), [{ edge: "ABOUT", source: "Concept", target: "Thing" }], "a page may be about any node");
     for (const e of STRUT_EDGES) {
       const inFile = kept.has(e.source) && kept.has(e.target);
       assert.equal(ladybugEdge(e.edge, e.source, e.target) !== null, inFile, `${e.source}-[${e.edge}]->${e.target}`);
@@ -116,7 +117,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
     for (const [k, t] of Object.entries(SCHEMA_COLUMNS)) assert.equal(cols[k], t, `the Schema field ${k}`);
     assert.equal(cols["attributes"], "STRING", "a type's declared attributes are one JSON column");
     assert.equal(cols["aliases"], "STRING[]");
-    assert.ok(Object.keys(cols).length > 80 && Object.keys(cols).length < 200, `${Object.keys(cols).length} columns`);
+    assert.ok(Object.keys(cols).length > 80 && Object.keys(cols).length < 220, `${Object.keys(cols).length} columns`);
     assert.deepEqual(Object.keys(EDGE_COLUMNS), ["ref_id", "edge_key", "namespace", "created_by", "created_at", "updated_at", "deleted_at", "weight", "importance"]);
     assert.deepEqual(EDGE_TYPE_COLUMNS, { EVIDENCED_BY: { strength: "DOUBLE", context: "STRING" }, HAS_SOURCE: { context: "STRING", start_time: "INT64", end_time: "INT64", post_url: "STRING" } }, "the claim columns, on the claim edges only");
     assert.ok(!("cardinality" in SCHEMA_COLUMNS), "cardinality is an edge type's rule, never a node type's");
@@ -148,7 +149,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
 
   it("the seed's stamp is pinned: a new stamp re-seeds every file's Schema rows at its next open", () => {
     // Change this only with a change to the seed's content you mean to ship.
-    assert.equal(ontologySeed().id, "ladybug_ontology_seed:9c4081dee099179d");
+    assert.equal(ontologySeed().id, "ladybug_ontology_seed:e1ba53f4f444455c");
   });
 
   it("seeds Content, its kinds of media, Account, and Topic with descriptions and edges", () => {

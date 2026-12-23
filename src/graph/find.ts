@@ -10,7 +10,8 @@
  * (`n.<field>`, on Neo4j under the name it stores: `storedName`) and
  * comparisons are the same text on both. Every field a filter,
  * an order or the projection names is an attribute of the type's schema
- * (as the resolver merges it, inherited included), `ref_id` or the core
+ * (as the resolver merges it, inherited included), `ref_id`, `updated_at`
+ * (when it last changed, epoch ms) or the core
  * stamp — `created_at` (`date_added_to_graph`, its old name, still
  * accepted; Neo4j stores it so), or `date_added_to_graph` on a type that
  * declares its own `created_at` (jarvis's PullRequest, Concept, … on Neo4j),
@@ -31,7 +32,7 @@ import { namespaceName } from "./ladybug/namespaces.js";
 import { HIDDEN_TYPES } from "./ladybug/registry.js";
 import { boundsOf, branchedNamespaceOf, hidesType, onBranchSide, readsNamespace } from "./scope.js";
 import { storedName } from "./neo4j-engine.js";
-import { stampKey, toEpochSeconds } from "./node-writer.js";
+import { stampKey, toEpochSeconds, UPDATED_AT } from "./node-writer.js";
 import { nodeTitle } from "./title.js";
 
 export const FIND_LIMIT_DEFAULT = 50;
@@ -111,10 +112,11 @@ export async function findNodes(b: GraphBackend, input: FindInput): Promise<Find
   if (!type || !schema || hiddenRow || (bounds && hidesType(bounds.list, schema.domainLabels))) throw new FindError(`unknown node type "${raw}" — graph/get-ontology lists the types`);
   const query = bounds?.query ?? b.query.bind(b);
 
-  // Fields every node has besides its type's attributes: `ref_id` and the
-  // core stamp, under the name the writer gives it on this type.
+  // Fields every node has besides its type's attributes: `ref_id`, when it
+  // last changed (`updated_at`, epoch ms) and the core stamp, under the name
+  // the writer gives it on this type.
   const stamp = stampKey(schema);
-  const fields: Record<string, string> = { ...schema.attributes, ref_id: "string", [stamp]: "float" };
+  const fields: Record<string, string> = { [UPDATED_AT]: "float", ...schema.attributes, ref_id: "string", [stamp]: "float" };
   const known = Object.keys(fields).sort();
   // jarvis's name for the stamp, still accepted where it is not the type's own field.
   const canonicalField = (name: string) => (name === "date_added_to_graph" && stamp === "created_at" ? "created_at" : name);
