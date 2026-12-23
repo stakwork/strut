@@ -212,8 +212,6 @@ export const EDGE_TYPE_COLUMNS: Readonly<Record<string, Readonly<Record<string, 
   // `context`: who said a memory fact, its message and run (fact-claims.ts).
   EVIDENCED_BY: { strength: "DOUBLE", context: "STRING" },
   HAS_SOURCE: { context: "STRING", start_time: "INT64", end_time: "INT64", post_url: "STRING" },
-  // A member's use of an app: the last UTC day, and on how many (src/usage.ts).
-  USED: { last_day: "STRING", days: "INT64" },
 };
 
 /** The columns of edge type `edge`'s rel table. */

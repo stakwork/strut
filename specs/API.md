@@ -3181,10 +3181,10 @@ so a crash loses the last few seconds of counts — never a warning. What the
 disk refused is written with the next. A visitor's call of a step that does
 not exist counts as `(no such step)`. Deleting the app deletes its usage.
 
-Beside them, whose use it was: `{ "use": { "people": ["<actor>"], "opens":
+Beside them, whose use it was: `{ "use": { "people": ["<tag>"], "opens":
 [members, visitors], "crashes": n, "messages": ["<message>"] } }`, what is
-new since the last such line. A member is named once a day, when they opened
-the app or a call of theirs did something: wrote, sent a file, or started or
+new since the last such line. A member is there once a day, by a keyed tag and
+never a name, when they opened the app or a call of theirs did something: wrote, sent a file, or started or
 stopped a run. `opens` counts
 the page being served (`dist/index.html` of a published version, a `304`
 included; `/public/apps/:name/document`). `crashes` counts the ones VISITORS'
@@ -3196,11 +3196,11 @@ with `"use": false`.
 
 **The usage lines** (`src/usage.ts`, a graph workspace only). Each hour strut
 writes one `Usage` node per app and per workflow and UTC day, `ABOUT` it,
-summed from these files and the run summaries; `Person -USED
-{ last_day, days }-> StrutApp` for each member; and the app's `usageWeek`:
+summed from these files and the run summaries; and the app's `usageWeek`:
 "14 people opened it or did something in it on 6 of the last 7 days; public
 page loaded 212 times" (loads, not people). A person who only reads in a page
-left open is not counted. Deleting an app erases its lines and those links.
+left open is not counted. Nothing says who: only how many. Deleting an app
+erases its lines.
 What an app earned is not here (§14.14). A line is kept 90 days. Its
 fields are in docs/graph.md.
 

@@ -4,7 +4,6 @@
  * workspace really uses is in the graph beside what it knows.
  *
  *   Usage ──ABOUT──▶ StrutApp | StrutWorkflow
- *   Person ──USED {last_day, days}──▶ StrutApp        members only
  *   StrutApp.usage_week   "14 people opened it or did something in it on 6
  *                          of the last 7 days; public page loaded 212 times"
  *
@@ -21,7 +20,10 @@
  * (src/graph/projector.ts). Its children do not count, since its cost holds
  * theirs. NOBODY'S USE is left out: a trial, a check, a load test's person or
  * token (docs/security.md "Load tests"), strut's own browser looking at an
- * app. A VISITOR IS A NUMBER: no line, link or sentence here says who. What
+ * app. EVERYONE IS A NUMBER: no line, link or sentence here says who, member
+ * or visitor. A member may not see who uses an app, and whatever is in the
+ * graph a raw query reads (graph/query), so no name is put there: the week's
+ * people are counted off the `.usage` files, which hold a tag for each. What
  * an app EARNED is not here either: any member reads these, and earnings are
  * an admin's (the Earnings app).
  *
@@ -38,9 +40,8 @@ import type { AppDay, AppMonitor } from "./apps/monitor.js";
 import type { RunEvent, RunSummary } from "./core.js";
 import type { GraphBackend } from "./graph/backend.js";
 import type { NodeInput } from "./graph/node-writer.js";
-import { personNode, personOf } from "./graph/projector.js";
+import { personOf } from "./graph/projector.js";
 import { USAGE_TYPE } from "./graph/seed-types.js";
-import type { PeopleReader } from "./people.js";
 import type { RunStore } from "./store.js";
 import type { WorkspaceStore } from "./workspace.js";
 
@@ -154,7 +155,8 @@ export function usageLine(subject: { kind: "app" | "workflow"; name: string }, d
 
 /** An app's last seven days, as the sentence says them. */
 export interface UsageWeek {
-  /** Members who opened it or did something in it, and the days any did. */
+  /** How many members opened it or did something in it, each once, and the
+   *  days any did. */
   people: number;
   peopleDays: number;
   /** Times its page was served to the public, and the days it was. Loads, not
@@ -175,28 +177,36 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString
 export function usageSentence(w: UsageWeek): string | null {
   const on = (days: number) => `on ${days} of the last ${USAGE_WEEK_DAYS} days`;
   const parts: string[] = [];
-  // No day of theirs left: the app was deleted and made again since.
-  const people = w.peopleDays ? w.people : 0;
-  if (people) parts.push(`${plural(people, "person", "people")} opened it or did something in it ${on(w.peopleDays)}`);
-  if (w.loads) parts.push(`public page loaded ${plural(w.loads, "time")}${people ? "" : ` ${on(w.loadDays)}`}`);
+  if (w.people) parts.push(`${plural(w.people, "person", "people")} opened it or did something in it ${on(w.peopleDays)}`);
+  if (w.loads) parts.push(`public page loaded ${plural(w.loads, "time")}${w.people ? "" : ` ${on(w.loadDays)}`}`);
   if (!parts.length && w.days) parts.push(`used ${on(w.days)}`);
   return parts.length ? parts.join("; ") : null;
+}
+
+/** The days as a week: a member who came on three of them is one person. */
+export function usageWeek(days: ReadonlyArray<AppDay | null>): UsageWeek {
+  const on = (some: (d: AppDay) => number) => days.filter((d) => d && some(d) > 0).length;
+  return {
+    people: new Set(days.flatMap((d) => d?.people ?? [])).size,
+    peopleDays: on((d) => d.people.length),
+    loads: days.reduce((n, d) => n + (d?.visitorOpens ?? 0), 0),
+    loadDays: on((d) => d.visitorOpens),
+    days: on((d) => d.people.length + d.opens + d.visitorOpens),
+  };
 }
 
 /** Is this graph's `Usage` type strut's? One of a graph's own gets no lines. */
 const usageIsOurs = async (backend: GraphBackend) => (await backend.schemas.schema(USAGE_TYPE))?.key_spec === "usage-usage_key-usage_day";
 
-/** A deleted app's lines and its members' links go with it, as its `.usage`
- *  files do: a Ladybug file keeps a deleted node's edges, so an app made
- *  again under the name would start with the old one's people. */
-export async function eraseAppUsage(backend: GraphBackend, app: { name: string; ref_id: string }): Promise<void> {
+/** A deleted app's lines go with it, as its `.usage` files do: a Ladybug file
+ *  keeps a deleted node's edges, so an app made again under the name would
+ *  have the old one's days. */
+export async function eraseAppUsage(backend: GraphBackend, app: string): Promise<void> {
   if (!(await usageIsOurs(backend))) return;
   const { namespace: ns, dialect: d } = backend;
-  const lines = await backend.query(`MATCH ${d.node("u", USAGE_TYPE, { namespace: "$ns", usage_subject: "$subject" })} WHERE ${d.live("u")} RETURN u.ref_id AS ref`, { ns, subject: `app:${app.name}` });
+  const lines = await backend.query(`MATCH ${d.node("u", USAGE_TYPE, { namespace: "$ns", usage_subject: "$subject" })} WHERE ${d.live("u")} RETURN u.ref_id AS ref`, { ns, subject: `app:${app}` });
   await backend.tx(async (tx) => {
     for (const row of lines) await backend.nodes.deleteNode(String(row["ref"]), { tx });
-    const used = (await backend.edgeEngine.liveEdgesOf(tx, app.ref_id, "USED", false))?.edges ?? [];
-    for (const e of used) await backend.edges.delete({ ref_id: e.edge_ref_id, edge: "USED" }, { tx });
   });
 }
 
@@ -206,7 +216,6 @@ export interface UsageDeps {
   store: Pick<RunStore, "getRunSummary" | "getRunStart">;
   monitor: Pick<AppMonitor, "flush" | "day">;
   isTestPerson: (actor: string) => boolean;
-  people?: PeopleReader;
   now?: () => number;
   intervalMs?: number;
 }
@@ -216,8 +225,6 @@ export interface UsageReport {
   days: string[];
   /** Lines written: new, or with a count that moved. */
   lines: number;
-  /** `USED` links made or moved. */
-  used: number;
   /** Lines erased, past `USAGE_KEEP_DAYS`. */
   erased: number;
 }
@@ -300,78 +307,19 @@ export function createUsagePass(deps: UsageDeps): UsagePass {
     return news.length;
   }
 
-  /** The apps each member used on `day`: each link's last day, and one day
-   *  more. The same day again, or one before it, changes nothing. The links
-   *  are read together, since most passes move none. */
-  async function writeUsed(day: string, used: ReadonlyMap<string, string[]>, personOfActor: (actor: string) => Promise<string | null>): Promise<number> {
-    const byPerson = new Map<string, string[]>();
-    for (const [actor, apps] of used) {
-      goOn();
-      const person = await personOfActor(actor);
-      if (person) byPerson.set(person, [...new Set([...(byPerson.get(person) ?? []), ...apps])]);
-    }
-    if (!byPerson.size) return 0;
-    const links = await backend.tx((tx) => backend.edgeEngine.liveEdgesOfMany(tx, [...byPerson.keys()], "USED", true));
-    let moved = 0;
-    for (const [person, apps] of byPerson) {
-      const held = new Map(links.get(person)?.edges.map((e) => [e.other, e]));
-      const made = apps.filter((app) => !held.has(app));
-      const again = apps.flatMap((app) => held.get(app) ?? []).filter((e) => String(e.props["last_day"] ?? "") < day);
-      if (!made.length && !again.length) continue;
-      goOn();
-      await backend.tx(async (tx) => {
-        const fresh = await backend.edges.writeMany(made.map((app) => ({ edge: "USED", source_ref_id: person, target_ref_id: app })), tx);
-        // Set after, not with the write: a link to an app deleted and made
-        // again comes back on a Ladybug file with what it said before.
-        for (const { ref_id, days } of [...fresh.map((l) => ({ ref_id: l.ref_id, days: 0 })), ...again.map((e) => ({ ref_id: e.edge_ref_id, days: Number(e.props["days"] ?? 0) }))]) {
-          await backend.edges.update({ ref_id, edge: "USED" }, { set: { last_day: day, days: days + 1 } }, { tx });
-        }
-      });
-      moved += made.length + again.length;
-    }
-    return moved;
-  }
-
-  /** Each app's sentence, off its lines and its links. */
+  /** Each app's sentence, off its last seven days. */
   async function writeSentences(today: string, apps: Iterable<string>): Promise<void> {
-    const from = dayPlus(today, 1 - USAGE_WEEK_DAYS);
-    const app = d.node("a", "StrutApp", { namespace: "$ns" });
-    const lines = await backend.query(
-      `MATCH ${usage}-[:ABOUT]->${app} WHERE ${d.live("u")} AND ${d.live("a")} AND u.usage_day >= $from
-       RETURN a.name AS app, ${d.project("u", ["people_count", "visitor_open_count", "open_count"])} AS p`,
-      { ns, from },
-    );
-    const used = await backend.query(
-      `MATCH ${d.node("p", "Person", { namespace: "$ns" })}-[r:USED]->${app} WHERE ${d.live("p")} AND ${d.live("a")} AND ${d.edgeLive("r")} AND r.last_day >= $from
-       RETURN a.name AS app, count(p) AS people`,
-      { ns, from },
-    );
-    const weeks = new Map<string, UsageWeek>();
-    const weekOf = (name: unknown) => {
-      const key = String(name);
-      const w = weeks.get(key) ?? { people: 0, peopleDays: 0, loads: 0, loadDays: 0, days: 0 };
-      weeks.set(key, w);
-      return w;
-    };
-    for (const row of lines) {
-      const p = row["p"] as Record<string, unknown>;
-      const n = (k: string) => Number(p[k] ?? 0);
-      const w = weekOf(row["app"]);
-      if (n("people_count")) w.peopleDays++;
-      if (n("visitor_open_count")) w.loadDays++;
-      if (n("people_count") + n("visitor_open_count") + n("open_count")) w.days++;
-      w.loads += n("visitor_open_count");
-    }
-    for (const row of used) weekOf(row["app"]).people = Number(row["people"] ?? 0);
+    const days = Array.from({ length: USAGE_WEEK_DAYS }, (_, i) => dayPlus(today, -i));
     for (const name of apps) {
-      const w = weeks.get(name);
+      goOn();
+      const week = usageWeek(await Promise.all(days.map((day) => monitor.day(name, day))));
       // Deleted since the pass began: its record is not there to write.
-      await deps.workspace.setAppUsageWeek?.(name, w ? usageSentence(w) : null).catch((err: unknown) => console.warn(`[usage] ${name}: its week was not written: ${err instanceof Error ? err.message : String(err)}`));
+      await deps.workspace.setAppUsageWeek?.(name, usageSentence(week)).catch((err: unknown) => console.warn(`[usage] ${name}: its week was not written: ${err instanceof Error ? err.message : String(err)}`));
     }
   }
 
   async function pass(): Promise<UsageReport> {
-    const report: UsageReport = { days: [], lines: 0, used: 0, erased: 0 };
+    const report: UsageReport = { days: [], lines: 0, erased: 0 };
     if (!(await usageIsOurs(backend))) return report;
     await monitor.flush();
     const today = dayOf(now());
@@ -379,8 +327,6 @@ export function createUsagePass(deps: UsageDeps): UsagePass {
     const workflows = await refsOf("StrutWorkflow");
     report.days = await daysToWrite(today);
     const runs = await runsEnded(report.days, workflows);
-    const persons = new Map<string, Promise<string | null>>();
-    const personOfActor = (actor: string) => persons.get(actor) ?? persons.set(actor, personNode(backend, actor, deps.people)).get(actor)!;
     for (const day of report.days) {
       goOn();
       const byApp = new Map<string, CountedRun[]>();
@@ -390,21 +336,15 @@ export function createUsagePass(deps: UsageDeps): UsagePass {
         if (r.app) byApp.set(r.app, [...(byApp.get(r.app) ?? []), r]);
       }
       const lines: Array<{ line: NodeInput; about: string }> = [];
-      const used = new Map<string, string[]>();
       for (const [name, about] of apps) {
-        const counts = await monitor.day(name, day);
-        const line = usageLine({ kind: "app", name }, day, byApp.get(name) ?? [], counts);
+        const line = usageLine({ kind: "app", name }, day, byApp.get(name) ?? [], await monitor.day(name, day));
         if (line) lines.push({ line, about });
-        for (const actor of counts?.people ?? []) used.set(actor, [...(used.get(actor) ?? []), about]);
       }
       for (const [name, about] of workflows) {
         const line = usageLine({ kind: "workflow", name }, day, byWorkflow.get(name) ?? []);
         if (line) lines.push({ line, about });
       }
-      // The lines first: a pass cut off between the two starts again at this
-      // day, the last with a line.
       report.lines += await writeLines(day, lines);
-      report.used += await writeUsed(day, used, personOfActor);
     }
     const old = await backend.query(`MATCH ${usage} WHERE ${d.live("u")} AND u.usage_day < $before RETURN u.ref_id AS ref`, { ns, before: dayPlus(today, -USAGE_KEEP_DAYS) });
     for (const row of old) if (await backend.nodes.deleteNode(String(row["ref"]))) report.erased++;

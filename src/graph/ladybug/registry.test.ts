@@ -82,7 +82,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
     assert.ok(ladybugEdge("ACCESSED", "StrutRun", "Concept"), "what a run read, from the run itself");
     assert.equal(ladybugEdge("PUBLISHED_BY", "StrutStepVersion", "Person"), null, "a row nothing wrote, gone");
     assert.equal(ladybugEdge("RELATED_TO", "Concept", "Concept"), null, "no jarvis allowlist");
-    assert.deepEqual(LADYBUG_EDGE_TYPES, ["ABOUT", "ACCESSED", "ACTIVE_VERSION", "AFTER", "AUTHORED_BY", "CHILD_OF", "DELIVERED", "DEPENDS_ON", "DERIVED_FROM", "EVIDENCED_BY", "EXECUTED", "FIRST_STEP", "HAS_ACCOUNT", "HAS_ARTIFACT", "HAS_CHILD_STEP", "HAS_SOURCE", "HAS_STEP", "IN_JOB", "IN_RUN", "LAUNCHED", "NEXT", "PARENT_OF", "PRODUCED_BY", "PROMOTED_FROM", "RELATED_TO", "STARTED", "STEP_TYPE", "SUPERSEDES", "TESTS", "USED", "USES_STEP", "USES_WORKFLOW", "VERSION_OF"]);
+    assert.deepEqual(LADYBUG_EDGE_TYPES, ["ABOUT", "ACCESSED", "ACTIVE_VERSION", "AFTER", "AUTHORED_BY", "CHILD_OF", "DELIVERED", "DEPENDS_ON", "DERIVED_FROM", "EVIDENCED_BY", "EXECUTED", "FIRST_STEP", "HAS_ACCOUNT", "HAS_ARTIFACT", "HAS_CHILD_STEP", "HAS_SOURCE", "HAS_STEP", "IN_JOB", "IN_RUN", "LAUNCHED", "NEXT", "PARENT_OF", "PRODUCED_BY", "PROMOTED_FROM", "RELATED_TO", "STARTED", "STEP_TYPE", "SUPERSEDES", "TESTS", "USES_STEP", "USES_WORKFLOW", "VERSION_OF"]);
     assert.ok(ladybugEdge("FIRST_STEP", "StrutWorkflowVersion", "StrutWorkflowStep"));
     assert.ok(ladybugEdge("NEXT", "StrutWorkflowStep", "StrutWorkflowStep"));
     assert.ok(ladybugEdge("STEP_TYPE", "StrutWorkflowStep", "StrutStep"));
@@ -91,7 +91,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
     assert.ok(ladybugEdge("STARTED", "Person", "StrutJob"), "who started a job");
     // A job's plan (plans/plan-nodes.md): the job that keeps it, its items, their order, the jobs that did them.
     assert.ok(ladybugEdge("IN_JOB", "Plan", "StrutJob") && ladybugEdge("HAS_STEP", "Plan", "PlanStep") && ladybugEdge("AFTER", "PlanStep", "PlanStep") && ladybugEdge("IN_JOB", "PlanStep", "StrutJob"));
-    assert.ok(ladybugEdge("ABOUT", "Usage", "StrutApp") && ladybugEdge("ABOUT", "Usage", "StrutWorkflow") && ladybugEdge("USED", "Person", "StrutApp"));
+    assert.ok(ladybugEdge("ABOUT", "Usage", "StrutApp") && ladybugEdge("ABOUT", "Usage", "StrutWorkflow"));
     // Apps (plans/apps.md §1.3): the version → app pair and the workflows a version's grants name.
     assert.ok(ladybugEdge("VERSION_OF", "StrutAppVersion", "StrutApp") && ladybugEdge("ACTIVE_VERSION", "StrutApp", "StrutAppVersion") && ladybugEdge("USES_WORKFLOW", "StrutAppVersion", "StrutWorkflow"));
   });
@@ -119,7 +119,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
     assert.equal(cols["aliases"], "STRING[]");
     assert.ok(Object.keys(cols).length > 80 && Object.keys(cols).length < 250, `${Object.keys(cols).length} columns`);
     assert.deepEqual(Object.keys(EDGE_COLUMNS), ["ref_id", "edge_key", "namespace", "created_by", "created_at", "updated_at", "deleted_at", "weight", "importance"]);
-    assert.deepEqual(EDGE_TYPE_COLUMNS, { EVIDENCED_BY: { strength: "DOUBLE", context: "STRING" }, HAS_SOURCE: { context: "STRING", start_time: "INT64", end_time: "INT64", post_url: "STRING" }, USED: { last_day: "STRING", days: "INT64" } }, "the claim columns on the claim edges only, a member's use of an app on theirs");
+    assert.deepEqual(EDGE_TYPE_COLUMNS, { EVIDENCED_BY: { strength: "DOUBLE", context: "STRING" }, HAS_SOURCE: { context: "STRING", start_time: "INT64", end_time: "INT64", post_url: "STRING" } }, "the claim columns, on the claim edges only");
     assert.ok(!("cardinality" in SCHEMA_COLUMNS), "cardinality is an edge type's rule, never a node type's");
     assert.equal(SCHEMA_COLUMNS["identifiers"], "STRING[]");
   });
@@ -149,7 +149,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
 
   it("the seed's stamp is pinned: a new stamp re-seeds every file's Schema rows at its next open", () => {
     // Change this only with a change to the seed's content you mean to ship.
-    assert.equal(ontologySeed().id, "ladybug_ontology_seed:48ddf50025de6a69");
+    assert.equal(ontologySeed().id, "ladybug_ontology_seed:a909bf1ff735b8aa");
   });
 
   it("seeds Content, its kinds of media, Account, and Topic with descriptions and edges", () => {

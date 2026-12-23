@@ -676,14 +676,13 @@ for (const tb of testBackends()) {
       assert.equal(concept["domain"], undefined);
       assert.equal(concept["key_spec"], "concept-name");
       assert.equal(concept.attributes["file"], "?string");
-      assert.equal(new Set(edges.map((e) => e.edge_type)).size, 33);
+      assert.equal(new Set(edges.map((e) => e.edge_type)).size, 32);
       assert.ok(edges.some((e) => e.edge_type === "FIRST_STEP" && e.source_type === "StrutWorkflowVersion" && e.target_type === "StrutWorkflowStep"));
       assert.ok(edges.some((e) => e.edge_type === "NEXT" && e.source_type === "StrutWorkflowStep" && e.target_type === "StrutWorkflowStep"));
       assert.ok(edges.some((e) => e.edge_type === "STEP_TYPE" && e.source_type === "StrutWorkflowStep" && e.target_type === "StrutStep"));
       assert.ok(edges.some((e) => e.edge_type === "HAS_CHILD_STEP" && e.source_type === "StrutWorkflowStep" && e.target_type === "StrutWorkflowStep"));
       assert.ok(edges.some((e) => e.edge_type === "LAUNCHED" && e.source_type === "Person" && e.target_type === "StrutRun"));
       assert.ok(edges.some((e) => e.edge_type === "STARTED" && e.source_type === "Person" && e.target_type === "StrutJob"));
-      assert.ok(edges.some((e) => e.edge_type === "USED" && e.source_type === "Person" && e.target_type === "StrutApp"));
       assert.ok(edges.some((e) => e.edge_type === "CHILD_OF" && e.source_type === "Concept" && e.target_type === "Concept"));
       assert.ok(edges.some((e) => e.edge_type === "PARENT_OF" && e.source_type === "Concept" && e.target_type === "Concept"));
       assert.ok(edges.some((e) => e.edge_type === "ABOUT" && e.source_type === "Claim" && e.target_type === "StrutWorkflow"));

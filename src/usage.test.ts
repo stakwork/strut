@@ -1,8 +1,8 @@
 /**
  * The usage lines (src/usage.ts): each day of an app and of a workflow summed
  * from what strut keeps, nobody's use left out, a visitor a number; the pass
- * run twice; the days it catches up and the ones it erases; a member's link
- * to the apps they use; and the sentence. On each graph engine.
+ * run twice; the days it catches up and the ones it erases; no member's name
+ * in the graph; and the sentence. On each graph engine.
  */
 import { after, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -13,7 +13,7 @@ import type { RunEvent, RunSummary } from "./core.js";
 import { emptyUsage } from "./pricing.js";
 import { MemoryRunStore } from "./store.js";
 import { manifestSchema } from "./apps/manifest.js";
-import { createAppMonitor, type AppCall, type AppMonitor } from "./apps/monitor.js";
+import { createAppMonitor, type AppCall, type AppDay, type AppMonitor } from "./apps/monitor.js";
 import type { GraphBackend } from "./graph/backend.js";
 import { projectRunOnce } from "./graph/projector.js";
 import { seedStrutDomain } from "./graph/schema-seed.js";
@@ -23,7 +23,7 @@ import type { LadybugBackend } from "./graph/backend.js";
 import neighborsStep from "./steps/lib/graph/graph-neighbors.js";
 import { runWalk, type WalkReader } from "./steps/lib/graph/walk.js";
 import { readMemory } from "./steps/lib/home/_memory.js";
-import { USAGE_KEEP_DAYS, countedRun, createUsagePass, launcherOf, usageLine, usageSentence, type UsagePass, type UsageWeek } from "./usage.js";
+import { USAGE_KEEP_DAYS, countedRun, createUsagePass, launcherOf, usageLine, usageSentence, usageWeek, type UsagePass, type UsageWeek } from "./usage.js";
 
 const DAY = 86_400_000;
 const T0 = Date.UTC(2026, 11, 14, 9, 0, 0);
@@ -74,8 +74,16 @@ describe("the usage lines, pure", () => {
     assert.equal(usageSentence(week({ loads: 1, loadDays: 1, days: 1 })), "public page loaded 1 time on 1 of the last 7 days");
     assert.equal(usageSentence(week({ loads: 1200, loadDays: 7, days: 7 })), "public page loaded 1,200 times on 7 of the last 7 days");
     assert.equal(usageSentence(week({ days: 3 })), "used on 3 of the last 7 days", "used, by nobody it can name");
-    assert.equal(usageSentence(week({ people: 1 })), null, "a person of an app deleted since: never on 0 days");
     assert.equal(usageSentence(week({})), null);
+  });
+
+  it("the week off its days: a member who came on two of them is one person, a day with none of its files is nothing", () => {
+    const day = (over: Partial<AppDay>): AppDay => ({ calls: 0, failed: 0, minutes: 0, people: [], opens: 0, visitorOpens: 0, crashes: 0, visitorCrashes: 0, visitorErrors: [], ...over });
+    assert.deepEqual(
+      usageWeek([day({ people: ["ann", "bob"], opens: 3 }), null, day({ people: ["ann"], visitorOpens: 4 }), day({ opens: 1 }), day({ calls: 900 })]),
+      { people: 2, peopleDays: 2, loads: 4, loadDays: 1, days: 3 },
+    );
+    assert.equal(usageSentence(usageWeek([null, null])), null);
   });
 });
 
@@ -106,11 +114,6 @@ for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { ski
     const fields = Object.keys((await backend.schemas.schema("Usage"))!.attributes);
     const rows = await backend.query(`MATCH ${d.node("u", "Usage")}-[:ABOUT]->(a) WHERE ${d.live("u")} RETURN ${d.project("u", fields)} AS p ORDER BY u.usage_day, u.usage_subject`);
     return rows.map((r) => Object.fromEntries(Object.entries(r["p"] as Record<string, unknown>).filter(([k, v]) => v !== null && v !== undefined && k !== "usage_key").map(([k, v]) => [k, typeof v === "bigint" ? Number(v) : v])));
-  };
-  const used = async () => {
-    const d = backend.dialect;
-    const rows = await backend.query(`MATCH ${d.node("p", "Person")}-[r:USED]->${d.node("a", "StrutApp")} WHERE ${d.edgeLive("r")} RETURN p.actor AS actor, a.name AS app, r.last_day AS last, r.days AS days ORDER BY actor, app`);
-    return rows.map((r) => [r["actor"], r["app"], r["last"], Number(r["days"])]);
   };
   const week = async (name = "shop") => (await ws.getApp(name))?.usageWeek;
 
@@ -164,7 +167,7 @@ for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { ski
     await ran({ origin: "app", app: { name: "shop", version: "v1", use: false }, actor: "ann" });
 
     const first = await pass.run();
-    assert.deepEqual({ ...first, days: first.days }, { days: ["2026-12-14"], lines: 3, used: 3, erased: 0 });
+    assert.deepEqual({ ...first, days: first.days }, { days: ["2026-12-14"], lines: 3, erased: 0 });
     assert.deepEqual(await lines(), [
       {
         usage_day: "2026-12-14", name: "shop 2026-12-14", usage_subject: "app:shop",
@@ -182,18 +185,17 @@ for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { ski
         run_count: 1, cost_usd: 0, runs_by_json: '{"person":1}', cost_by_json: "{}", visit_count: 0,
       },
     ]);
-    assert.deepEqual(await used(), [["ann", "shop", "2026-12-14", 1], ["bob", "shop", "2026-12-14", 1], ["cat", "shop", "2026-12-14", 1]], "members, by link; no visitor");
     assert.equal(await week(), "3 people opened it or did something in it on 1 of the last 7 days; public page loaded 2 times");
     assert.equal(await week("idle"), undefined);
 
     // Again: nothing to say, nothing written.
-    assert.deepEqual(await pass.run(), { days: ["2026-12-14"], lines: 0, used: 0, erased: 0 });
+    assert.deepEqual(await pass.run(), { days: ["2026-12-14"], lines: 0, erased: 0 });
     assert.equal(await count("Usage"), 3);
 
     // Later the same day.
     at += 3 * 60 * 60_000;
     call({ viewer: "dan" });
-    assert.deepEqual(await pass.run(), { days: ["2026-12-14"], lines: 1, used: 1, erased: 0 }, "the app's line alone, rewritten");
+    assert.deepEqual(await pass.run(), { days: ["2026-12-14"], lines: 1, erased: 0 }, "the app's line alone, rewritten");
     const [app] = await lines();
     assert.deepEqual([app!["call_count"], app!["people_count"], app!["minutes_used"]], [9, 4, 2]);
     assert.equal(await count("Usage"), 3, "the same node");
@@ -210,15 +212,13 @@ for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { ski
     at = T0 + 2 * DAY;
     call();
     const r = await pass.run();
-    assert.deepEqual(r, { days: ["2026-12-14", "2026-12-15", "2026-12-16"], lines: 3, used: 2, erased: 0 });
+    assert.deepEqual(r, { days: ["2026-12-14", "2026-12-15", "2026-12-16"], lines: 3, erased: 0 });
     assert.deepEqual((await lines()).map((l) => [l["usage_subject"], l["usage_day"], l["call_count"]]), [["app:shop", "2026-12-14", 2], ["workflow:order", "2026-12-14", 1], ["app:shop", "2026-12-16", 1]]);
-    assert.deepEqual(await used(), [["ann", "shop", "2026-12-16", 2], ["bob", "shop", "2026-12-14", 1]]);
     assert.equal(await week(), "2 people opened it or did something in it on 2 of the last 7 days");
     // Six days on, the 14th is out of the week; bob's link stays.
     at = T0 + 7 * DAY;
     await pass.run();
     assert.equal(await week(), "1 person opened it or did something in it on 1 of the last 7 days");
-    assert.equal((await used()).length, 2);
     // And with nobody in the week, nothing is said.
     at = T0 + 12 * DAY;
     await pass.run();
@@ -230,7 +230,7 @@ for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { ski
     call();
     await ran();
     at += DAY;
-    assert.deepEqual(await pass.run(), { days: ["2026-12-15"], lines: 0, used: 0, erased: 0 });
+    assert.deepEqual(await pass.run(), { days: ["2026-12-15"], lines: 0, erased: 0 });
     assert.equal(await count("Usage"), 0);
     await done();
   });
@@ -245,7 +245,6 @@ for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { ski
     assert.equal((await pass.run()).erased, 1);
     assert.deepEqual((await lines()).map((l) => l["usage_day"]), ["2027-03-14"]);
     assert.equal(await count("Usage"), 1, "erased, not hidden");
-    assert.deepEqual((await used()).map((u) => u[0]), ["ann", "bob"]);
     await done();
   });
 
@@ -255,7 +254,7 @@ for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { ski
     const theirs = Object.create(backend, { schemas: { value: other } }) as GraphBackend;
     call();
     const r = await createUsagePass({ backend: theirs, workspace: ws, store, monitor, now: () => at, isTestPerson: nobody }).run();
-    assert.deepEqual(r, { days: [], lines: 0, used: 0, erased: 0 });
+    assert.deepEqual(r, { days: [], lines: 0, erased: 0 });
     await done();
   });
 
@@ -267,7 +266,6 @@ for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { ski
       if (i < 6) at += DAY;
     }
     assert.equal(await week(), "1 person opened it or did something in it on 1 of the last 7 days", "the day it was opened");
-    assert.deepEqual(await used(), [["ann", "shop", "2026-12-14", 1]]);
     call();
     await pass.run();
     assert.equal(await week(), "1 person opened it or did something in it on 2 of the last 7 days");
@@ -296,7 +294,7 @@ for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { ski
     assert.deepEqual((await pass.run()).days, ["2026-12-14", "2026-12-15"]);
     // Of yesterday, and written only now.
     await ran({ at: at - 12 * 60 * 60_000 });
-    assert.deepEqual(await pass.run(), { days: ["2026-12-14", "2026-12-15"], lines: 1, used: 0, erased: 0 });
+    assert.deepEqual(await pass.run(), { days: ["2026-12-14", "2026-12-15"], lines: 1, erased: 0 });
     at += DAY;
     assert.deepEqual((await pass.run()).days, ["2026-12-15", "2026-12-16"]);
     await done();
@@ -315,7 +313,7 @@ for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { ski
     await done();
   });
 
-  it("an app deleted takes its lines and its people's links with it: one made again under the name starts with nobody, and another app keeps its own", async () => {
+  it("an app deleted takes its lines with it: one made again under the name starts with nobody, and another app keeps its own", async () => {
     for (const app of ["shop", "idle"]) {
       monitor.opened({ app, from: "member", viewer: "ann" });
       monitor.opened({ app, from: "visitor" });
@@ -328,28 +326,24 @@ for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { ski
     assert.deepEqual((await lines()).map((l) => l["usage_subject"]), ["app:idle"]);
     await pass.run();
     assert.equal(await week(), undefined, "nobody has used the new one");
-    assert.deepEqual(await used(), [["ann", "idle", "2026-12-14", 1]]);
     assert.equal(await week("idle"), "1 person opened it or did something in it on 1 of the last 7 days; public page loaded 1 time");
-    monitor.opened({ app: "shop", from: "member", viewer: "ann" });
-    await pass.run();
-    assert.deepEqual(await used(), [["ann", "idle", "2026-12-14", 1], ["ann", "shop", "2026-12-15", 1]], "their first day in it");
     await done();
   });
 
-  it("a person's days across many apps are written together, and a pass with nothing new writes no link", async () => {
-    for (const viewer of ["ann", "bob"]) for (const app of ["shop", "idle"]) monitor.opened({ app, from: "member", viewer });
-    let writes = 0;
-    const tx = backend.tx.bind(backend);
-    const counted = Object.create(backend, { tx: { value: (fn: never) => (writes++, tx(fn)) } }) as GraphBackend;
-    const again = createUsagePass({ backend: counted, workspace: ws, store, monitor, now: () => at, isTestPerson: nobody });
-    assert.equal((await again.run()).used, 4);
-    writes = 0;
-    assert.equal((await again.run()).used, 0);
-    assert.equal(writes, 1, "one read of the links, whoever and however many");
+  it("nothing in the graph says who used an app: no node, link or value names a member, however it is read", async () => {
+    monitor.opened({ app: "shop", from: "member", viewer: "zoe-who-opened-it" });
+    call({ viewer: "yan-who-clicked" });
+    await pass.run();
     at += DAY;
-    monitor.opened({ app: "shop", from: "member", viewer: "ann" });
-    assert.equal((await again.run()).used, 1);
-    assert.deepEqual(await used(), [["ann", "idle", "2026-12-14", 1], ["ann", "shop", "2026-12-15", 2], ["bob", "idle", "2026-12-14", 1], ["bob", "shop", "2026-12-14", 1]]);
+    call({ viewer: "yan-who-clicked" });
+    await pass.run();
+    assert.equal(await week(), "2 people opened it or did something in it on 2 of the last 7 days", "each once, whichever days they came");
+    const everything = [...(await backend.query("MATCH (n) RETURN n")), ...(await backend.query("MATCH (a)-[r]->(b) RETURN a, r, b"))];
+    assert.ok(everything.length > 50);
+    const text = JSON.stringify(everything, (_, v) => (typeof v === "bigint" ? Number(v) : v));
+    assert.match(text, /shop 2026-12-14/, "the lines are in what was read");
+    assert.doesNotMatch(text, /zoe-who|yan-who/);
+    assert.equal(await count("Person"), 0, "and using an app makes no Person");
     await done();
   });
 
@@ -367,7 +361,7 @@ for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { ski
     await backend.edges.writeMany(refs.map((r) => ({ edge: "ABOUT", source_ref_id: r.ref_id, target_ref_id: app })));
     const ctx = { services: { graph: backend } } as never;
     const types = async (cfg: object) => ((await neighborsStep.run({ ref_id: app, ...cfg } as never, ctx)) as Array<{ node_type: string }>).map((n) => n.node_type).sort();
-    assert.deepEqual(await types({}), ["Person", "StrutAppVersion"]);
+    assert.deepEqual(await types({}), ["StrutAppVersion"]);
     assert.deepEqual(new Set(await types({ node_type: ["Usage"] })), new Set(["Usage"]));
     assert.deepEqual(new Set(await types({ node_type: ["usage"] })), new Set(["Usage"]), "in any case, as other types");
     const offered: string[] = [];
@@ -380,7 +374,7 @@ for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { ski
         },
       } as never);
     await walk();
-    assert.deepEqual(offered.sort(), ["Person", "StrutApp", "StrutAppVersion"]);
+    assert.deepEqual(offered.sort(), ["StrutApp", "StrutAppVersion"]);
     offered.length = 0;
     await walk(["Usage"]);
     assert.ok(offered.includes("Usage"), offered.join());

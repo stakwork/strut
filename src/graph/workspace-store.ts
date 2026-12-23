@@ -1427,7 +1427,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
     if (!a) return false;
     const remove = (["owner", "publisher", "pinned", "title", "description", "active_version", "live", "releases", "usage_week"] as const).filter((k) => a[k] != null);
     if (remove.length) await this.backend.nodes.update(a.ref_id, { remove: [...remove] });
-    await eraseAppUsage(this.backend, { name, ref_id: a.ref_id });
+    await eraseAppUsage(this.backend, name);
     for (const v of await this.appVersionRows(name)) await this.backend.nodes.softDelete(v.ref_id);
     await this.backend.nodes.softDelete(a.ref_id);
     return true;

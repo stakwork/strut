@@ -473,11 +473,10 @@ export const SEED_EDGES: readonly SeedEdgeDef[] = [
   { edge: "HAS_STEP", source: PLAN_TYPE, target: PLAN_STEP_TYPE },
   { edge: "AFTER", source: PLAN_STEP_TYPE, target: PLAN_STEP_TYPE },
   { edge: "IN_JOB", source: PLAN_STEP_TYPE, target: "StrutJob" },
-  // A day's use, of an app or a workflow, and the apps a member uses, with
-  // the last day and how many days (src/usage.ts).
+  // A day's use, of an app or a workflow (src/usage.ts). Never whose: a
+  // member may not see who uses an app, and a raw query reads every edge.
   { edge: "ABOUT", source: USAGE_TYPE, target: "StrutApp" },
   { edge: "ABOUT", source: USAGE_TYPE, target: "StrutWorkflow" },
-  { edge: "USED", source: PERSON_TYPE, target: "StrutApp" },
   // Content attribution, account ownership, and topic links (inherited by all Content and Account subtypes).
   { edge: "AUTHORED_BY", source: CONTENT_TYPE, target: ACCOUNT_TYPE },
   { edge: "HAS_ACCOUNT", source: PERSON_TYPE, target: ACCOUNT_TYPE },

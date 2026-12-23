@@ -365,9 +365,8 @@ APPS (plans/apps.md, work items 1b + 1c + 6; a JOB's app, work item 2, is retire
 ### `src/usage.ts`
 
 THE USAGE LINES (plans/organization-memory.md §4.3): how much each app and
-each workflow was used, one `Usage` node per UTC day `ABOUT` it, `Person
--USED {last_day, days}-> StrutApp` for members, and `AppMetadata.usageWeek`,
-the app's last seven days as one plain sentence ("14 people opened it or did
+each workflow was used, one `Usage` node per UTC day `ABOUT` it, and
+`AppMetadata.usageWeek`, the app's last seven days as one plain sentence ("14 people opened it or did
 something in it on 6 of the last 7 days; public page loaded 212 times"), which
 `app/list` and `app/get` return, over HTTP too, but not to another strut's
 key. People and days come first, never a count of calls: a page that polls
@@ -387,6 +386,16 @@ already kept, so writing one twice changes nothing:
 | calls, failures, minutes in use, people, opens, crashes | the monitor's day (`AppMonitor.day`) |
 | runs and their cost, by who launched them (`person`, `schedule`, `app`, `peer`, `public`, `other`); different visits | the run summaries: `app`, `totals.cost`, `visitor`, and `via.app`, the app whose page a visitor launched a public run from; who launched it off its `run.start` (`launcherOf`) |
 
+WHO uses an app is nowhere to be read, by a member, an admin, their assistant, a
+page or another strut: only how many (the owner's ruling: a member may not see
+it). The graph holds no link from a person to an app, since a job's
+`graph/query` reads every edge there is, whatever the typed reads leave out. The
+week's people are counted off the `.usage` files, which hold a TAG for each
+(`appUserTag`, src/auth.ts: keyed, another on every app), since a job's shell
+reads the disk. A new server key makes everyone a new person that week. Not
+covered, and there before this: a run says who launched it and from which app
+(`run/list`, `Person -LAUNCHED-> StrutRun`).
+
 `person` is someone who launched the run themself, by the projector's own rule
 (`personOf`); a wake, a run another run started, a package's `on:` and a
 host's own are `other`. A run counts on the day it ENDED, however long it
@@ -403,7 +412,7 @@ day with a line when that is older (at most 30 days back, as long as the
 starts today, so nothing is made up for before it. Lines older than 90 days
 are erased. A line hangs on its app every day, so `graph/neighbors` and
 `graph/walk` leave `Usage` out unless `node_type` names it, and home sync
-does not copy it (the type has no `role`). An app's lines and its `USED` links
+does not copy it (the type has no `role`). An app's lines
 are erased with the app (`eraseAppUsage`, from the graph store's `deleteApp`),
 so one made again under the name starts with nobody. Only on a graph workspace,
 and only with the scheduler on. TWO LIMITS, not built for: a day stays wrong

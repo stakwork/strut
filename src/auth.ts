@@ -301,6 +301,13 @@ export function fileToken(scope: FileScope): string | undefined {
   return createHmac("sha256", secret).update(`${scope.kind}:${scope.id}`).digest("base64url");
 }
 
+/** A member in an app's day files (src/apps/monitor.ts): the same tag each
+ *  time they use that app, another on every other app, and a name to nobody
+ *  who reads the file without the key — a job's shell reads the disk. */
+export function appUserTag(app: string, actor: string): string {
+  return createHmac("sha256", tokenSecret() ?? DEV_CHANNEL_KEY).update(`app-user:${app}:${actor}`).digest("base64url").slice(0, 16);
+}
+
 /** The scope a path reads from — `/artifacts/<runId>[/…]`,
  *  `/jobs/<id>/files[/…]` or `/apps/<name>/<vN>/files[/…]`, the id decoded
  *  as the route decodes it — or undefined for any other path. */

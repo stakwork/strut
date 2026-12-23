@@ -45,10 +45,11 @@
  *
  * Beside them, WHOSE USE the day was (plans/organization-memory.md §4.3),
  * for the usage line written about each app (src/usage.ts): the members who
- * used it, each named once a day, a member who opened its page or did
- * something in it (`AppCall.did`), never one whose open tab only reads; how
- * often its page was opened, by members and by visitors; and how many crashes
- * visitors' pages reported, with the day's first few messages. A VISITOR IS A
+ * used it, each there once a day and by a tag, never a name (`personTag`), a
+ * member who opened its page or did something in it (`AppCall.did`), never one
+ * whose open tab only reads; how often its page was opened, by members and by
+ * visitors; and how many crashes visitors' pages reported, with the day's
+ * first few messages. A VISITOR IS A
  * NUMBER here: no key, address, visit or stack is written, and those messages
  * are the only words of one's: each cut and written once, and past
  * `VISITOR_CRASH_MESSAGES` a day only the count is. A visitor still makes a
@@ -128,7 +129,8 @@ export interface AppDay {
   failed: number;
   /** Minutes with at least one call. */
   minutes: number;
-  /** The members who opened it or did something in it, by actor. */
+  /** The members who opened it or did something in it, each by a tag
+   *  (`AppMonitorOptions.personTag`): enough to count one once. */
   people: string[];
   /** Times its page was served: to members, to visitors. */
   opens: number;
@@ -485,6 +487,10 @@ export interface AppMonitorOptions {
   /** A WORKER's step (`worker: true`): its calls count toward the volume
    *  rules per viewer, apart from the version's. */
   perViewer?: (type: string) => boolean;
+  /** What stands for a member in the day's file: a member may not see who
+   *  uses an app, and the file is on a disk a job's shell reads
+   *  (`appUserTag`, src/auth.ts). Absent (a test's), the actor itself. */
+  personTag?: (app: string, actor: string) => string;
 }
 
 export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
@@ -746,7 +752,8 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
     }
     return s.use;
   };
-  const usedBy = (u: DayUse, person: string) => {
+  const usedBy = (u: DayUse, app: string, actor: string) => {
+    const person = opts.personTag?.(app, actor) ?? actor;
     if (u.people.has(person)) return;
     u.people.add(person);
     u.pending.people.push(person);
@@ -935,7 +942,7 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
       prune(call.app, s, at);
       if (call.use !== false) {
         const use = useOn(call.app, s, at);
-        if (call.from === "member" && call.viewer && call.did) usedBy(use, call.viewer);
+        if (call.from === "member" && call.viewer && call.did) usedBy(use, call.app, call.viewer);
         if (call.from === "visitor" && call.type === CRASH_STEP && !failed) {
           use.pending.crashes += 1;
           const said = crashMessage(call.config);
@@ -1019,7 +1026,7 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
       prune(app, s, at);
       const use = useOn(app, s, at);
       use.pending.opens[from === "member" ? 0 : 1] += 1;
-      if (from === "member" && viewer) usedBy(use, viewer);
+      if (from === "member" && viewer) usedBy(use, app, viewer);
     },
 
     day,
