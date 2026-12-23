@@ -291,19 +291,22 @@ describe("a past job as a case", () => {
     });
   });
 
+  let n = 0;
+  /** A step that reported these pages. */
+  const end = (stepType: string, ...names: string[]) =>
+    ({ type: "step.end", path: `job/${n++}`, stepType, ts: "2026-02-01T10:00:06.000Z", nodes: names.map((name) => ({ ref_id: `c-${name}`, node_type: "Concept", name })) }) as unknown as RunEvent;
+  /** The case kept from a job whose first turn's log is `first`, and the runs it started, each by the one before. */
+  const keep = async (id: string, first: RunEvent[], started: Record<string, RunEvent[]> = {}) => {
+    const run = (runId: string, parentRunId?: string) => ({ workflow: parentRunId ? "helper" : "job", runId, at: "2026-02-01T10:00:05.000Z", ...(parentRunId ? { parentRunId } : {}) });
+    const ids = Object.keys(started);
+    await writeJob(id, { createdAt: "2026-02-01T10:00:05.000Z", runs: [run(`${id}-r`), ...ids.map((r, i) => run(r, i ? ids[i - 1]! : `${id}-r`))] });
+    events.set(`${id}-r`, [{ type: "run.start", ts: "2026-02-01T10:00:04.000Z", input: { prompt: "Plan it." } } as unknown as RunEvent, ...first]);
+    for (const [r, log] of Object.entries(started)) events.set(r, log);
+    const c = (await caseFromJob({ dataDir, getRunEvents }, id)) as { pages: string[]; read: string[] };
+    return { pages: c.pages, read: c.read };
+  };
+
   it("says as read only what the turn itself was handed or opened: nothing a run it started touched, and no page the job wrote", async () => {
-    let n = 0;
-    const end = (stepType: string, ...names: string[]) =>
-      ({ type: "step.end", path: `job/${n++}`, stepType, ts: "2026-02-01T10:00:06.000Z", nodes: names.map((name) => ({ ref_id: `c-${name}`, node_type: "Concept", name })) }) as unknown as RunEvent;
-    const keep = async (id: string, first: RunEvent[], started: Record<string, RunEvent[]> = {}) => {
-      const run = (runId: string, parentRunId?: string) => ({ workflow: parentRunId ? "helper" : "job", runId, at: "2026-02-01T10:00:05.000Z", ...(parentRunId ? { parentRunId } : {}) });
-      const ids = Object.keys(started);
-      await writeJob(id, { createdAt: "2026-02-01T10:00:05.000Z", runs: [run(`${id}-r`), ...ids.map((r, i) => run(r, i ? ids[i - 1]! : `${id}-r`))] });
-      events.set(`${id}-r`, [{ type: "run.start", ts: "2026-02-01T10:00:04.000Z", input: { prompt: "Plan it." } } as unknown as RunEvent, ...first]);
-      for (const [r, log] of Object.entries(started)) events.set(r, log);
-      const c = (await caseFromJob({ dataDir, getRunEvents }, id)) as { pages: string[]; read: string[] };
-      return { pages: c.pages, read: c.read };
-    };
     // What a run it started touched comes on the launching step: read, written or listed there, none is the turn's own.
     const started = end("tool:meta_run_workflow", "The Answer", "Opened There", "Rules");
     assert.deepEqual(
@@ -318,6 +321,19 @@ describe("a past job as a case", () => {
     assert.deepEqual((await keep("gone", [end("context/concept", "Guide"), started, end("tool:graph_graph_get", "The Answer")], { "helper-3": [] })).read, ["Guide"]);
     // Opened first and changed later is a page the job wrote too: today's words are its work.
     assert.deepEqual((await keep("edits", [end("graph/graph-get-batched", "Rules", "Draft"), end("tool:graph_edit_node", "Draft")])).read, ["Rules"]);
+  });
+
+  it("of the memory a turn was given, says as read the root alone: a page picked for it that is gone since must not refuse the replay", async () => {
+    // `context/memory` (stakwork/strut#1456) reports its root first, then the pages picked whole.
+    const memory = end("context/memory", "Organization", "Refunds", "Shipping");
+    assert.deepEqual(await keep("memory", [end("context/concept", "Job"), memory]), { pages: ["Job", "Organization", "Refunds", "Shipping"], read: ["Job", "Organization"] });
+    // One it then opened itself is read like any other, a run with no log left beside it or not.
+    const opened = [memory, end("tool:graph_graph_get", "Refunds")];
+    assert.deepEqual((await keep("memory-opened", opened)).read, ["Organization", "Refunds"]);
+    assert.deepEqual((await keep("memory-gone", opened, { "helper-4": [] })).read, ["Organization", "Refunds"]);
+    // The root is a page like any other when the job wrote it, and nothing is read of a server with none.
+    assert.deepEqual((await keep("memory-wrote", [memory, end("tool:graph_edit_node", "Organization")])).read, []);
+    assert.deepEqual((await keep("memory-none", [end("context/concept", "Job"), end("context/memory")])).read, ["Job"]);
   });
 
   it("is none for a job that is not there, never ran, or whose turn has no request", async () => {

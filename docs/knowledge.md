@@ -605,7 +605,10 @@ index. A change in this area updates this file, not AGENTS.md.
   written because of a job, tried on that job, is what is being tested) and
   the pages the job's OWN TURN READ (`Case.read`, `case_read`): those a step
   or tool of that turn handed it or opened as a page (context/concept,
-  graph/graph-get and its batch, `PAGE_READS` in src/job-case.ts), never one
+  graph/graph-get and its batch, `PAGE_READS` in src/job-case.ts), and of
+  the memory it was given (context/memory) the root alone: a page picked for
+  that one message is no rule of the job's, and one gone since would refuse
+  the replay. It is never one
   only searched, walked or listed, one that came with a run it started
   (meta/run-workflow reports what its child touched), nor one the job wrote,
   itself or in a run it started. So a kind's page written again since, or a graph rebuilt

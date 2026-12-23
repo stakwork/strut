@@ -78,14 +78,17 @@ export async function caseFromJob(
 /** The steps, and an agent's tools of the same names, that hand a turn a page
  *  or open one. Any other that reports a page listed it, wrote it, or passes
  *  on what a run it started touched (`meta/run-workflow`). */
-const PAGE_READS = new Set(["context_concept", "graph_graph_get", "graph_graph_get_batched"]);
-const readsPage = (stepType: string) => PAGE_READS.has(stepType.replace(/^tool:/, "").replace(/[/-]/g, "_"));
+const PAGE_READS = new Set(["context_concept", "context_memory", "graph_graph_get", "graph_graph_get_batched"]);
+const toolName = (stepType: string) => stepType.replace(/^tool:/, "").replace(/[/-]/g, "_");
+const readsPage = (stepType: string) => PAGE_READS.has(toolName(stepType));
+/** `context/memory` (no step yet: it comes with stakwork/strut#1456) reports its root first, then the pages picked for that one message. */
+const isPicked = (n: { by: string; nth: number }) => toolName(n.by) === "context_memory" && n.nth > 0;
 
-/** Each node a log's steps reported, with the step's type. */
+/** Each node a log's steps reported, with the step's type and its place among that step's. */
 const touched = (events: readonly RunEvent[]) =>
   events.flatMap((e) =>
     e.type === "step.end" && Array.isArray(e["nodes"])
-      ? (e["nodes"] as Array<{ ref_id?: unknown; node_type?: unknown; name?: unknown; peer?: unknown }>).map((n) => ({ ...n, by: String(e["stepType"] ?? "") }))
+      ? (e["nodes"] as Array<{ ref_id?: unknown; node_type?: unknown; name?: unknown; peer?: unknown }>).map((n, nth) => ({ ...n, by: String(e["stepType"] ?? ""), nth }))
       : [],
   );
 
@@ -100,9 +103,11 @@ function pagesWritten(logs: readonly RunEvent[][]): Set<unknown> {
   return new Set(logs.flatMap(touched).filter((n) => wrote(n.by)).map((n) => n.ref_id));
 }
 
-/** The names of the pages a turn's own steps read, but for those in `wrote`. */
+/** The names of the pages a turn's own steps read, but for those in `wrote`
+ *  and those only picked for it: one missing now refuses the whole replay
+ *  (src/trials.ts `sampleRun`), and one picked is no rule the turn went by. */
 function pagesRead(events: readonly RunEvent[], wrote: ReadonlySet<unknown>): string[] {
-  const read = touched(events).filter((n) => n.node_type === CONCEPT_TYPE && !n.peer && readsPage(n.by) && !wrote.has(n.ref_id));
+  const read = touched(events).filter((n) => n.node_type === CONCEPT_TYPE && !n.peer && readsPage(n.by) && !isPicked(n) && !wrote.has(n.ref_id));
   return [...new Set(read.flatMap((n) => (typeof n.name === "string" && n.name.trim() ? [n.name.trim()] : [])))];
 }
 
