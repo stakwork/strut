@@ -428,12 +428,14 @@ const changed = (parts: Part[], v: Version, from: number, to: number) => parts.s
 /** Did the thing go wrong with the same words before this time? */
 type Before = (line: string, time: number) => Promise<boolean>;
 
-/** The job whose version `v` brought an error never seen before, at `at`. */
-async function causeOf(b: GraphBackend, versions: Version[], v: Version, at: number, line: string, before: Before): Promise<string | undefined> {
+/** The job whose version `v` brought an error never seen before, at `at`;
+ *  `here` is every error the thing had. */
+async function causeOf(b: GraphBackend, versions: Version[], v: Version, here: HeldError[], at: number, line: string, before: Before): Promise<string | undefined> {
   const start = v.first_used_at !== undefined && v.first_used_at <= at ? v.first_used_at : v.published_at;
   if (!v.job || !nearly(at, start)) return undefined;
-  // A later version was in use already: people went back to this one.
-  if (versions.some((o) => o.published_at > v.published_at && o.first_used_at !== undefined && o.first_used_at <= at)) return undefined;
+  // A later version was in use already, whether it worked or only failed:
+  // people went back to this one.
+  if (versions.some((o) => o.published_at > v.published_at && ((o.first_used_at ?? Infinity) <= at || here.some((e) => e.newest_version === labelOf(o))))) return undefined;
   // Another job's came the same day, or since the last one known to do
   // without the error: `v` holds that change too.
   const [last] = versions.filter((o) => o.published_at < v.published_at && o.first_used_at !== undefined).sort((x, y) => y.published_at - x.published_at);
@@ -518,10 +520,11 @@ async function failed(b: GraphBackend, t: Thing, usedAt: number, f: Failure, job
   if (!about) return;
   const versions = await versionsOf(b, t);
   const v = versions.find((x) => x[TYPES[t.kind].by] === t.version);
-  const known = await errorOf(b, await errorsAt(b, placeOf(t)), { ...f, place: placeOf(t), ...(v ? { version: labelOf(v) } : {}) });
+  const here = await errorsAt(b, placeOf(t));
+  const known = await errorOf(b, here, { ...f, place: placeOf(t), ...(v ? { version: labelOf(v) } : {}) });
   const { held } = known;
   if (known.rest) return write(b, known, about, []);
-  const job = known.first && v ? await causeOf(b, versions, v, f.at, stripMessage(f.message), before) : undefined;
+  const job = known.first && v ? await causeOf(b, versions, v, here, f.at, stripMessage(f.message), before) : undefined;
   const by = job && (await jobRef(job));
   // How far up it was ever seen, and when it last was while nothing later
   // was in use. Seen at a version nobody knows, it may be at the latest.

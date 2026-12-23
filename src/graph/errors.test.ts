@@ -573,14 +573,16 @@ for (const tb of testBackends()) describe(`errors on ${tb.name}`, { skip: tb.ski
       }
     });
 
-    it("nothing: people went back to a version that was there before, whoever made both", async () => {
-      const v1 = await publish("workflow", "orders", 1, T0, "maker");
-      await ran("orders", v1, T0);
-      const v2 = await publish("workflow", "orders", 2, T0 + HOUR, "maker");
-      await ran("orders", v2, T0 + HOUR);
-      await ws.setActiveVersion("orders", "v1");
-      await ran("orders", v1, T0 + 2 * HOUR, "it broke");
-      assert.deepEqual(await links("CAUSED"), []);
+    it("nothing: people went back to a version that was there before, whoever made both, and whether the later one worked or only failed", async () => {
+      for (const [name, how] of [["worked", undefined], ["failed", "the later one broke"], ["unused", null]] as const) {
+        const v1 = await publish("workflow", name, 1, T0, "maker");
+        await ran(name, v1, T0);
+        const v2 = await publish("workflow", name, 2, T0 + HOUR, "maker");
+        if (how !== null) await ran(name, v2, T0 + HOUR, how);
+        await ws.setActiveVersion(name, "v1");
+        await ran(name, v1, T0 + 2 * HOUR, `${name}: the first broke`);
+      }
+      assert.deepEqual((await links("CAUSED")).map((l) => l[1]).sort(), ["the later one broke", "unused: the first broke"], "one nobody used is no going back");
     });
 
     it("nothing: a job's version that was deleted, and published again by a person", async () => {
