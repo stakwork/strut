@@ -30,7 +30,7 @@
  * and the next statement would run auto-commit), so a transaction that saw
  * one error refuses every later statement with that error.
  */
-import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { GraphTx, Params, Row } from "../engine.js";
 import { EDGE_COLUMNS, EDGE_CORE_COLUMNS, LADYBUG_EDGE_TYPES, edgeColumnsOf, nodeColumns, type ColumnType } from "./registry.js";
@@ -465,6 +465,24 @@ async function dropStaleFts(read: Query, write: Query, unclean: boolean): Promis
  *  query, so an open that then died would leave nothing to see. */
 const ftsStalePath = (path: string): string => `${path}.fts-stale`;
 
+/** Where `setAppliedLogAside` puts the log. */
+export const appliedLogPath = (path: string): string => `${path}.wal.checkpoint.applied`;
+
+/** The end of a checkpoint is: its record synced to `.wal.checkpoint`, every
+ *  page of `.shadow` written to the file and synced, `.shadow` removed, then
+ *  `.wal.checkpoint` removed. A process killed between the last two leaves a
+ *  whole file that the engine (0.21.2) refuses: the record tells it to apply
+ *  a `.shadow` that is gone. Only then is this its error, since a log without
+ *  the record is replayed with no `.shadow`. So nothing is lost without the
+ *  log; it is moved aside, not deleted. True when it was. */
+function setAppliedLogAside(path: string, err: unknown): boolean {
+  if (!String(err).includes(`Cannot open file ${path}.shadow: `)) return false;
+  if (existsSync(`${path}.shadow`) || !existsSync(`${path}.wal.checkpoint`)) return false;
+  renameSync(`${path}.wal.checkpoint`, appliedLogPath(path));
+  console.warn(`[graph] the last exit was at the very end of a checkpoint; moved its finished log to ${appliedLogPath(path)}`);
+  return true;
+}
+
 let shuttingDown = false;
 /** Closes in flight, so a shutdown waits for a `close()` someone else began. */
 const closing = new Set<Promise<void>>();
@@ -862,6 +880,7 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
     return handle;
   } catch (err) {
     await closeAll();
+    if (setAppliedLogAside(path, err)) return openFresh(path, opts);
     throw err;
   }
 }
