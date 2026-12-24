@@ -69,10 +69,11 @@ const PEEL_READERS = parseGraphReaders({
   ui: { namespaces: ["*"] },
 });
 
-// Every engine, and a Ladybug file again under a personal strut's reader lists.
-const VARIANTS = testBackends().flatMap((tb) => [{ tb, readers: undefined }, ...(tb.kind === "ladybug" ? [{ tb, readers: PEEL_READERS }] : [])]);
+// Every engine; `dream-readers.test.ts` runs this file again, on a Ladybug file
+// under a personal strut's reader lists. Two files, side by side: each is minutes long.
+const readers = process.env["STRUT_TEST_DREAM_READERS"] ? PEEL_READERS : undefined;
 
-for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${readers ? ", under a personal strut's reader lists" : ""}`, { skip: tb.skip }, () => {
+for (const tb of testBackends().filter((b) => !readers || b.kind === "ladybug")) describe(`the dream on ${tb.name}${readers ? ", under a personal strut's reader lists" : ""}`, { skip: tb.skip }, () => {
   let backend: GraphBackend;
   let dir = "";
   let provider: http.Server;

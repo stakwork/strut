@@ -156,7 +156,7 @@ countGraph(): `graph/count`'s nodes by type and edges by type in one namespace, 
 
 ### `src/graph/test-util.ts`
 
-`testBackends()`: the list every behavioral graph suite iterates — a Ladybug temp file (skipped with the reason when the addon or the extensions are missing, or with `STRUT_TEST_LADYBUG=off`) and Neo4j when `STRUT_TEST_NEO4J_URI` is set (wiped between cases: a throwaway container only); `open({ embedder })` hands the writer and the reader one embedder; `seedConceptSchema` lets a suite write Concepts on either engine (the one Schema row on Neo4j); `rawNode` / `rawEdge` / `setNodeProps` / `edgeCount` / `nodeCount` / `anyNode` / `typeFrom` / `rawWrite` give a test the same picture on both engines; `wipeGraph` + the canonical snapshot
+`testBackends()`: the list every behavioral graph suite iterates — a Ladybug temp file (skipped with `STRUT_TEST_LADYBUG=off`, or with the reason when the addon or the extensions are missing, which on CI is a failure) and Neo4j when `STRUT_TEST_NEO4J_URI` is set (wiped between cases: a throwaway container only); the check that Ladybug runs here makes a whole file, and the first `open` takes it; `open({ embedder })` hands the writer and the reader one embedder; `seedConceptSchema` lets a suite write Concepts on either engine (the one Schema row on Neo4j); `rawNode` / `rawEdge` / `setNodeProps` / `edgeCount` / `nodeCount` / `anyNode` / `typeFrom` / `rawWrite` give a test the same picture on both engines; `wipeGraph` + the canonical snapshot
 
 ### `src/graph/fixtures/`
 

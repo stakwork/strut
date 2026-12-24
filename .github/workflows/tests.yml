@@ -28,10 +28,10 @@ name: tests
 #
 # Pull requests that only touch seeded Concepts (`src/concepts/**` and
 # `src/concept-seed.test.ts`) take a fast path: `changes` detects them and
-# skips the 4 `test` + 5 `graph` shards in favor of the single `concepts` job
+# skips the 6 `test` + 6 `graph` shards in favor of the single `concepts` job
 # (targeted Concept-seeding suites on LadybugDB and Neo4j plus
 # `npm run build:engine`). Pushes to `main`, `workflow_dispatch`, and any PR
-# touching files outside seeded Concepts still run the full 9-shard matrix.
+# touching files outside seeded Concepts still run the full 12-shard matrix.
 # No `paths:` filter is placed on `pull_request` so the workflow always runs;
 # `all-tests` provides a single non-matrix check for branch protection because
 # GitHub skips a matrix job before expanding its shards.
@@ -135,6 +135,7 @@ jobs:
           src/graph/seed-types.test.ts
           src/packages/install.test.ts
           src/graph/dream.test.ts
+          src/graph/dream-readers.test.ts
           src/graph/branch-merge.test.ts
           src/job-seed.test.ts
           src/ai/prompts.test.ts
@@ -157,13 +158,14 @@ jobs:
       - name: Build engine
         run: npm run build:engine
 
-  # Sharded like `graph` (`STRUT_TEST_SHARD`, read by `npm test`: node's
-  # --test-shard must come before the file globs, and after them it is
-  # silently ignored). In one job the suite grew from 6.5 min (3,777 tests,
-  # 11-06) to 9–15 min (4,807 tests, 11-13): most new tests boot a whole
-  # strut on a Ladybug file, and the runner alone swings a run ~1.6×. Six
-  # shards: at three, one took 13.5 of its 15 min (12-10); at four, main's
-  # took 12 to 14 and two of a pull request's ran out of time (12-23).
+  # Six shards (`STRUT_TEST_SHARD`, read by scripts/test.mjs), their files
+  # dealt by the time each takes and the longest started first. By turns, as
+  # node's --test-shard deals `graph`'s, chance decided it: the graph suites
+  # are 1 file in 5 and most of the time, each test booting a whole strut on
+  # a Ladybug file, and a shard that drew several ran out of its 15 min while
+  # another took 6 (12-23). The even share was 8 min, and a runner can be
+  # 1.3× slower. When the shards grow long together, add one; when one does,
+  # it has a new long file: name it in scripts/test-shards.mjs, or split it.
   test:
     name: test (${{ matrix.shard }}/6)
     needs: changes
