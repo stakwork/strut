@@ -132,6 +132,12 @@ export function appSessionPrefix(app: string, actor?: string): string {
   return `${APP_NAMESPACE}${app}/${actor ? `${actorSegment(actor)}/` : ""}`;
 }
 
+/** The app `viewer`'s chat `id` is in (`app/<name>/<viewer>/…`), or undefined. */
+export function appOfSession(id: string, viewer: string): string | undefined {
+  const end = id.startsWith(APP_NAMESPACE) ? id.indexOf(`/${actorSegment(viewer)}/`, APP_NAMESPACE.length) : -1;
+  return end > 0 ? id.slice(APP_NAMESPACE.length, end) : undefined;
+}
+
 /** Where a session `id` opens in a run an APP launched (`ctx.app`): under
  *  `app/<name>/<viewer>/`, so a page — code a model wrote — never opens a
  *  thread that is not its viewer's in this app: the person's own

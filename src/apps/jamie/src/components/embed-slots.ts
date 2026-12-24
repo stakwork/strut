@@ -1,27 +1,16 @@
-// Optional render slots and card callbacks for embedded Jamie instances:
-// - `renderCodeBlock`: custom rendering for fenced code blocks (e.g. DevOps `ssm-command`)
-// - `renderLink`: custom link rendering (e.g. Infinite Canvas `CanvasRef` links)
-// - `onProposalExpand`: fires when a ProposalCard's details are expanded/collapsed
+// What an app may draw itself inside its Jamie (`JamieEmbed`): a kind of code
+// block (a command with a Run button) or link (one that opens a card of its
+// own). Null from either draws it as Jamie does.
 import { createContext, useContext, type ReactNode } from "react";
 import type { ProposalBrief } from "../lib/types";
 
-export interface JamieCodeBlockContext {
-  language: string;
-  code: string;
-}
-
-export interface JamieLinkContext {
-  href: string;
-  children: ReactNode;
-  defaultOpen: () => void;
-}
-
-export interface JamieRenderSlots {
-  renderCodeBlock?: (ctx: JamieCodeBlockContext) => ReactNode | null | undefined;
-  renderLink?: (ctx: JamieLinkContext) => ReactNode | null | undefined;
+export interface JamieSlots {
+  renderCodeBlock?: (block: { language: string; code: string }) => ReactNode;
+  renderLink?: (link: { href: string; children: ReactNode; defaultOpen: () => void }) => ReactNode;
+  /** A proposal's Details were opened or closed. */
   onProposalExpand?: (proposal: ProposalBrief, expanded: boolean) => void;
 }
 
-export const JamieSlotsContext = createContext<JamieRenderSlots>({});
+export const JamieSlotsContext = createContext<JamieSlots>({});
 
 export const useJamieSlots = () => useContext(JamieSlotsContext);

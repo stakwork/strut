@@ -1,22 +1,14 @@
 /**
- * Reusable `strut/jamie` kit entry (`src/apps/jamie/src/index.ts`) and
- * app-scoped live `conversation/get` transport:
- *
- * 1. Pure helpers (`defaultJamieTransport`, `isConversationNotFoundError`, `newAppSessionId`).
- * 2. App-as-Kit build: a host app importing `JamieEmbed`, `JamieDock`,
- *    `JamieProvider`, and `useJamieEmbed` from `"strut/jamie"` compiles with
- *    `strut/jamie` recorded in `build.json` and Jamie's shared CSS included.
- * 3. App-scoped live `conversation/get`: a non-first-party app can follow its
- *    own viewer-scoped orchestrator threads (`app/<app>/<viewer>/…`) live via
- *    `conversation/get { session, scope: "app", wait, since }`, while strictly
- *    preserving the `firstPartyApp` privacy boundary (never reading first-party
- *    conversations, another app's sessions, another viewer's sessions, or
- *    leaking app threads into `conversation/list` / `everyone`).
+ * Jamie inside another app (`import { JamieEmbed } from "strut/jamie"`,
+ * src/apps/jamie/src/index.ts): what the embed decides without drawing, that
+ * a package builds with it, and strut's side of it — a package page's own
+ * chats with its viewer (`app/<app>/<viewer>/…`): read live, listed, woken
+ * when a job they started ends, and opened in Jamie by that viewer alone.
  */
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { appIdentity } from "../auth.js";
@@ -27,95 +19,56 @@ import { FileRunStore } from "../store.js";
 import { FileWorkspaceStore } from "../workspace.js";
 import { createRegistry } from "../steps/registry.js";
 import { kitForTests } from "../test-util/app-kit.js";
-import { defaultJamieTransport, isConversationNotFoundError, newAppSessionId } from "./jamie/src/lib/chat.js";
-import {
-  JAMIE_THEMES,
-  JAMIE_V1_LAYOUTS,
-  buildJamieTurnContext,
-  isSettledTurnStatus,
-  newlySettledTurns,
-  normalizeJamiePlace,
-  resolveJamieLayout,
-  resolveJamieTrigger,
-} from "./jamie/src/lib/embed.js";
+import { appPlace, isConversationNotFoundError, newAppSessionId, turnContext, whereInApp } from "./jamie/src/lib/chat.js";
+import { appLinkUrl, newlySettled, placeOf, sameChat } from "./jamie/src/lib/embed.js";
 import { JAMIE_APP } from "./jamie-seed.js";
 import { STEP_RUN_TOOL, buildAppTools } from "./tools.js";
 
-describe("strut/jamie kit — pure helpers", () => {
-  it("defaultJamieTransport selects first-party only for strut/jamie and app for every other host", () => {
-    assert.equal(defaultJamieTransport("strut/jamie"), "first-party");
-    assert.equal(defaultJamieTransport("stadeum/canvas/canvas"), "app");
-    assert.equal(defaultJamieTransport("acme/host"), "app");
-    assert.equal(defaultJamieTransport(undefined), "app");
-  });
-
-  it("isConversationNotFoundError distinguishes missing sessions from other errors", () => {
+describe("Jamie in another app: what it decides without drawing", () => {
+  it("a chat the app named that has no turn yet is told from any other refusal", () => {
     assert.equal(isConversationNotFoundError(new Error('No conversation "canvas-1" (or not yours to read)')), true);
-    assert.equal(isConversationNotFoundError('No conversation "x"'), true);
     assert.equal(isConversationNotFoundError(new Error("conversation/* steps are not available to an app's page")), false);
-    assert.equal(isConversationNotFoundError(new Error("network timeout")), false);
     assert.equal(isConversationNotFoundError(null), false);
   });
 
-  it("newAppSessionId sanitizes prefix and returns a deterministic-format local id", () => {
-    const id = newAppSessionId("Finding / #42", () => 0.5);
-    assert.equal(id, "Finding-42-888888888888");
-    assert.equal(newAppSessionId("///", () => 0), "chat-000000000000");
+  it("a new chat's id names no viewer; an app's chat is the same by its own id or strut's", () => {
+    assert.equal(newAppSessionId(() => 0.5), "chat-888888888888");
+    assert.ok(sameChat("app/acme/host/alice/card-12", "card-12"));
+    assert.ok(sameChat("app/acme/host/alice/card-12", "app/acme/host/alice/card-12"));
+    assert.ok(!sameChat("app/acme/host/alice/card-12", "12"));
+    assert.equal(appPlace("acme/host"), "host");
   });
 
-  it("supports only the 3 v1 layout modes and 2 themes, with sensible trigger defaults", () => {
-    assert.deepEqual(JAMIE_V1_LAYOUTS, ["full", "left-sidebar", "right-drawer"]);
-    assert.deepEqual(JAMIE_THEMES, ["dark", "paper"]);
-    assert.equal(resolveJamieLayout("left-sidebar"), "left-sidebar");
-    assert.equal(resolveJamieLayout("right-drawer"), "right-drawer");
-    assert.equal(resolveJamieLayout("full"), "full");
-    assert.equal(resolveJamieLayout(undefined, "right-drawer"), "right-drawer");
-    assert.equal(resolveJamieTrigger("left-sidebar"), "bottom-bar");
-    assert.equal(resolveJamieTrigger("right-drawer"), "button");
-    assert.equal(resolveJamieTrigger("full"), "none");
-    assert.equal(resolveJamieTrigger("left-sidebar", "none"), "none");
+  it("the place and the app's words are in the line Jamie is told, and in `where`, which a wake is told again", () => {
+    assert.equal(placeOf("   "), null);
+    assert.equal(placeOf(undefined), null);
+    assert.deepEqual(placeOf("Canvas"), { label: "Canvas", line: "Canvas" });
+    const place = placeOf({ label: "Initiative", detail: "Single Jamie" })!;
+    assert.deepEqual(place, { label: "Initiative", detail: "Single Jamie", line: "Initiative: Single Jamie" });
+    const ctx = turnContext(new Date("2026-12-24T10:00:00Z"), "UTC", whereInApp("acme/host", place.line, "The selected card is n-1."));
+    for (const said of [ctx.line, ctx.where]) {
+      assert.match(said, /In the app "acme\/host"/);
+      assert.match(said, /They are at: Initiative: Single Jamie\. The selected card is n-1\. $/);
+    }
+    assert.match(ctx.line, /^Thu, 24 Dec 2026, 10:00, UTC\. /);
+    assert.match(ctx.line, /masked box in Jamie, which a button under the question opens/, "what the person cannot decide here");
+    assert.doesNotMatch(whereInApp("acme/host"), /They are at/);
+    assert.match(turnContext(new Date(), "UTC").where, /^In the assistant app: /, "Jamie's own page says what it always did");
   });
 
-  it("normalizes place chips and merges dynamic context, place, and showCanvas into turn context", () => {
-    assert.equal(normalizeJamiePlace(undefined), null);
-    assert.equal(normalizeJamiePlace("   "), null);
-    assert.deepEqual(normalizeJamiePlace("Canvas"), { label: "Canvas", line: "Canvas" });
-    assert.deepEqual(normalizeJamiePlace({ label: "Initiative", detail: "Single Jamie" }), {
-      label: "Initiative",
-      detail: "Single Jamie",
-      line: "Initiative: Single Jamie",
-    });
-
-    const ctx = buildJamieTurnContext(
-      { now: "2026-12-24T10:00:00Z", timeZone: "UTC" },
-      { extraContext: { nodeId: "n-1" }, place: { label: "Initiative", detail: "Single Jamie" }, showCanvas: true },
-    );
-    assert.deepEqual(ctx, {
-      now: "2026-12-24T10:00:00Z",
-      timeZone: "UTC",
-      nodeId: "n-1",
-      place: "Initiative: Single Jamie",
-      showCanvas: true,
-    });
+  it("an app reads its own kind of link, never one that runs", () => {
+    for (const url of ["canvas://n-1", "https://example.com/a", "docs/plan.md"]) assert.equal(appLinkUrl(url), url);
+    for (const url of ["javascript:alert(1)", " JavaScript:alert(1)", "java\nscript:alert(1)", "data:text/html,x", "vbscript:x"]) assert.equal(appLinkUrl(url), "", url);
   });
 
-  it("detects newly settled turns without re-reporting already reported runs", () => {
-    assert.equal(isSettledTurnStatus("running"), false);
-    assert.equal(isSettledTurnStatus("paused"), false);
-    assert.equal(isSettledTurnStatus("success"), true);
-    assert.equal(isSettledTurnStatus("error"), true);
-    assert.equal(isSettledTurnStatus("cancelled"), true);
-
+  it("the turns that ended since the last look, each once", () => {
     const turns = [
       { runId: "r1", status: "success" },
       { runId: "r2", status: "running" },
       { runId: "r3", status: "error" },
     ] as any[];
-    const reported = new Set(["r1"]);
-    assert.deepEqual(
-      newlySettledTurns(turns, reported).map((t) => t.runId),
-      ["r3"],
-    );
+    assert.deepEqual(newlySettled(turns, new Set(["r1"])).map((t) => t.runId), ["r3"]);
+    assert.deepEqual(newlySettled(turns, new Set(["r1", "r3"])), []);
   });
 });
 
@@ -123,7 +76,8 @@ function sse(events: Array<{ event: string; data: unknown }>): string {
   return events.map((e) => `event: ${e.event}\ndata: ${JSON.stringify(e.data)}\n\n`).join("");
 }
 
-function anthropicStub(reply: (body: any) => string) {
+/** `reply` answers in words, or with the orchestrator's own answer (an object). */
+function anthropicStub(reply: (body: any) => string | Record<string, unknown>) {
   let server: Server;
   const start = async () => {
     server = createServer((req, res) => {
@@ -136,10 +90,17 @@ function anthropicStub(reply: (body: any) => string) {
         res.end(
           sse([
             { event: "message_start", data: { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } } },
-            { event: "content_block_start", data: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } },
-            { event: "content_block_delta", data: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } } },
+            ...(typeof text === "string"
+              ? [
+                  { event: "content_block_start", data: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } },
+                  { event: "content_block_delta", data: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } } },
+                ]
+              : [
+                  { event: "content_block_start", data: { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_1", name: "final_answer", input: {} } } },
+                  { event: "content_block_delta", data: { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(text) } } },
+                ]),
             { event: "content_block_stop", data: { type: "content_block_stop", index: 0 } },
-            { event: "message_delta", data: { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 5 } } },
+            { event: "message_delta", data: { type: "message_delta", delta: { stop_reason: typeof text === "string" ? "end_turn" : "tool_use", stop_sequence: null }, usage: { output_tokens: 5 } } },
             { event: "message_stop", data: { type: "message_stop" } },
           ]),
         );
@@ -163,7 +124,7 @@ async function writeAppFiles(dir: string, files: Record<string, string>) {
   return dir;
 }
 
-describe("strut/jamie kit — App-as-Kit build & app-scoped live thread transport", () => {
+describe("Jamie in another app: its build, and its own chats", () => {
   let root: string;
   let strut: StrutServer;
   let store: FileRunStore;
@@ -172,14 +133,17 @@ describe("strut/jamie kit — App-as-Kit build & app-scoped live thread transpor
   let prevBase: string | undefined;
   let prevKey: string | undefined;
 
-  const page = (name: string, actor?: string, admin = false) => {
+  /** What the model was sent, newest last. */
+  const asked: string[] = [];
+
+  const page = (name: string, actor?: string, admin = false, on = strut) => {
     const tools = buildAppTools({
-      apps: strut.apps,
+      apps: on.apps,
       registry,
-      services: strut.services,
+      services: on.services,
       ...(actor ? { actor } : {}),
       admin,
-      runStepDeps: { store, workspace: strut.workspace },
+      runStepDeps: { store, workspace: on.workspace },
     });
     const app = appIdentity(name, "v1");
     const call = async (type: string, config: Record<string, unknown> = {}) =>
@@ -189,8 +153,8 @@ describe("strut/jamie kit — App-as-Kit build & app-scoped live thread transpor
       assert.equal(r.error, undefined, `${name} ${type}: ${r.error}`);
       return r.result;
     };
-    const turn = async (session: string, prompt: string) => {
-      const { runId } = await ok("run/launch", { workflow: ORCHESTRATOR_WORKFLOW, input: { prompt, session } });
+    const turn = async (session: string, prompt: string, extra: Record<string, unknown> = {}, context?: Record<string, unknown>) => {
+      const { runId } = await ok("run/launch", { workflow: ORCHESTRATOR_WORKFLOW, input: { prompt, session, ...(context ? { context } : {}) }, ...extra });
       const settled = await ok("run/get", { workflow: ORCHESTRATOR_WORKFLOW, runId, wait: 20_000 });
       assert.equal(settled.status, "success", JSON.stringify(settled));
       return runId as string;
@@ -198,26 +162,10 @@ describe("strut/jamie kit — App-as-Kit build & app-scoped live thread transpor
     return { call, ok, turn };
   };
 
-  before(async () => {
-    root = await mkdtemp(join(tmpdir(), "strut-jamie-embed-"));
-    stub = anthropicStub((body) => {
-      const msgs = body.messages as Array<{ role: string; content: unknown }>;
-      const last = msgs.filter((m) => m.role === "user").at(-1);
-      const raw = typeof last?.content === "string" ? last.content : JSON.stringify(last?.content ?? "");
-      return `Reply to: ${raw.slice(0, 60)}`;
-    });
-    const base = await stub.start();
-    prevBase = process.env["ANTHROPIC_BASE_URL"];
-    prevKey = process.env["ANTHROPIC_API_KEY"];
-    process.env["ANTHROPIC_BASE_URL"] = base;
-    process.env["ANTHROPIC_API_KEY"] = "test-key";
-
-    const dataDir = join(root, "data");
-    store = new FileRunStore(join(dataDir, "runs"));
-    registry = await createRegistry([]);
-    strut = await createStrut({
+  const bootStrut = async () =>
+    createStrut({
       workspace: new FileWorkspaceStore(join(root, "ws")),
-      dataDir,
+      dataDir: join(root, "data"),
       store,
       registry,
       kit: await kitForTests(),
@@ -235,12 +183,35 @@ describe("strut/jamie kit — App-as-Kit build & app-scoped live thread transpor
       mediaWorkflows: false,
     });
 
-    // Publish two non-first-party host apps: `acme/host` (imports strut/jamie kit)
-    // and `other/app` (separate app to verify cross-app isolation).
+  before(async () => {
+    root = await mkdtemp(join(tmpdir(), "strut-jamie-embed-"));
+    stub = anthropicStub((body) => {
+      const msgs = body.messages as Array<{ role: string; content: unknown }>;
+      const last = msgs.filter((m) => m.role === "user").at(-1);
+      const raw = typeof last?.content === "string" ? last.content : JSON.stringify(last?.content ?? "");
+      asked.push(raw);
+      if (raw.includes("<<<job reply")) return { text: "Here is what came of it.", artifacts: [] };
+      if (raw.includes("start a job")) return { text: "On it.", start: { brief: "Look into it", title: "Looking" }, artifacts: [] };
+      return `Reply to: ${raw.slice(0, 60)}`;
+    });
+    const base = await stub.start();
+    prevBase = process.env["ANTHROPIC_BASE_URL"];
+    prevKey = process.env["ANTHROPIC_API_KEY"];
+    process.env["ANTHROPIC_BASE_URL"] = base;
+    process.env["ANTHROPIC_API_KEY"] = "test-key";
+
+    store = new FileRunStore(join(root, "data", "runs"));
+    registry = await createRegistry([]);
+    strut = await bootStrut();
+    await strut.workspace.publishWorkflow("job", "v1", {
+      steps: [{ id: "result", type: "pack", config: { text: "Found 3.", artifacts: [] } }],
+    });
+
+    // Two package apps: `acme/host` has Jamie in it, `other/app` does not.
     const hostManifest = [
       "title: Host App",
       "grants:",
-      "  workflows: [orchestrator]",
+      "  workflows: [orchestrator, job]",
       "  steps: [conversation/get, conversation/list, conversation/update, conversation/fork]",
       "",
     ].join("\n");
@@ -248,27 +219,23 @@ describe("strut/jamie kit — App-as-Kit build & app-scoped live thread transpor
     const hostDir = await writeAppFiles(join(root, "apps", "host"), {
       "app.yaml": hostManifest,
       "src/App.tsx": [
-        'import { JamieDock, JamieEmbed, JamieProvider, useJamieEmbed } from "strut/jamie";',
+        'import { JamieEmbed, JamieProvider, useJamie } from "strut/jamie";',
         "function Controls() {",
-        "  const { toggle, startNewSession, ask, seed } = useJamieEmbed();",
-        '  return <div><button onClick={toggle}>Toggle</button><button onClick={() => startNewSession()}>New</button><button onClick={() => ask("ping")}>Ask</button><button onClick={() => seed("investigate finding", { prefix: "finding" })}>Seed</button></div>;',
+        "  const { open, setOpen, newChat, openChat, ask } = useJamie();",
+        '  return <div><button onClick={() => setOpen(!open)}>Jamie</button><button onClick={newChat}>New</button><button onClick={() => openChat("card-1")}>Card 1</button><button onClick={() => ask("Look into this", { fresh: true, context: "The alert is a-1.", about: "node-1", open: false })}>Ask</button></div>;',
         "}",
         "export default function App() {",
         "  return (",
-        '    <JamieProvider defaultOpen={false} defaultSession="canvas-1" layout="left-sidebar" trigger="bottom-bar" theme="paper" showCanvas place={{ label: "Initiative", detail: "Single Jamie" }} context={{ nodeId: "n-1" }}>',
+        "    <JamieProvider>",
         "      <Controls />",
-        '      <JamieEmbed',
+        "      <JamieEmbed",
         '        layout="left-sidebar"',
-        '        trigger="bottom-bar"',
-        '        theme="paper"',
-        "        showCanvas",
         '        place={{ label: "Initiative", detail: "Single Jamie" }}',
+        '        context="The selected card is n-1."',
         '        renderLink={({ href, children }) => (href.startsWith("canvas://") ? <button type="button">{children}</button> : null)}',
         '        renderCodeBlock={({ language, code }) => (language === "ssm-command" ? <pre data-ssm="1">{code}</pre> : null)}',
-        "        onProposalExpand={() => undefined}",
         "        onTurnSettled={() => undefined}",
         "      />",
-        '      <JamieDock layout="right-drawer" theme="dark" threads={[{ id: "canvas-1", title: "Canvas chat" }]} />',
         "    </JamieProvider>",
         "  );",
         "}",
@@ -298,7 +265,7 @@ describe("strut/jamie kit — App-as-Kit build & app-scoped live thread transpor
     if (root) await rm(root, { recursive: true, force: true });
   });
 
-  it("compiles strut/jamie into a host app with build.json imports and shared Jamie CSS", async () => {
+  it("builds into a package's app, with Jamie's styles and no theme of its own", async () => {
     const info = await strut.apps.get("acme/host");
     const jamie = await strut.apps.get(JAMIE_APP);
     assert.ok(info && jamie);
@@ -307,79 +274,155 @@ describe("strut/jamie kit — App-as-Kit build & app-scoped live thread transpor
       `expected strut/jamie in build imports, got ${JSON.stringify(info.build?.imports)}`,
     );
     const html = await readFile(join(info.dir, "dist", "index.html"), "utf8");
-    assert.match(html, /\.jamie-shell/, "shared Jamie shell CSS compiled into host app");
-    assert.match(html, /\.jamie-composer/, "shared Jamie composer CSS compiled into host app");
-    assert.match(html, /data-jamie-theme=paper|data-jamie-theme="paper"/, "paper theme CSS compiled into host app");
-    assert.match(html, /data-jamie-theme=dark|data-jamie-theme="dark"/, "dark theme CSS compiled into host app");
-    assert.match(html, /\.jamie-bottom-bar/, "bottom-bar trigger CSS compiled into host app");
-    assert.match(html, /\.jamie-left-sidebar/, "left-sidebar layout CSS compiled into host app");
-    assert.match(html, /\.jamie-right-drawer/, "right-drawer layout CSS compiled into host app");
+    for (const cls of ["jamie-shell", "jamie-composer", "jamie-bar", "jamie-left-sidebar", "jamie-right-drawer"]) {
+      assert.match(html, new RegExp(`\\.${cls}`), `${cls} is in the app`);
+    }
+    assert.doesNotMatch(html, /data-jamie-theme/, "it wears the app's own colours");
   });
 
-  it("reads its own viewer-scoped orchestrator thread live via conversation/get { scope: 'app' } and enforces the firstPartyApp privacy boundary", async () => {
-    // 1. Alice has a private first-party conversation in strut/jamie.
+  it("a page reads its own chat with its viewer live, and no other", async () => {
     const jamieAlice = page(JAMIE_APP, "alice");
     await jamieAlice.turn("alice/c1", "private first-party secret");
-
-    // 2. Host app `acme/host` launches an orchestrator turn for Alice on "canvas-1".
     const hostAlice = page("acme/host", "alice");
     const hostBob = page("acme/host", "bob");
     const hostAdmin = page("acme/host", "root", true);
     const otherAlice = page("other/app", "alice");
-
     await hostAlice.turn("canvas-1", "hello from canvas");
 
-    // 3. `acme/host` reads its own live thread via `scope: "app"` (short session id).
+    const id = appSessionId("canvas-1", "acme/host", "alice");
+    assert.equal(id, `${appSessionPrefix("acme/host", "alice")}canvas-1`);
     const view = await hostAlice.ok("conversation/get", { session: "canvas-1", scope: "app" });
-    assert.equal(view.conversation.id, appSessionId("canvas-1", "acme/host", "alice"));
-    assert.equal(view.turns.length, 1);
-    assert.equal(view.turns[0].prompt, "hello from canvas");
-    assert.equal(view.turns[0].status, "success");
+    assert.equal(view.conversation.id, id);
+    assert.deepEqual([view.turns.length, view.turns[0].prompt, view.turns[0].status], [1, "hello from canvas", "success"]);
     assert.match(view.turns[0].text, /Reply to:/);
+    // By strut's id for it too, as its list gives it.
+    assert.equal((await hostAlice.ok("conversation/get", { session: id, scope: "app" })).rev, view.rev);
 
-    // 4. Explicit prefixed session id also works for the owning app + viewer.
-    const prefixedId = `${appSessionPrefix("acme/host", "alice")}canvas-1`;
-    const prefixedView = await hostAlice.ok("conversation/get", { session: prefixedId });
-    assert.equal(prefixedView.turns.length, 1);
-    assert.equal(prefixedView.rev, view.rev);
-
-    // 5. Live `wait` + `since` wakes when a second turn lands.
-    const waitPromise = hostAlice.ok("conversation/get", { session: "canvas-1", scope: "app", wait: 10_000, since: view.rev });
+    const waiting = hostAlice.ok("conversation/get", { session: "canvas-1", scope: "app", wait: 10_000, since: view.rev });
     await hostAlice.turn("canvas-1", "second canvas turn");
-    const updated = await waitPromise;
+    const updated = await waiting;
     assert.ok(updated.rev > view.rev, "rev advanced");
-    assert.equal(updated.turns.length, 2);
     assert.equal(updated.turns[0].prompt, "second canvas turn");
 
-    // 6. Privacy boundary: `acme/host` CANNOT read Alice's first-party conversation "alice/c1".
-    const directFirstParty = await hostAlice.call("conversation/get", { session: "alice/c1" });
-    assert.match(directFirstParty.error!, /not available to an app's page/);
-
-    const scopedFirstParty = await hostAlice.call("conversation/get", { session: "alice/c1", scope: "app" });
-    assert.match(scopedFirstParty.error!, /No conversation/);
-
-    // 7. Privacy boundary: Bob in `acme/host` CANNOT read Alice's "canvas-1".
-    assert.match((await hostBob.call("conversation/get", { session: "canvas-1", scope: "app" })).error!, /No conversation/);
-    assert.match((await hostBob.call("conversation/get", { session: prefixedId })).error!, /not available to an app's page/);
-    assert.match((await hostBob.call("conversation/get", { session: prefixedId, scope: "app" })).error!, /No conversation/);
-
-    // 8. Privacy boundary: Another app (`other/app`) for Alice CANNOT read `acme/host`'s "canvas-1".
-    assert.match((await otherAlice.call("conversation/get", { session: "canvas-1", scope: "app" })).error!, /No conversation/);
-    assert.match((await otherAlice.call("conversation/get", { session: prefixedId })).error!, /not available to an app's page/);
-    assert.match((await otherAlice.call("conversation/get", { session: prefixedId, scope: "app" })).error!, /No conversation/);
-
-    // 9. Privacy boundary: `everyone: true`, `conversation/update`, and `conversation/fork` remain refused to package apps.
-    assert.match((await hostAdmin.call("conversation/get", { session: "canvas-1", scope: "app", everyone: true })).error!, /not available to an app's page/);
+    // The person's own chats, another person's, another app's.
+    assert.match((await hostAlice.call("conversation/get", { session: "alice/c1" })).error!, /not available to an app's page/);
+    assert.match((await hostAlice.call("conversation/get", { session: "alice/c1", scope: "app" })).error!, /No conversation/);
+    for (const other of [hostBob, otherAlice]) {
+      for (const session of ["canvas-1", id]) {
+        assert.match((await other.call("conversation/get", { session, scope: "app" })).error!, /No conversation/);
+      }
+      assert.match((await other.call("conversation/get", { session: id })).error!, /not available to an app's page/);
+    }
+    assert.match((await hostAdmin.call("conversation/get", { session: "canvas-1", scope: "app", everyone: true })).error!, /not available to an app's page|is an admin's/);
     assert.match((await hostAlice.call("conversation/update", { session: "canvas-1", title: "x" })).error!, /not available to an app's page/);
     assert.match((await hostAlice.call("conversation/fork", { session: "canvas-1" })).error!, /not available to an app's page/);
+  });
 
-    // 10. Isolation: app-scoped sessions NEVER leak into Alice's main Jamie inbox or admin's Everyone.
-    const aliceIds = (await jamieAlice.ok("conversation/list")).conversations.map((c: any) => c.id);
-    assert.ok(aliceIds.includes("alice/c1"));
-    assert.ok(!aliceIds.some((id: string) => id.includes("canvas-1")), `leaked into viewer list: ${aliceIds.join(", ")}`);
+  it("a page lists its own chats with its viewer, which no other list shows", async () => {
+    const hostAlice = page("acme/host", "alice");
+    await hostAlice.turn("card-2", "about card two");
+    const listed = await hostAlice.ok("conversation/list", { scope: "app" });
+    assert.equal(listed.viewer, "alice");
+    assert.deepEqual(listed.conversations.map((c: any) => [c.id, c.title]), [
+      ["app/acme/host/alice/card-2", "about card two"],
+      ["app/acme/host/alice/canvas-1", "hello from canvas"],
+    ]);
+    assert.deepEqual((await hostAlice.ok("conversation/list", { scope: "app", limit: 1 })).conversations.length, 1);
+    assert.deepEqual((await page("acme/host", "bob").ok("conversation/list", { scope: "app" })).conversations, []);
+    assert.deepEqual((await page("other/app", "alice").ok("conversation/list", { scope: "app" })).conversations, []);
 
-    const jamieAdmin = page(JAMIE_APP, "root", true);
-    const everyoneIds = (await jamieAdmin.ok("conversation/list", { everyone: true })).conversations.map((c: any) => c.id);
-    assert.ok(!everyoneIds.some((id: string) => id.includes("canvas-1")), `leaked into everyone list: ${everyoneIds.join(", ")}`);
+    const jamieAlice = page(JAMIE_APP, "alice");
+    assert.match((await jamieAlice.call("conversation/list", { scope: "app" })).error!, /scope/);
+    const lists = [
+      await jamieAlice.ok("conversation/list"),
+      await hostAlice.ok("conversation/list"),
+      await page(JAMIE_APP, "root", true).ok("conversation/list", { everyone: true }),
+    ];
+    for (const l of lists) assert.ok(!l.conversations.some((c: any) => c.id.startsWith("app/")), JSON.stringify(l.conversations.map((c: any) => c.id)));
+    assert.ok(lists[0].conversations.some((c: any) => c.id === "alice/c1"));
+  });
+
+  it("its viewer opens it in Jamie, reads it there and takes a copy on; nobody else does", async () => {
+    const id = "app/acme/host/alice/canvas-1";
+    const alice = page(JAMIE_APP, "alice");
+    const view = await alice.ok("conversation/get", { session: id });
+    assert.deepEqual([view.conversation.app, view.conversation.unread, view.turns.length], ["acme/host", false, 2]);
+    assert.match((await page(JAMIE_APP, "bob").call("conversation/get", { session: id })).error!, /No conversation/);
+    assert.match((await page(JAMIE_APP, "root", true).call("conversation/get", { session: id, everyone: true })).error!, /No conversation/);
+    // It stays the app's: not renamed, shared or continued from Jamie.
+    assert.ok((await alice.call("conversation/update", { session: id, shared: true })).error);
+    const { runId } = await alice.ok("run/launch", { workflow: ORCHESTRATOR_WORKFLOW, input: { prompt: "from jamie", session: id } });
+    await alice.ok("run/get", { workflow: ORCHESTRATOR_WORKFLOW, runId, wait: 20_000 });
+    assert.equal((await alice.ok("conversation/get", { session: id })).turns.length, 2, "a turn of strut's own page never lands in it");
+    const copy = await alice.ok("conversation/fork", { session: id });
+    assert.match(copy.id, /^alice\//);
+    assert.equal(copy.app, undefined);
+  });
+
+  it("a chat from before strut kept a record of them is listed and read once more", async () => {
+    const sessions = join(root, "data", "conversations", "sessions");
+    const before = await readdir(sessions);
+    const ours = before.filter((f) => decodeURIComponent(f).startsWith("app/"));
+    assert.ok(ours.length >= 2, before.join(", "));
+    for (const f of ours) await rm(join(sessions, f));
+    const built = join(root, "data", "conversations", "built.json");
+    const { apps, ...old } = JSON.parse(await readFile(built, "utf8"));
+    assert.equal(apps, true);
+    await writeFile(built, JSON.stringify(old));
+    const again = await bootStrut();
+    try {
+      const alice = page("acme/host", "alice", false, again);
+      assert.deepEqual((await alice.ok("conversation/list", { scope: "app" })).conversations.map((c: any) => c.id).sort(), ["app/acme/host/alice/canvas-1", "app/acme/host/alice/card-2"]);
+      assert.equal((await alice.ok("conversation/get", { session: "canvas-1", scope: "app" })).turns.length, 2);
+    } finally {
+      await again.close();
+    }
+  });
+
+  it("what the app says reaches the model; a job's end brings Jamie back to the chat when the page asked, and only then", async () => {
+    const alice = page("acme/host", "alice");
+    const context = turnContext(new Date(), "UTC", whereInApp("acme/host", "Initiative: Single Jamie", "The selected card is n-1."));
+    const turns = async (session: string) => (await alice.ok("conversation/get", { session, scope: "app" })).turns as any[];
+    const until = async <T>(find: () => Promise<T | undefined>, what: string): Promise<T> => {
+      for (let i = 0; i < 400; i++) {
+        const v = await find();
+        if (v !== undefined) return v;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error(`${what} never happened`);
+    };
+    const jobEnded = (session: string) =>
+      until(async () => {
+        const j = (await turns(session)).flatMap((t) => t.jobs)[0];
+        const run = j && (await alice.ok("run/get", { workflow: "job", runId: j.runId }).catch(() => undefined));
+        return run?.status === "success" ? j : undefined;
+      }, `the job of ${session}`);
+
+    // An app with a chat of its own that does not ask: as before.
+    await alice.turn("quiet", "start a job", {}, context);
+    const quietJob = await jobEnded("quiet");
+    assert.match(quietJob.job, /^app\/acme\/host\//);
+    assert.match(asked.filter((a) => a.includes("start a job")).at(-1)!, /They are at: Initiative: Single Jamie\. The selected card is n-1\./);
+
+    asked.length = 0;
+    await alice.turn("woken", "start a job", { wake: true }, context);
+    const wake = await until(async () => (await turns("woken")).find((t) => t.wake && t.status === "success"), "the wake");
+    assert.match(wake.text, /Here is what came of it/);
+    assert.match(asked.find((a) => a.includes("<<<job reply"))!, /The selected card is n-1\./, "the wake is told where the person is too");
+    const start = (await store.getRunEvents(ORCHESTRATOR_WORKFLOW, wake.runId)).find((e) => e.type === "run.start")!;
+    assert.deepEqual([start.app?.name, start.app?.admin, start.actor], ["acme/host", undefined, "alice"], "as that app, for its person, with no admin's rights");
+
+    assert.equal((await turns("quiet")).length, 1, "the one that did not ask had no turn it did not launch");
+  });
+
+  it("a card's job turn names the page's own chat, never the person's or one that is not there", async () => {
+    const alice = page("acme/host", "alice");
+    const launch = (conversation: string) => alice.call("run/launch", { workflow: "job", job: "fix-1", input: { prompt: "fix it" }, conversation });
+    const { result, error } = await launch("canvas-1");
+    assert.equal(error, undefined, error);
+    await alice.ok("run/get", { workflow: "job", runId: result.runId, wait: 20_000 });
+    const start = (await store.getRunEvents("job", result.runId)).find((e) => e.type === "run.start")!;
+    assert.deepEqual([start.conversation, start.wakeAsked], ["app/acme/host/alice/canvas-1", true]);
+    for (const not of ["alice/c1", "nothing-here", "app/acme/host/bob/canvas-1"]) assert.match((await launch(not)).error!, /conversation_not_yours/, not);
   });
 });

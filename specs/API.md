@@ -1386,6 +1386,16 @@ step's error from the app's `run/launch`). Having opened it while it was
 shared is not a turn. An id that is no conversation stays in the caller's
 own namespace (`peer/<id>`, `app/<name>/<viewer>/<id>`), as before.
 
+**An app's own chat** (`app/<name>/<viewer>/<id>`): what a package app's page
+holds with its viewer over a granted `orchestrator` (§14.10; the embedded
+Jamie, §14.11). The page reads and lists them with `scope: "app"` on
+`conversation/get` and `conversation/list`, by its own id for one (`card-12`)
+or the full id; no other list has them, `everyone` included. In strut's own
+app the viewer, and nobody else, reads one by its full id, with `app:
+"<name>"` on the row. It is read-only there, as a host's is: only the app
+takes a turn in it, `conversation/update` refuses it, and
+`conversation/fork` copies it to continue as the person's own.
+
 **A host's conversation** (`host/<name>/…`, §13.4; `plans/jamie-in-tribes.md`
 §5.1): a host opened it, not a person, so several people may speak in it (a
 Sphinx tribe's thread). It is listed for each person who took a turn in it,
@@ -1442,6 +1452,7 @@ interface ConversationListItem {
   team?: true;           // listed because it is shared, not the viewer's yet; opening it makes it theirs
   startedBy?: string;    // who took its first turn (with `everyone`, for a row from before it was kept: the actor its id is under)
   host?: string;         // a host's conversation (`host/<name>/…`, §13.4): the host's name; continued by it alone
+  app?: string;          // another app's own chat with the viewer (`app/<name>/…`, above): the app's name; continued there alone
   reasoning?: string;    // its effort: low | medium | high | xhigh, its first turn's `params.reasoning`; every later run of it runs at it
   about?: string[];      // the graph nodes it is linked to, by ref_id (above, "Work about a node")
   from?: string;         // the package that started it (`conversation/start`)
@@ -1521,7 +1532,8 @@ launch and end, not only when the agent's session commits. The
 `conversation/update` and `conversation/fork` steps are the same reads and
 writes, as the step's actor; they are refused to an app's page, except
 strut's own (first-party, §14.10), which reads them as its viewer's
-person token does. `conversation/list` also answers `viewer`, the actor the
+person token does, `conversation/list` of the viewer's own chats, and with
+`scope: "app"` the app's own chats (above). `conversation/list` also answers `viewer`, the actor the
 list is for — where a page mints a new conversation, `<viewer>/<id>` — and
 `admin: true` when the page's viewer is an admin here. `conversation/list`,
 `conversation/get` and `conversation/fork` take `everyone: true`, the routes'
@@ -2850,7 +2862,7 @@ as `agentTools: ["run/*"]`, and the §3 … §7 routes' layers one more way
 | `run/get` | `{ workflow, runId, wait? (ms, ≤ 55 000) }` | the summary whole + `artifacts`; in flight, the partial summary (`partial: true`) after holding up to `wait` |
 | `run/events` | `{ workflow, runId, skip? }` | the log as `GET …/events` serves it (transcripts as links, long fields replaced by their size), cut at 5 000 keeping the head and the last event |
 | `run/transcript` | `{ workflow, runId, path, full? }` | `{ path, messages, full?, truncated? }` — one agent's session by step path, the bare array `GET …/transcripts/<path>` serves (a page cannot follow that link); `full` = `?full=1`, a session turn's thread (`full: true` when stitched). Cut at 2 MB of JSON: long strings to head + tail (64k, 16k, then 4k chars), then messages left out after the system prompt and the task; `truncated: { chars, strings, stringMax, messages?: { at, count } }` says what went. No transcript at the path, or a session gone, is an error with the route's 404 message |
-| `run/launch` | `{ workflow, input?, params?, job?, title?, key?, attachments?, conversation? }` | `{ runId }` at once (detached, like `POST …/run`; `params` may narrow a grant, never widen it, and may add to an `approve` list, never take from it); with `key`, the run of this workflow still in flight under the same key: `{ runId, existing: true }`. `attachments`: `POST …/run`'s (§3: `[{ name, mediaType?, data }]`, at most 10, 200 MB each and together, 5 MB an image; one over 10 MB is `{ name, mediaType?, upload }`, sent in parts first with `app/upload`; 15 MB together on a stranger's launch), saved under the run's artifacts as `attachments/<name>` and on each agent's prompt, never in `input`. `conversation`: `POST …/run`'s (§3), the conversation a JOB turn (`job`, `builder`) belongs to, so strut wakes it when the turn ends — strut's own app only, and only a conversation its viewer may continue (their own `<actor>/…`, one they took a turn in, a shared one: §9.1; else `conversation_not_yours:`) |
+| `run/launch` | `{ workflow, input?, params?, job?, title?, key?, attachments?, conversation?, wake? }` | `{ runId }` at once (detached, like `POST …/run`; `params` may narrow a grant, never widen it, and may add to an `approve` list, never take from it); with `key`, the run of this workflow still in flight under the same key: `{ runId, existing: true }`. `attachments`: `POST …/run`'s (§3: `[{ name, mediaType?, data }]`, at most 10, 200 MB each and together, 5 MB an image; one over 10 MB is `{ name, mediaType?, upload }`, sent in parts first with `app/upload`; 15 MB together on a stranger's launch), saved under the run's artifacts as `attachments/<name>` and on each agent's prompt, never in `input`. `conversation`: `POST …/run`'s (§3), the conversation a JOB turn (`job`, `builder`) belongs to, so strut wakes it when the turn ends — in strut's own app one its viewer may continue (their own `<actor>/…`, one they took a turn in, a shared one: §9.1), in a package's one of that app's own chats with them (else `conversation_not_yours:`). `wake: true`: on a package page's chat turn, strut runs one more turn of the chat when a job it started ends (`POST …/run`'s `wake`, §3); strut's own app always gets it |
 | `run/cancel` | `{ workflow, runId, force? }` | `{ ok: true, runId, state }`; a run that is not live is an error. `force: true` is `POST …/cancel { force: true }` (§6.1): it abandons a step that never returns. A paired device's run is cancelled only by that device, an admin or a caller with no actor (§13.7) |
 | `run/workflow` | `{ workflow }` | `{ name, description?, category?, activeVersion?, input? (the \`input:\` block), params?, peer? }` |
 | `run/files` | `{ workflow, runId, path }` | `{ path, mediaType, bytes, text }` or `{ …, base64 }`, cut at 2 MB (`truncated: true`) — the job's directory for a job run, else the run's artifacts |
@@ -3346,8 +3358,8 @@ launched (`origin: "app"`):
   another viewer's (the run's own job id opens as it is);
 - starts its jobs (`job/start`) under `app/<name>/`, and `job/continue`
   continues only those — where the page reads them;
-- leaves out every tool its agent's `approve:` gates (graph writes): nothing
-  shows an app turn's proposals, and a page must not decide them;
+- leaves out every tool its agent's `approve:` gates (graph writes): a page
+  must not decide a proposal;
 - carries no MCP servers (a page's call has none).
 
 ### 14.9 Channels — live messages between an app's viewers (`src/channels.ts`; `plans/app-channels.md`)
@@ -3569,6 +3581,15 @@ every viewer reads "Admins on this server can read conversations with
 Jamie." A deliverable `strut/views`
 draws shows in the thread; the rest is handed to the host as
 `?artifact=<served path>` or `?app=<key>` (`ui/open-link`, §14.3).
+
+A package's app puts the same thread in its own page with `import {
+JamieEmbed } from "strut/jamie"` (docs/apps.md, "Jamie inside another app"):
+the app's own chats with its viewer (§9.1), never the person's others. What
+only strut's own page may do (`proposal/decide`, `secret/add`,
+`git/merge-pull-request`, `job/verify`) shows there as **Open in Jamie**, which
+opens that chat here by its full id: readable by its viewer alone, "In
+<app>: reply there" in place of the composer, and **Continue here** for a
+copy.
 
 ### 14.13 `strut/knowledge` — the Concept tree (`plans/knowledge-app.md`)
 

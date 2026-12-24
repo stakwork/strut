@@ -2,10 +2,11 @@
 // box of its own — a deliverable's file is DocumentView's — and every link
 // opened through the host (`ui/open-link`): the page has no navigation.
 import { isValidElement, useMemo, type ReactElement } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useHost } from "@strut/kit";
 import { cn } from "@/lib/utils";
+import { appLinkUrl } from "../lib/embed";
 import { useJamieSlots } from "./embed-slots";
 
 const PROSE =
@@ -31,12 +32,15 @@ export function Markdown({ text, className }: { text: string; className?: string
   const { renderCodeBlock, renderLink } = useJamieSlots();
   const components = useMemo(
     (): Components => ({
-      a: ({ node: _n, children, href, ...rest }) => {
+      a: ({ node: _n, children, href: raw, ...rest }) => {
+        // An app reads its own kind of link (`canvas://…`); drawn here, one
+        // that is no web or mail address goes nowhere, as ever.
+        const href = raw === undefined ? undefined : defaultUrlTransform(raw);
         const defaultOpen = () => {
           if (href) void host.openLink(href);
         };
-        if (renderLink && href) {
-          const custom = renderLink({ href, children, defaultOpen });
+        if (renderLink && raw) {
+          const custom = renderLink({ href: raw, children, defaultOpen });
           if (custom !== null && custom !== undefined) return <>{custom}</>;
         }
         return (
@@ -70,7 +74,7 @@ export function Markdown({ text, className }: { text: string; className?: string
   );
   return (
     <div className={cn(PROSE, "text-sm", className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} urlTransform={renderLink ? appLinkUrl : defaultUrlTransform}>
         {text}
       </ReactMarkdown>
     </div>

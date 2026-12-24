@@ -1,104 +1,55 @@
-/**
- * Pure helpers and types for embedding `strut/jamie` across Strut apps:
- * v1 layout modes (`full`, `left-sidebar`, `right-drawer`), trigger styles
- * (`none`, `button`, `bottom-bar`), themes (`dark`, `paper`), dynamic
- * `place` / `context` chips, and `showCanvas` integration.
- */
+// What a Jamie inside another app decides without drawing anything
+// (components/JamieEmbed.tsx).
 import type { ConversationTurn } from "./types";
 
-/** Core v1 layout modes for embedded Jamie instances. */
+/** `full` fills its container; the other two fold away: `left-sidebar` to a
+ *  message bar, `right-drawer` to a button. */
 export type JamieLayout = "full" | "left-sidebar" | "right-drawer";
 
-/** How a collapsed embedded Jamie surface is reopened. */
-export type JamieTrigger = "none" | "button" | "bottom-bar";
+/** What a folded Jamie shows: `none` when the app opens it itself. */
+export type JamieTrigger = "bar" | "button" | "none";
 
-/** Visual themes supported by embedded Jamie instances. */
-export type JamieTheme = "dark" | "paper";
+/** Where in the app the person is: a chip over the composer, and told to Jamie. */
+export type JamiePlace = string | { label: string; detail?: string };
 
-/** Structured location/context label shown as a clean chip and sent with turns. */
-export interface JamiePlace {
-  label: string;
-  detail?: string;
+export function placeOf(place: JamiePlace | null | undefined): { label: string; detail?: string; line: string } | null {
+  const { label, detail } = typeof place === "string" ? { label: place, detail: undefined } : (place ?? { label: "", detail: undefined });
+  const name = label.trim();
+  const more = detail?.trim();
+  if (!name) return null;
+  return { label: name, ...(more ? { detail: more } : {}), line: more ? `${name}: ${more}` : name };
 }
 
-/** Lightweight thread summary for the right-drawer / sidebar history switcher. */
-export interface JamieThreadSummary {
-  id: string;
-  title: string;
-  updatedAt?: string;
-}
-
-/** One-shot programmatic turn request (`ask` on active thread, `seed` on a fresh/named thread). */
-export interface JamieTurnRequest {
-  id: string;
-  kind: "ask" | "seed";
+/** A message the app sends itself (`useJamie().ask`), waiting for its chat's
+ *  thread to send it. */
+export interface JamieAsk {
+  id: number;
+  session: string;
   prompt: string;
-  session?: string;
-  context?: Record<string, unknown>;
+  /** Told to Jamie with this message, beside the panel's own `context`. */
+  context?: string;
+  /** The graph node a new chat is about (its ref_id). */
   about?: string;
 }
 
-export const JAMIE_V1_LAYOUTS: readonly JamieLayout[] = ["full", "left-sidebar", "right-drawer"] as const;
-export const JAMIE_THEMES: readonly JamieTheme[] = ["dark", "paper"] as const;
+/** The chat an app names by its own id ("card-12"), by strut's full one
+ *  (`app/<app>/<viewer>/card-12`), or that one itself. */
+export const sameChat = (full: string, named: string): boolean => full === named || full.endsWith(`/${named}`);
 
-/** Normalize a layout prop to a supported v1 layout mode (default `"full"`). */
-export function resolveJamieLayout(layout?: JamieLayout, fallback: JamieLayout = "full"): JamieLayout {
-  if (layout === "full" || layout === "left-sidebar" || layout === "right-drawer") return layout;
-  return fallback;
+const SETTLED = new Set(["success", "error", "cancelled", "stale"]);
+
+/** The turns that ended since the last look: `known` holds the ones already
+ *  told, and those that had ended when the chat was first read. */
+export function newlySettled(turns: readonly ConversationTurn[], known: ReadonlySet<string>): ConversationTurn[] {
+  return turns.filter((t) => SETTLED.has(t.status) && !known.has(t.runId));
 }
 
-/** Default trigger style for a layout mode when `trigger` is not explicitly set. */
-export function resolveJamieTrigger(layout: JamieLayout, trigger?: JamieTrigger): JamieTrigger {
-  if (trigger === "none" || trigger === "button" || trigger === "bottom-bar") return trigger;
-  if (layout === "left-sidebar") return "bottom-bar";
-  if (layout === "right-drawer") return "button";
-  return "none";
-}
-
-/** Format a `place` prop into display text and wire context string. */
-export function normalizeJamiePlace(place?: string | JamiePlace | null): { label: string; detail?: string; line: string } | null {
-  if (!place) return null;
-  if (typeof place === "string") {
-    const trimmed = place.trim();
-    return trimmed ? { label: trimmed, line: trimmed } : null;
+/** A link's address as an app's `renderLink` reads it: of the app's own kind
+ *  (`canvas://…`) too, never one that runs or draws what it holds. */
+export function appLinkUrl(url: string): string {
+  try {
+    return ["javascript:", "vbscript:", "data:"].includes(new URL(url, "https://app.invalid").protocol) ? "" : url;
+  } catch {
+    return "";
   }
-  const label = place.label.trim();
-  const detail = place.detail?.trim() || undefined;
-  if (!label) return null;
-  return {
-    label,
-    ...(detail ? { detail } : {}),
-    line: detail ? `${label}: ${detail}` : label,
-  };
-}
-
-/** Merge base `turnContext` with dynamic host-app `context`, `place`, and `showCanvas`. */
-export function buildJamieTurnContext(
-  base: Record<string, unknown>,
-  opts: {
-    extraContext?: Record<string, unknown>;
-    place?: string | JamiePlace | null;
-    showCanvas?: boolean;
-  } = {},
-): Record<string, unknown> {
-  const place = normalizeJamiePlace(opts.place);
-  return {
-    ...base,
-    ...(opts.extraContext ?? {}),
-    ...(place ? { place: place.line } : {}),
-    ...(opts.showCanvas ? { showCanvas: true } : {}),
-  };
-}
-
-/** True when a turn has reached a terminal status (not running/paused/cancelling). */
-export function isSettledTurnStatus(status: string | undefined): boolean {
-  return status === "success" || status === "error" || status === "cancelled" || status === "stale";
-}
-
-/** Find turns that transitioned to a settled state and have not yet been reported. */
-export function newlySettledTurns(
-  turns: readonly ConversationTurn[],
-  reported: ReadonlySet<string>,
-): ConversationTurn[] {
-  return turns.filter((t) => isSettledTurnStatus(t.status) && !reported.has(t.runId));
 }

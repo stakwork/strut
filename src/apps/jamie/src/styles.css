@@ -140,76 +140,19 @@
 .foryou-more-wrap[data-open="true"] { grid-template-rows: 1fr; opacity: 1; }
 .foryou-more-inner { overflow: hidden; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 2px; }
 
-/* Embedded Jamie themes (`dark` and warm parchment `paper`) */
-[data-jamie-theme="dark"] {
-  color-scheme: dark;
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.18 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.18 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.18 0 0);
-  --secondary: oklch(0.24 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.24 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --border: oklch(1 0 0 / 12%);
-  --input: oklch(1 0 0 / 16%);
-  --ring: oklch(0.556 0 0);
-  --jamie-composer-bg: color-mix(in srgb, var(--foreground) 4%, var(--background));
-  --jamie-composer-border: rgba(255, 255, 255, 0.16);
-  --jamie-composer-shadow: 0 4px 20px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  --jamie-composer-focus-border: rgba(255, 255, 255, 0.26);
-  --jamie-composer-focus-shadow: 0 8px 28px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  --jamie-composer-dock-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-  --jamie-surface-shadow: 0 18px 48px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
-}
-
-[data-jamie-theme="paper"] {
-  color-scheme: light;
-  --background: #f6f1e7;
-  --foreground: #2b241c;
-  --card: #fbf8f1;
-  --card-foreground: #2b241c;
-  --popover: #fbf8f1;
-  --popover-foreground: #2b241c;
-  --primary: #2b241c;
-  --primary-foreground: #fbf8f1;
-  --secondary: #ede5d6;
-  --secondary-foreground: #2b241c;
-  --muted: #ede5d6;
-  --muted-foreground: #6e6253;
-  --accent: #e7decb;
-  --accent-foreground: #2b241c;
-  --border: #dfd5c3;
-  --input: #d7cbb6;
-  --ring: #8b7355;
-  --jamie-composer-bg: #fbf8f1;
-  --jamie-composer-border: rgba(43, 36, 28, 0.16);
-  --jamie-composer-shadow: 0 4px 18px rgba(43, 36, 28, 0.08), 0 1px 2px rgba(43, 36, 28, 0.05);
-  --jamie-composer-focus-border: rgba(43, 36, 28, 0.34);
-  --jamie-composer-focus-shadow: 0 8px 24px rgba(43, 36, 28, 0.11), 0 0 0 3px rgba(139, 115, 85, 0.12);
-  --jamie-composer-dock-shadow: 0 1px 3px rgba(43, 36, 28, 0.06);
-  --jamie-surface-shadow: 0 18px 48px rgba(43, 36, 28, 0.16), 0 2px 8px rgba(43, 36, 28, 0.08);
-}
-
-/* Embedded v1 layout shells: bottom-bar trigger, floating left-sidebar, right-drawer */
-.jamie-bottom-bar {
-  box-shadow: var(--jamie-surface-shadow, 0 10px 30px rgba(0, 0, 0, 0.18));
+/* Jamie inside another app (JamieEmbed): the bar it folds to, and its two folding shapes */
+.jamie-bar {
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
   transition: transform 220ms var(--jamie-ease), opacity 180ms ease, border-color 180ms ease;
 }
 
 .jamie-left-sidebar {
-  box-shadow: var(--jamie-surface-shadow, 0 18px 48px rgba(0, 0, 0, 0.24));
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.24);
   animation: jamieDockIn 220ms var(--jamie-ease) both;
 }
 
 .jamie-right-drawer {
-  box-shadow: var(--jamie-surface-shadow, -8px 0 32px rgba(0, 0, 0, 0.2));
+  box-shadow: -8px 0 32px rgba(0, 0, 0, 0.2);
   animation: jamieDrawerIn 220ms var(--jamie-ease) both;
 }
 
@@ -228,7 +171,7 @@
   .jamie-v-spacer-top, .jamie-v-spacer-bottom, .jamie-empty-top, .jamie-h-pad-left, .jamie-greeting,
   .jamie-composer, .jamie-composer-textarea, .jamie-triage-panel, .jamie-triage-panel-inner,
   .jamie-exit-ghost, .foryou-section-wrap, .foryou-section-inner, .foryou-row-wrap, .foryou-more-wrap,
-  .jamie-bottom-bar {
+  .jamie-bar {
     transition-duration: 1ms !important;
     transition-delay: 0ms !important;
   }

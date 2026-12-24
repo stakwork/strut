@@ -13,12 +13,13 @@ import { cn } from "@/lib/utils";
 import { keptLine, keepPages, rulePage, type Kept } from "../lib/keep";
 import { useConversationList } from "../hooks";
 import type { JobView } from "../lib/types";
-import { useReadOnly } from "../viewer";
+import { useOpenInJamie, useReadOnly } from "../viewer";
 import { errorText } from "./bits";
 
 export function KeepAsTest({ job, view, running }: { job: string; view: JobView | undefined; running: boolean }) {
   const client = useStrutClient();
-  const readOnly = useReadOnly();
+  // Not another app's page either: it keeps nothing of what Jamie learns.
+  const readOnly = !!useOpenInJamie() || useReadOnly();
   const admin = !!useConversationList({}).data?.admin;
   const [kept, setKept] = useAppState<Kept | null>(`kept-test:${job}`, null);
   const [open, setOpen] = useState(false);

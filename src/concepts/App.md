@@ -407,7 +407,7 @@ tool (`step_run`) the host relays to the strut server:
 | `useShareLink()` → `link(input?)` or undefined | the address a person can PASTE to open this app at `input` (the host's own page, e.g. `https://box/?input=…`) — for a Copy link button; undefined where the host has no address to give, so offer no Copy link there |
 | `useApp()` | which app the page is: `{ name, version }`, or a job's app `{ job, path }` |
 | `useHost()` → `{ theme, public, runnable, results, sendMessage(text), openLink(url) }` | the host: `sendMessage` reaches the builder chat ("change this app"), `openLink` opens a link to the strut server's UI in place; `public` is true when a visitor opened the page in the server's public view, `runnable` the workflows a visitor may start there and `results` what it reads of its own runs (see "The public view") |
-| `useAssistant({ thread? })` → `{ messages, send(text, files?), pending, jobs }` | a chat with the person's ASSISTANT (`orchestrator`), as the viewer — see "The assistant" |
+| `useAssistant({ thread? })` → `{ messages, send(text, files?), pending, jobs }` | a chat of your own look with the person's ASSISTANT (`orchestrator`), as the viewer; its own thread is `JamieEmbed` — see "The assistant" |
 | `useAccountWidget()` → `{ available, setPlacement({ corner?, collapsed? }) }` | on a public page, strut's own account widget (see "Signed-in visitors"): move it to another corner or collapse / expand it — e.g. a game collapses it during play and expands it in menus. It can never be hidden |
 | `useCamera()` → `{ available, scanAvailable, capture({ facing?, maxSide?, title?, review?, frame? }), captureOrAction({ …, actions?, scan?, pile?, haptics?, autoShutter?, pileReview? }) }` | a photo the person takes in strut's camera sheet, as a JPEG `File` (null when they cancel), or with `scan` a barcode or QR code read off the live picture; needs `camera` in `permissions:` — see "The camera" |
 | `<LiveVideo url token publish? facing? fit? placeholder? onStatus?>…</LiveVideo>`, `useLiveVideo()` → `{ available, canPublish }` | a live video room in a box the page lays out: subscribe-only by default (joined in the page; needs `live-video` in `permissions:` and the server under `csp.resourceDomains`), or `publish` to stream the device's camera from the host (`facing`: `"environment"` | `"user"`, needs both `camera` and `live-video` in `permissions:`) — see "Live video" |
@@ -905,12 +905,40 @@ reaches a `human` step is refused in the public view.
 
 An app whose chat should be the person's ASSISTANT — the one that starts
 jobs, builds and answers in their host's chat — grants the `orchestrator`
-workflow and uses `useAssistant()`:
+workflow and shows the assistant's own thread, `JamieEmbed`: its replies,
+its jobs as they run, what they made, its composer and its past chats. Do
+not draw a chat of your own unless the person asked for one that looks or
+works differently (`useAssistant()`, below).
+
+```tsx
+import { JamieEmbed } from "strut/jamie";
+
+<JamieEmbed layout="right-drawer" place={service.name} context={`The open alert is ${alert.id}.`} />
+```
 
 ```yaml
 grants:
-  workflows: [orchestrator, job]   # job: to follow the jobs it starts
+  workflows: [orchestrator, job, builder, prd-choice-points]   # all but the first: its jobs and their cards
+  steps: [conversation/get, conversation/list, llm/models, acp/agents, acp/models,
+    graph/find, graph/graph-get-batched, graph/graph-neighbors, job/get, job/plan,
+    job/updates, app/claims, journeys/claims, proposal/get, people/names,
+    sheets/get-values, git/pull-request-status, knowledge/test-result]
 ```
+
+- `layout`: `full` fills its container; `left-sidebar` folds to a message
+  bar and `right-drawer` to a button (`trigger="none"`: your app opens it).
+- `place` is where the person is, a chip they see; `context` is what else
+  the assistant should know, in plain words, never shown.
+- `session` is an id of yours when a chat belongs to something ("card-12");
+  left out, the person moves between their chats in this app themselves.
+- `onTurnSettled` says a turn ended: read again what it may have changed.
+- For your own buttons, wrap the app in `<JamieProvider>` and call
+  `useJamie()`: `ask("Look into this alert", { fresh: true })`, `setOpen`.
+- It wears your colours: set the kit's tokens on `:root` (or the `dark`
+  class on `<html>`), not on a wrapper, so its menus follow.
+
+A decision that is the person's alone (a secret, a merge) shows **Open in
+Jamie** there: a page never makes it.
 
 `orchestrator` is sealed: only a PERSON grants it to an app, once. Your
 publish is refused until they have; then say in your reply that the app
@@ -918,7 +946,8 @@ needs the assistant granted (the assistant asks the person, who approves a
 card), and publish again when the build is continued. Every version after
 keeps the grant, and nobody who opens the app is asked anything.
 
-`useAssistant({ thread })` sends a message per `send` (one run per turn)
+For a chat of your own look, `useAssistant({ thread })` sends a message per
+`send` (one run per turn)
 and reads the turns back as `messages` (the viewer's text, the reply's
 `text`, `artifacts` and `ask`, `pending` while it runs). The thread is the
 viewer's own in this app — the strut server keeps it apart from their conversation in

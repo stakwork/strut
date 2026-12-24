@@ -2645,7 +2645,7 @@ describe("strut/jamie — its steps, as its viewer", () => {
     assert.match((await alice.call("git/merge-pull-request", { url: "https://git.acme.test/a/b/pulls/5" })).error!, /pr_no_provider: nothing here merges a pull request on git\.acme\.test/);
   });
 
-  it("a job turn names the viewer's own conversation (a captcha's answer): strut's own app only, never another's", async () => {
+  it("a job turn names the viewer's own conversation (a captcha's answer), never another's; a model-written page none of theirs", async () => {
     const alice = page(JAMIE_APP, "alice");
     // A launch answers before its run's first event lands: run/get waits on the run, then its log has `run.start`.
     const startOf = async (runId: string) => {
@@ -2670,7 +2670,7 @@ describe("strut/jamie — its steps, as its viewer", () => {
     assert.match((await page(JAMIE_APP, "bob").call("run/launch", { workflow: "job", job: "bob-j1", input: { prompt: "x" }, conversation: "c-hive-1" })).error!, /conversation_not_yours/, "never one bob had no turn in");
     assert.match((await alice.call("run/launch", { workflow: ORCHESTRATOR_WORKFLOW, input: { prompt: "x", session: "alice/c3" }, conversation: "alice/c1" })).error!, /a JOB turn belongs to/);
 
-    // A model-written app may not name one.
+    // A model-written app names only a chat of its own (jamie-embed.test.ts), never the person's.
     const dir = join(root, "plain");
     await mkdir(join(dir, "src"), { recursive: true });
     await writeFile(join(dir, "app.yaml"), "title: Plain\ngrants:\n  workflows: [job]\n");
@@ -2678,7 +2678,7 @@ describe("strut/jamie — its steps, as its viewer", () => {
     const published = await strut.apps.publish(dir, "plain", { surface: "person" });
     assert.ok(published.ok, JSON.stringify(published));
     const plain = page("plain", "alice");
-    assert.match((await plain.call("run/launch", { workflow: "job", job: "j", input: { prompt: "x" }, conversation: "alice/c1" })).error!, /only strut's own app/);
+    assert.match((await plain.call("run/launch", { workflow: "job", job: "j", input: { prompt: "x" }, conversation: "alice/c1" })).error!, /conversation_not_yours: "app\/plain\/alice\/alice\/c1"/);
   });
 
   it("Connect and tribe conversations (plans/people-and-hosts.md §2.1; plans/jamie-in-tribes.md §5.1): the viewer's own link challenge and links; a host's conversation forked, never continued here", async () => {
