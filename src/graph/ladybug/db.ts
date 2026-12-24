@@ -534,6 +534,25 @@ async function dropStaleFts(read: Query, write: Query, unclean: boolean): Promis
  *  query, so an open that then died would leave nothing to see. */
 const ftsStalePath = (path: string): string => `${path}.fts-stale`;
 
+/** Where `setAppliedLogAside` puts the log. */
+export const appliedLogPath = (path: string): string => `${path}.wal.checkpoint.applied`;
+
+/** The end of a checkpoint by ladybug 0.21 is: its record synced to
+ *  `.wal.checkpoint`, every page of `.shadow` written to the file and synced,
+ *  `.shadow` removed, then `.wal.checkpoint` removed. A process killed
+ *  between the last two leaves a whole file that a newer engine refuses: the
+ *  record tells it to apply a `.shadow` that is gone. So nothing is lost
+ *  without the log; it is moved aside, not deleted. True when it was. Only
+ *  for a file that engine wrote: 0.23 opens its own in that state, and
+ *  refuses one whose `.shadow` was lost before it was written. */
+function setAppliedLogAside(path: string, err: unknown): boolean {
+  if (!String(err).includes(`shadow file ${path}.shadow is missing`)) return false;
+  if (existsSync(`${path}.shadow`) || !existsSync(`${path}.wal.checkpoint`)) return false;
+  renameSync(`${path}.wal.checkpoint`, appliedLogPath(path));
+  console.warn(`[graph] the last exit was at the very end of a checkpoint; moved its finished log to ${appliedLogPath(path)}`);
+  return true;
+}
+
 let shuttingDown = false;
 /** Closes in flight, so a shutdown waits for a `close()` someone else began. */
 const closing = new Set<Promise<void>>();
@@ -1031,6 +1050,7 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
   } catch (err) {
     await closeAll();
     putBack();
+    if (upgrade && setAppliedLogAside(path, err)) return openFresh(path, opts);
     throw err;
   }
 }

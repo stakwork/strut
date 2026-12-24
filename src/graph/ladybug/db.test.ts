@@ -5,7 +5,7 @@
  */
 import { after, before, describe, it, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +15,7 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { gunzipSync } from "node:zlib";
 import { EDGE_COLUMNS, LADYBUG_EDGE_TYPES, nodeColumns, ontologySeed } from "./registry.js";
-import { CORE_RENAME_MIGRATION, FTS_REBUILT_MIGRATION, MIGRATIONS, NAMESPACES_MIGRATION, ONE_WAY_MIGRATIONS, SCHEMA_RULES_MIGRATION, SEARCH_TEXT_ONE_LINE_MIGRATION, backupPath, ddlStatements, indexCalls, loadLadybug, openLadybug, type LadybugHandle } from "./db.js";
+import { CORE_RENAME_MIGRATION, FTS_REBUILT_MIGRATION, MIGRATIONS, NAMESPACES_MIGRATION, ONE_WAY_MIGRATIONS, SCHEMA_RULES_MIGRATION, SEARCH_TEXT_ONE_LINE_MIGRATION, appliedLogPath, backupPath, ddlStatements, indexCalls, loadLadybug, openLadybug, type LadybugHandle } from "./db.js";
 import { EXTENSION_NAMES, pinnedExtensions } from "./extensions.js";
 import { openGraphBackend } from "../backend.js";
 import { testBackends } from "../test-util.js";
@@ -303,6 +303,45 @@ describe("ladybug handle", { skip }, () => {
       }
       assert.deepEqual(readdirSync(join(file, "..")), ["graph.lbug"], "nothing left beside the file");
     }
+  });
+
+  it("a kill after a checkpoint removed .shadow but not .wal.checkpoint: the file opens with every write", async () => {
+    const file = await seeded("applied");
+    const c = await openLadybug(file);
+    await c.withWrite((tx) => tx.run("MATCH (n:Node) WHERE n.ref_id IN ['n4', 'n5'] SET n.search_text = 'apple'"));
+    // The engine renames the WAL, adds the checkpoint's record to it and
+    // unlinks it: a second link keeps it as a kill before the unlink would.
+    linkSync(`${file}.wal`, join(dir, "applied.wal"));
+    await c.close();
+    renameSync(join(dir, "applied.wal"), `${file}.wal.checkpoint`);
+
+    const again = await openLadybug(file);
+    try {
+      assert.deepEqual(await found(again, "apple"), ["n1", "n2", "n3", "n4", "n5"]);
+      assert.deepEqual(await found(again, "pear"), ["n6"]);
+      await deletesAll(again);
+    } finally {
+      await again.close();
+    }
+    assert.deepEqual(readdirSync(join(file, "..")), ["graph.lbug"]);
+  });
+
+  it("the same kill of an older engine, whose file this one refuses: its finished log is moved aside", async () => {
+    // Made as the fixture above, on ladybug 0.21.2.
+    const fixture = (ext: string) => gunzipSync(readFileSync(new URL(`../fixtures/ladybug-storage-v47-applied.lbug${ext}.gz`, import.meta.url)));
+    const file = join(dir, "older-applied", "graph.lbug");
+    mkdirSync(join(dir, "older-applied"), { mode: 0o700 });
+    writeFileSync(file, fixture(""));
+    writeFileSync(`${file}.wal.checkpoint`, fixture(".wal.checkpoint"));
+    const c = await openLadybug(file);
+    try {
+      assert.equal((await c.query("MATCH (n:Node {node_type: 'T'}) RETURN count(n) AS c"))[0]!["c"], 31);
+      assert.deepEqual(await found(c, "apple"), ["n7"]);
+      assert.deepEqual(await found(c, "quince"), ["late"]);
+    } finally {
+      await c.close();
+    }
+    assert.deepEqual(readFileSync(appliedLogPath(file)), fixture(".wal.checkpoint"), "moved aside, not deleted");
   });
 
   it("a file an older build left broken and closed is rebuilt once; a healthy one is not", async () => {
