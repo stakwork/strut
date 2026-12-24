@@ -29,6 +29,12 @@ import { stepFailed } from "../../../public-call.js";
  * run's SSE tail live, or from the log afterwards — can light up the walk
  * as it goes. The step's provenance marker lists the expanded + kept nodes.
  *
+ * It starts from the nodes `start` names and the top hits of `query`, both
+ * when both are given. `asker` names who the goal is for, in the state every
+ * judgment is made against: the same goal keeps different nodes for
+ * different people. `maxMs` bounds the whole walk: past it the call in
+ * flight is left and what was kept is the result (`stopped: "time"`).
+ *
  * `runWalk` is pure over an injected reader + decider (offline-testable);
  * `run()` wires strut's graph backend and an evaluation model (jev, or an
  * aieo-resolved language model — `resolveEvaluationModel`).
@@ -40,6 +46,8 @@ const NEIGHBOR_CAP = 50;
 const SEED_LIMIT = 5;
 /** Options offered to `next` per hop: this hop's candidates, then the best of the frontier. */
 const OPTIONS_CAP = 60;
+/** With `width`: how probable an option must be as `next` to be expanded beside the one chosen. */
+const BESIDE_AT = 0.05;
 /** `sufficient` probability at which the walk stops. */
 const SUFFICIENT_AT = 0.8;
 /**
@@ -52,7 +60,7 @@ const PLATEAU_HOPS = 3;
 const PLATEAU_AT = 0.85;
 const SNIPPET_MAX = 240;
 /** Long string properties in the output bundle are cut here (a document body is not context, its summary is). */
-const PROPERTY_MAX = 2000;
+export const PROPERTY_MAX = 2000;
 const TEXT_KEYS = ["description", "summary", "text", "content", "body", "docs", "prompt", "message"];
 /** Edge attributes shown to the decider are cut here (HAS_SOURCE.context is a JSON blob). */
 const EDGE_PROPERTY_MAX = 160;
@@ -83,10 +91,14 @@ export interface WalkReader {
 
 export interface WalkConfig {
   goal: string;
+  /** Who the goal is for, by name. */
+  asker?: string;
   start?: string[];
   query?: string;
   edge_type?: string[];
   node_type?: string[];
+  /** Types never offered (a node `start` names excepted). */
+  exclude_node_type?: string[];
   namespace?: string;
   /** Temporal edges: current ones unless these say otherwise (`NeighborsParams`). */
   include_ended?: boolean;
@@ -94,14 +106,27 @@ export interface WalkConfig {
   /** Deleted nodes and edges too (`NeighborsParams`). */
   include_deleted?: boolean;
   maxHops: number;
+  /** How many nodes one hop expands, at once: the one chosen and the next
+   *  best. A decision over their neighbors together takes about as long as
+   *  one over a single node's, so a wide walk sees as much in fewer hops.
+   *  Default: 1. */
+  width?: number;
   maxNodes: number;
   threshold: number;
+  /** The most the walk may take. Default: no limit. */
+  maxMs?: number;
 }
 
 export interface WalkDeps {
   reader: WalkReader;
   evaluate: Evaluate;
   ctx?: StepContext;
+  /** Where it starts, read already (`searchSeeds`, a node in hand): `start`
+   *  and `query` are not read then, and the walk's time is all decisions
+   *  and hops. */
+  seeds?: NodeEnvelope[];
+  /** What is never offered, whatever leads to it: what the caller has already. */
+  skip?: (n: Pick<NodeEnvelope, "node_type" | "properties">) => boolean;
 }
 
 interface Via {
@@ -119,6 +144,8 @@ interface Candidate {
   snippet: string;
   edges: Record<string, number>;
   properties: Record<string, unknown>;
+  created_at?: number;
+  updated_at?: number;
   hop: number;
   via?: Via;
   relevance?: number;
@@ -138,6 +165,8 @@ export interface HopRecord {
   hop: number;
   /** The node whose neighbors this hop judged; absent on hop 0 (the seeds). */
   expanded?: Brief;
+  /** …and those expanded beside it (`width`). */
+  beside?: Brief[];
   candidates: number;
   /** ref_ids kept this hop. */
   kept: string[];
@@ -148,15 +177,26 @@ export interface HopRecord {
    *  decider reports one — jev does; a wrapped language model does not. */
   next_probabilities?: Record<string, number>;
   sufficient: number;
+  /** The time ran out during this hop: nothing in it was judged. */
+  cut?: true;
 }
 
 export interface WalkOutput {
   goal: string;
   nodes: Array<
-    Brief & { relevance: number; hop: number; via?: Via; properties: Record<string, unknown>; merged?: Array<{ ref_id: string; name: string }> }
+    Brief & {
+      relevance: number;
+      hop: number;
+      via?: Via;
+      /** Epoch ms, when the graph has them. */
+      created_at?: number;
+      updated_at?: number;
+      properties: Record<string, unknown>;
+      merged?: Array<{ ref_id: string; name: string }>;
+    }
   >;
   hops: HopRecord[];
-  stopped: "sufficient" | "plateau" | "hops" | "nodes" | "exhausted";
+  stopped: "sufficient" | "plateau" | "hops" | "nodes" | "exhausted" | "time";
   usage: TokenUsage;
   /** Files the decision model was given but could not take (`decisionParts`). */
   unseen?: Array<{ name: string; mediaType: string }>;
@@ -189,6 +229,8 @@ function candidateOf(n: NodeEnvelope, hop: number, via?: Via): Candidate {
     snippet: snippetOf(properties),
     edges: n.edges ?? {},
     properties,
+    ...(n.created_at ? { created_at: n.created_at } : {}),
+    ...(n.updated_at ? { updated_at: n.updated_at } : {}),
     hop,
     ...(via ? { via } : {}),
   };
@@ -229,10 +271,13 @@ function edgeProperties(p: Record<string, unknown> | undefined): Record<string, 
   return Object.keys(out).length ? out : undefined;
 }
 
-function viaText(v: Via): string {
+/** An edge as the decider reads it, `from` which node when a hop expanded several. */
+function viaText(v: Via, from?: string): string {
   const props = v.properties ? ` ${JSON.stringify(v.properties)}` : "";
-  return `${v.edge_type} (${v.direction})${props}`;
+  return `${v.edge_type} (${v.direction})${from ? ` from "${from}"` : ""}${props}`;
 }
+
+const shownAs = (c: Candidate) => ({ type: c.node_type, name: c.name, snippet: c.snippet });
 
 /**
  * Evidence reads as its RESULT, not its claim. The verifier names every
@@ -293,27 +338,45 @@ function mergeEvidence(cands: Candidate[], groups: Map<string, Candidate>): { ca
 /** "N more like it" for a merged Evidence group, as the decider sees it. */
 const similar = (c: Candidate) => (c.merged?.length ? { similar_results: c.merged.length } : {});
 
-async function seedCandidates(cfg: WalkConfig, reader: WalkReader): Promise<Candidate[]> {
-  if (cfg.start?.length) {
-    const out: Candidate[] = [];
-    for (const ref_id of cfg.start) {
-      const n = await reader.getNode(ref_id, cfg.include_deleted ? { include_deleted: true } : undefined);
-      if (n) out.push(candidateOf(n, 0));
-    }
-    return out;
-  }
-  if (cfg.query?.trim()) {
-    const r = await reader.search({
-      q: cfg.query.trim(),
-      types: cfg.node_type?.length ? cfg.node_type : undefined,
-      namespace: cfg.namespace,
-      limit: SEED_LIMIT,
-      include_edge_counts: true,
-      ...(cfg.include_deleted ? { include_deleted: true } : {}),
-    });
-    return r.nodes.filter((n) => !isClosed(n)).map((n) => candidateOf(n, 0));
-  }
-  throw new Error("needs `start` (ref_ids) or `query`");
+/** The top `limit` nodes a search for the walk's `query` finds. */
+export async function searchSeeds(cfg: Pick<WalkConfig, "query" | "node_type" | "exclude_node_type" | "namespace" | "include_deleted">, reader: Pick<WalkReader, "search">, limit = SEED_LIMIT): Promise<NodeEnvelope[]> {
+  const q = cfg.query?.trim();
+  if (!q) return [];
+  const r = await reader.search({
+    q,
+    types: cfg.node_type?.length ? cfg.node_type : undefined,
+    namespace: cfg.namespace,
+    // Left out by the search, not after it: a busy app's runs alone fill any page.
+    ...(cfg.exclude_node_type?.length ? { exclude_types: cfg.exclude_node_type } : {}),
+    limit,
+    include_edge_counts: true,
+    facts: false, // a walk starts from nodes
+    ...(cfg.include_deleted ? { include_deleted: true } : {}),
+  });
+  return r.nodes.filter((n) => !isClosed(n));
+}
+
+/** Where the walk starts: the nodes `start` names, then the top hits of
+ *  `query` that are not among them; or the caller's `seeds`. */
+async function seedCandidates(cfg: WalkConfig, { reader, seeds }: Pick<WalkDeps, "reader" | "seeds">): Promise<Candidate[]> {
+  if (!seeds && !cfg.start?.length && !cfg.query?.trim()) throw new Error("needs `start` (ref_ids) or `query`");
+  const named = async () => Promise.all((cfg.start ?? []).map((ref_id) => reader.getNode(ref_id, cfg.include_deleted ? { include_deleted: true } : undefined)));
+  const found =
+    seeds ??
+    (
+      await Promise.all([
+        named(),
+        // A search that fails takes nothing from the nodes that were named.
+        searchSeeds(cfg, reader).catch((e): NodeEnvelope[] => {
+          if (!cfg.start?.length) throw e;
+          console.warn("[graph/walk] the search for its query failed:", e instanceof Error ? e.message : e);
+          return [];
+        }),
+      ])
+    ).flat();
+  const out = new Map<string, Candidate>();
+  for (const n of found) if (n && !out.has(n.ref_id)) out.set(n.ref_id, candidateOf(n, 0));
+  return [...out.values()];
 }
 
 /** One node's neighbors as candidates — the graph/graph-neighbors shape
@@ -338,12 +401,59 @@ async function neighborsOf(reader: WalkReader, current: Candidate, filters: Neig
   return out;
 }
 
+/** What a wait past the walk's time throws, inside `runWalk` alone. */
+const OUT_OF_TIME = Symbol("out of time");
+
+/** What a hop's options are expanded in, the one chosen first: then the most
+ *  probable as `next`, where the decider says, and the most relevant. */
+function toExpand(next: Candidate, options: Map<string, Candidate>, answer: EvalAnswer | undefined, cfg: WalkConfig): Candidate[] {
+  const p = (answer?.type === "choice" && answer.probabilities) || {};
+  const beside = [...options]
+    .filter(([k, c]) => c !== next && ((p[k] ?? 0) >= BESIDE_AT || (c.relevance ?? 0) >= cfg.threshold))
+    .sort(([j, a], [k, b]) => (p[k] ?? 0) - (p[j] ?? 0) || byPriority(a, b))
+    .map(([, c]) => c);
+  return [next, ...beside].slice(0, cfg.width ?? 1);
+}
+
+/** Several lists as one, a node once, a turn each so that a long list does
+ *  not crowd out the others. */
+function interleave(lists: Candidate[][]): Candidate[] {
+  const out = new Map<string, Candidate>();
+  for (let i = 0; lists.some((l) => i < l.length); i++) for (const l of lists) if (l[i] && !out.has(l[i]!.ref_id)) out.set(l[i]!.ref_id, l[i]!);
+  return [...out.values()];
+}
+
+/** Holds each wait to one deadline. What is still running past it is left:
+ *  its result, or its failure, goes nowhere. */
+function clock(maxMs: number | undefined): { within<T>(p: () => Promise<T>): Promise<T>; stop(): void } {
+  if (maxMs === undefined) return { within: (p) => p(), stop: () => {} };
+  const until = Date.now() + maxMs;
+  let timer: NodeJS.Timeout | undefined;
+  const over = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(OUT_OF_TIME), maxMs);
+  });
+  over.catch(() => {});
+  return {
+    within: (p) => (Date.now() >= until ? Promise.reject(OUT_OF_TIME) : Promise.race([p(), over])),
+    stop: () => clearTimeout(timer),
+  };
+}
+
 export async function runWalk(cfg: WalkConfig, deps: WalkDeps): Promise<WalkOutput> {
+  const time = clock(cfg.maxMs);
+  try {
+    return await walkWithin(cfg, deps, time.within);
+  } finally {
+    time.stop();
+  }
+}
+
+async function walkWithin(cfg: WalkConfig, deps: WalkDeps, within: <T>(p: () => Promise<T>) => Promise<T>): Promise<WalkOutput> {
   const { reader, evaluate, ctx } = deps;
   const filters: NeighborsParams = {
     edge_types: cfg.edge_type?.length ? cfg.edge_type : undefined,
     node_types: cfg.node_type?.length ? cfg.node_type : undefined,
-    exclude_node_types: excludedNodeTypes(cfg.node_type),
+    exclude_node_types: [...excludedNodeTypes(cfg.node_type), ...(cfg.exclude_node_type ?? [])],
     limit: NEIGHBOR_CAP,
     namespace: cfg.namespace,
     include_edge_counts: true,
@@ -359,21 +469,31 @@ export async function runWalk(cfg: WalkConfig, deps: WalkDeps): Promise<WalkOutp
   const kept = new Map<string, Candidate>();
   const expanded: Candidate[] = [];
   const hops: HopRecord[] = [];
+  const asker = cfg.asker?.trim();
   const evidenceGroups = new Map<string, Candidate>();
   let usage = emptyUsage();
 
   /** Label, mark seen, and fold repeated Evidence: what's left is this hop's to judge. */
-  const discover = async (found: Candidate[]) => {
+  const discover = async (all: Candidate[]) => {
+    const found = deps.skip ? all.filter((c) => !deps.skip!(c)) : all;
     await labelEvidence(reader, found);
     for (const c of found) seen.add(c.ref_id);
     return mergeEvidence(found, evidenceGroups);
   };
-  let { cands: candidates, folded } = await discover(await seedCandidates(cfg, reader));
-  let current: Candidate | undefined;
-  let stopped: WalkOutput["stopped"];
+  let candidates: Candidate[] = [];
+  let folded: Array<[Candidate, Candidate]> = [];
+  let current: Candidate[] = []; // what this hop's candidates are the neighbors of
+  const from = () => (current.length ? { expanded: brief(current[0]!), ...(current.length > 1 ? { beside: current.slice(1).map(brief) } : {}) } : {});
+  let stopped: WalkOutput["stopped"] | undefined;
   let flatHops = 0; // consecutive hops that kept nothing at PLATEAU_AT
+  try {
+    ({ cands: candidates, folded } = await within(async () => discover(await seedCandidates(cfg, deps))));
+  } catch (e) {
+    if (e !== OUT_OF_TIME) throw e;
+    stopped = "time";
+  }
 
-  for (let hop = 0; ; hop++) {
+  for (let hop = 0; !stopped; hop++) {
     if (candidates.length === 0 && frontier.size === 0) {
       stopped = "exhausted";
       break;
@@ -381,6 +501,7 @@ export async function runWalk(cfg: WalkConfig, deps: WalkDeps): Promise<WalkOutp
     await ctx?.control?.checkpoint();
     const path = `${ctx?.path ?? "walk"}/${String(hop + 1).padStart(3, "0")}-hop`;
     const startedAt = Date.now();
+    let judged = false;
     // Options for `next`: this hop's candidates (c<i>), then the frontier's best (f<i>).
     const shown = [...frontier.values()].sort(byPriority).slice(0, Math.max(0, OPTIONS_CAP - candidates.length));
     const options = new Map<string, Candidate>();
@@ -395,7 +516,8 @@ export async function runWalk(cfg: WalkConfig, deps: WalkDeps): Promise<WalkOutp
       iteration: hop,
       input: {
         hop,
-        expanded: current ? brief(current) : null,
+        expanded: null,
+        ...from(),
         candidates: [
           ...candidates.map((c) => ({ ...brief(c), ...(c.via ? { via: c.via } : {}) })),
           ...folded.map(([m, g]) => ({ ...brief(m), ...(m.via ? { via: m.via } : {}), merged_into: g.ref_id })),
@@ -406,13 +528,14 @@ export async function runWalk(cfg: WalkConfig, deps: WalkDeps): Promise<WalkOutp
     try {
       const state = {
         goal: cfg.goal,
+        ...(asker ? { asked_by: asker } : {}),
         gathered: [...kept.values()].sort(byPriority).map((k) => ({ type: k.node_type, name: k.name, snippet: k.snippet, ...similar(k) })),
-        expanded: current ? { type: current.node_type, name: current.name, snippet: current.snippet } : null,
+        expanded: current.length > 1 ? current.map(shownAs) : current[0] ? shownAs(current[0]) : null,
         candidates: candidates.map((c, i) => ({
           id: `c${i}`,
           type: c.node_type,
           name: c.name,
-          via: c.via ? viaText(c.via) : "seed",
+          via: c.via ? viaText(c.via, current.length > 1 ? current.find((e) => e.ref_id === c.via!.from)?.name : undefined) : "seed",
           connections: c.edges,
           snippet: c.snippet,
           ...similar(c),
@@ -423,7 +546,7 @@ export async function runWalk(cfg: WalkConfig, deps: WalkDeps): Promise<WalkOutp
       candidates.forEach((c, i) => {
         questions[`relevant_c${i}`] = {
           type: "boolean",
-          instructions: `Is candidate c${i} (${c.node_type} "${c.name}") relevant context for the goal — worth including in what an assistant reads before answering it?`,
+          instructions: `Is candidate c${i} (${c.node_type} "${c.name}") relevant context for the goal${asker ? `, asked by ${asker}` : ""} — worth including in what an assistant reads before answering it?`,
         };
       });
       const criteria: Record<string, string> = {};
@@ -439,7 +562,7 @@ export async function runWalk(cfg: WalkConfig, deps: WalkDeps): Promise<WalkOutp
         instructions: "Counting the relevant candidates as gathered, is the gathered context sufficient to answer the goal well?",
       };
 
-      const r = await evaluate({ state, questions });
+      const r = await within(() => evaluate({ state, questions }));
       usage = addUsage(usage, r.usage);
       const answers = r.answers as Record<string, EvalAnswer>;
 
@@ -462,10 +585,11 @@ export async function runWalk(cfg: WalkConfig, deps: WalkDeps): Promise<WalkOutp
           ? Object.fromEntries(Object.entries(nextAnswer.probabilities).map(([k, p]) => [options.get(k)?.ref_id ?? k, round(p)]))
           : undefined;
 
+      judged = true;
       const keptSet = new Set(keptNow);
       const record: HopRecord = {
         hop,
-        ...(current ? { expanded: brief(current) } : {}),
+        ...from(),
         candidates: candidates.length,
         kept: keptNow,
         verdicts: [
@@ -488,7 +612,7 @@ export async function runWalk(cfg: WalkConfig, deps: WalkDeps): Promise<WalkOutp
         // Provenance: the node this hop expanded and what it KEPT. A
         // candidate it judged and dropped was shown, not chosen.
         nodes: [
-          ...(current ? [brief(current)] : []),
+          ...current.map(brief),
           ...candidates.filter((c) => keptSet.has(c.ref_id)).map(brief),
           ...folded.filter(([, g]) => kept.has(g.ref_id)).map(([m]) => brief(m)),
         ],
@@ -515,11 +639,21 @@ export async function runWalk(cfg: WalkConfig, deps: WalkDeps): Promise<WalkOutp
         stopped = "hops";
         break;
       }
-      frontier.delete(next.ref_id);
-      expanded.push(next);
-      current = next;
-      ({ cands: candidates, folded } = await discover((await neighborsOf(reader, next, filters, hop + 1)).filter((c) => !seen.has(c.ref_id))));
+      current = toExpand(next, options, nextAnswer, cfg);
+      for (const c of current) frontier.delete(c.ref_id);
+      expanded.push(...current);
+      const found = await within(() => Promise.all(current.map((c) => neighborsOf(reader, c, filters, hop + 1))));
+      ({ cands: candidates, folded } = await within(() => discover(interleave(found.map((l) => l.filter((c) => !seen.has(c.ref_id)))).slice(0, NEIGHBOR_CAP))));
     } catch (e) {
+      if (e === OUT_OF_TIME) {
+        stopped = "time";
+        // A hop that started and was not judged still ends: nothing kept.
+        if (judged) break;
+        const record: HopRecord = { hop, ...from(), candidates: candidates.length, kept: [], verdicts: [], sufficient: 0, cut: true };
+        hops.push(record);
+        await emit?.({ type: "step.end", path, stepType: "walk:hop", iteration: hop, output: record, durationMs: Date.now() - startedAt, nodes: current.map(brief) });
+        break;
+      }
       await emit?.({ type: "step.error", path, stepType: "walk:hop", iteration: hop, error: { message: (e as Error).message } });
       throw e;
     }
@@ -530,10 +664,12 @@ export async function runWalk(cfg: WalkConfig, deps: WalkDeps): Promise<WalkOutp
     relevance: round(c.relevance ?? 0),
     hop: c.hop,
     ...(c.via ? { via: c.via } : {}),
+    ...(c.created_at ? { created_at: c.created_at } : {}),
+    ...(c.updated_at ? { updated_at: c.updated_at } : {}),
     properties: clipStrings(c.properties) as Record<string, unknown>,
     ...(c.merged?.length ? { merged: c.merged.map((m) => ({ ref_id: m.ref_id, name: m.name })) } : {}),
   }));
-  const out: WalkOutput = { goal: cfg.goal, nodes, hops, stopped, usage };
+  const out: WalkOutput = { goal: cfg.goal, nodes, hops, stopped: stopped!, usage };
   const rawProvenance = [...expanded.map(brief), ...nodes, ...[...kept.values()].flatMap((k) => (k.merged ?? []).map(brief))];
   const seeded = await seededMapFor(deps.ctx as StepContext<StrutCapabilities> | undefined, rawProvenance.filter((c) => c.node_type === "Concept").map((c) => c.ref_id));
   const provenance: AccessedNode[] = rawProvenance.map((c) => ({
@@ -548,8 +684,9 @@ export async function runWalk(cfg: WalkConfig, deps: WalkDeps): Promise<WalkOutp
 /** The step's input — also the source of the `graph_walk` chat tool's fields (src/ai/walk-tool.ts). */
 export const walkInput = z.object({
   goal: z.string().describe("what the gathered context is for — the question an LLM should be able to answer from it; every decision is judged against this"),
-  start: z.array(z.string()).optional().describe("ref_ids to start from (from graph_graph_search / graph_graph_get); else use `query`"),
-  query: z.string().optional().describe("seed the walk with the top hits of a graph search for this text (when `start` is not given)"),
+  asker: z.string().optional().describe("who the goal is for, by name: every decision is judged for them, so the same goal keeps different nodes for different people"),
+  start: z.array(z.string()).optional().describe("ref_ids to start from (from graph_graph_search / graph_graph_get)"),
+  query: z.string().optional().describe("start from the top hits of a graph search for this text; with `start`, from both"),
   edge_type: z.array(z.string()).optional().describe('only hop along these edge types, e.g. ["VERSION_OF", "USES_STEP"]'),
   node_type: z.array(z.string()).optional().describe('only visit these node types, e.g. ["StrutStep", "Concept"]'),
   namespace: z.string().optional().describe("the one namespace to walk (seed search, hops and edge counts); default: every one this caller may read"),
@@ -558,6 +695,7 @@ export const walkInput = z.object({
   maxHops: z.number().int().positive().default(12).describe("decision rounds; each round judges one node's neighbors and expands at most one"),
   maxNodes: z.number().int().positive().default(25).describe("stop once this many nodes are kept"),
   threshold: z.number().min(0).max(1).default(0.7).describe("minimum relevance probability for a node to be kept in the bundle"),
+  maxMs: z.number().int().positive().optional().describe('the most the walk may take, in milliseconds: past it, it returns what it kept (`stopped: "time"`). Default: no limit'),
   attachments: z
     .union([z.boolean(), z.array(listedFileSchema)])
     .default(true)
@@ -596,11 +734,11 @@ const EXAMPLE = `- id: gather
 export default defineStep({
   type: "graph/walk",
   description:
-    "Walk the knowledge graph to GATHER CONTEXT for a goal. Seeds from ref_ids (start) or a graph search (query), then hop by hop " +
+    "Walk the knowledge graph to GATHER CONTEXT for a goal. Seeds from ref_ids (start), a graph search (query) or both, then hop by hop " +
     "expands one node's neighbors while a small decision model judges each neighbor's relevance (kept or not), which node to expand next, " +
     "and whether enough has been gathered. Traversal is code and the model only answers typed choice/boolean questions, so it is cheap and " +
-    "bounded (maxHops decision rounds, maxNodes kept). Output: { goal, nodes: [{ref_id, node_type, name, relevance, hop, via, properties}] " +
-    "ordered by relevance, hops (the trace), stopped: sufficient|plateau|hops|nodes|exhausted, usage, unseen? } — hand nodes to an llm or agent step to " +
+    "bounded (maxHops decision rounds, maxNodes kept, maxMs of time). Output: { goal, nodes: [{ref_id, node_type, name, relevance, hop, via, properties}] " +
+    "ordered by relevance, hops (the trace), stopped: sufficient|plateau|hops|nodes|exhausted|time, usage, unseen? } — hand nodes to an llm or agent step to " +
     "synthesize an answer. The model also sees the files the run was launched with (`attachments`), so a screenshot steers the walk. " +
     "Each hop emits a nested run event. Needs the graph backend (NEO4J_*) and the decision model's provider key.\n\n" +
     EXAMPLE,
@@ -625,7 +763,9 @@ export default defineStep({
       // goal and what the person showed.
       const files = await attachedFiles(ctx?.services?.artifacts, ctx?.runId ?? "", cfg.attachments ?? true, ctx?.agentTool ? [] : ctx?.attachments);
       const { parts, unseen } = await decisionParts(files, em.media);
-      const out = await runWalk(cfg, { reader: b.reader, evaluate: modelEvaluate(em.model, { parts }), ctx });
+      // A walk that ran out of time leaves a call in flight: it is stopped here.
+      const left = new AbortController();
+      const out = await runWalk(cfg, { reader: b.reader, evaluate: modelEvaluate(em.model, { parts, abortSignal: left.signal }), ctx }).finally(() => left.abort());
       return unseen.length ? Object.assign(out, { unseen }) : out;
     } catch (e) {
       return errText("graph/walk", e);

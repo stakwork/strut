@@ -48,11 +48,10 @@ import {
   findConcept,
   findConcepts,
   parseConceptFile,
-  PERSONAL_CONCEPTS,
   renderConceptPage,
   retireConcepts,
   seedConcepts,
-  STRUT_CONCEPTS,
+  SHIPPED_CONCEPTS,
   type ConceptFile,
   type ConceptSet,
 } from "./concept-seed.js";
@@ -91,6 +90,8 @@ export interface PageSource {
   /** The repository its text comes from (`host/owner/name`), when strut
    *  knows one: strut's own, or the package's home. */
   repository?: string;
+  /** Its stamp names a package that is not installed here. */
+  missing?: true;
 }
 
 /** One page of a checkout's proposal: as it should be, or removed. */
@@ -174,8 +175,8 @@ export interface ConceptSourcesDeps {
   /** The backend, unscoped: main is its own namespace. */
   graph: GraphBackend;
   dataDir: string;
-  /** Strut's own sets, as this server seeds them (`STRUT_CONCEPTS`,
-   *  `PERSONAL_CONCEPTS`): what a stamp is matched against and reloaded. */
+  /** Strut's own sets (`SHIPPED_CONCEPTS`): what a stamp is matched against
+   *  and reloaded. */
   own?: ConceptSet[];
   /** Dev mode (`devConcepts`): the prefixes of strut's sets whose folder is
    *  in a git checkout and may be written. Empty: none. */
@@ -273,7 +274,7 @@ export const stable = (v: unknown): string =>
 
 export function createConceptSources(deps: ConceptSourcesDeps): ConceptSources {
   const { graph } = deps;
-  const own = deps.own ?? [STRUT_CONCEPTS, PERSONAL_CONCEPTS];
+  const own = deps.own ?? SHIPPED_CONCEPTS;
   const dev = new Set(deps.dev ?? []);
   const proposalsDir = proposalsRoot(deps.dataDir);
 
@@ -321,6 +322,7 @@ export function createConceptSources(deps: ConceptSourcesDeps): ConceptSources {
         file: at.file,
         why: `the package ${pkg} is not opened here as a repo (Packages → Repos), so there is no working copy to write it to`,
         ...(home && "repository" in home ? { repository: home.repository } : {}),
+        ...(deps.home && !home ? { missing: true as const } : {}),
       };
     }
     return { name, set: at.prefix, file: at.file, why: `strut has no checkout for the seeder that stamped it` };

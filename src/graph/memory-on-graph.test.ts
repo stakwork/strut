@@ -493,6 +493,9 @@ describe("agent tools on the graph", () => {
       // The Personal root, for a host whose graph is one person's.
       writeFileSync(file, JSON.stringify({ memory: "graph", concepts: { personal: true } }));
       assert.deepEqual(hostConfigFromEnv({ STRUT_HOST_CONFIG: file }), { concepts: { personal: true } });
+      // The Organization root, for a server that serves one; which of the two is createStrut's to say.
+      writeFileSync(file, JSON.stringify({ concepts: { organization: true, claims: false } }));
+      assert.deepEqual(hostConfigFromEnv({ STRUT_HOST_CONFIG: file }), { concepts: { organization: true, claims: false } });
       writeFileSync(file, JSON.stringify({ concepts: { personal: "yes" } }));
       assert.throws(() => hostConfigFromEnv({ STRUT_HOST_CONFIG: file }), /"concepts" must be false or/);
     } finally {

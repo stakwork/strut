@@ -16,7 +16,7 @@ export default defineStep({
   type: "knowledge/cycles",
   effect: "read",
   description:
-    "The dream's recent cycles, newest first, each a run that read something: { cycles: [{ run, status, startedAt, finishedAt, tree, source?, review, turns, more?, lessons: [{ session, turn, said, concept, claim, claim_id?, recorded?, change? }], stuck, error? }] }. " +
+    "The dream's recent cycles, newest first, each a run that read something: { cycles: [{ run, status, startedAt, finishedAt, tree, source?, review, turns, changes?, more?, lessons: [{ session?, turn?, said?, happened?, concept, claim?, claim_id?, recorded?, change? }], stuck, error? }] }. " +
     "`review`: its changes waited for a person (proposals) instead of landing at once. What a cycle changed in the tree is in the history: `history/read log { run }`. " +
     "Only strut's own page shown to an admin may call it: the lessons quote what people said to their assistant.",
   input: z.object({

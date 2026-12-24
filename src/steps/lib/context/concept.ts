@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { accessedNodesOf, defineStep, withAccessedNodes, type StepContext } from "../../../core.js";
+import { accessedNodesOf, defineStep, withAccessedNodes, type AccessedNode, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import graphGet from "../graph/graph-get.js";
 
@@ -48,9 +48,20 @@ export interface ConceptPage {
   /** Where the page sits: for each page above it, the names from the top down to that page. */
   paths?: string[][];
   /** Each child, with the names of the pages under it (`more` when graph-get listed only some). */
-  children: Array<{ name: string; description?: string; children?: string[]; more?: boolean }>;
+  children: Array<{ ref_id?: string; name: string; description?: string; children?: string[]; more?: boolean }>;
   /** graph-get lists 50 children; true when there are more. */
   more?: boolean;
+}
+
+/** Pure: the pages under a page, a line each, with the names under each. */
+export function childLines(page: ConceptPage): string[] {
+  const lines: string[] = [];
+  for (const c of page.children) {
+    lines.push(`- ${c.name}${c.description ? ` — ${c.description}` : ""}`);
+    if (c.children?.length) lines.push(`  under it: ${c.children.join(", ")}${c.more ? ", …" : ""}`);
+  }
+  if (page.more) lines.push("- … and more: open the Concept itself for the full list.");
+  return lines;
 }
 
 /** Pure: a page → the prompt section. `tool` is the name the agent calls
@@ -78,12 +89,7 @@ export function renderConceptSection(page: ConceptPage, tool: string, opts: { do
   ];
   if (withDocs) lines.push("", docs.length > max ? `${docs.slice(0, max)}…` : docs || "(no docs)");
   if (page.children.length) {
-    lines.push("", "Kinds recorded under it:");
-    for (const c of page.children) {
-      lines.push(`- ${c.name}${c.description ? ` — ${c.description}` : ""}`);
-      if (c.children?.length) lines.push(`  under it: ${c.children.join(", ")}${c.more ? ", …" : ""}`);
-    }
-    if (page.more) lines.push("- … and more: open the Concept itself for the full list.");
+    lines.push("", "Kinds recorded under it:", ...childLines(page));
     if (tool) {
       lines.push(
         "",
@@ -94,6 +100,47 @@ export function renderConceptSection(page: ConceptPage, tool: string, opts: { do
     }
   }
   return lines.join("\n");
+}
+
+/** A Concept by name, read with graph/graph-get (`children: PARENT_OF`), and
+ *  the node that read reported (none when it came from a shipped file). No
+ *  name, no such page or a read that throws is undefined, the reason logged
+ *  under `step`. */
+export async function readConceptPage(name: string | undefined, ctx: StepContext<StrutCapabilities>, step: string): Promise<{ page: ConceptPage; opened: AccessedNode[] } | undefined> {
+  if (!name) return undefined;
+  // No wired graph: only a page strut ships, from its file. For any other
+  // name graph/graph-get would open a Neo4j from env instead, a connection
+  // attempt per run on a filesystem workspace.
+  if (!ctx?.services?.graph && !(await ctx?.services?.conceptFiles?.get(name).catch(() => undefined))) return undefined;
+  let out: unknown;
+  try {
+    out = await graphGet.run(graphGet.input.parse({ node_type: "Concept", name, children: "PARENT_OF" }), ctx);
+  } catch (err) {
+    console.warn(`[${step}] "${name}" could not be read:`, err instanceof Error ? err.message : err);
+    return undefined;
+  }
+  type Child = { ref_id?: string; name: string; description?: string; children?: string[]; children_truncated?: boolean };
+  const page = out as { name?: string; ref_id?: string; properties?: { docs?: unknown }; paths?: string[][]; children?: Child[]; children_truncated?: boolean } | string | undefined;
+  if (!page || typeof page === "string" || !page.ref_id) {
+    console.log(`[${step}] no "${name}" page: ${typeof page === "string" ? page : "not found"}`);
+    return undefined;
+  }
+  return {
+    page: {
+      name: page.name ?? name,
+      ...(typeof page.properties?.docs === "string" ? { docs: page.properties.docs } : {}),
+      ...(page.paths?.length ? { paths: page.paths } : {}),
+      children: (page.children ?? []).map((c) => ({
+        ...(c.ref_id ? { ref_id: c.ref_id } : {}),
+        name: c.name,
+        ...(c.description ? { description: c.description } : {}),
+        ...(c.children?.length ? { children: c.children } : {}),
+        ...(c.children_truncated ? { more: true } : {}),
+      })),
+      ...(page.children_truncated ? { more: true } : {}),
+    },
+    opened: accessedNodesOf(out) ?? [],
+  };
 }
 
 export default defineStep({
@@ -124,42 +171,10 @@ export default defineStep({
   }),
   output: z.object({ text: z.string() }),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
-    if (!cfg.name) return { text: "" };
-    // No wired graph: only a page strut ships, from its file. For any other
-    // name graph/graph-get would open a Neo4j from env instead, a connection
-    // attempt per run on a filesystem workspace.
-    if (!ctx?.services?.graph && !(await ctx?.services?.conceptFiles?.get(cfg.name).catch(() => undefined))) return { text: "" };
-    let out: unknown;
-    try {
-      out = await graphGet.run(graphGet.input.parse({ node_type: "Concept", name: cfg.name, children: "PARENT_OF" }), ctx);
-    } catch (err) {
-      console.warn(`[context/concept] "${cfg.name}" could not be read:`, err instanceof Error ? err.message : err);
-      return { text: "" };
-    }
-    type Child = { name: string; description?: string; children?: string[]; children_truncated?: boolean };
-    const page = out as { name?: string; ref_id?: string; properties?: { docs?: unknown }; paths?: string[][]; children?: Child[]; children_truncated?: boolean } | string | undefined;
-    if (!page || typeof page === "string" || !page.ref_id) {
-      console.log(`[context/concept] no "${cfg.name}" page: ${typeof page === "string" ? page : "not found"}`);
-      return { text: "" };
-    }
-    const children = page.children ?? [];
-    const text = renderConceptSection(
-      {
-        name: page.name ?? cfg.name,
-        ...(typeof page.properties?.docs === "string" ? { docs: page.properties.docs } : {}),
-        ...(page.paths?.length ? { paths: page.paths } : {}),
-        children: children.map((c) => ({
-          name: c.name,
-          ...(c.description ? { description: c.description } : {}),
-          ...(c.children?.length ? { children: c.children } : {}),
-          ...(c.children_truncated ? { more: true } : {}),
-        })),
-        ...(page.children_truncated ? { more: true } : {}),
-      },
-      cfg.tool,
-      { docs: cfg.docs, frame: cfg.frame, max: cfg.max },
-    );
+    const read = await readConceptPage(cfg.name, ctx, "context/concept");
+    if (!read) return { text: "" };
+    const text = renderConceptSection(read.page, cfg.tool, { docs: cfg.docs, frame: cfg.frame, max: cfg.max });
     // The page it was asked for, as graph/graph-get reported it — never the children.
-    return withAccessedNodes({ text, ...(children.length ? { listed: children.length } : {}) }, accessedNodesOf(out) ?? []);
+    return withAccessedNodes({ text, ...(read.page.children.length ? { listed: read.page.children.length } : {}) }, read.opened);
   },
 });

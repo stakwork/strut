@@ -426,7 +426,7 @@ describe("a past job as a case", () => {
   });
 
   it("of the memory a turn was given, says as read the root alone: a page picked for it that is gone since must not refuse the replay", async () => {
-    // `context/memory` (stakwork/strut#1456) reports its root first, then the pages picked whole.
+    // `context/memory` reports its root first, then the pages picked whole.
     const memory = end("context/memory", "Organization", "Refunds", "Shipping");
     assert.deepEqual(await keep("memory", [end("context/concept", "Job"), memory]), { pages: ["Job", "Organization", "Refunds", "Shipping"], read: ["Job", "Organization"] });
     // One it then opened itself is read like any other, a run with no log left beside it or not.

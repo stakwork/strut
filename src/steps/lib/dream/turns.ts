@@ -74,10 +74,12 @@ export default defineStep({
   input: z.object({
     tree: z.string().optional().default("Personal").describe("The tree this dream tends (its root Concept's name): each tree keeps its own marks."),
     limit: z.number().int().positive().max(200).optional().default(60).describe("Most turns to return (default 60)."),
+    chars: z.number().int().positive().optional().default(60_000).describe("Most text of all the turns together (default 60000)."),
     days: z.number().int().positive().max(365).optional().default(14).describe("How far back the FIRST dream reads (default 14 days). Later ones read from where the last left off."),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext) {
+    const dir = dataDirOf(ctx, "dream/turns");
     const services = ctx?.services as { conversations?: ConversationsCapability; knowledge?: KnowledgeCapability } | undefined;
     const conversations = services?.conversations;
     if (!conversations) throw new Error("dream/turns needs the conversation index (ctx.services.conversations). The standard strut server provides it.");
@@ -87,7 +89,7 @@ export default defineStep({
     if (!(await knowledge.page(cfg.tree))) throw new Error(`dream/turns: there is no Concept "${cfg.tree}" to tend: the dream's \`root\` names the tree's root Concept`);
 
     // A dream on a Concept branch reads by marks of its own (_state.ts).
-    const state = await readState(dataDirOf(ctx, "dream/turns"), cfg.tree, await branchOfDream(ctx));
+    const state = await readState(dir, cfg.tree, await branchOfDream(ctx));
     // Before anything is read: a conversation written from now on is the next dream's.
     const now = new Date(Date.now() - WRITE_SLACK_MS).toISOString();
     const floor = state ? 0 : Date.now() - cfg.days * 86_400_000;
@@ -121,20 +123,11 @@ export default defineStep({
       }
     }
     pool.sort((a, b) => a.t.at.localeCompare(b.t.at));
-    const kept = pool.slice(0, cfg.limit);
-    const more = pool.length > kept.length;
-    // A conversation cut by the limit is marked at its last turn returned; the rest wait.
-    const cursor: Record<string, number> = {};
-    if (more) for (const { c, t } of kept) cursor[c] = Math.max(cursor[c] ?? -1, t.turn);
-    else Object.assign(cursor, seen);
-    // Where the next dream reads from: now, or, when turns were left, the oldest write of a
-    // conversation that holds one, so it is read again. A turn in flight writes its record when it ends.
-    const since = pool.slice(kept.length).reduce((m, { c }) => (updated[c]! < m ? updated[c]! : m), now);
-
     // Which pages each run opened, off its log: what tells "never opened" from "opened and not followed".
     const opened = (workflow: string, run: string) => knowledge.opened(workflow, run).catch(() => null);
     const turns: DreamTurn[] = [];
-    for (const { c, t } of kept) {
+    let left = cfg.chars;
+    for (const { c, t } of pool.slice(0, cfg.limit)) {
       // The job runs it woke on; a decision it woke on is the card's, in the thread.
       const wake = t.wake && typeof t.wake === "object" ? [t.wake, ...(t.wake.also ?? [])].flatMap((w) => (w.job && !w.proposal ? [{ job: w.job, runId: w.runId }] : [])) : [];
       const jobs: NonNullable<DreamTurn["jobs"]> = [];
@@ -143,7 +136,7 @@ export default defineStep({
         const workflow = t.delivered?.find((d) => d.runId === j.runId)?.workflow;
         jobs.push({ job: j.job, ...(workflow ? { workflow, run: j.runId, opened: await opened(workflow, j.runId) } : {}) });
       }
-      turns.push({
+      const turn: DreamTurn = {
         session: c,
         turn: t.turn,
         at: t.at,
@@ -155,8 +148,19 @@ export default defineStep({
         reply: cut((t.text ?? t.ask ?? t.error ?? "").trim(), 1500),
         ...(t.by ? { said_by: t.by } : {}),
         ...(jobs.length ? { jobs } : {}),
-      });
+      };
+      left -= renderTurns([turn]).length + 2;
+      if (left < 0 && turns.length) break; // the rest wait, and one too long for all of it goes alone
+      turns.push(turn);
     }
+    const more = pool.length > turns.length;
+    // A conversation cut by the limit is marked at its last turn returned; the rest wait.
+    const cursor: Record<string, number> = {};
+    if (more) for (const { session, turn } of turns) cursor[session] = Math.max(cursor[session] ?? -1, turn);
+    else Object.assign(cursor, seen);
+    // Where the next dream reads from: now, or, when turns were left, the oldest write of a
+    // conversation that holds one, so it is read again. A turn in flight writes its record when it ends.
+    const since = pool.slice(turns.length).reduce((m, { c }) => (updated[c]! < m ? updated[c]! : m), now);
     return { count: turns.length, turns, cursor, since, ...(more ? { more: true } : {}), text: renderTurns(turns) };
   },
 });

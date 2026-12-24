@@ -60,6 +60,8 @@ import {
   fusionWeights,
   isExactQuery,
   liftFactsOverEnds,
+  EXCLUDED_OVERFETCH,
+  TYPED_OVERFETCH,
   overfetch,
   readPast,
   parseLinks,
@@ -189,6 +191,19 @@ export function ladybugLinkedClause(links: Link[], tables: ReadonlySet<string>, 
 export function ftsTerms(qstr: string): string {
   return qstr.replace(/"/g, " ").trim().replace(/\s+/g, " ");
 }
+
+/** The commonest words the FTS index holds for no row (some of its own stop
+ *  words, which no query lists). A search reads the index one word at a time
+ *  on the file's one connection, and one of these costs a read or more to
+ *  find nothing: most of the time of a search for a whole sentence. */
+export const STOP_WORDS: ReadonlySet<string> = new Set(
+  (
+    "a about after again all also am an and any are as at be because been before being both but by could d did do does doing done during each " +
+    "for from get go going got had has have having he her here him his how i if into is it its just like me more most my no not now " +
+    "of off on or other our out over please s same say she should so some still such than thank thanks that the their them then there " +
+    "these they this those through to too try trying up us use used very was way we were what when where which while who why will with would you your"
+  ).split(" "),
+);
 
 /** A scope as query text: a clause per node or edge alias (each with its
  *  leading AND, empty when unscoped) and the parameters they read. */
@@ -416,23 +431,24 @@ export class LadybugReader implements GraphReader {
       params["edge_types"] = p.edge_types.map((e) => e.replace(/[<>]/g, ""));
       where.push("label(r) IN $edge_types");
     }
-    const [pn, ps] = [await this.project("node"), await this.project("source")];
+    const pn = await this.project("node");
+    // The source is read once, after: on the rows, its 200 or so columns
+    // make each half take two to three times as long.
     const half = async (dir: "forward" | "reverse"): Promise<Row[]> =>
       this.engine.query(
         `MATCH (source:Node {ref_id: $ref_id})${dir === "forward" ? "-[r]->" : "<-[r]-"}(node:Node)
          WHERE ${where.join(" AND ")}
-         RETURN label(r) AS type, r AS rel, ${pn} AS node, ${ps} AS source`,
+         RETURN label(r) AS type, r AS rel, ${pn} AS node`,
         params,
       );
     const dirs: Array<"forward" | "reverse"> = p.direction ? [p.direction] : ["forward", "reverse"];
-    type Edge = { type: string; props: Record<string, unknown>; src: string; tgt: string; node: HitNode; source: HitNode };
+    type Edge = { type: string; props: Record<string, unknown>; src: string; tgt: string; node: HitNode };
     let rels: Edge[] = [];
     for (const dir of dirs) {
       for (const r of await half(dir)) {
         const node = hitNode(r["node"]);
-        const source = hitNode(r["source"]);
-        const [src, tgt] = dir === "forward" ? [refIdOf(source), refIdOf(node)] : [refIdOf(node), refIdOf(source)];
-        rels.push({ type: String(r["type"]), props: (r["rel"] as Record<string, unknown>) ?? {}, src, tgt, node, source });
+        const [src, tgt] = dir === "forward" ? [ref_id, refIdOf(node)] : [refIdOf(node), ref_id];
+        rels.push({ type: String(r["type"]), props: (r["rel"] as Record<string, unknown>) ?? {}, src, tgt, node });
       }
     }
     if (rels.length === 0) return { nodes: [], edges: [] };
@@ -440,9 +456,10 @@ export class LadybugReader implements GraphReader {
     // engine's order among equals.
     rels = rels.map((e, i) => [e, i] as const).sort(([a, i], [b, j]) => (Number(b.props["importance"]) || 0) - (Number(a.props["importance"]) || 0) || i - j).map(([e]) => e);
     if (p.limit && p.limit > 0) rels = rels.slice(0, p.limit);
+    const source = await this.engine.query(`MATCH (source:Node {ref_id: $ref_id}) RETURN ${await this.project("source")} AS node`, { ref_id });
     const nodes: NodeEnvelope[] = [];
     const seen = new Set<string>();
-    for (const n of [...rels.map((e) => e.node), rels[0]!.source]) {
+    for (const n of [...rels.map((e) => e.node), ...source.map((r) => hitNode(r["node"]))]) {
       const id = refIdOf(n);
       if (!id || seen.has(id)) continue;
       seen.add(id);
@@ -544,6 +561,7 @@ export class LadybugReader implements GraphReader {
     const domains = (p.domains ?? []).map((d) => d.toLowerCase()).filter(Boolean);
     // `type` and `domains` are both a type list here: a domain is the types
     // whose Schema names it.
+    const excluded = (p.exclude_types ?? []).map((t) => t.toLowerCase()).filter(Boolean);
     let types = p.types?.length ? await Promise.all(p.types.map((t) => this.canonical(t))) : undefined;
     const ontology = domains.length ? await this.engine.schemaSource.ontology() : undefined;
     if (domains.length) {
@@ -552,6 +570,7 @@ export class LadybugReader implements GraphReader {
       const allowed = new Set(domains.flatMap(inDomain));
       types = types ? types.filter((t) => allowed.has(t)) : [...allowed];
     }
+    types = types?.filter((t) => !excluded.includes(t.toLowerCase()));
     if (types && types.length === 0) return empty;
     const time: Params = {};
     const timeRow = timeClause("node", p, time);
@@ -584,7 +603,7 @@ export class LadybugReader implements GraphReader {
     // false` (`untypedOut`): the vector half never reads them (a projected
     // graph without them), the keyword half drops them after its read and
     // reads wider only when they took places on the page (`readPast`).
-    const out = types ? null : untypedOut((await this.engine.schemaSource.ontology()).schemas.map((s) => ({ type: s.type, ...s.props })));
+    const out = types ? null : untypedOut((await this.engine.schemaSource.ontology()).schemas.map((s) => ({ type: s.type, ...s.props })), excluded);
     if (out) base["untyped_out"] = out.types;
     const vecGraph = out && this.opts.embedder ? await this.untypedGraph(out.types) : "Node";
     // Every other filter is a WHERE after the index's top-k (one index, no
@@ -599,21 +618,27 @@ export class LadybugReader implements GraphReader {
     const asHit = (r: Row): Hit => ({ node: hitNode(r["node"]), raw_score: Number(r["score"]) });
     const pnode = await this.project("node");
 
-    const runFts = async (terms: string, conjunctive: boolean, k: number): Promise<PastRead<Hit>> => {
+    // `all`: a row the filter leaves out comes back empty instead of not at
+    // all, so the read can say whether the index had more (`full`).
+    const runFts = async (terms: string, conjunctive: boolean, k: number, all = false): Promise<PastRead<Hit>> => {
+      const shown = out ? `CASE WHEN node.node_type IN $untyped_out THEN NULL ELSE ${pnode} END` : pnode;
       const rows = await this.engine.query(
         `CALL QUERY_FTS_INDEX('Node', 'node_fts', $q, conjunctive := $conjunctive, top := $k)
-         WITH node, score WHERE ${kept}
-         RETURN ${pnode} AS node, score${out ? ", node.node_type IN $untyped_out AS left_out" : ""}`,
+         WITH node, score${all ? "" : ` WHERE ${kept}`}
+         RETURN ${all ? `CASE WHEN ${kept} THEN ${shown} ELSE NULL END` : shown} AS node, score${out ? ", node.node_type IN $untyped_out AS left_out" : ""}`,
         { ...base, q: terms, conjunctive, k },
       );
-      const hits = rows.filter((r) => r["left_out"] !== true).map(asHit);
+      const hits = rows.filter((r) => r["node"] !== null && r["node"] !== undefined && r["left_out"] !== true).map(asHit);
       return { hits, leftOut: rows.length - hits.length, full: rows.length >= k };
     };
+    const ftReach = excluded.length ? EXCLUDED_OVERFETCH : TYPED_OVERFETCH;
+    // Most words are in fewer rows than the first read asks for: it is the
+    // only one then. A wider one would send too many empty rows to say so.
     const nodeFts = async (terms: string, conjunctive: boolean): Promise<Hit[]> =>
       widen
-        ? overfetch(cap, async (k) => (await runFts(terms, conjunctive, k)).hits)
+        ? overfetch(cap, async (k) => (k <= cap * ftReach.start ? runFts(terms, conjunctive, k, true) : (await runFts(terms, conjunctive, k)).hits), ftReach)
         : out
-          ? readPast(cap, (k) => runFts(terms, conjunctive, k))
+          ? readPast(cap, (k) => runFts(terms, conjunctive, k), ftReach)
           : (await runFts(terms, conjunctive, cap)).hits;
 
     // Facts, through their search rows, unless the search asks for nodes of
@@ -677,11 +702,14 @@ export class LadybugReader implements GraphReader {
       facts.facts = facts.facts.filter((f) => kept.has(f.ref_id));
     }
     let ranked = fuseHits(fulltext, semantic, {}, fusionWeights(qstr));
-    const titles = new Map<string, string>();
-    for (const t of new Set(ranked.map((e) => e.node.labels[0]).filter((t): t is string => !!t))) {
-      const key = (await this.engine.schemaSource.schemaRow(t))?.props["title_key"];
-      titles.set(t, typeof key === "string" ? key : "name");
-    }
+    const titles = new Map<string, string>(
+      await Promise.all(
+        [...new Set(ranked.map((e) => e.node.labels[0]).filter((t): t is string => !!t))].map(async (t) => {
+          const key = (await this.engine.schemaSource.schemaRow(t))?.props["title_key"];
+          return [t, typeof key === "string" ? key : "name"] as const;
+        }),
+      ),
+    );
     ranked = applyTitleBoost(ranked, qstr, (t) => (t ? titles.get(t) ?? "name" : "name"));
     ranked = applyUsageTiebreak(ranked);
 
@@ -746,7 +774,7 @@ export class LadybugReader implements GraphReader {
    */
   private async keyword(tq: TextQuery, reads: KeywordReads, sc: ScopeSql): Promise<{ nodes: Hit[]; facts: Hit[] }> {
     const { nodes, facts } = reads;
-    const byWord = async (w: string) => ({ n: await nodes(w), f: facts ? await facts(w) : [] });
+    const byWord = async (w: string) => (STOP_WORDS.has(w) ? { n: [], f: [] } : { n: await nodes(w), f: facts ? await facts(w) : [] });
     const scores = new Map<string, { hit: Hit; fact: boolean; score: number }>();
     const add = (hits: Hit[], fact: boolean, weight: number, floor = 0) => {
       // A word counts once per row: its best meaning.
@@ -755,9 +783,11 @@ export class LadybugReader implements GraphReader {
       return [...best.values()].map((h) => ({ h, fact, s: weight * Math.max(h.raw_score, floor) }));
     };
     const top = { score: 0 };
-    const vocabulary = await this.vocabulary(sc);
-    for (const w of tq.terms) {
-      const { n, f } = await byWord(w);
+    // Asked at once: one after another, each word waits in the line of every
+    // other read on the file's one connection.
+    const [vocabulary, asked] = await Promise.all([this.vocabulary(sc), Promise.all(tq.terms.map(byWord))]);
+    for (const [k, w] of tq.terms.entries()) {
+      const { n, f } = asked[k]!;
       let found = [...add(n, false, 1), ...add(f, true, 1)];
       if (!found.length) {
         // Nothing for the word itself: a word of the graph's names it may mean, or the nodes it names.

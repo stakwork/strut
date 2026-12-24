@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
+import type { SessionTurn } from "../../../session-store.js";
 import { resolveStep } from "../../registry.js";
 import graphGet from "../graph/graph-get.js";
 
@@ -18,7 +19,13 @@ import graphGet from "../graph/graph-get.js";
  * at its first turn), and only when it changed since that thread last saw
  * it: the agent step keeps `tags: { recent: <hash> }` on each turn's line,
  * and this step answers `text: ""` while the thread's last line carries the
- * same hash and the turn that sent it is still replayed (no compaction since).
+ * same hash and the turn that sent it is still replayed. A compaction drops
+ * that copy: the step also answers the whole section as `carry`, which the
+ * agent step puts after a compaction's summary and records on the line.
+ *
+ * `context/memory` renders the same lists in the server's memory, read here
+ * (`readRecent`), when a workflow leaves this step without a name: an app's
+ * line there is the one it gives any app, and one's own work says whose.
  *
  * Never fails a run: no root, a page whose step fails, is slow or is not a
  * read, each leaves that part out (one log line) and the rest renders.
@@ -39,6 +46,10 @@ export interface RecentItem {
   what?: string;
   at?: string;
   link?: string;
+  node?: { type: string; id: string };
+  mark?: string;
+  mine?: boolean;
+  shipped?: boolean;
 }
 
 /** What a page's step answers: the person's own first, newest first, then
@@ -50,14 +61,21 @@ export const recentOutput = z.object({
       what: z.string().optional().describe("A few words, saying whose it is (you opened it, on this server)"),
       at: z.string().optional().describe("When, ISO"),
       link: z.string().optional().describe("Where to open it"),
+      node: z.object({ type: z.string(), id: z.string() }).optional().describe("Its record in the graph, by type and the name or id it is kept by: a server's memory says it once, and an app as it says any app"),
+      mark: z.string().optional().describe("What that line of an app adds: that you opened it, where it comes from"),
+      mine: z.boolean().optional().describe("Your own: a server's memory says whose, by name"),
+      shipped: z.boolean().optional().describe("It comes with every strut: a server's memory lists it last"),
     }),
   ),
+  total: z.number().optional().describe("How many there are in all, when that is known: a server's memory says it, so what is not listed is not taken for all there is"),
 });
 
 export interface RecentPage {
   name: string;
   docs?: string;
   items: RecentItem[];
+  /** How many there are in all, when the step says. */
+  total?: number;
 }
 
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
@@ -73,12 +91,17 @@ export function recentItems(output: unknown): RecentItem[] {
     const str = (k: string) => (typeof o[k] === "string" && (o[k] as string).trim() ? (o[k] as string).trim() : undefined);
     const name = str("name");
     if (!name) continue;
-    const what = str("what"), at = str("at"), link = str("link");
+    const what = str("what"), at = str("at"), link = str("link"), mark = str("mark");
+    const node = o["node"] as RecentItem["node"] | undefined;
     out.push({
       name: cut(name, RECENT.fieldMax),
       ...(what ? { what: cut(what, RECENT.fieldMax) } : {}),
       ...(at ? { at } : {}),
       ...(link ? { link: cut(link, 2 * RECENT.fieldMax) } : {}),
+      ...(typeof node?.type === "string" && typeof node.id === "string" ? { node: { type: node.type, id: node.id } } : {}),
+      ...(mark ? { mark: cut(mark, RECENT.fieldMax) } : {}),
+      ...(o["mine"] === true ? { mine: true } : {}),
+      ...(o["shipped"] === true ? { shipped: true } : {}),
     });
   }
   return out;
@@ -118,42 +141,62 @@ const dayOf = (at: string) => (Number.isNaN(Date.parse(at)) ? undefined : new Da
  *  sorts last. */
 export const newerDay = (a: string | undefined, b: string | undefined): number => ((b && dayOf(b)) || "").localeCompare((a && dayOf(a)) || "");
 
+/** Pure: an item's line, with whose it is when the caller says. */
+export function recentLine(i: RecentItem, whose?: string): string {
+  const about = [whose, i.at ? dayOf(i.at) : undefined].filter(Boolean).join(", ");
+  return `- ${i.name}${i.what ? `: ${i.what}` : ""}${about ? ` (${about})` : ""}${i.link ? ` ${i.link}` : ""}`;
+}
+
+/** Pure: the root's docs, then each page's docs and items (as many as the
+ *  caller kept), a line each. `head` is what a page is called. */
+export function recentLines(root: { docs?: string }, pages: RecentPage[], lines: (p: RecentPage) => string[] = (p) => p.items.map((i) => recentLine(i)), head: (p: RecentPage) => string = (p) => p.name): string[] {
+  const docs = (d: string | undefined) => [cut((d ?? "").trim(), RECENT.docsMax)].filter(Boolean);
+  return [...docs(root.docs), ...pages.flatMap((p) => ["", `${head(p)}:`, ...docs(p.docs), ...lines(p)])];
+}
+
 /** Pure: the root and its pages → the section. "" with no page. */
 export function renderRecent(root: { name: string; docs?: string }, pages: RecentPage[]): string {
   if (!pages.length) return "";
-  const docs = (d: string | undefined) => cut((d ?? "").trim(), RECENT.docsMax);
-  const lines = [`[${root.name}: this server's notes on what the person most likely means, not their words]`];
-  if (docs(root.docs)) lines.push(docs(root.docs));
-  for (const page of capRecent(pages)) {
-    lines.push("", `${page.name}:`);
-    if (docs(page.docs)) lines.push(docs(page.docs));
-    for (const i of page.items) {
-      const day = i.at ? dayOf(i.at) : undefined;
-      lines.push(`- ${i.name}${i.what ? `: ${i.what}` : ""}${day ? ` (${day})` : ""}${i.link ? ` ${i.link}` : ""}`);
-    }
-  }
-  lines.push(`[end of ${root.name}]`);
-  return lines.join("\n");
+  return [`[${root.name}: this server's notes on what the person most likely means, not their words]`, ...recentLines(root, capRecent(pages)), `[end of ${root.name}]`].join("\n");
 }
 
 export const recentHash = (text: string) => (text ? createHash("sha256").update(text).digest("hex").slice(0, 16) : "");
 
-/** Pure: whether a thread already has this section in what it replays: its
- *  last line carries `hash`, and the first of the trailing lines that do (the
- *  turn that sent it) starts at or after where the replay begins. */
-export function alreadySent(turns: Array<{ offset: number; replayFrom?: number; tags?: Record<string, string> }>, hash: string): boolean {
+/** What of a thread's lines tells what it still replays (`SessionTurn`). */
+export type ThreadLine = Pick<SessionTurn, "offset" | "replayFrom" | "tags" | "carried">;
+
+/** Pure: the tags of what the thread's last compaction carried over: on the
+ *  line of the turn that set where the replay now begins. */
+export function carriedOver(turns: readonly ThreadLine[]): Record<string, string> {
+  const from = turns[turns.length - 1]?.replayFrom;
+  return [...turns].reverse().find((t) => t.carried && t.replayFrom === from)?.carried ?? {};
+}
+
+/** Pure: whether a thread already has this section in what it replays. Its
+ *  last line has `hash` under the section's `tag`, and either the first of
+ *  the trailing lines that do (the turn that sent it) starts at or after
+ *  where the replay begins, or the compaction it begins at carried it. */
+export function alreadySent(turns: readonly ThreadLine[], hash: string, tag: string = RECENT.tag): boolean {
   let i = turns.length - 1;
-  if (!hash || i < 0 || turns[i]!.tags?.[RECENT.tag] !== hash) return false;
+  if (!hash || i < 0 || turns[i]!.tags?.[tag] !== hash) return false;
+  if (carriedOver(turns)[tag] === hash) return true;
   const from = turns[i]!.replayFrom ?? 0;
-  while (i > 0 && turns[i - 1]!.tags?.[RECENT.tag] === hash) i--;
+  while (i > 0 && turns[i - 1]!.tags?.[tag] === hash) i--;
   return turns[i]!.offset >= from;
 }
 
+/** What a page's step answered: its items, and how many there are in all when it says. */
+type Answer = Pick<RecentPage, "items" | "total">;
+const answerOf = (output: unknown): Answer => {
+  const total = (output as { total?: unknown } | null | undefined)?.total;
+  return { items: recentItems(output), ...(typeof total === "number" ? { total } : {}) };
+};
+
 /** What each person's steps answered lately, per server (its registry). */
-const kept = new WeakMap<object, Map<string, { at: number; items: RecentItem[] }>>();
+const kept = new WeakMap<object, Map<string, { at: number; answer: Answer }>>();
 /** The runs of those steps still going, per server, by the same key: a turn
  *  that comes while one runs waits on it, and starts no other. */
-const going = new WeakMap<object, Map<string, Promise<RecentItem[] | undefined>>>();
+const going = new WeakMap<object, Map<string, Promise<Answer | undefined>>>();
 
 const perServer = <V>(m: WeakMap<object, Map<string, V>>, registry: object): Map<string, V> => {
   const found = m.get(registry);
@@ -163,9 +206,9 @@ const perServer = <V>(m: WeakMap<object, Map<string, V>>, registry: object): Map
   return made;
 };
 
-/** One page's step, run as this run's person: its items, or undefined
+/** One page's step, run as this run's person: what it answered, or undefined
  *  (not a read step, failed, or slower than `stepMs`). */
-async function itemsOf(page: string, step: string, ctx: StepContext<StrutCapabilities>): Promise<RecentItem[] | undefined> {
+async function itemsOf(page: string, step: string, ctx: StepContext<StrutCapabilities>): Promise<Answer | undefined> {
   const registry = ctx.registry;
   if (!registry) return undefined;
   const memo = perServer(kept, registry);
@@ -174,7 +217,7 @@ async function itemsOf(page: string, step: string, ctx: StepContext<StrutCapabil
   // what it gets is kept apart from everyone else's.
   const key = `${ctx.trial?.cut ?? ""}\n${ctx.actor ?? ""}\n${step}`;
   const hit = memo.get(key);
-  if (hit && Date.now() - hit.at < RECENT.keepMs) return hit.items;
+  if (hit && Date.now() - hit.at < RECENT.keepMs) return hit.answer;
   let running = runs.get(key);
   if (!running) {
     const def = (await resolveStep(registry, step).catch(() => null))?.def as { effect?: string } | undefined;
@@ -188,7 +231,7 @@ async function itemsOf(page: string, step: string, ctx: StepContext<StrutCapabil
     // not one a turn.
     const failed = (why: unknown) => {
       console.warn(`[context/recent] "${page}": ${step} failed:`, why instanceof Error ? why.message : why);
-      memo.set(key, { at: Date.now(), items: [] });
+      memo.set(key, { at: Date.now(), answer: { items: [] } });
       return undefined;
     };
     // ctx.services is this run's view already (its branch, its app or host):
@@ -204,9 +247,9 @@ async function itemsOf(page: string, step: string, ctx: StepContext<StrutCapabil
       })
         .then((run) => {
           if (run.status !== "success") return failed(run.error?.message ?? run.status);
-          const items = recentItems(run.output);
-          memo.set(key, { at: Date.now(), items });
-          return items;
+          const answer = answerOf(run.output);
+          memo.set(key, { at: Date.now(), answer });
+          return answer;
         }, failed)
         .finally(() => runs.delete(key));
     runs.set(key, running);
@@ -228,44 +271,50 @@ async function read(lookup: Record<string, unknown>, ctx: StepContext<StrutCapab
   return out && typeof out !== "string" && out.ref_id ? out : undefined;
 }
 
+/** The root of that name and the pages under it, each with the items its step
+ *  lists as this run's person. Undefined with no root. */
+export async function readRecent(name: string, ctx: StepContext<StrutCapabilities>): Promise<{ root: { name: string; docs?: string }; pages: RecentPage[] } | undefined> {
+  // No wired graph: only a page strut ships, from its file (as context/concept).
+  if (!ctx?.services?.graph && !(await ctx?.services?.conceptFiles?.get(name).catch(() => undefined))) return undefined;
+  const root = await read({ node_type: "Concept", name, children: "PARENT_OF" }, ctx);
+  if (!root) return undefined;
+  const pages = await Promise.all(
+    (root.children ?? []).map(async (c): Promise<RecentPage | undefined> => {
+      const page = await read({ ref_id: c.ref_id }, ctx);
+      if (!page) return undefined;
+      const step = typeof page.properties?.["step"] === "string" ? (page.properties["step"] as string).trim() : "";
+      const docs = typeof page.properties?.["docs"] === "string" ? (page.properties["docs"] as string) : undefined;
+      const answer = step ? await itemsOf(c.name, step, ctx) : undefined;
+      const cut = ctx.trial?.cut;
+      // How many there are is how many there are today: not said in a past job's case.
+      return { name: page.name ?? c.name, ...(docs ? { docs } : {}), items: asOf(answer?.items ?? [], cut), ...(answer?.total !== undefined && !cut ? { total: answer.total } : {}) };
+    }),
+  );
+  const docs = typeof root.properties?.["docs"] === "string" ? (root.properties["docs"] as string) : undefined;
+  return { root: { name: root.name ?? name, ...(docs ? { docs } : {}) }, pages: pages.filter((p): p is RecentPage => !!p) };
+}
+
 export default defineStep({
   type: "context/recent",
   description:
     "Render the person's Recent Work for an agent's turn: the Concepts under a root Concept (\"Recent Work\"), each with its docs and the items its `step` lists as this run's person (theirs first, then what else the server has). " +
-    "`{ text, hash }`: put `text` at the head of the turn's prompt (it ends with a blank line) and keep `hash` on the turn (the agent step's `tags: { recent }`). With `session`, `text` is \"\" while that thread already has this section. Never fails the run.",
+    "`{ text, hash }`: put `text` at the head of the turn's prompt (it ends with a blank line) and keep `hash` on the turn (the agent step's `tags: { recent }`). With `session`, `text` is \"\" while that thread already has this section; `carry` is the whole of it, for the agent step's `carry` (a compaction drops the thread's copy). Never fails the run.",
   input: z.object({
     name: z.string().optional().describe('The root Concept, by name ("Recent Work"). None renders nothing.'),
     session: z.string().optional().describe("The thread the agent continues: text is \"\" when its last turn kept the same hash and that copy is still replayed."),
   }),
-  output: z.object({ text: z.string(), hash: z.string() }),
+  output: z.object({ text: z.string(), hash: z.string(), carry: z.object({ text: z.string(), tags: z.record(z.string(), z.string()) }).optional() }),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     const none = { text: "", hash: "" };
     if (!cfg.name) return none;
-    // No wired graph: only a page strut ships, from its file (as context/concept).
-    if (!ctx?.services?.graph && !(await ctx?.services?.conceptFiles?.get(cfg.name).catch(() => undefined))) return none;
-    const root = await read({ node_type: "Concept", name: cfg.name, children: "PARENT_OF" }, ctx);
-    if (!root) return none;
-    const pages = (
-      await Promise.all(
-        (root.children ?? []).map(async (c): Promise<RecentPage | undefined> => {
-          const page = await read({ ref_id: c.ref_id }, ctx);
-          if (!page) return undefined;
-          const step = typeof page.properties?.["step"] === "string" ? (page.properties["step"] as string).trim() : "";
-          const docs = typeof page.properties?.["docs"] === "string" ? (page.properties["docs"] as string) : undefined;
-          const items = step ? asOf((await itemsOf(c.name, step, ctx)) ?? [], ctx.trial?.cut) : [];
-          return { name: page.name ?? c.name, ...(docs ? { docs } : {}), items };
-        }),
-      )
-    ).filter((p): p is RecentPage => !!p);
-    const docs = typeof root.properties?.["docs"] === "string" ? (root.properties["docs"] as string) : undefined;
+    const read = await readRecent(cfg.name, ctx);
+    if (!read) return none;
     // A prompt's head: a blank line after it, so the template puts it first as it is.
-    const section = renderRecent({ name: root.name ?? cfg.name, ...(docs ? { docs } : {}) }, pages);
+    const section = renderRecent(read.root, read.pages);
     const text = section ? `${section}\n\n` : "";
     const hash = recentHash(text);
-    if (cfg.session && hash) {
-      const turns = await ctx.services?.sessions?.turns(cfg.session).catch(() => []);
-      if (turns && alreadySent(turns, hash)) return { text: "", hash };
-    }
-    return { text, hash };
+    if (!hash) return none;
+    const turns = (cfg.session ? await ctx.services?.sessions?.turns(cfg.session).catch(() => []) : undefined) ?? [];
+    return { text: alreadySent(turns, hash) ? "" : text, hash, carry: { text, tags: { [RECENT.tag]: hash } } };
   },
 });

@@ -1045,7 +1045,7 @@ in place of `runsAs`. `enabled` covers every person's runs.
 
 | Method | Path                                      | Description |
 | ------ | ----------------------------------------- | ----------- |
-| GET    | `/automations[?workflow=]`                | `[{ …automation, summary, nextRunAt, lastRun, running, lastFireError?, runsAs?, nobodyToRunAs?, people? }]` (`AutomationView`, `src/scheduler.ts`) — `…automation` is `{ id, name, enabled, trigger, input, callback?: { origin }, package?, each? }`. With `each`, `lastRun` and `running` are any person's |
+| GET    | `/automations[?workflow=]`                | `[{ …automation, summary, nextRunAt, lastRun, running, lastFireError?, runsAs?, nobodyToRunAs?, people? }]` (`AutomationView`, `src/scheduler.ts`) — `…automation` is `{ id, name, enabled, trigger, input, callback?: { origin }, package?, each?, setBy? }`; `setBy`, on a workflow strut ships, is `strut` until a person changes the schedule, then `person`, and strut leaves it as it is. With `each`, `lastRun` and `running` are any person's |
 | POST   | `/automations/preview`                    | `{ trigger }` → `{ summary, next }` (the next five fires); writes nothing |
 | POST   | `/workflows/:name/automations`  | `{ name, trigger, input?, enabled?, callback?, id? }` (`id`: normally minted, `a-<8 hex>`; a taken one is 400). A trigger with no fire to come (a one-off in the past) is 400 here and on PATCH. No body sets `package` |
 | PATCH  | `/workflows/:name/automations/:id` | any subset; `{ enabled: false }` pauses; `{ callback: null }` clears the callback. On a package's: `enabled` alone — a `name`, `trigger`, `input` or `callback` that would change it is 400 `"<name>" is the package <package>'s schedule: …` |
@@ -1335,7 +1335,7 @@ error message:
 | Method | Path | Response |
 | ------ | ---- | -------- |
 | GET    | `/sessions` | `{ sessions: [{ id, turns, messages, createdAt, updatedAt, createdBy?, jobs?, provider, model, context?: { used, limit }, busy? }], more? }`, newest first: the newest `limit` (default 100, at most 500), `more: true` when there are older ones. `jobs` = the distinct jobs its turns were made under (`plans/job-index.md` §4), present when any turn carried one |
-| GET    | `/sessions?id=<id>` | that summary + `turnLog: [{ turn, at, workflow, runId, path, actor?, principal?, job?, attachments?, wake?, tags?, provider, model, routed, offset, count, usage, cost, context?, replayFrom }]`; 404. `tags` = the agent step's `tags` for that turn (the orchestrator's and the job's keep `recent`, the hash of the Recent Work section the turn's prompt carried). `attachments` = the files the turn's prompt carried, `[{ name, mediaType, size, path }]` under `runId`'s artifacts. `wake: true` = a turn strut ran because a job ended (`CALLBACKS.md` §9), not a person's. `replayFrom` is the thread index the NEXT turn replays from — 0 until a turn compacts the thread, then the index of its `[compaction]` message (plans/compaction.md); offsets stay absolute and the whole thread is still served |
+| GET    | `/sessions?id=<id>` | that summary + `turnLog: [{ turn, at, workflow, runId, path, actor?, principal?, job?, attachments?, wake?, tags?, carried?, exchange?, provider, model, routed, offset, count, usage, cost, context?, replayFrom }]`; 404. `tags` = the agent step's `tags` for that turn (the orchestrator's and the job's keep `recent` and `memory`, the hashes of the Recent Work section and of the server's memory the turn's prompt carried, and `picked`, the ids of the lines picked for its message). `exchange` = `{ said?, answered? }`, what the turn was asked and what it answered (its reply, then its question), each cut to about 600 characters. `carried` = on a turn that compacted, the tags of what its `[compaction]` message carried over beside the summary (the agent step's `carry`), in the same form. `attachments` = the files the turn's prompt carried, `[{ name, mediaType, size, path }]` under `runId`'s artifacts. `wake: true` = a turn strut ran because a job ended (`CALLBACKS.md` §9), not a person's. `replayFrom` is the thread index the NEXT turn replays from — 0 until a turn compacts the thread, then the index of its `[compaction]` message (plans/compaction.md); offsets stay absolute and the whole thread is still served |
 | GET    | `/sessions/messages?id=<id>` | the thread, a bare array: the system message, then every message; 404 |
 | DELETE | `/sessions?id=<id>` | `{ ok: true }`; 409 while a turn holds it |
 
@@ -3672,16 +3672,19 @@ opening its Concept.
 
 WHAT THE DREAM LEARNED, afterwards, for an ADMIN: `knowledge/cycles { tree?,
 limit? }` (default 20, at most 100) answers `{ cycles: [{ run, status,
-startedAt, finishedAt, tree, source?, review, turns, more?, lessons: [{
-session, turn, said, concept, claim, claim_id?, recorded?, change? }],
+startedAt, finishedAt, tree, source?, review, turns, changes?, more?, lessons: [{
+session?, turn?, said?, happened?, concept, claim?, claim_id?, recorded?, change? }],
 stuck, error? }] }`, newest first: the dream's runs that read something
-(a quiet or parked run is none). Its lessons quote the conversations the
+(a quiet or parked run is none). `changes` is how many records it read that
+changed in the graph. A lesson has `session`, `turn` and `said` when a person
+said it, `happened` when nobody did, and no `claim` when nothing is asked of
+later work (an event, a goal, a Concept moved or deleted). Its lessons quote the conversations the
 sealed dream read, so it answers strut's own page shown to an admin, in the
 page's own call, and refuses everyone else (`… is an admin's`): the same
 viewer who sees the dream's proposals. **Learned** over the graph (shown
 only when the read answers) lists the recent cycles, each with when it ran,
 its tree, `reviewed` when its changes waited for a person, and its lessons
-(what a person said, the claim on which page, the change); opened, the diff
+(what a person said or what happened, the claim on which page, the change); opened, the diff
 of what its run changed (`history/read log { run, path: "concepts" }`, then
 the commit before the first: `ConceptDiff { from, to }`). A Concept's panel
 lists the cycles about it: a lesson's claim on it, or a run named on its
