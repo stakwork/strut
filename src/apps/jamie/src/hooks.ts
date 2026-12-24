@@ -11,7 +11,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { APP_STATE_STEP, filesData, useAppState, useStrutClient, type StrutClient } from "@strut/kit";
-import { DEFAULT_EFFORT, draftKey, draftOf, draftText, modelParams, sentModel, staleDrafts, validEffort, type Draft } from "./lib/chat";
+import { DEFAULT_EFFORT, defaultJamieTransport, draftKey, draftOf, draftText, isConversationNotFoundError, modelParams, sentModel, staleDrafts, validEffort, type Draft, type JamieTransport } from "./lib/chat";
+export { defaultJamieTransport, isConversationNotFoundError, type JamieTransport };
 import { staleSentPrds } from "./lib/prd-sent";
 import { conversationJobIds } from "./lib/trace";
 import type { AccountLinks, AgentList, AgentModelList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, JobView, LinkOffer, ModelCatalog, ProposalList } from "./lib/types";
@@ -76,9 +77,10 @@ export function useUpdateConversation() {
  * changes past the `rev` we have — a turn launched or settled — at most a
  * call a second, none while the page is hidden. `older` are the turns paged
  * in before the newest `PAGE` (settled, read once). `everyone`: an admin
- * reading it as a reader (plans/jamie-app.md §2.3).
+ * reading it as a reader (plans/jamie-app.md §2.3). `transport`: `"first-party"`
+ * in standalone `strut/jamie`, or `"app"` when embedded in a package app.
  */
-export function useConversation(session: string | null, everyone = false) {
+export function useConversation(session: string | null, everyone = false, transport: JamieTransport = "first-party") {
   const client = useStrutClient();
   const [view, setView] = useState<ConversationView | null>(null);
   const [error, setError] = useState<Error | null>(null);
@@ -87,7 +89,7 @@ export function useConversation(session: string | null, everyone = false) {
   const [nudge, setNudge] = useState(0);
   const rev = useRef<number | undefined>(undefined);
   const activeKey = useRef("");
-  activeKey.current = `${session ?? ""}:${everyone ? 1 : 0}`;
+  activeKey.current = `${session ?? ""}:${everyone ? 1 : 0}:${transport}`;
   const loadingOlderRef = useRef(false);
 
   useEffect(() => {
@@ -97,7 +99,7 @@ export function useConversation(session: string | null, everyone = false) {
     setLoadingOlder(false);
     loadingOlderRef.current = false;
     rev.current = undefined;
-  }, [session, everyone]);
+  }, [session, everyone, transport]);
 
   useEffect(() => {
     if (!session) return;
@@ -110,7 +112,8 @@ export function useConversation(session: string | null, everyone = false) {
           const v = await client.run<ConversationView>("conversation/get", {
             session,
             limit: PAGE,
-            ...(everyone ? { everyone: true } : {}),
+            ...(transport === "app" ? { scope: "app" as const } : {}),
+            ...(everyone && transport === "first-party" ? { everyone: true } : {}),
             ...(first || rev.current === undefined ? {} : { wait: WAIT_MS, since: rev.current }),
           });
           if (stop) return;
@@ -133,7 +136,7 @@ export function useConversation(session: string | null, everyone = false) {
     return () => {
       stop = true;
     };
-  }, [client, session, everyone, nudge]);
+  }, [client, session, everyone, transport, nudge]);
 
   const loadOlder = useCallback(async () => {
     const before = older ? older.next : view?.next;
@@ -142,7 +145,13 @@ export function useConversation(session: string | null, everyone = false) {
     loadingOlderRef.current = true;
     setLoadingOlder(true);
     try {
-      const v = await client.run<ConversationView>("conversation/get", { session, limit: PAGE, before, ...(everyone ? { everyone: true } : {}) });
+      const v = await client.run<ConversationView>("conversation/get", {
+        session,
+        limit: PAGE,
+        before,
+        ...(transport === "app" ? { scope: "app" as const } : {}),
+        ...(everyone && transport === "first-party" ? { everyone: true } : {}),
+      });
       if (activeKey.current !== key) return;
       setOlder((o) => ({ turns: [...(o?.turns ?? []), ...v.turns], ...(v.next !== undefined ? { next: v.next } : {}) }));
     } finally {
@@ -151,11 +160,13 @@ export function useConversation(session: string | null, everyone = false) {
         setLoadingOlder(false);
       }
     }
-  }, [client, session, everyone, older, view?.next]);
+  }, [client, session, everyone, transport, older, view?.next]);
 
   return {
     view,
     error,
+    /** True when an app-scoped session has no turns yet on the server. */
+    notFound: transport === "app" && !view && isConversationNotFoundError(error),
     /** Newest first: the followed page, then what was paged in. */
     turns: [...(view?.turns ?? []), ...(older?.turns ?? [])],
     hasOlder: older ? older.next !== undefined : view?.next !== undefined,

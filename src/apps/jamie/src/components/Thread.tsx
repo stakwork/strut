@@ -18,7 +18,7 @@
 // that admins can read conversations here. A turn its coding agent refused
 // because the person is not signed in to it shows how to sign in, and on the
 // newest turn Try again (./SignInCard).
-import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Eye, Hash, Layers, Loader2, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Square, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -32,7 +32,7 @@ import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib
 import { formatDuration, formatExactDateTime, hasUserMessage, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "../lib/time";
 import { conceptsReadBy, conversationDeliverables, conversationJobIds, conversationLive, conversationRuns, conversationTraceTree } from "../lib/trace";
 import type { ConversationListItem, ConversationTurn, WakeMark } from "../lib/types";
-import { useAgents, useConversation, useConversationJobs, useEffortPick, useFork, useModelPick, useModels, useNow, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
+import { useAgents, useConversation, useConversationJobs, useEffortPick, useFork, useModelPick, useModels, useNow, useReached, useSend, useStop, useUpdateConversation, type JamieTransport } from "../hooks";
 import { ArtifactCard, type ArtifactGallery, type TurnRuns } from "./ArtifactCard";
 import { ConceptGroup } from "./Concepts";
 import { ConversationPanel, type PanelView } from "./ConversationPanel";
@@ -60,6 +60,9 @@ export interface ThreadProps {
   /** The conversation, or a new one's id before its first turn (`draft`). */
   session: string | null;
   draft: boolean;
+  /** Transport mode: `"first-party"` in standalone `strut/jamie`, or `"app"`
+   *  when embedded in a package app (app-scoped live `conversation/get`). */
+  transport?: JamieTransport;
   /** Open conversations from `conversation/list` for the "For you" inbox. */
   conversations?: readonly ConversationListItem[];
   /** Whether the viewer is an admin (for admin-gated proposal approvals). */
@@ -76,6 +79,16 @@ export interface ThreadProps {
   /** The node the draft is about: its first turn carries it, so strut
    *  links the conversation as it starts. */
   about?: string;
+  /** Extra host-app context merged into `turnContext(...)` on every turn. */
+  extraContext?: Record<string, unknown>;
+  /** Optional fallback header title (e.g. `"Jamie"` when embedded). */
+  title?: string;
+  /** Optional composer placeholder override. */
+  placeholder?: string;
+  /** Show the thread header bar (default `true`). */
+  showHeader?: boolean;
+  /** Optional extra controls rendered at the right of the header. */
+  headerActions?: ReactNode;
   /** The draft's first turn was sent: it is a conversation now. */
   onStarted: (id: string) => void;
   /** Open another conversation (a fork of this one, or a "For you" item). */
@@ -115,12 +128,13 @@ function spawnExitGhost(el: HTMLElement | null, pane: HTMLElement | null, dirCla
   setTimeout(() => ghost.remove(), 300);
 }
 
-export function Thread({ session, draft, conversations = [], isAdmin = false, everyone = false, onReadAsAdmin, solo = false, about, onStarted, onOpen, onTriageChange, onShowList, focusJob }: ThreadProps) {
+export function Thread({ session, draft, transport = "first-party", conversations = [], isAdmin = false, everyone = false, onReadAsAdmin, solo = false, about, extraContext, title: fallbackTitle, placeholder: placeholderOverride, showHeader = true, headerActions, onStarted, onOpen, onTriageChange, onShowList, focusJob }: ThreadProps) {
+  const embedded = transport === "app";
   const host = useHost();
   const qc = useQueryClient();
   const viewer = useViewer();
   const viewerNames = useNames(viewer ? [viewer] : undefined);
-  const conv = useConversation(draft ? null : session, everyone);
+  const conv = useConversation(draft ? null : session, everyone, transport);
   const send = useSend();
   const stop = useStop();
   const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
@@ -287,10 +301,10 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
     );
   };
 
-  // Read while open: the reply that landed is seen.
+  // Read while open: the reply that landed is seen (first-party only).
   useEffect(() => {
-    if (session && !draft && unread && !document.hidden) update.mutate({ session, seen: true });
-  }, [session, draft, unread, conv.view?.rev]);
+    if (!embedded && session && !draft && unread && !document.hidden) update.mutate({ session, seen: true });
+  }, [embedded, session, draft, unread, conv.view?.rev]);
 
   /** The `focusJob` last shown. */
   const shown = useRef<number | null>(null);
@@ -313,19 +327,24 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
     card.animate([{ boxShadow: "0 0 0 2px var(--ring)" }, { boxShadow: "0 0 0 0 transparent" }], { duration: 1600 });
   }, [focusJob, turns]);
 
+  const buildTurnContext = () => ({ ...turnContext(new Date(), host.timeZone), ...(extraContext ?? {}) });
+
   // A secret the reply asked for was stored: tell the assistant, in the
   // thread, by name alone (never the value), on the viewer's model.
   const onSecretStored = async (prompt: string, model: string) => {
     if (!session) return;
-    await send.mutateAsync({ session, prompt, context: turnContext(new Date(), host.timeZone), ...(model ? { model } : {}) });
+    await send.mutateAsync({ session, prompt, context: buildTurnContext(), ...(model ? { model } : {}) });
     conv.refresh();
     void qc.invalidateQueries({ queryKey: ["assistant", "list"] });
     setPinned(true);
   };
 
   const showingOptimistic = !!optimisticFirst && optimisticFirst.session === session && turns.length === 0;
-  const isEmptyMode = (!session || draft) && !showingOptimistic;
-  const inbox = useForYouState({ conversations, enabled: isEmptyMode });
+  // An embedded host app may pass a deterministic session id before any turn
+  // has been sent; treat a "not found yet" answer as an empty ready-to-chat thread.
+  const emptyAppSession = embedded && !draft && conv.notFound && !conv.view;
+  const isEmptyMode = (!session || draft || emptyAppSession) && !showingOptimistic;
+  const inbox = useForYouState({ conversations, enabled: !embedded && isEmptyMode });
   const greeting = useMemo(
     () => greetingParts(new Date(now), viewer ? viewerNames.data?.[viewer] : undefined, host.timeZone),
     [now, viewer, viewerNames.data, host.timeZone],
@@ -450,7 +469,7 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
     setRefusal(null);
     stop.reset();
     const promptText = text || (files.length ? "See the attached files." : "");
-    const isFirstFromEmpty = draft && isEmptyMode;
+    const isFirstFromEmpty = (draft || emptyAppSession) && isEmptyMode;
     if (isFirstFromEmpty) {
       const rect = dockRef.current?.getBoundingClientRect();
       if (rect && !prefersReducedMotion()) {
@@ -470,14 +489,14 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
       await send.mutateAsync({
         session,
         prompt: promptText,
-        context: turnContext(new Date(), host.timeZone),
+        context: buildTurnContext(),
         ...(agent ? { agent, ...(agentModel ? { agentModel } : {}) } : pick ? { model: pick } : {}),
         ...(agent || effortFixed ? {} : { effort }),
-        ...(draft && about ? { about } : {}),
+        ...((draft || emptyAppSession) && about ? { about } : {}),
         files,
       });
       setEffortPick((cur) => (cur ? { value: cur.value, clearAfterRev: revBeforeSend ?? -1 } : null));
-      if (draft) onStarted(session);
+      if (draft || emptyAppSession) onStarted(session);
       conv.refresh();
       void qc.invalidateQueries({ queryKey: ["assistant", "list"] });
       setPinned(true);
@@ -495,26 +514,26 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
 
   const named = showingOptimistic
     ? optimisticFirst.title
-    : draft
-      ? ""
-      : (conv.view?.conversation.title || (conv.view ? "Untitled" : ""));
+    : draft || emptyAppSession
+      ? (fallbackTitle ?? "")
+      : (conv.view?.conversation.title || (conv.view ? (fallbackTitle ?? "Untitled") : (fallbackTitle ?? "")));
   const title = renamed && renamed.session === session && renamed.rev === conv.view?.rev ? renamed.title : named;
   /** A link to a conversation the viewer may not read: nothing to reply to. */
-  const unreadable = !draft && !!conv.error && !conv.view;
+  const unreadable = !draft && !emptyAppSession && !!conv.error && !conv.view;
   const refused = unreadable ? readRefusal(errorText(conv.error)) : null;
   // An admin's link to someone else's: read again as a reader, with no
   // "isn't shared with you" on the way.
-  const asAdmin = !everyone && !!refused && !!onReadAsAdmin;
+  const asAdmin = !embedded && !everyone && !!refused && !!onReadAsAdmin;
   useEffect(() => {
     if (asAdmin) onReadAsAdmin?.();
   }, [asAdmin]);
-  const hosted = draft ? undefined : conv.view?.conversation.host;
+  const hosted = draft || embedded ? undefined : conv.view?.conversation.host;
   // Someone else's, read from Everyone: the viewer adds nothing to it.
   // Until it is read, it is someone else's: no composer flashes up.
-  const reading = everyone && !!session && !hosted && !(conv.view && mayContinue(conv.view, session, viewer));
+  const reading = !embedded && everyone && !!session && !hosted && !(conv.view && mayContinue(conv.view, session, viewer));
   // Whose it is (a host's: who started it, beside where it is continued).
   const owner = !conv.view ? "" : hosted ? (conv.view.conversation.startedBy ?? "") : ownerLabel(conv.view.conversation);
-  const canRename = !!session && !draft && !!conv.view && !reading;
+  const canRename = !embedded && !!session && !draft && !!conv.view && !reading;
   const onRename = (t: string | null) => {
     setRenaming(false);
     if (!session || !conv.view || t === null || t === title) return;
@@ -549,8 +568,10 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
       ref={paneRef}
       className="jamie-shell relative flex h-full min-h-0 flex-col overflow-hidden"
       data-mode={isEmptyMode ? "empty" : "thread"}
+      data-transport={transport}
       data-send-glide={sendGlide ? "true" : undefined}
     >
+      {showHeader && (
       <header className="jamie-header flex h-11 shrink-0 items-center gap-2 border-b px-3">
         {onShowList && (
           <IconButton label="Show chats" onClick={onShowList}>
@@ -584,7 +605,7 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
               ))}
             </div>
           )}
-          {session && !draft && conv.view && !reading && !solo && <ShareMenu session={session} shared={!!conv.view.conversation.shared} onChanged={() => conv.refresh()} />}
+          {!embedded && session && !draft && conv.view && !reading && !solo && <ShareMenu session={session} shared={!!conv.view.conversation.shared} onChanged={() => conv.refresh()} />}
           {hosted && <span className="shrink-0 text-xs text-muted-foreground">In {hostPlace(hosted)}</span>}
           {everyone && owner && owner !== viewer && <span className="shrink-0 text-xs text-muted-foreground">{owner}'s chat</span>}
           {turns.length > 0 && (
@@ -608,7 +629,9 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
             </button>
           )}
         </div>
+        {headerActions && <div className="flex shrink-0 items-center gap-1">{headerActions}</div>}
       </header>
+      )}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <div
           className="jamie-workspace"
@@ -708,7 +731,7 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
                 {rename.isError && <Notice tone="error">{errorText(rename.error)}</Notice>}
                 {stop.isError && <Notice tone="error">{errorText(stop.error)}</Notice>}
                 {refusal && <Notice tone={refusal.kind === "error" ? "error" : "warn"}>{refusal.text}</Notice>}
-                {!unreadable && !hosted && !draft && pageCards > 0 && <TestChanges count={pageCards} onTest={testChanges} />}
+                {!embedded && !unreadable && !hosted && !draft && pageCards > 0 && <TestChanges count={pageCards} onTest={testChanges} />}
                 {unreadable ? null : hosted ? (
                   <>
                     {fork.isError && <Notice tone="error">{errorText(fork.error)}</Notice>}
@@ -735,7 +758,7 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
                   </>
                 ) : (
                   <Composer
-                    placeholder={isEmptyMode ? NEW_CHAT_PLACEHOLDER : REPLY_PLACEHOLDER}
+                    placeholder={placeholderOverride ?? (isEmptyMode ? NEW_CHAT_PLACEHOLDER : REPLY_PLACEHOLDER)}
                     variant={isEmptyMode ? "centered" : "docked"}
                     popoverSide={isEmptyMode ? "bottom" : "top"}
                     draft={draft || !session ? NEW_CHAT : session}

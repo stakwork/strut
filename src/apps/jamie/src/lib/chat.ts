@@ -107,6 +107,33 @@ export function newConversationId(viewer: string, random: () => number = Math.ra
   return `${viewer}/${hex}`;
 }
 
+/** Which transport a Jamie thread uses:
+ *  - `"first-party"`: standalone `strut/jamie`, full `conversation/*` access.
+ *  - `"app"`: embedded in a package app, strictly scoped to that app's own
+ *    viewer-scoped orchestrator threads via `conversation/get { scope: "app" }`. */
+export type JamieTransport = "first-party" | "app";
+
+/** Default transport for the current host app (`client.app` or its name). */
+export function defaultJamieTransport(app?: string | { name?: string } | null): JamieTransport {
+  const name = typeof app === "string" ? app : app?.name;
+  return name === "strut/jamie" ? "first-party" : "app";
+}
+
+/** True when `conversation/get` answered that the session has no turns yet. */
+export function isConversationNotFoundError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  return /\bNo conversation\b/.test(msg);
+}
+
+/** A new app-scoped session id for an embedded Jamie instance: strut scopes it
+ *  server-side under `app/<app>/<viewer>/`, so a local id needs no viewer prefix. */
+export function newAppSessionId(prefix = "chat", random: () => number = Math.random): string {
+  let hex = "";
+  for (let i = 0; i < 12; i++) hex += Math.floor(random() * 16).toString(16);
+  const clean = prefix.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "chat";
+  return `${clean}-${hex}`;
+}
+
 /** The composer's unsent text, kept per viewer (`useAppState`; a framed page
  *  has no browser storage) under `draft:<slot>`: a conversation's id, or
  *  `NEW_CHAT` for the new chat, which every New chat shares. */

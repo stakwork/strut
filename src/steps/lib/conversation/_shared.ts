@@ -35,12 +35,13 @@ export function adminPageCall(ctx: { app?: AppRef; nested?: true; path?: string;
 
 export function requireConversations(
   ctx: { services?: unknown; app?: AppRef; nested?: true; actor?: string; path?: string; workflow?: string },
-  ask: { type?: string; everyone?: boolean; list?: boolean } = {},
+  ask: { type?: string; everyone?: boolean; list?: boolean; getAppScoped?: boolean } = {},
 ): {
   conversations: ConversationsCapability;
   viewer: ConversationViewer;
 } {
-  if (ctx.app && !isFirstParty(ctx.app) && !(ask.list && ctx.actor)) {
+  const appScoped = !!ctx.app && !isFirstParty(ctx.app) && !!ask.getAppScoped && !!ctx.actor && !ask.everyone;
+  if (ctx.app && !isFirstParty(ctx.app) && !(ask.list && ctx.actor) && !appScoped) {
     throw new Error("conversation/* steps are not available to an app's page (strut's own app gets them: plans/jamie-app.md §3); a page may ask conversation/list for its viewer's own chats");
   }
   const conversations = (ctx.services as { conversations?: ConversationsCapability } | undefined)?.conversations;
@@ -52,6 +53,12 @@ export function requireConversations(
       `${ask.type ?? "conversation/*"} { everyone } is an admin's: only strut's own page, shown to an admin of this server, reads every person's conversations (plans/jamie-app.md §2.3)`,
     );
   }
-  const viewer: ConversationViewer = ctx.app ? { actor: ctx.actor!, person: true } : ctx.actor ? { actor: ctx.actor } : {};
+  const viewer: ConversationViewer = appScoped
+    ? { actor: ctx.actor!, person: true, app: ctx.app!.name }
+    : ctx.app
+      ? { actor: ctx.actor!, person: true }
+      : ctx.actor
+        ? { actor: ctx.actor }
+        : {};
   return { conversations, viewer: ask.everyone ? { ...viewer, everyone: true } : viewer };
 }

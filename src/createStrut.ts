@@ -115,7 +115,7 @@ import type { AppManifest } from "./apps/manifest.js";
 import type { GraphReader } from "./graph/search.js";
 import { isFirstParty, knowsActor, type AppRef, type PublicVia, type PreparedJob, type StartedBy, type WakeMark } from "./core.js";
 import { WAKE_MAX, artifactsOf, createWakes, parseWakeDoor, replyOf, unmarked, type WakeEnd, type WakeOutcome } from "./wake.js";
-import { createConversations, isConversationFlow, outsideConversations, type ConversationStart, type ConversationViewer } from "./conversations.js";
+import { createConversations, isAppConversation, isConversationFlow, outsideConversations, type ConversationStart, type ConversationViewer } from "./conversations.js";
 import { createVerifier, type Verifier, type VerifyResult } from "./verify.js";
 import { recordCaused } from "./work.js";
 import { CLAIMS_OFF, type ClaimsBlock } from "./claims-schemas.js";
@@ -10974,7 +10974,7 @@ export async function createStrut<TServices = unknown>(
         : extra?.origin === "peer"
           ? peerSessionId(session, extra.peerPerson ? extra.actor : undefined, extra.continues)
           : session;
-    const conversation = opened && isConversationFlow(flow) && !outsideConversations(opened) && !idProblem(opened) ? opened : undefined;
+    const conversation = opened && isConversationFlow(flow) && (!outsideConversations(opened) || isAppConversation(opened)) && !idProblem(opened) ? opened : undefined;
     let principal = extra?.principal;
     // A public run counts against the caps while it is in flight — its
     // launch admitted it already; a resume of one is counted again here.

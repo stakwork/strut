@@ -57,7 +57,7 @@ import type { Flow, PreparedJob, RunAttachment, RunEvent, RunSummary, WakeMark }
 import { pastCut } from "./job-case.js";
 import { jobRoot, readJobRecord, withLock, type JobRun } from "./jobs.js";
 import { briefOf, listProposals, proposalsRoot, type Proposal, type ProposalBrief } from "./proposals.js";
-import { APP_NAMESPACE, PEER_NAMESPACE, PUBLIC_NAMESPACE, encodeId, hostOfSession, idProblem, type SessionStore, type SessionTurn } from "./session-store.js";
+import { APP_NAMESPACE, PEER_NAMESPACE, PUBLIC_NAMESPACE, appSessionPrefix, encodeId, hostOfSession, idProblem, type SessionStore, type SessionTurn } from "./session-store.js";
 import { flowCacheTtl } from "./steps/core/agent.js";
 import { enrichRunConcepts, runConcepts, type RunConcept } from "./run-concepts.js";
 import type { ConceptSources } from "./concept-sources.js";
@@ -99,6 +99,13 @@ export function isConversationFlow(flow: Pick<Flow, "params"> | null | undefined
  *  run's (`public/…`, plans/paid-runs.md §6). */
 export function outsideConversations(id: string): boolean {
   return id.startsWith(PEER_NAMESPACE) || id.startsWith(APP_NAMESPACE) || id.startsWith(PUBLIC_NAMESPACE);
+}
+
+/** An embedded package app's own orchestrator thread (`app/<app>/<viewer>/…`):
+ *  indexed for live `conversation/get` within that app and viewer alone,
+ *  never listed in the viewer's main inbox, `everyone`, shared or dream logs. */
+export function isAppConversation(id: string): boolean {
+  return id.startsWith(APP_NAMESPACE);
 }
 
 /** The title a first message gives: Hive's leading `@<workspace>` line
@@ -620,6 +627,9 @@ export interface ConversationViewer {
    *  they read is not made theirs, its row is the record's (never unread),
    *  and every proposal made in it shows. `update` refuses it. */
   everyone?: true;
+  /** A non-first-party app's scoped read: restricted strictly to sessions
+   *  under `app/<app>/<viewer>/` created by that app's own orchestrator runs. */
+  app?: string;
 }
 
 export interface ConversationListQuery {
@@ -951,6 +961,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
    *  row (when it is or was shared), the day log of its `updatedAt`. */
   const written = async (rec: ConversationRecord, seen: readonly string[] = [], wasShared = false) => {
     revs.set(rec.id, rec.rev);
+    if (isAppConversation(rec.id)) return;
     await logChanges(rec.updatedAt.slice(0, 10), [rec.id]);
     await refreshViewers(rec, seen);
     if (rec.shared || wasShared) await putShared(rec);
@@ -1037,7 +1048,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       const byDay = new Map<string, string[]>();
       for (const n of await readdir(join(root, "sessions")).catch(() => [] as string[])) {
         const rec = n.endsWith(".json") ? await readRecord(decodeURIComponent(n.slice(0, -".json".length))) : null;
-        if (rec) byDay.set(rec.updatedAt.slice(0, 10), [...(byDay.get(rec.updatedAt.slice(0, 10)) ?? []), rec.id]);
+        if (rec && !isAppConversation(rec.id)) byDay.set(rec.updatedAt.slice(0, 10), [...(byDay.get(rec.updatedAt.slice(0, 10)) ?? []), rec.id]);
       }
       for (const [day, ids] of byDay) await logChanges(day, ids);
       await writeJson(loggedFile, { at: new Date().toISOString() });
@@ -1046,8 +1057,11 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       throw err;
     }));
 
-  const canRead = (rec: ConversationRecord, by: ConversationViewer) =>
-    !!by.all || !!by.everyone || rec.viewers.includes(keyOf(by)) || !!rec.shared || isOwn(rec.id, by.actor);
+  const canRead = (rec: ConversationRecord, by: ConversationViewer) => {
+    if (by.app) return isAppConversation(rec.id) && !!by.actor && rec.id.startsWith(appSessionPrefix(by.app, by.actor));
+    if (isAppConversation(rec.id)) return !!by.all;
+    return !!by.all || !!by.everyone || rec.viewers.includes(keyOf(by)) || !!rec.shared || isOwn(rec.id, by.actor);
+  };
 
   /** A row as an admin's Everyone shows it: the record's facts, who
    *  started it (a row from before that was kept: whose id it is under),
@@ -1079,6 +1093,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
    *  (a shared conversation they opened, their own id). An admin's
    *  Everyone reads it as it is: never added, nothing of theirs on it. */
   const entryOf = async (rec: ConversationRecord, by: ConversationViewer): Promise<ConversationListItem> => {
+    if (isAppConversation(rec.id)) return itemOf(factsOf(rec));
     if (by.everyone) return everyoneItem(factsOf(rec));
     const key = keyOf(by);
     if (!rec.viewers.includes(key) && !by.all) {
