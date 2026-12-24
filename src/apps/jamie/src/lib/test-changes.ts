@@ -17,6 +17,11 @@ export function testChangesPrompt(chat: string, usd: number): string {
   return `Test the page changes from the chat ${chat} on past work: the pages without them against the pages with them. Spend up to $${usd}.`;
 }
 
+/** The bar's label for how many knowledge graph changes are in the chat. */
+export function testChangesLabel(count: number): string {
+  return count === 1 ? "Test this knowledge graph change" : `Test ${count} knowledge graph changes`;
+}
+
 /** An amount a person typed, as dollars: positive, at most two decimals; else null. */
 export function amountOf(text: string): number | null {
   const n = Number(text.trim().replace(/^\$/, ""));

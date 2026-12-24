@@ -6,7 +6,7 @@
 // reading someone else's), naming the chat whose cards are tested.
 import { useState } from "react";
 import { FlaskConical, Loader2 } from "lucide-react";
-import { amountOf } from "../lib/test-changes";
+import { amountOf, testChangesLabel } from "../lib/test-changes";
 import { errorText } from "./bits";
 
 export function TestChanges({ count, onTest }: { count: number; onTest: (usd: number) => Promise<void> }) {
@@ -33,7 +33,7 @@ export function TestChanges({ count, onTest }: { count: number; onTest: (usd: nu
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border bg-muted/40 px-3 py-2 text-xs">
         <FlaskConical className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 text-muted-foreground">
-          {count === 1 ? "A page change in this chat" : `${count} page changes in this chat`}
+          {testChangesLabel(count)}
         </span>
         {open ? (
           <span className="flex items-center gap-2">

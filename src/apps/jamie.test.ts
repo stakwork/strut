@@ -30,7 +30,7 @@ import { appKey, artifactDownloadLink, artifactLink, artifactShareUrl, cardWord,
 import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, holdRows, isJobRunning, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
 import { CLEAR_P, SHIFT_WORDS, fisherP, headlineOf, shareText, shiftOf, testTotals } from "./jamie/src/lib/test-result.js";
 import { keepPages, keptLine, rulePage } from "./jamie/src/lib/keep.js";
-import { amountOf, isPageCard, testChangesPrompt } from "./jamie/src/lib/test-changes.js";
+import { amountOf, isPageCard, testChangesLabel, testChangesPrompt } from "./jamie/src/lib/test-changes.js";
 import { makeSentPrdRecord, newerSentPrdRecord, parseSentPrdRecord, prdHasNewAsk, prdSentStateKey, PRD_SENT_TTL_MS, readSentPrd, sentPrdCovers, staleSentPrds, writeSentPrd, type MinimalStorage } from "./jamie/src/lib/prd-sent.js";
 import type { Prd } from "../../kit/src/folds/prd.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
@@ -2946,5 +2946,11 @@ describe("test these changes: a chat's page cards, and what Jamie is asked", () 
   it("names the chat and the amount the person gave", () => {
     assert.equal(testChangesPrompt("ann/chat-1", 5), "Test the page changes from the chat ann/chat-1 on past work: the pages without them against the pages with them. Spend up to $5.");
     assert.deepEqual(["5", "$7.5", " 12 ", "0", "-3", "abc", ""].map(amountOf), [5, 7.5, 12, null, null, null, null]);
+  });
+
+  it("labels singular and plural knowledge graph changes", () => {
+    assert.equal(testChangesLabel(1), "Test this knowledge graph change");
+    assert.equal(testChangesLabel(2), "Test 2 knowledge graph changes");
+    assert.equal(testChangesLabel(5), "Test 5 knowledge graph changes");
   });
 });
