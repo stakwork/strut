@@ -483,7 +483,15 @@ index. A change in this area updates this file, not AGENTS.md.
   call naming another is refused before anyone is asked; else the page is
   written and `about_failed` says which was not linked. `Dream` says what an
   event and a goal are, and each goes on a page under `Recent Events` or
-  `Goals` where the tree has one. What should stay private is not sent to the
+  `Goals` where the tree has one. **A goal is a person's to say** (ruled
+  2026-12-24): the dream writes one only when a person says what the work is
+  for, never from pieces of work that seem to serve one end, since an hour's
+  material shows it a feature and the first dreams of a server wrote a goal
+  per feature. What one piece of work could finish is work under a goal; a
+  goal links its work and never retells how it stands, which is on the
+  record and goes stale anywhere else; one that is a single piece of work
+  goes. No count is fixed, in the pages or in a step: a small team names a
+  few and a large one dozens. What should stay private is not sent to the
   graph: the dream has no rule of its own about it.
 
   **The dream deletes only in its own tree** (ruled 2026-12-23).
@@ -1142,8 +1150,8 @@ index. A change in this area updates this file, not AGENTS.md.
   dream goes on unless a person has set that schedule. A root is a short page put back
   on every start, and what is learned goes under it. Either comes with the
   same two pages under it, one set of files (`src/concepts/memory/`) naming
-  both roots as `parents`: `Goals` (a goal per Concept, pointing at the
-  apps, plans, jobs and pull requests that serve it) and `Recent Events`
+  both roots as `parents`: `Goals` (a goal per Concept, what the people here say the work is for,
+  linking the apps, plans, jobs and pull requests that serve it) and `Recent Events`
   (what happened, when, what it led to, what to do differently). They hang
   only under the root the same boot seeds (`ConceptSet.ownParents`): the
   root a server does not have is skipped without a warning, and a Concept a

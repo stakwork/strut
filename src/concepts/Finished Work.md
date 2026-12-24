@@ -19,11 +19,12 @@ their reason. Closed unmerged, or rejected, is the nearest thing here to a
 person saying no: look for what was wrong with it, in their reason first.
 When nothing says why, you do not know why.
 
-Look for several pieces of work that serve one end no goal names, for work
-that moves a goal on, for something made twice or made and thrown away,
-and for anything that changes how the next piece of work should go. Work
-that finished and landed as expected needs nothing written: it is found
-without a Concept.
+Look for work that serves a goal and is not linked to it yet, for something
+made twice or made and thrown away, and for anything that changes how the
+next piece of work should go. Work that finished and landed as expected
+needs nothing written: it is found without a Concept. Several pieces of
+work that serve one end no goal names are still only work: a goal is a
+person's to say.
 
 A job's record does not say whether the work is over. Judge a job by what it
 delivered and what a person decided about it: one with neither may still be

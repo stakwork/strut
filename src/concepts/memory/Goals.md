@@ -1,17 +1,26 @@
 ---
 name: Goals
-description: What the work here is for — one goal per Concept under it, each pointing at the apps, plans, jobs and pull requests that serve it.
+description: What the work here is for, as the people here say it — one goal per Concept under it, each linking the apps, plans, jobs and pull requests that serve it.
 parents:
   - Personal
   - Organization
 ---
 What the work here is for. Each Concept under this one is one goal: its
-description says the goal in a line, and its docs say where it stands and
-point at the apps, plans, jobs and pull requests under it, apps first.
+description says the goal in a line, and its docs say what it is for and
+link the apps, plans, jobs and pull requests that serve it, apps first.
 
-A goal says why pieces of work belong together. A single job or pull
-request is found without one, so there are a handful of goals, never a list
-of everything under way. One nobody is working toward any more says so.
+A goal is what the people here say the work is for. It outlasts any one
+piece of work: what a single feature, job or pull request could finish is
+work under a goal, never a goal. It is named for what changes for the
+people the work serves, not for what is built. Work either serves it or
+does not: one that all the work here serves sorts nothing, and is no goal
+either.
+
+A goal links to the work under it and does not retell it. How a job, a pull
+request or a plan stands is on its own record, which is right whenever it
+is read: a line about it here is wrong by the next day. There are as many
+goals as the people here would name, never a list of everything under way.
+One nobody is working toward any more says so.
 
 This Concept itself is strut's and is put back on every start: write under
 it, never on it.
