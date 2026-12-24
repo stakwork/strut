@@ -26,9 +26,12 @@
  * ontology seed (`registry.ts`), add-only, once per version of the seed
  * (its `Migration` stamp).
  *
- * `close()` lets the queued writes and the reads in hand end, refuses what
- * is asked after, then folds the WAL in: a read running beside a CHECKPOINT,
- * or on a connection as it closes, crashes the addon and the process with it.
+ * A read running beside a CHECKPOINT, or on a connection as it closes,
+ * crashes the addon and the process with it. So the engine's automatic
+ * checkpoint, which runs inside a COMMIT beside whatever is reading, is off
+ * once the file is open: the handle folds the WAL in itself, in the writes'
+ * queue, with the reads held (`foldLog`). `close()` lets the queued writes
+ * and the reads in hand end, refuses what is asked after, then folds it in.
  *
  * A failed statement inside a transaction ENDS it (the engine rolls back
  * and the next statement would run auto-commit), so a transaction that saw
@@ -69,9 +72,19 @@ export interface ReadOnlyHandle {
 }
 
 export interface ReadOnlyOptions {
-  /** `Connection.setQueryTimeout`: a statement running longer is cancelled. */
+  /** `Connection.setQueryTimeout`: a statement running longer is cancelled.
+   *  Default `READ_ONLY_TIMEOUT_MS`: one that never ended would keep the WAL
+   *  from being folded in. */
   queryTimeoutMs?: number;
 }
+
+const READ_ONLY_TIMEOUT_MS = 60_000;
+/** The WAL's size from which it is folded into the file: the engine's own
+ *  default for its automatic checkpoint. */
+const CHECKPOINT_BYTES = 16 * 1024 * 1024;
+/** How long new reads are held for the ones in hand to end before that is put
+ *  off (`foldLog`); twice as long each time it has been. */
+const CHECKPOINT_PATIENCE_MS = 100;
 
 export interface LadybugHandle {
   readonly path: string;
@@ -107,6 +120,8 @@ export interface OpenOptions {
   extensionDir?: string;
   /** Where the pinned copies come from and go (tests). */
   pinned?: PinnedOptions;
+  /** The WAL's size from which it is folded into the file (tests). Default 16 MB. */
+  checkpointBytes?: number;
 }
 
 export const REQUIRED_EXTENSIONS = EXTENSION_NAMES;
@@ -706,18 +721,43 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
   const db = new lbug.Database(path, 0, true, false, ladybugMaxDbSize());
   const readConn = new lbug.Connection(db);
   const writeConn = new lbug.Connection(db);
-  // Every read, on any connection, is counted while it runs, so `close` can
-  // let the last one end: a read beside a CHECKPOINT, or on a connection as it
-  // closes, is a segfault in the addon that ends the whole process.
+  // Every read, on any connection, is counted while it runs, so a checkpoint
+  // and `close` can let the last one end: a read beside a CHECKPOINT, or on a
+  // connection as it closes, is a segfault in the addon that ends the whole
+  // process.
   const reading = new Set<Promise<unknown>>();
   let readsRefused = false;
-  const counted = <T>(fn: () => Promise<T>): Promise<T> => {
-    if (readsRefused) return Promise.reject(new Error("the graph is closing"));
+  let held: Promise<void> | undefined;
+  const counted = async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (held) {
+      const asked = performance.now();
+      while (held) await held;
+      waited("ladybug-reads", performance.now() - asked);
+    }
+    if (readsRefused) throw new Error("the graph is closing");
     const p = fn();
     const done = () => void reading.delete(p);
     reading.add(p);
     p.then(done, done);
     return p;
+  };
+  /** Runs `rewrite` with no read beside it: new ones are held until it is
+   *  done, those in hand get `patience` ms to end. False, and nothing run,
+   *  when they did not. */
+  const alone = async (rewrite: () => Promise<unknown>, patience = 2 ** 31 - 1): Promise<boolean> => {
+    let letGo!: () => void;
+    held = new Promise((r) => (letGo = r));
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const late = new Promise<false>((r) => (timer = setTimeout(r, patience, false)));
+      const ended = await Promise.race([Promise.allSettled([...reading]).then(() => true), late]);
+      if (ended) await rewrite();
+      return ended;
+    } finally {
+      clearTimeout(timer);
+      held = undefined;
+      letGo();
+    }
   };
   const onRead = queryOn(readConn);
   const plain: Query = (cypher, params) => counted(() => onRead(cypher, params));
@@ -758,24 +798,63 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
         );
       }
     }
-    for (const ddl of [...ddlStatements(), ...MIGRATIONS]) await write(ddl);
+    // While the file opens the engine still checkpoints by itself: an index
+    // build relies on it (its COPY leaves the rows out of the WAL). A slow
+    // read's EXPLAIN is nothing the open waits for, so each write runs alone.
+    const openWrite: Query = async (cypher, params) => {
+      let rows: Row[] = [];
+      await alone(async () => (rows = await write(cypher, params)));
+      return rows;
+    };
+    for (const ddl of [...ddlStatements(), ...MIGRATIONS]) await openWrite(ddl);
     // Before the migrations: they write to nodes a stale index fails on.
-    const stampFts = await dropStaleFts(read, write, unclean);
-    await renameCoreColumns(read, write);
-    await addSchemaRuleColumns(read, write);
-    await moveToNamespaces(read, write);
-    await addDeletedSpan(read, write);
-    await writeEdgeRows(read, write);
-    await searchTextOneLine(read, write);
+    const stampFts = await dropStaleFts(read, openWrite, unclean);
+    await renameCoreColumns(read, openWrite);
+    await addSchemaRuleColumns(read, openWrite);
+    await moveToNamespaces(read, openWrite);
+    await addDeletedSpan(read, openWrite);
+    await writeEdgeRows(read, openWrite);
+    await searchTextOneLine(read, openWrite);
     const have = new Set((await read(`CALL SHOW_INDEXES() RETURN index_name`)).map((r) => String(r["index_name"]))); // `_PK` rows included; harmless
-    for (const [name, call] of indexCalls()) if (!have.has(name)) await write(call);
-    if (stampFts) await write("MERGE (m:Migration {migration_id: $id}) ON CREATE SET m.executed_at = $now", { id: FTS_REBUILT_MIGRATION, now: Date.now() });
+    for (const [name, call] of indexCalls()) if (!have.has(name)) await openWrite(call);
+    if (stampFts) await openWrite("MERGE (m:Migration {migration_id: $id}) ON CREATE SET m.executed_at = $now", { id: FTS_REBUILT_MIGRATION, now: Date.now() });
     rmSync(ftsStale, { force: true });
-    await seedOnce(read, write);
+    await seedOnce(read, openWrite);
+    await openWrite("CALL auto_checkpoint=false");
 
     let queue: Promise<unknown> = Promise.resolve();
     let closed = false;
     let ended: Promise<void> | undefined;
+    const checkpointBytes = opts.checkpointBytes ?? CHECKPOINT_BYTES;
+    let due = checkpointBytes;
+    let patience = CHECKPOINT_PATIENCE_MS;
+    let putOff = false;
+    /** The WAL folded into the file once it is `due`, after each write and
+     *  before the next: no write runs then, so none waits on a read this
+     *  holds. A read that runs on (the model's own query may take a minute)
+     *  does not hold up the others: the checkpoint is put off until it has
+     *  ended, and is more patient each time, so reads that overlap without
+     *  end cannot keep it off for good. */
+    const foldLog = async (): Promise<void> => {
+      if (closed || putOff) return;
+      const size = statSync(`${path}.wal`, { throwIfNoEntry: false })?.size ?? 0;
+      if (size < due) return;
+      const inHand = Promise.allSettled([...reading]);
+      try {
+        if (await alone(() => write("CHECKPOINT"), patience)) {
+          due = checkpointBytes;
+          patience = CHECKPOINT_PATIENCE_MS;
+        } else {
+          patience = Math.min(patience * 2, READ_ONLY_TIMEOUT_MS);
+          putOff = true;
+          void inHand.then(() => (putOff = false));
+        }
+      } catch (err) {
+        // The writes are in the WAL. A failed one can leave pages in the file, so not again at once.
+        due = size + checkpointBytes;
+        console.warn(`[graph] checkpoint failed: ${String(err).split("\n")[0]}`);
+      }
+    };
     const exclusive = <T>(fn: (w: Query) => Promise<T>): Promise<T> => {
       if (closed) return Promise.reject(new Error("the graph is closing"));
       const queued = performance.now();
@@ -785,7 +864,7 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
         return fn(write);
       };
       const next = queue.then(run, run);
-      queue = next.catch(() => undefined);
+      queue = next.then(foldLog, foldLog);
       return next;
     };
     const handle: LadybugHandle = {
@@ -823,7 +902,7 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
         // Its own connection, so the transaction never wraps the handle's
         // other reads; the extensions are the Database's, already loaded.
         const conn = new lbug.Connection(db);
-        if (ro_opts.queryTimeoutMs) conn.setQueryTimeout(ro_opts.queryTimeoutMs);
+        conn.setQueryTimeout(ro_opts.queryTimeoutMs ?? READ_ONLY_TIMEOUT_MS);
         const raw = timed(queryOn(conn), plain);
         const readOnlyTx = <T>(fn: () => Promise<T>): Promise<T> =>
           counted(async () => {

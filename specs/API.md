@@ -1191,7 +1191,7 @@ peer's credential. A sample (`PulseSample`; times in ms, sizes in bytes):
   wake waiting for their turn.
 - `waits`: per named queue, how many waited 1 ms or more, how long in all,
   the longest — `package-writes`, `projector`, `public-runs`,
-  `public-tools`, `wake`, `ladybug-writes`.
+  `public-tools`, `wake`, `ladybug-writes`, `ladybug-reads`.
 - `graph`: every statement on either backend, grouped by its Cypher with
   literal values stripped: the 10 that took longest in the second, and
   the 3 slowest statements in full. One over 200 ms is EXPLAINed once (on
