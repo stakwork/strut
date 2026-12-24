@@ -2,8 +2,9 @@
 // label as a tooltip, a quiet notice line, a copy button, a chat title
 // edited in place, and what a tap opened brought into view on a phone.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, ExternalLink, MapPin } from "lucide-react";
 import { cn } from "@/lib/utils";
+import type { placeOf } from "../lib/embed";
 import type { Tone } from "../lib/jobs";
 
 /** Narrower than this (a phone, or a host's side panel open beside the
@@ -180,5 +181,26 @@ export function RenameInput({ initial, onDone }: { initial: string; onDone: (tit
       }}
       className="relative z-10 min-w-0 flex-1 rounded border bg-background px-1 text-base outline-none focus:ring-1 md:text-sm focus:ring-ring"
     />
+  );
+}
+
+/** Where in the app around it the person is (`JamieEmbed`'s `place`). */
+export function PlaceChip({ place, className }: { place: NonNullable<ReturnType<typeof placeOf>>; className?: string }) {
+  return (
+    <span title={place.line} data-testid="jamie-place" className={cn("inline-flex max-w-full items-center gap-1.5 rounded-full border bg-muted/60 px-2.5 py-0.5 text-xs text-muted-foreground", className)}>
+      <MapPin className="size-3 shrink-0" />
+      <span className="truncate font-medium text-foreground">{place.label}</span>
+      {place.detail && <span className="truncate">· {place.detail}</span>}
+    </span>
+  );
+}
+
+/** Beside what the person decides in Jamie alone (`useOpenInJamie`). */
+export function OpenInJamie({ onOpen }: { onOpen: () => void }) {
+  return (
+    <button type="button" onClick={onOpen} data-testid="open-in-jamie" className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-muted">
+      <ExternalLink className="size-3" />
+      Open in Jamie
+    </button>
   );
 }

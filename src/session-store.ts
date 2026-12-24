@@ -127,6 +127,17 @@ export function actorSegment(actor: string): string {
   return actor.length <= 40 && SEGMENT_RE.test(actor) ? actor : `u${createHash("sha256").update(actor).digest("hex").slice(0, 16)}`;
 }
 
+/** Prefix for sessions opened by a non-first-party app (`app/<name>/<viewer>/`). */
+export function appSessionPrefix(app: string, actor?: string): string {
+  return `${APP_NAMESPACE}${app}/${actor ? `${actorSegment(actor)}/` : ""}`;
+}
+
+/** The app `viewer`'s chat `id` is in (`app/<name>/<viewer>/…`), or undefined. */
+export function appOfSession(id: string, viewer: string): string | undefined {
+  const end = id.startsWith(APP_NAMESPACE) ? id.indexOf(`/${actorSegment(viewer)}/`, APP_NAMESPACE.length) : -1;
+  return end > 0 ? id.slice(APP_NAMESPACE.length, end) : undefined;
+}
+
 /** Where a session `id` opens in a run an APP launched (`ctx.app`): under
  *  `app/<name>/<viewer>/`, so a page — code a model wrote — never opens a
  *  thread that is not its viewer's in this app: the person's own
@@ -141,7 +152,7 @@ export function appSessionId(id: string, app: string, actor?: string, job?: stri
   if (job && id === job) return id;
   if (firstParty && actor && (id === actor || id.startsWith(`${actor}/`))) return id;
   if (firstParty && actor && continues && id === continues) return id;
-  const prefix = `${APP_NAMESPACE}${app}/${actor ? `${actorSegment(actor)}/` : ""}`;
+  const prefix = appSessionPrefix(app, actor);
   return id.startsWith(prefix) ? id : `${prefix}${id}`;
 }
 

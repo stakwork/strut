@@ -19,7 +19,8 @@ import { Input } from "@/components/ui/input";
 import { pastedLines, secretAlreadySet, secretPrompt } from "../lib/jobs";
 import { modelParams, sendRefusal } from "../lib/chat";
 import { jobViewQuery, useModelPick } from "../hooks";
-import { IconButton, Notice, errorText } from "./bits";
+import { useOpenInJamie } from "../viewer";
+import { IconButton, Notice, OpenInJamie, errorText } from "./bits";
 
 type State = { kind: "idle" | "busy" | "sent" } | { kind: "failed"; error: string; already?: boolean };
 
@@ -32,6 +33,7 @@ export function SecretBox({ name, job, workflow, conversation, tell: tellChat }:
   const [whole, setWhole] = useState<string | null>(null);
   const [state, setState] = useState<State>({ kind: "idle" });
   const picker = useRef<HTMLInputElement>(null);
+  const openInJamie = useOpenInJamie();
 
   const keep = (text: string, label: string) => {
     setValue(text);
@@ -103,6 +105,15 @@ export function SecretBox({ name, job, workflow, conversation, tell: tellChat }:
     await tell(false);
   };
 
+  if (openInJamie) {
+    return (
+      <div className="flex items-center gap-1.5 rounded-md border bg-muted/30 p-2" data-testid="secret-box">
+        <KeyRound className="size-3.5 shrink-0 text-amber-600" />
+        <span className="min-w-0 flex-1 truncate font-mono text-xs font-medium">{name}</span>
+        <OpenInJamie onOpen={openInJamie} />
+      </div>
+    );
+  }
   if (state.kind === "sent") {
     return (
       <p className="flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-300" data-testid="secret-sent">

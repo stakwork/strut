@@ -76,13 +76,17 @@ export interface RunLaunchQuery {
   attachments?: AttachmentInput[];
   /** The conversation a JOB turn belongs to (`POST …/run { conversation }`,
    *  plans/jamie-app.md §1.2): its wake goes there when the turn ends.
-   *  Strut's own app alone names one, and only one its viewer may
-   *  continue (§2.2): a captcha's answer is a job turn the page launches. */
+   *  A page names one: strut's own app one its viewer may continue (§2.2),
+   *  a package's one of its own chats with them. A captcha's answer is a
+   *  job turn the page launches. */
   conversation?: string;
   /** A new chat's first turn: the graph node the chat is about, linked as
    *  the person when strut writes the chat's record (src/about.ts). A
    *  page's own call alone; a chat already on file keeps its links. */
   about?: string;
+  /** Wake the chat this turn is in when a job it starts ends (src/wake.ts):
+   *  a package page's to ask for. Strut's own app always does. */
+  wake?: boolean;
 }
 
 /** Who is launching, and for what — from the calling step's context. */

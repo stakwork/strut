@@ -12,3 +12,10 @@ export const useViewer = () => useContext(ViewerContext);
 export const ReadOnlyContext = createContext(false);
 
 export const useReadOnly = () => useContext(ReadOnlyContext);
+
+/** Inside another app (./components/JamieEmbed), whose page strut lets decide
+ *  nothing for the person: opens this chat in Jamie, where they decide a
+ *  proposal, set a secret or merge. Null in Jamie itself. */
+export const OpenInJamieContext = createContext<(() => void) | null>(null);
+
+export const useOpenInJamie = () => useContext(OpenInJamieContext);

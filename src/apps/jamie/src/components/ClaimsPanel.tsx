@@ -15,7 +15,8 @@ import { cn } from "@/lib/utils";
 import { checkWords, sortClaims } from "../lib/jobs";
 import { evidenceOf, type FileRun } from "../lib/artifacts";
 import type { LedgerClaim } from "../lib/types";
-import { Notice, errorText } from "./bits";
+import { Notice, OpenInJamie, errorText } from "./bits";
+import { useOpenInJamie } from "../viewer";
 
 export const PILL: Record<LedgerClaim["status"], string> = {
   supported: "bg-emerald-500/10 text-emerald-700 ring-emerald-500/20 dark:text-emerald-300",
@@ -35,6 +36,7 @@ const HINT: Record<LedgerClaim["status"], string> = {
 export function ClaimsPanel({ job, claims, run }: { job: string; claims: LedgerClaim[]; run: FileRun }) {
   const client = useStrutClient();
   const qc = useQueryClient();
+  const openInJamie = useOpenInJamie();
   const [verifying, setVerifying] = useState<string | null>(null);
   const [note, setNote] = useState<{ tone: "muted" | "error"; text: string } | null>(null);
   const { updates } = useJobUpdates(job, { enabled: verifying !== null });
@@ -67,10 +69,14 @@ export function ClaimsPanel({ job, claims, run }: { job: string; claims: LedgerC
       <div className="flex items-center gap-2 border-b px-3 py-2">
         <ShieldCheck className="size-3.5 text-muted-foreground" />
         <span className="flex-1 text-sm font-medium">What it must do</span>
-        <Button size="sm" variant="outline" className="h-7" disabled={verifying !== null} onClick={() => void verify()}>
-          {verifying ? <Loader2 className="animate-spin" /> : null}
-          {verifying ? `Verifying${verdicts.length ? ` · ${verdicts.length}` : ""}…` : "Verify"}
-        </Button>
+        {openInJamie ? (
+          <OpenInJamie onOpen={openInJamie} />
+        ) : (
+          <Button size="sm" variant="outline" className="h-7" disabled={verifying !== null} onClick={() => void verify()}>
+            {verifying ? <Loader2 className="animate-spin" /> : null}
+            {verifying ? `Verifying${verdicts.length ? ` · ${verdicts.length}` : ""}…` : "Verify"}
+          </Button>
+        )}
       </div>
       <ul className="divide-y">
         {sortClaims(claims).map((c) => (

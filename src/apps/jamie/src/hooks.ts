@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { APP_STATE_STEP, filesData, useAppState, useStrutClient, type StrutClient } from "@strut/kit";
-import { DEFAULT_EFFORT, draftKey, draftOf, draftText, modelParams, sentModel, staleDrafts, validEffort, type Draft } from "./lib/chat";
+import { DEFAULT_EFFORT, draftKey, draftOf, draftText, isConversationNotFoundError, modelParams, sentModel, staleDrafts, validEffort, type Draft } from "./lib/chat";
 import { staleSentPrds } from "./lib/prd-sent";
 import { conversationJobIds } from "./lib/trace";
 import type { AccountLinks, AgentList, AgentModelList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, JobView, LinkOffer, ModelCatalog, ProposalList } from "./lib/types";
@@ -46,6 +46,18 @@ export function useConversationList(opts: { archived?: boolean; q?: string; limi
   });
 }
 
+/** The app's own chats with its viewer, newest first (`scope: "app"`), and
+ *  who the viewer is: what a thread inside another app lists. */
+export function useAppChats(enabled: boolean) {
+  const client = useStrutClient();
+  return useQuery({
+    queryKey: ["assistant", "list", "app"] as const,
+    queryFn: () => client.run<ConversationList>("conversation/list", { scope: "app", limit: PAGE }),
+    refetchInterval: LIST_INTERVAL_MS,
+    enabled,
+  });
+}
+
 /** Pending proposals waiting on the viewer's approval (`proposal/list`). */
 export function usePendingProposals(enabled = true) {
   const client = useStrutClient();
@@ -76,9 +88,10 @@ export function useUpdateConversation() {
  * changes past the `rev` we have — a turn launched or settled — at most a
  * call a second, none while the page is hidden. `older` are the turns paged
  * in before the newest `PAGE` (settled, read once). `everyone`: an admin
- * reading it as a reader (plans/jamie-app.md §2.3).
+ * reading it as a reader (plans/jamie-app.md §2.3). `embedded`: inside
+ * another app, whose page reads its own chats alone (`scope: "app"`).
  */
-export function useConversation(session: string | null, everyone = false) {
+export function useConversation(session: string | null, everyone = false, embedded = false) {
   const client = useStrutClient();
   const [view, setView] = useState<ConversationView | null>(null);
   const [error, setError] = useState<Error | null>(null);
@@ -110,7 +123,7 @@ export function useConversation(session: string | null, everyone = false) {
           const v = await client.run<ConversationView>("conversation/get", {
             session,
             limit: PAGE,
-            ...(everyone ? { everyone: true } : {}),
+            ...(embedded ? { scope: "app" } : everyone ? { everyone: true } : {}),
             ...(first || rev.current === undefined ? {} : { wait: WAIT_MS, since: rev.current }),
           });
           if (stop) return;
@@ -133,7 +146,7 @@ export function useConversation(session: string | null, everyone = false) {
     return () => {
       stop = true;
     };
-  }, [client, session, everyone, nudge]);
+  }, [client, session, everyone, embedded, nudge]);
 
   const loadOlder = useCallback(async () => {
     const before = older ? older.next : view?.next;
@@ -142,7 +155,12 @@ export function useConversation(session: string | null, everyone = false) {
     loadingOlderRef.current = true;
     setLoadingOlder(true);
     try {
-      const v = await client.run<ConversationView>("conversation/get", { session, limit: PAGE, before, ...(everyone ? { everyone: true } : {}) });
+      const v = await client.run<ConversationView>("conversation/get", {
+        session,
+        limit: PAGE,
+        before,
+        ...(embedded ? { scope: "app" } : everyone ? { everyone: true } : {}),
+      });
       if (activeKey.current !== key) return;
       setOlder((o) => ({ turns: [...(o?.turns ?? []), ...v.turns], ...(v.next !== undefined ? { next: v.next } : {}) }));
     } finally {
@@ -151,11 +169,13 @@ export function useConversation(session: string | null, everyone = false) {
         setLoadingOlder(false);
       }
     }
-  }, [client, session, everyone, older, view?.next]);
+  }, [client, session, everyone, embedded, older, view?.next]);
 
   return {
     view,
     error,
+    /** Embedded: a chat the app named that has no turn yet. */
+    notFound: embedded && !view && isConversationNotFoundError(error),
     /** Newest first: the followed page, then what was paged in. */
     turns: [...(view?.turns ?? []), ...(older?.turns ?? [])],
     hasOlder: older ? older.next !== undefined : view?.next !== undefined,
@@ -365,7 +385,7 @@ export function useConceptPage(name: string | undefined) {
 export function useSend() {
   const client = useStrutClient();
   return useMutation({
-    mutationFn: async (v: { session: string; prompt: string; context: Record<string, unknown>; model?: string; agent?: string; agentModel?: string; effort?: string; about?: string; files?: readonly File[] }) => {
+    mutationFn: async (v: { session: string; prompt: string; context: Record<string, unknown>; model?: string; agent?: string; agentModel?: string; effort?: string; about?: string; wake?: boolean; files?: readonly File[] }) => {
       const attachments = v.files?.length ? await filesData(v.files, client) : undefined;
       return client.run<{ runId: string }>("run/launch", {
         workflow: ASSISTANT,
@@ -375,6 +395,8 @@ export function useSend() {
         ...(attachments ? { attachments } : {}),
         // A new chat about a node: linked as strut writes the chat.
         ...(v.about ? { about: v.about } : {}),
+        // Inside another app: Jamie answers again when a job it started ends.
+        ...(v.wake ? { wake: true } : {}),
       });
     },
   });

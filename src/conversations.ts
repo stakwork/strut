@@ -57,7 +57,7 @@ import type { Flow, PreparedJob, RunAttachment, RunEvent, RunSummary, WakeMark }
 import { pastCut } from "./job-case.js";
 import { jobRoot, readJobRecord, withLock, type JobRun } from "./jobs.js";
 import { briefOf, listProposals, proposalsRoot, type Proposal, type ProposalBrief } from "./proposals.js";
-import { APP_NAMESPACE, PEER_NAMESPACE, PUBLIC_NAMESPACE, encodeId, hostOfSession, idProblem, type SessionStore, type SessionTurn } from "./session-store.js";
+import { APP_NAMESPACE, PEER_NAMESPACE, PUBLIC_NAMESPACE, appOfSession, appSessionPrefix, encodeId, hostOfSession, idProblem, type SessionStore, type SessionTurn } from "./session-store.js";
 import { flowCacheTtl } from "./steps/core/agent.js";
 import { enrichRunConcepts, runConcepts, type RunConcept } from "./run-concepts.js";
 import type { ConceptSources } from "./concept-sources.js";
@@ -94,11 +94,19 @@ export function isConversationFlow(flow: Pick<Flow, "params"> | null | undefined
   return typeof flow?.params?.["wake"] === "string";
 }
 
-/** Where a conversation never lives: a plain peer's relays (`peer/…`), an
- *  app's own threads (`app/…`, until the first-party tier, §3) and a public
- *  run's (`public/…`, plans/paid-runs.md §6). */
+/** Where a conversation never lives: a plain peer's relays (`peer/…`) and a
+ *  public run's (`public/…`, plans/paid-runs.md §6). */
 export function outsideConversations(id: string): boolean {
-  return id.startsWith(PEER_NAMESPACE) || id.startsWith(APP_NAMESPACE) || id.startsWith(PUBLIC_NAMESPACE);
+  return id.startsWith(PEER_NAMESPACE) || id.startsWith(PUBLIC_NAMESPACE);
+}
+
+/** A package app's own chat with a viewer (`app/<app>/<viewer>/…`): a record
+ *  like any other, listed by that app alone (`conversation/list { scope:
+ *  "app" }`) — never in the viewer's inbox, `everyone`, shared or the dream's
+ *  logs. Its viewer opens it by id in strut's own app too, to decide what
+ *  only a person decides there; its next message is said in its app. */
+export function isAppConversation(id: string): boolean {
+  return id.startsWith(APP_NAMESPACE);
 }
 
 /** The title a first message gives: Hive's leading `@<workspace>` line
@@ -349,6 +357,9 @@ export interface ConversationListItem extends Omit<ConversationEntry, "jobs" | "
    *  the host's name. Only that host takes a turn in it; a person forks it
    *  to continue. */
   host?: string;
+  /** A package app's own chat (`isAppConversation`): the app's name. Only
+   *  that app's page takes a turn in it; a person forks it to continue. */
+  app?: string;
 }
 
 /** A job as a list row shows it. */
@@ -620,6 +631,10 @@ export interface ConversationViewer {
    *  they read is not made theirs, its row is the record's (never unread),
    *  and every proposal made in it shows. `update` refuses it. */
   everyone?: true;
+  /** A package app's page asking for its OWN chats with this viewer
+   *  (`scope: "app"`): `list` and `get` see those under
+   *  `app/<app>/<viewer>/` and nothing else. */
+  app?: string;
 }
 
 export interface ConversationListQuery {
@@ -796,8 +811,8 @@ const nodesOf = (v: unknown): string[] => (typeof v === "string" ? (v ? [v] : []
 /** A host's conversation (`host/<name>/…`) is nobody's own: the host opened
  *  it, and it is listed for each person who took a turn in it. */
 const isOwn = (id: string, actor: string | undefined) => !!actor && !hostOfSession(id) && (id === actor || id.startsWith(`${actor}/`));
-/** The actor an id is under (`<actor>/…`): listed for them. None for a host's. */
-const ownerOf = (id: string) => (id.includes("/") && !hostOfSession(id) ? id.slice(0, id.indexOf("/")) : undefined);
+/** The actor an id is under (`<actor>/…`): listed for them. None for a host's or an app's. */
+const ownerOf = (id: string) => (id.includes("/") && !hostOfSession(id) && !isAppConversation(id) ? id.slice(0, id.indexOf("/")) : undefined);
 
 /** A record's facts, as a list row copies them. */
 type Facts = Omit<ConversationEntry, "archived" | "seenAt">;
@@ -951,6 +966,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
    *  row (when it is or was shared), the day log of its `updatedAt`. */
   const written = async (rec: ConversationRecord, seen: readonly string[] = [], wasShared = false) => {
     revs.set(rec.id, rec.rev);
+    if (isAppConversation(rec.id)) return;
     await logChanges(rec.updatedAt.slice(0, 10), [rec.id]);
     await refreshViewers(rec, seen);
     if (rec.shared || wasShared) await putShared(rec);
@@ -1012,16 +1028,17 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     (await readRecord(id)) ?? (idProblem(id) || outsideConversations(id) ? null : buildOnce(id));
 
   /** Every session from before the index, once: what the first list needs
-   *  (a viewer's row is written only when their conversation is). */
+   *  (a viewer's row is written only when their conversation is). `apps`: a
+   *  package app's chats too, which an index built before them left out. */
   let building: Promise<void> | undefined;
   const ensureBuilt = () =>
     (building ??= (async () => {
-      if (await readJson(builtFile)) return;
+      if ((await readJson<{ apps?: true }>(builtFile))?.apps) return;
       const cache = new Map<string, boolean>();
       for (const info of await deps.sessions.list().catch(() => [])) {
         if (!outsideConversations(info.id) && !(await readRecord(info.id))) await buildOnce(info.id, cache);
       }
-      await writeJson(builtFile, { at: new Date().toISOString() });
+      await writeJson(builtFile, { at: new Date().toISOString(), apps: true });
     })().catch((err) => {
       building = undefined;
       throw err;
@@ -1037,7 +1054,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       const byDay = new Map<string, string[]>();
       for (const n of await readdir(join(root, "sessions")).catch(() => [] as string[])) {
         const rec = n.endsWith(".json") ? await readRecord(decodeURIComponent(n.slice(0, -".json".length))) : null;
-        if (rec) byDay.set(rec.updatedAt.slice(0, 10), [...(byDay.get(rec.updatedAt.slice(0, 10)) ?? []), rec.id]);
+        if (rec && !isAppConversation(rec.id)) byDay.set(rec.updatedAt.slice(0, 10), [...(byDay.get(rec.updatedAt.slice(0, 10)) ?? []), rec.id]);
       }
       for (const [day, ids] of byDay) await logChanges(day, ids);
       await writeJson(loggedFile, { at: new Date().toISOString() });
@@ -1046,8 +1063,11 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       throw err;
     }));
 
-  const canRead = (rec: ConversationRecord, by: ConversationViewer) =>
-    !!by.all || !!by.everyone || rec.viewers.includes(keyOf(by)) || !!rec.shared || isOwn(rec.id, by.actor);
+  const canRead = (rec: ConversationRecord, by: ConversationViewer) => {
+    if (by.app) return isAppConversation(rec.id) && !!by.actor && rec.id.startsWith(appSessionPrefix(by.app, by.actor));
+    if (isAppConversation(rec.id)) return !!by.all || (!!by.actor && rec.viewers.includes(by.actor));
+    return !!by.all || !!by.everyone || rec.viewers.includes(keyOf(by)) || !!rec.shared || isOwn(rec.id, by.actor);
+  };
 
   /** A row as an admin's Everyone shows it: the record's facts, who
    *  started it (a row from before that was kept: whose id it is under),
@@ -1075,10 +1095,20 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     return [...rows.values()];
   };
 
+  /** An app's own chats with its viewer, off their records: they have no
+   *  row in anyone's list. */
+  const appRows = async (app: string, actor: string): Promise<Facts[]> => {
+    const prefix = encodeId(appSessionPrefix(app, actor));
+    const names = (await readdir(join(root, "sessions")).catch(() => [] as string[])).filter((n) => n.startsWith(prefix) && n.endsWith(".json"));
+    const recs = await Promise.all(names.map((n) => readJson<ConversationRecord>(join(root, "sessions", n))));
+    return recs.flatMap((r) => (r ? [factsOf(r)] : []));
+  };
+
   /** The viewer's row; adds them as a viewer first when they are not one
    *  (a shared conversation they opened, their own id). An admin's
    *  Everyone reads it as it is: never added, nothing of theirs on it. */
   const entryOf = async (rec: ConversationRecord, by: ConversationViewer): Promise<ConversationListItem> => {
+    if (isAppConversation(rec.id)) return itemOf(factsOf(rec));
     if (by.everyone) return everyoneItem(factsOf(rec));
     const key = keyOf(by);
     if (!rec.viewers.includes(key) && !by.all) {
@@ -1128,14 +1158,17 @@ export function createConversations(deps: ConversationsDeps): Conversations {
   /** `asOf`: a row of `rowsAsOf`, whose running turn is not of that time. */
   const itemOf = ({ jobs: _jobs, about, lastUserAt: _lastUserAt, asking, ...e }: ConversationEntry, asOf?: string): ConversationListItem => {
     const host = hostOfSession(e.id);
+    const app = isAppConversation(e.id) ? appOfSession(e.id, e.startedBy ?? "") : undefined;
     const isRunning = !asOf && deps.running(e.id);
     return {
       ...e,
       ...(nodesOf(about).length ? { about: nodesOf(about) } : {}),
-      unread: !e.seenAt || e.seenAt < e.updatedAt,
+      // Nothing keeps when a viewer saw an app's own chat.
+      unread: !isAppConversation(e.id) && (!e.seenAt || e.seenAt < e.updatedAt),
       ...(isRunning ? { running: true as const } : {}),
       ...(!isRunning && asking ? { asking } : {}),
       ...(host ? { host } : {}),
+      ...(app ? { app } : {}),
     };
   };
 
@@ -1507,7 +1540,11 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       const cursor = (e: ConversationEntry) => `${e.updatedAt}|${e.id}`;
       let found: ConversationEntry[];
       let isTeam = new Set<string>();
-      if (by.everyone) {
+      if (by.app) {
+        found = (await appRows(by.app, by.actor ?? "")).filter(
+          (e) => words.every((w) => e.title.toLowerCase().includes(w)) && (!q.about || nodesOf(e.about).includes(q.about)),
+        );
+      } else if (by.everyone) {
         // An admin's Everyone: each conversation once, whoever's, archived
         // or not; the words may also name who started it, or its host.
         found = (await everyRow()).filter((e) => {
@@ -1635,6 +1672,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       if (by.everyone) throw new Error("an admin's read of every conversation changes none: a title, a share, archived and seen are its people's");
       let rec = await recordOf(q.session);
       if (!rec || !canRead(rec, by)) throw notFound(q.session);
+      if (isAppConversation(rec.id)) throw new Error("a chat in an app is that app's: it has no title, share, archived or seen to change here");
       if (q.title !== undefined || q.shared !== undefined) {
         const title = q.title?.replace(/\s+/g, " ").trim();
         if (title !== undefined && title.length > RENAME_MAX) throw new Error(`a title is at most ${RENAME_MAX} characters`);
@@ -1675,7 +1713,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       const id = q.id ?? `${mine}${randomBytes(6).toString("hex")}`;
       const problem = idProblem(id);
       if (problem) throw new Error(`conversation id "${id}" ${problem}`);
-      if (outsideConversations(id)) throw new Error(`conversation id "${id}" is in a namespace conversations never use`);
+      if (outsideConversations(id) || isAppConversation(id)) throw new Error(`conversation id "${id}" is in a namespace a person's conversations never use`);
       if (by.person && !isOwn(id, by.actor)) throw new Error(`a person's fork is named under their own id ("${by.actor}/…")`);
       if ((await deps.sessions.turns(id)).length || (await readRecord(id))) throw new Error(`conversation "${id}" already exists`);
       const thread = await deps.sessions.load(q.session);

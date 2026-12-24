@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import { CONVERSATION_TURNS_MAX, CONVERSATION_WAIT_MAX_MS } from "../../../conversations.js";
+import { appSessionId } from "../../../session-store.js";
 import { readAbout } from "../about/_shared.js";
-import { EVERYONE_DESCRIPTION, requireConversations } from "./_shared.js";
+import { APP_SCOPE_DESCRIPTION, EVERYONE_DESCRIPTION, requireConversations } from "./_shared.js";
 
 export default defineStep({
   type: "conversation/get",
@@ -12,6 +13,7 @@ export default defineStep({
     "its `status` (a live state while in flight), the proposals it made and the jobs it started. `next` pages back (pass it as `before`). " +
     `\`wait\` holds the call up to that many ms (at most ${CONVERSATION_WAIT_MAX_MS}) until the conversation changes past \`since\` (the \`rev\` you have) — a turn lands or settles. ` +
     "`everyone`: an admin reads anyone's, as it is (never made theirs, never unread, every proposal in it shown). " +
+    "`scope: \"app\"`: a package app's page reads a chat of its own with its viewer (one its `run/launch` of the assistant opened; `session` as the page named it, or its full id), never the viewer's other conversations or another app's. " +
     "`about`: the graph nodes it is linked to, each { node, type, name, status?, why?, by, at, open } — `open` opens it in the app that shows it.",
   input: z.object({
     session: z.string().describe("The conversation's id (its session)."),
@@ -20,11 +22,13 @@ export default defineStep({
     wait: z.number().int().nonnegative().max(CONVERSATION_WAIT_MAX_MS).optional().describe("Hold up to this many ms until it changes."),
     since: z.number().int().nonnegative().optional().describe("The `rev` you have; default the current one."),
     everyone: z.boolean().optional().describe(EVERYONE_DESCRIPTION),
+    scope: z.enum(["app"]).optional().describe(APP_SCOPE_DESCRIPTION),
   }),
   output: z.any(),
-  async run({ everyone, ...q }, ctx: StepContext) {
-    const { conversations, viewer } = requireConversations(ctx, { type: "conversation/get", everyone: !!everyone });
-    const view = await conversations.get(q, viewer);
+  async run({ everyone, scope, ...q }, ctx: StepContext) {
+    const { conversations, viewer } = requireConversations(ctx, { type: "conversation/get", everyone: !!everyone, ...(scope ? { scope } : {}) });
+    const session = viewer.app ? appSessionId(q.session, viewer.app, ctx.actor) : q.session;
+    const view = await conversations.get({ ...q, session }, viewer);
     if (!view) throw new Error(`No conversation "${q.session}" (or not yours to read)`);
     const about = await readAbout(ctx, view.about);
     const { about: _links, ...rest } = view;

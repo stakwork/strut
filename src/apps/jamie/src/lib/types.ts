@@ -26,6 +26,9 @@ export interface ConversationListItem {
   /** A host's conversation (a Sphinx tribe's, `host/sphinx/…`): the host's
    *  name. Read-only here: continued where the host is, or forked. */
   host?: string;
+  /** Another app's own chat with the viewer (./components/JamieEmbed): the
+   *  app's name. Continued there alone, or forked, as a host's is. */
+  app?: string;
   /** Its effort (`params.reasoning`), chosen by its first message: absent
    *  on one from before efforts, which runs at medium. */
   reasoning?: string;
