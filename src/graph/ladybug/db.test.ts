@@ -5,7 +5,7 @@
  */
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +14,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { EDGE_COLUMNS, LADYBUG_EDGE_TYPES, nodeColumns, ontologySeed } from "./registry.js";
-import { CORE_RENAME_MIGRATION, MIGRATIONS, NAMESPACES_MIGRATION, ONE_WAY_MIGRATIONS, SCHEMA_RULES_MIGRATION, SEARCH_TEXT_ONE_LINE_MIGRATION, backupPath, ddlStatements, indexCalls, openLadybug, type LadybugHandle } from "./db.js";
+import { CORE_RENAME_MIGRATION, FTS_REBUILT_MIGRATION, MIGRATIONS, NAMESPACES_MIGRATION, ONE_WAY_MIGRATIONS, SCHEMA_RULES_MIGRATION, SEARCH_TEXT_ONE_LINE_MIGRATION, backupPath, ddlStatements, indexCalls, openLadybug, type LadybugHandle } from "./db.js";
 import { openGraphBackend } from "../backend.js";
 import { testBackends } from "../test-util.js";
 
@@ -188,6 +188,87 @@ describe("ladybug handle", { skip }, () => {
       await again.close();
     }
   });
+  // The full-text index after a hard kill. Ladybug does not replay a change to
+  // a node it had already indexed, so the file is closed once with the nodes in it.
+  const inChild = (body: string) =>
+    spawnSync(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "-e",
+        `import { openLadybug } from ${JSON.stringify(fileURLToPath(new URL("./db.js", import.meta.url)))};
+         ${body}`,
+      ],
+      { env: process.env, encoding: "utf-8" },
+    );
+  const seeded = async (name: string) => {
+    const file = join(dir, name, "graph.lbug");
+    const c = await openLadybug(file);
+    await c.withWrite((tx) => tx.run("UNWIND range(1, 9) AS i CREATE (:Node {ref_id: 'n' + string(i), node_type: 'T', search_text: CASE WHEN i < 4 THEN 'apple' WHEN i < 7 THEN 'pear' END})"));
+    await c.close();
+    return file;
+  };
+  const found = async (g: LadybugHandle, word: string) => (await g.query("CALL QUERY_FTS_INDEX('Node', 'node_fts', $word) RETURN node.ref_id AS id", { word })).map((r) => String(r["id"])).sort();
+  const deletesAll = (g: LadybugHandle) => g.withWrite((tx) => tx.run("MATCH (n:Node {node_type: 'T'}) DETACH DELETE n"));
+
+  it("after a kill, a node changed to words the index already has is found by them, and deletes", async () => {
+    const file = await seeded("stale");
+    const child = inChild(`const h = await openLadybug(${JSON.stringify(file)});
+      await h.withWrite((tx) => tx.run("MATCH (n:Node) WHERE n.ref_id IN ['n4', 'n5'] SET n.search_text = 'apple'"));
+      process.kill(process.pid, "SIGKILL");`);
+    assert.equal(child.signal, "SIGKILL", child.stderr);
+    const again = await openLadybug(file);
+    try {
+      assert.deepEqual(await found(again, "apple"), ["n1", "n2", "n3", "n4", "n5"]);
+      assert.deepEqual(await found(again, "pear"), ["n6"]);
+      await deletesAll(again);
+    } finally {
+      await again.close();
+    }
+  });
+
+  it("a kill during a checkpoint leaves no .wal, and the index is still rebuilt, even when the first open after it dies", async () => {
+    for (const openDies of [false, true]) {
+      const file = await seeded(`checkpoint-${openDies}`);
+      const child = inChild(`const h = await openLadybug(${JSON.stringify(file)});
+        await h.withWrite((tx) => tx.run("MATCH (n:Node {node_type: 'T'}) WHERE n.search_text IS NULL SET n.search_text = 'apple'"));
+        process.kill(process.pid, "SIGKILL");`);
+      assert.equal(child.signal, "SIGKILL", child.stderr);
+      // A checkpoint renames the WAL first; a kill right after leaves this.
+      renameSync(`${file}.wal`, `${file}.wal.checkpoint`);
+      if (openDies) {
+        await assert.rejects(openLadybug(file, { extensionDir: join(dir, "nowhere") }), /extension/);
+        assert.equal(existsSync(`${file}.wal.checkpoint`), false, "the engine folded it in: only strut's own mark is left");
+      }
+      const again = await openLadybug(file);
+      try {
+        assert.deepEqual(await found(again, "apple"), ["n1", "n2", "n3", "n7", "n8", "n9"]);
+        await deletesAll(again);
+      } finally {
+        await again.close();
+      }
+      assert.deepEqual(readdirSync(join(file, "..")), ["graph.lbug"], "nothing left beside the file");
+    }
+  });
+
+  it("a file an older build left broken and closed is rebuilt once; a healthy one is not", async () => {
+    const file = await seeded("once");
+    const c = await openLadybug(file);
+    await c.exclusive((w) => w("MATCH (m:Migration {migration_id: $id}) DELETE m", { id: FTS_REBUILT_MIGRATION }));
+    await c.close();
+    const warned: string[] = [];
+    const warn = console.warn;
+    console.warn = (m: string) => void warned.push(m);
+    try {
+      for (let i = 0; i < 2; i++) await (await openLadybug(file)).close();
+    } finally {
+      console.warn = warn;
+    }
+    assert.deepEqual(warned, ["[graph] building the full-text index again, once for this file"]);
+  });
+
   it("close() folds the WAL into the file, so a restart replays nothing", async () => {
     const file = join(dir, "clean", "graph.lbug");
     const c = await openLadybug(file);
