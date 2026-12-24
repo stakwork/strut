@@ -560,6 +560,10 @@ export interface AppListEntry {
   usageWeek?: string;
   /** Present (true) only when its manifest says `admin: true`: listed to full scope alone. */
   admin?: true;
+  /** Present (true) only when its manifest says `data: { shared: true }`
+   *  (src/apps/shared-data.ts): Peel offers such an app to run on the
+   *  person's Mac, where it keeps its data here. */
+  shared?: true;
 }
 
 /** `getApp`: one version (the active one by default) with the app's record around it. */
@@ -2042,6 +2046,7 @@ export function appListEntry(name: string, meta: Pick<AppMetadata, "active" | "v
     ...(meta.live ? { live: meta.live } : {}),
     ...(meta.usageWeek ? { usageWeek: meta.usageWeek } : {}),
     ...(m.admin ? { admin: true as const } : {}),
+    ...(m.data?.shared ? { shared: true as const } : {}),
   };
 }
 
