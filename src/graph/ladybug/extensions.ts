@@ -19,11 +19,15 @@
  * copy lives on the stakwork/strut release named in `baseUrl`
  * (`STRUT_LADYBUG_EXTENSION_URL` names a mirror). They are Ladybug's builds,
  * never rebuilt here: taken from Ladybug's extension repository image at the
- * immutable digest in `source` (deployed 2026-10-11), and each checked
- * against the 0.21.2 addon of its platform — every `lbug::` symbol the
+ * immutable digest in `source` (built 2026-11-25 from the release), and each checked
+ * against the 0.23.1 addon of its platform — every `lbug::` symbol the
  * extension imports is one the addon exports (`nm`) — then loaded and
  * queried (an FTS and a vector index) on darwin-arm64, linux-arm64 and
  * linux-x64.
+ *
+ * Why 0.23.1: 0.21's full-text search skips live nodes once a word is on
+ * about 1,000 of them and one has been edited (LadybugDB/ladybug#1319);
+ * 0.22's index build can hang for good on words that are not ASCII (#1669).
  *
  * Another core (a host that resolved a newer @ladybugdb/core) or a platform
  * without a pin falls back to `INSTALL`, with a warning. Bumping the core
@@ -61,26 +65,26 @@ export interface ExtensionPins {
 }
 
 export const LADYBUG_EXTENSION_PINS: ExtensionPins = {
-  core: "0.21.2",
-  version: "0.21.0",
-  source: "ghcr.io/ladybugdb/extension-repo@sha256:79c0a2f5315bc222154bfe9496ad0845f9d1e5d17bd11662865cb4c781509365 (2026-10-11)",
-  baseUrl: "https://github.com/stakwork/strut/releases/download/ladybug-extensions-0.21.0",
+  core: "0.23.1",
+  version: "0.23.0",
+  source: "ghcr.io/ladybugdb/extension-repo@sha256:1e27612a272ab6db80f882db22fd72d37a92912a0fc91b8c3f27b4c61b55a49d (2026-11-25)",
+  baseUrl: "https://github.com/stakwork/strut/releases/download/ladybug-extensions-0.23.0",
   platforms: {
     osx_arm64: {
-      vector: { sha256: "6f878f3c0a2320a34967ff568fcf6bbe9065666e95035f0eddfe28bbc73b53f4", bytes: 803_064 },
-      fts: { sha256: "777d9b606514d3c45c6196e7a44300b583af6513a34178bf1a7d030f4c888f03", bytes: 1_588_664 },
+      vector: { sha256: "a069cdccc1846a6942a1827d4798332c5063999ae3236c008f98233a4db913d5", bytes: 803_656 },
+      fts: { sha256: "167d2989ac9365756650a4fefd637955850332fec9b7fde538b4f03a2451896f", bytes: 1_629_000 },
     },
     osx_amd64: {
-      vector: { sha256: "7c0cea65d68c341453ce567e0d12897d0691b5f9ff01cff0fdf0db5756ab7851", bytes: 820_304 },
-      fts: { sha256: "4c6a1dbfe6d4f150f291723137e10f0d8a4410bdc20c930b9bcf0936ed70d0dc", bytes: 1_583_168 },
+      vector: { sha256: "911c9bb10c6986902cd3d01ee0d71d8faa1339f3936f692492681c5b82578448", bytes: 820_928 },
+      fts: { sha256: "c94dadaa744d00804e4db6daa51207363a7597540aec82a0a92a74f652fdb6b4", bytes: 1_640_680 },
     },
     linux_amd64: {
-      vector: { sha256: "571726cc2ea0d202df1909ae5a3b0528c9dea3ea8d40be6c16b310ec14aa8821", bytes: 1_168_352 },
-      fts: { sha256: "399c8d883fbe836c4b60bbe9440180cbc0c7fe27ef350a4e1570dccdb93695a7", bytes: 2_242_712 },
+      vector: { sha256: "98bd6fba57c042295f41560c9a6b551db463e4287d881b7cc6f06f2311b5803b", bytes: 1_164_344 },
+      fts: { sha256: "a877c7c48f8402f0f1120c9d03b1590de5f06eb42ef1fd2a154dd00f3d964b2d", bytes: 2_305_528 },
     },
     linux_arm64: {
-      vector: { sha256: "583101f5bf2d0e5d40de2ee8966018a3bdf0fb8ad8951ef51ef46cd59169445f", bytes: 1_142_720 },
-      fts: { sha256: "59669d011d485667b7b884f40aa408da0b8f117819eb83ccfa4d935556f16ba5", bytes: 2_269_560 },
+      vector: { sha256: "5620551a09f5941a62fdfece02a42dca5c4c190962e25a6e5592dcfb384432a9", bytes: 1_142_576 },
+      fts: { sha256: "57ba0de90e522c9ad14781f60ff036b69d9389925015009cb25cd5e4139eb0cd", bytes: 2_280_104 },
     },
   },
 };

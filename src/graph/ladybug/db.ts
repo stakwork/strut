@@ -26,6 +26,9 @@
  * ontology seed (`registry.ts`), add-only, once per version of the seed
  * (its `Migration` stamp).
  *
+ * A file an older engine wrote is copied aside before this one opens it
+ * (`backUp`): it is in this engine's format from then on.
+ *
  * A read running beside a CHECKPOINT, or on a connection as it closes,
  * crashes the addon and the process with it. So the engine's automatic
  * checkpoint, which runs inside a COMMIT beside whatever is reading, is off
@@ -37,7 +40,7 @@
  * and the next statement would run auto-commit), so a transaction that saw
  * one error refuses every later statement with that error.
  */
-import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { GraphTx, Params, Row } from "../engine.js";
 import { EDGE_COLUMNS, EDGE_CORE_COLUMNS, LADYBUG_EDGE_TYPES, edgeColumnsOf, nodeColumns, type ColumnType } from "./registry.js";
@@ -196,14 +199,58 @@ async function pendingOneWayMigration(read: Query): Promise<string | undefined> 
   return ONE_WAY_MIGRATIONS.find((id) => !done.has(id));
 }
 
-/** Copies the file (and a WAL an unclean exit left) to its backup
- *  path, owner-only, so a rollback to an older strut has the file it wrote. */
+/** What an unclean exit leaves beside the file. */
+const LOGS = [".wal", ".wal.checkpoint", ".shadow"];
+
+/** Copies the file (and the logs an unclean exit left) to its backup
+ *  path, owner-only, so a rollback to an older strut has the file it wrote.
+ *  The file comes last and by a rename: a backup that is there is whole. */
 function backUp(path: string, stamp: string): void {
   const to = backupPath(path, stamp);
-  if (existsSync(`${path}.wal`)) copyFileSync(`${path}.wal`, `${to}.wal`);
-  copyFileSync(path, to);
-  chmodSync(to, 0o600);
+  const copy = (from: string, dest: string) => {
+    copyFileSync(from, `${dest}.tmp`, constants.COPYFILE_FICLONE);
+    chmodSync(`${dest}.tmp`, 0o600);
+    renameSync(`${dest}.tmp`, dest);
+  };
+  for (const log of LOGS) if (existsSync(path + log)) copy(path + log, to + log);
+  copy(path, to);
   console.warn(`[graph] ${path} needs a one-way migration (${stamp}); copied it to ${to} first`);
+}
+
+/** The format a file is in, from its header (`LBUG`, then a UINT64). An
+ *  engine reads the ones before its own (`Database.getStorageVersion()`) and
+ *  writes its own from then on, which no older engine opens. */
+function storageVersion(path: string): number | undefined {
+  const head = Buffer.alloc(12);
+  const fd = openSync(path, "r");
+  try {
+    return readSync(fd, head, 0, 12, 0) === 12 && head.toString("latin1", 0, 4) === "LBUG" ? Number(head.readBigUInt64LE(4)) : undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** For the replay of a log an older engine left: the log names the extension
+ *  files that engine loaded, and the replay loads them again, which ends the
+ *  process, for they are not this engine's. One that is not there is passed
+ *  over (the open loads this engine's own). So they are moved aside until the
+ *  log is folded in: call what this returns, and they are back. One a process
+ *  died before putting back is found aside, and put back too. Not those in
+ *  `own`, the folder this engine's are in: a new Docker image has them at the
+ *  path the last one had its own. */
+function setExtensionsAside(path: string, own: string | undefined): () => void {
+  const named = new Set(LOGS.slice(0, 2).flatMap((log) => (existsSync(path + log) ? readFileSync(path + log, "latin1").match(/[^\0-\x1f]+\/lib(?:vector|fts)\.lbug_extension/g) ?? [] : [])));
+  const files = [...named].map((n) => resolve(Buffer.from(n, "latin1").toString("utf-8"))).filter((f) => !own || !f.startsWith(join(resolve(own), "/")));
+  const putBack = () => {
+    for (const f of files) if (existsSync(`${f}.aside`)) renameSync(`${f}.aside`, f);
+  };
+  try {
+    for (const f of files) if (existsSync(f)) renameSync(f, `${f}.aside`);
+  } catch (err) {
+    putBack();
+    throw new Error(`the last strut to use ${path} did not close it, and its log cannot be read here: ${err instanceof Error ? err.message : String(err)}. Start and stop that strut once, then this one.`);
+  }
+  return putBack;
 }
 const TITLE_PAGE = 1000;
 
@@ -718,6 +765,16 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
   if (unclean) writeFileSync(ftsStale, "", { mode: 0o600 });
 
   const lbug = await loadLadybug();
+  const dir = opts.extensionDir ?? bootEnv()["STRUT_LADYBUG_EXTENSION_DIR"];
+  // Before this engine touches a file of an older one.
+  const format = existed ? storageVersion(path) : undefined;
+  const upgrade = format !== undefined && format < Number(lbug.Database.getStorageVersion());
+  let putBack = () => {};
+  if (upgrade) {
+    const stamp = `storage_v${format}`;
+    if (!existsSync(backupPath(path, stamp))) backUp(path, stamp);
+    putBack = setExtensionsAside(path, dir);
+  }
   const db = new lbug.Database(path, 0, true, false, ladybugMaxDbSize());
   const readConn = new lbug.Connection(db);
   const writeConn = new lbug.Connection(db);
@@ -771,12 +828,11 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
 
   try {
     // Copied before this open writes anything (the DDL, the migrations):
-    // the file is as the last close left it.
-    const pending = existed ? await pendingOneWayMigration(read) : undefined;
+    // the file is as the last close left it. An older engine's was already.
+    const pending = existed && !upgrade ? await pendingOneWayMigration(read) : undefined;
     if (pending && !existsSync(backupPath(path, pending))) backUp(path, pending);
     // Extensions: by path from the given folder, else strut's pinned copies
     // (extensions.ts), else — no pin for this core or platform — the ladybug download.
-    const dir = opts.extensionDir ?? bootEnv()["STRUT_LADYBUG_EXTENSION_DIR"];
     let pinned: PinnedExtensions | undefined;
     const loadPath = (query: Query, path: string) => query(`LOAD EXTENSION '${path.replace(/'/g, "''")}'`);
     const load = async (query: Query, name: ExtensionName) => {
@@ -797,6 +853,11 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
             `or let strut download its pinned copies (needs network access to ${new URL(LADYBUG_EXTENSION_PINS.baseUrl).host}).`,
         );
       }
+    }
+    if (upgrade) {
+      // The old log is replayed: folded in, nothing asks for its paths again.
+      await alone(() => write("CHECKPOINT"));
+      putBack();
     }
     // While the file opens the engine still checkpoints by itself: an index
     // build relies on it (its COPY leaves the rows out of the WAL). A slow
@@ -969,6 +1030,7 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
     return handle;
   } catch (err) {
     await closeAll();
+    putBack();
     throw err;
   }
 }

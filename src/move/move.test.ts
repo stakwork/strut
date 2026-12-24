@@ -457,7 +457,7 @@ describe("a graph written on one host opens on another", { skip: testBackends().
     await rm(root, { recursive: true, force: true });
   });
 
-  it("a graph copied with its WAL fails where the writer's extension path is missing", async () => {
+  it("a graph copied with its WAL opens where the writer's extension path is missing", async () => {
     const a = await extensions("raw");
     const file = join(root, "raw", "graph.lbug");
     writeIn(file, a, "r0", false);
@@ -465,7 +465,7 @@ describe("a graph written on one host opens on another", { skip: testBackends().
     await cp(join(root, "raw"), join(root, "raw-copy"), { recursive: true });
     await rename(a, `${a}-gone`);
     const b = await extensions("raw-b");
-    await assert.rejects(openLadybug(join(root, "raw-copy", "graph.lbug"), { extensionDir: b }), new RegExp(`Failed to load library: ${a}/`));
+    await searchable(join(root, "raw-copy", "graph.lbug"), b, ["r0", "r1"]);
   });
 
   it("moves both ways: each sender folds the WAL in, so the graph opens with the next host's extensions", async () => {

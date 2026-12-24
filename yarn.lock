@@ -820,45 +820,45 @@
   dependencies:
     minipass "^7.0.4"
 
-"@ladybugdb/core-darwin-arm64@0.21.2":
-  version "0.21.2"
-  resolved "https://registry.yarnpkg.com/@ladybugdb/core-darwin-arm64/-/core-darwin-arm64-0.21.2.tgz#e2762992f65c346384c84e5f8678382b1ec08d80"
-  integrity sha512-xJrPBfdh+i51SVuPlj0qgve2HQloCqPomMh01RHKpRKl/pmrwj7dU+wnK+PDVb1OCAq5MAjt8SOiChvY89Wfiw==
+"@ladybugdb/core-darwin-arm64@0.23.1":
+  version "0.23.1"
+  resolved "https://registry.yarnpkg.com/@ladybugdb/core-darwin-arm64/-/core-darwin-arm64-0.23.1.tgz#d30f89db95b370f9a4fbd26cb4ed87ba4520ecde"
+  integrity sha512-s7SMARS0AzOCfYiAZLf1QagGF9bOeT7jBO+RZVItISjbEAcq6329Q3yryRy0lITFnxafWVnGj7qIWeEioseWeg==
 
-"@ladybugdb/core-darwin-x64@0.21.2":
-  version "0.21.2"
-  resolved "https://registry.yarnpkg.com/@ladybugdb/core-darwin-x64/-/core-darwin-x64-0.21.2.tgz#ffd921d2fb55c74e209f8d95775b90eba1aa300b"
-  integrity sha512-zF+iONU8WOtzj9OLNr1CewQMcoJ+gwO3TJ0H4Lz+TA9D7JEdcTiHcdIQD4HQoJKEnKOwhL33MkWBdst8SfcV0g==
+"@ladybugdb/core-darwin-x64@0.23.1":
+  version "0.23.1"
+  resolved "https://registry.yarnpkg.com/@ladybugdb/core-darwin-x64/-/core-darwin-x64-0.23.1.tgz#630b64ea152adc3a5eb3395d93479cea0aaafb8f"
+  integrity sha512-Ja8HGZP19ggfYoAwmUHsYTJG57u7j/RUV7mqimybA/JWgrOhlOmZQofUr6Rzhr99bxdWX0lqrfvxM2KtXuzclA==
 
-"@ladybugdb/core-linux-arm64@0.21.2":
-  version "0.21.2"
-  resolved "https://registry.yarnpkg.com/@ladybugdb/core-linux-arm64/-/core-linux-arm64-0.21.2.tgz#f053487aae0dea5a1856ff099e236fed9c154444"
-  integrity sha512-t/Z2ESuwx6RaEruZzGFrPHX19PEz5vKRVCm5fmSr85DqLd8/W5KWcw4f/RUpQtHdU2gdYLKkBur8yEpn36wNZA==
+"@ladybugdb/core-linux-arm64@0.23.1":
+  version "0.23.1"
+  resolved "https://registry.yarnpkg.com/@ladybugdb/core-linux-arm64/-/core-linux-arm64-0.23.1.tgz#1037036dffa98e8042fd42ff4ba4deabd3ccbc15"
+  integrity sha512-CY1jL/vKjkt2SS9tRP+je8V7S/1fhDiLHQS/nLV/cjANLuGQ0dJLuktC8SCt2RE+EfBEIpcpAfmhz/nqSiIOZA==
 
-"@ladybugdb/core-linux-x64@0.21.2":
-  version "0.21.2"
-  resolved "https://registry.yarnpkg.com/@ladybugdb/core-linux-x64/-/core-linux-x64-0.21.2.tgz#5968cb3c57fad41361d93d80a31847407fa1ad4f"
-  integrity sha512-U4cAfkmPjixDURzyrkYG9NTzjEJpitaTOOATGWLTl78coc3oLpIil71wN+y2e0UuM4yd7450iLTyzL2QFzUazg==
+"@ladybugdb/core-linux-x64@0.23.1":
+  version "0.23.1"
+  resolved "https://registry.yarnpkg.com/@ladybugdb/core-linux-x64/-/core-linux-x64-0.23.1.tgz#0fbe798247aafa579e089aa0a0794f0057ab1657"
+  integrity sha512-YAA/E+Uk/3C19yJlNM+CKlSPeJgtVJvWh6DT51UT5djnJZS3otzl4tOFgugXze6Q56rCHa8EsR9uCG0+n3IkrQ==
 
-"@ladybugdb/core-win32-x64@0.21.2":
-  version "0.21.2"
-  resolved "https://registry.yarnpkg.com/@ladybugdb/core-win32-x64/-/core-win32-x64-0.21.2.tgz#72dd62c974461338d14c177d72df54192465b766"
-  integrity sha512-O4rQve2RcXPbEPv222N2OwM5p6TgWYeQ0vT+BlhBfo8cOxvFrXkI45gl6qbH5tKlBdGDLV2ijKyrb1hoAFx4Zg==
+"@ladybugdb/core-win32-x64@0.23.1":
+  version "0.23.1"
+  resolved "https://registry.yarnpkg.com/@ladybugdb/core-win32-x64/-/core-win32-x64-0.23.1.tgz#979539cff0b75c731d93216adabace9c7e5bc5b4"
+  integrity sha512-7hDAo2/1DwffvmvPQOmI5BUEc4paLxvVQRbYazQ7ysNlFrHTH63AOEamPK2dpDCfA4Rgw2RvNv3JujCkvz4E1A==
 
-"@ladybugdb/core@^0.21.2":
-  version "0.21.2"
-  resolved "https://registry.yarnpkg.com/@ladybugdb/core/-/core-0.21.2.tgz#128502716cfd61efa52f38ba5ad36a21e5d5937e"
-  integrity sha512-pnD1p5AaxEdmqJsLtF6bYuSmbe+pHzmaxDPNhROFOx+f7eE/AUPJFhW+rebMD6PQxK40B2NhqXbdsPCJ+FLuxg==
+"@ladybugdb/core@^0.23.1":
+  version "0.23.1"
+  resolved "https://registry.yarnpkg.com/@ladybugdb/core/-/core-0.23.1.tgz#a358225b5aad1d9c9b97de19ec4c09715d5a2cfe"
+  integrity sha512-1nUnCn/GqstGEsJfk2s/BfirJ1fof6Hy5dbYKwjj37+PHWuV/t9/uKTVUrH7USQYiscdMkCzI4lFIqG2bY3Dow==
   dependencies:
     apache-arrow "^21.1.0"
     cmake-js "^8.0.0"
     node-addon-api "^6.0.0"
   optionalDependencies:
-    "@ladybugdb/core-darwin-arm64" "0.21.2"
-    "@ladybugdb/core-darwin-x64" "0.21.2"
-    "@ladybugdb/core-linux-arm64" "0.21.2"
-    "@ladybugdb/core-linux-x64" "0.21.2"
-    "@ladybugdb/core-win32-x64" "0.21.2"
+    "@ladybugdb/core-darwin-arm64" "0.23.1"
+    "@ladybugdb/core-darwin-x64" "0.23.1"
+    "@ladybugdb/core-linux-arm64" "0.23.1"
+    "@ladybugdb/core-linux-x64" "0.23.1"
+    "@ladybugdb/core-win32-x64" "0.23.1"
 
 "@modelcontextprotocol/sdk@^1.32.1":
   version "1.32.1"
