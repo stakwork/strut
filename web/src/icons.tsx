@@ -343,6 +343,18 @@ export function DownloadIcon({ size = 13, ...rest }: IconProps) {
   return <Outline size={size} rest={rest}><path d="M12 4v11M7 10l5 5 5-5M5 20h14" /></Outline>;
 }
 
+/** A document with a downward arrow: download as PDF. */
+export function FileDownIcon({ size = 13, ...rest }: IconProps) {
+  return (
+    <Outline size={size} rest={rest}>
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+      <polyline points="14 2 14 8 20 8" />
+      <path d="M12 18v-6" />
+      <path d="M9 15l3 3 3-3" />
+    </Outline>
+  );
+}
+
 export function ImageIcon({ size = 14, ...rest }: IconProps) {
   return (
     <Outline size={size} rest={rest}>
