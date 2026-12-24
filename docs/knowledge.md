@@ -518,6 +518,30 @@ index. A change in this area updates this file, not AGENTS.md.
   its text when none is given. On a LadybugDB file `graph/restore-node` does
   it too. The text is also in the history, where there is one.
 
+  **The dream looks back, and moves a page** (2026-12-24, the plan "The
+  dream sorts what it learns into the right place", item `tools`). It reads
+  an hour at a time, so it may also call `graph/graph-search` and `job/list`
+  (`params.tools`): past jobs, what they delivered (pull requests among it)
+  and apps on a topic, at any age. `knowledge/page` gives the page, and each
+  page it lists, its `work`: what it links to with `ABOUT`, as `{ records,
+  kinds: { <node type>: n }, first, last, weeks }`, each record dated by its
+  own time (a job's start, a version's publish, else when the node was made;
+  never when it was linked, since links come in bursts), `weeks` the
+  separate calendar weeks (Monday to Sunday, UTC) those dates fall in;
+  absent when it links nothing. The text form renders it as one line
+  ("Linked to 5 records (4 jobs, 1 artifact) in 3 separate weeks, 1 Dec –
+  21 Dec."; `workOf`, `renderWork`). `knowledge/add-page` takes `from`:
+  with `target_ref_id` (the page) and `source_ref_id` (the new parent) it
+  MOVES the page from the parent it is listed under now, through
+  `graph/move-node`, everything under it with it, its claims and links kept,
+  and the history records it under the run as any `PARENT_OF` write. Where
+  the new parent lists it already, only the listing under `from` goes.
+  Refused (`moveRefused`, knowledge/_tree.ts), before any card: a page from
+  git (as any call naming one), a root, a move under itself, and, for a
+  dream, a page, its old parent or its new one outside the tree it tends —
+  but for a new parent that lists the page already (a page a person put
+  elsewhere and the dream listed at its root too loses only that listing).
+
   `Dream` says when a page goes: what it says no longer holds, or another
   says all of it. What a person asked for stays until a person says
   otherwise, and that no turn used a page is no reason.
