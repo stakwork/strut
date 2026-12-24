@@ -45,6 +45,12 @@ describe("what a build suggests, from the runs' logs", () => {
     assert.deepEqual(r.concepts, ["Indemnity"]);
   });
 
+  it("never offers a server's memory: neither the root a run's context/memory read nor the one a workflow names in it", async () => {
+    const nodes = [{ ref_id: "1", node_type: "Concept", name: "Organization" }, { ref_id: "2", node_type: "Concept", name: "Ship the store" }];
+    assert.deepEqual(readRun([ev({ stepType: "context/memory", nodes }), ev({ stepType: "context/concept", nodes: nodes.slice(1) })]).concepts, ["Ship the store"], "only what context/concept read");
+    assert.deepEqual(readRun([ev({ stepType: "context/memory", nodes })]), { types: [], concepts: [] });
+  });
+
   it("reads only successful runs, leaves out strut's own, the seed's and what is carried already", async () => {
     const store = new MemoryRunStore();
     await run(store, "1", "success", [{ stepType: "tool:graph/create-node", nodes: [{ ref_id: "a", node_type: "LegalParty" }, { ref_id: "b", node_type: "Claim" }, { ref_id: "c", node_type: "StrutRun" }] }]);
@@ -101,6 +107,13 @@ for (const tb of testBackends()) {
         await backend.edges.write({ edge: "PARENT_OF", source_ref_id: p, target_ref_id: ref_id });
       }
     };
+
+    it("suggests nothing for a workflow that reads the server's memory", async () => {
+      await page("Organization");
+      const step = (type: string) => suggest({ graph: backend }, ["wf"], [{ type, config: { name: "Organization" } }], none);
+      assert.deepEqual((await step("context/concept")).concepts, ["Organization"], "a page it could offer");
+      assert.deepEqual((await step("context/memory")).concepts, []);
+    });
 
     it("suggests the root of each page the runs read, and of each page a workflow names, once", async () => {
       await page("Legal Desk");

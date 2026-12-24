@@ -739,6 +739,9 @@ describe("index routing + typed over-fetch (pure)", () => {
     ks.length = 0;
     await overfetch(10, async (k) => (ks.push(k), []), { start: 2, growth: 3, maxK: 100 });
     assert.deepEqual(ks, [20, 60, 100]);
+    ks.length = 0;
+    assert.deepEqual(await overfetch(120, async (k) => (ks.push(k), { hits: survivors(3), full: false })), [0, 1, 2]);
+    assert.deepEqual(ks, [1200], "the index had no more rows than it gave: a wider read finds the same");
   });
   it("readPast reads at cap, and wider only while left-out nodes took places on a full page", async () => {
     const ks: number[] = [];
@@ -1282,6 +1285,30 @@ for (const tb of testBackends()) {
       await b.nodes.writeMany(Array.from({ length: 130 }, (_, i) => ({ type: "Fragment", data: { name: `zebra quartz fragment ${i}` } })));
       if (b.kind === "neo4j") await b.bolt.run(`CALL db.awaitIndexes(60)`);
       assert.deepEqual(await found("zebra quartz fragment", { limit: 1 }), [note]);
+    });
+
+    it("`exclude_types`: a search leaves out what it says, past more of them than a typed search reads, and beside a type or a domain", async () => {
+      await createNodeSchema(b, b.schemas, { type: "Log", attributes: {} });
+      for (let i = 0; i < 2500; i += 500) await b.nodes.writeMany(Array.from({ length: 500 }, (_, k) => ({ type: "Log", data: { name: `walrus ledger ${i + k}` } })));
+      const kept = (await b.nodes.write({ type: "Note", data: { name: "walrus ledger, and a good many other words that make it a worse match" } }, "create")).ref_id;
+      if (b.kind === "neo4j") await b.bolt.run(`CALL db.awaitIndexes(60)`);
+      assert.ok(!(await found("walrus ledger")).includes(kept), "the logs fill the page");
+      assert.deepEqual(await found("walrus ledger", { exclude_types: ["log"], limit: 1 }), [kept], "in any case");
+      assert.deepEqual(await found("walrus ledger", { exclude_types: ["Log"], types: ["Log", "Note"], limit: 1 }), [kept]);
+      assert.deepEqual(await found("walrus ledger", { exclude_types: ["Log"], types: ["Log"] }), []);
+      assert.deepEqual(await found("walrus ledger", { exclude_types: ["Log"], domains: ["entity"], limit: 1 }), [kept]);
+      assert.ok(!(await found("zebra quartz", { exclude_types: ["Log"] })).some((r) => r === snippet || r === sub), "and what an untyped search leaves out stays out");
+      if (b.kind === "ladybug") {
+        // A word in fewer rows than the first read asks for is that one read.
+        const read: string[] = [];
+        const restore = spyReads(b, read);
+        try {
+          assert.deepEqual(await found("zebra quartz notebook", { types: ["Note"], facts: false, limit: 1 }), [note]);
+        } finally {
+          restore();
+        }
+        assert.equal(read.filter((s) => s.includes("QUERY_FTS_INDEX")).length, 3, read.join("\n"));
+      }
     });
 
     it("takes effect at the next search, both ways, with nothing rewritten", async () => {

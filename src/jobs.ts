@@ -44,6 +44,7 @@
  * design; a crash drops every hold.
  */
 
+import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { access, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -347,6 +348,12 @@ export interface JobHold {
 export function jobRoot(dataDir: string, name: string): string {
   return join(dataDir, "jobs", encodeId(name));
 }
+
+/** A job of a trial's own (src/trials.ts): the case run again, its record
+ *  deleted once it is judged. Its nodes in the graph stay, so a reader of what
+ *  was done here leaves out those that name it (`job_id`). */
+export const trialJobId = (batch: string): string => `trial-${batch}-${randomBytes(4).toString("hex")}`;
+export const isTrialJob = (job: unknown): boolean => typeof job === "string" && /^trial-t[0-9a-f]{10}-[0-9a-f]{8}$/.test(job);
 
 export async function readJobRecord(root: string): Promise<JobRecord | null> {
   try {

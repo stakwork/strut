@@ -67,8 +67,9 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
   it("edges: the kept Strut rows, the six claim edges, the Concept tree — and nothing to a dropped type", () => {
     const kept = new Set(LADYBUG_SCHEMAS.map((s) => s.type));
     for (const e of LADYBUG_EDGES) {
-      assert.ok(kept.has(e.source) && kept.has(e.target), `${e.source}-[${e.edge}]->${e.target}`);
+      assert.ok(kept.has(e.source) && (kept.has(e.target) || e.target === "Thing"), `${e.source}-[${e.edge}]->${e.target}`);
     }
+    assert.deepEqual(LADYBUG_EDGES.filter((e) => e.target === "Thing"), [{ edge: "ABOUT", source: "Concept", target: "Thing" }], "a page may be about any node");
     for (const e of STRUT_EDGES) {
       const inFile = kept.has(e.source) && kept.has(e.target);
       assert.equal(ladybugEdge(e.edge, e.source, e.target) !== null, inFile, `${e.source}-[${e.edge}]->${e.target}`);
@@ -152,7 +153,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
 
   it("the seed's stamp is pinned: a new stamp re-seeds every file's Schema rows at its next open", () => {
     // Change this only with a change to the seed's content you mean to ship.
-    assert.equal(ontologySeed().id, "ladybug_ontology_seed:41f9e7053995efa4");
+    assert.equal(ontologySeed().id, "ladybug_ontology_seed:dbc8a131e4f6e63f");
   });
 
   it("seeds Content, its kinds of media, Account, and Topic with descriptions and edges", () => {

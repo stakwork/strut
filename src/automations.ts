@@ -183,6 +183,11 @@ export interface Automation {
    *  it as their own, as that person, with their own `last` (a package's
    *  `each:`, set by the packages' sync alone). */
   each?: string;
+  /** On a workflow strut ships, who set it last: `strut` as it installed it,
+   *  so on or off is still strut's to decide at each boot, or a `person`, and
+   *  strut leaves it alone (src/system-workflows.ts). Absent on one from
+   *  before this was kept, and on every other automation. */
+  setBy?: "strut" | "person";
 }
 
 /** A package's schedule's id: the same for the same package and schedule

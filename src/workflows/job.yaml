@@ -69,18 +69,35 @@ steps:
     type: context/concept
     config:
       name: "{{ input.kind }}"
-  # What the person most likely means (plans/recent-work.md): the pages under
-  # the `Recent Work` Concept, each listing the top few as the job's person,
-  # at the head of the turn's prompt, and only when it changed since the
-  # job's thread last saw it (the turn keeps its hash in `tags`). It needs
-  # nothing above, so it runs beside them (a checkout takes longer than its
-  # page steps' 2 s); `work` waits for both.
+  # The lists of what the person most likely means as a section of their own
+  # (plans/recent-work.md). OFF: `params.recentConcept` is empty, so this
+  # renders nothing and `memory` below has the lists. Named, it is as it was
+  # before: at the head of the turn's prompt, only when it changed since the
+  # job's thread last saw it (`tags` keeps its hash), beside the steps above.
   - id: recent
     type: context/recent
     depends: []
     config:
       name: "{{ params.recentConcept }}"
       session: "{{ input.session || $job }}"
+  # This server's MEMORY (plans/organization-memory.md): the root a host
+  # seeds (`params.memoryConcept`), its docs and the Concepts under it, at
+  # the head of the turn's prompt when it changed since the
+  # job's thread last saw it, as `recent` is. With it, what a decision model
+  # picks from the graph for this message, a line each, only those the thread
+  # has not seen (`params.memoryPicked`). And the LISTS (`params.listsConcept`):
+  # each Concept under `Recent Work` with the top few its step lists as the
+  # job's person. No root named: the lists alone.
+  - id: memory
+    type: context/memory
+    depends: []
+    config:
+      name: "{{ params.memoryConcept }}"
+      lists: "{{ params.recentConcept ? '' : params.listsConcept }}"
+      session: "{{ input.session || $job }}"
+      message: "{{ input.prompt }}"
+      have: ["{{ params.concept }}", "{{ input.kind }}", "{{ params.recentConcept }}"]
+      picked: "{{ params.memoryPicked }}"
   # The turn. With the launch's `agent`, a coding agent over ACP takes it:
   # its own login, model (the launch's `model`, when it offers that one) and
   # tools, in `mode`, with strut's tools below over MCP; `system` opens its
@@ -90,7 +107,7 @@ steps:
   # a job's turn has no one to ask (an `edit` turn's refusals had no way back).
   - id: work
     type: agent
-    depends: [kindPage, recent]
+    depends: [kindPage, recent, memory]
     config:
       agent: "{{ input.agent }}"
       mode: "{{ input.mode || 'auto' }}"
@@ -107,15 +124,22 @@ steps:
       system: |-
         {{ params.system }}
         {{ concepts.text }}
-      # The Recent Work section when it changed, the server line, then the
+      # The memory and the Recent Work section, each when it changed, the server line, then the
       # job's id (what a claim's subject and the builder's thread are named
       # by), then the checkouts, then the kind's page, then the message.
-      prompt: "{{ recent.text }}{{ input.workspace ? 'This job runs on this server, @' + input.workspace + '. ' : '' }}{{ $job ? 'Your job id: ' + $job + '. ' : '' }}{{ checkouts.length ? 'Repositories checked out in your directory, one subdirectory each: ' + checkouts.map(c => c.repo).join(', ') + '. ' : '' }}{{ kindPage.text ? params.kindLead + kindPage.text + params.kindEnd : '' }}{{ input.prompt }}"
+      prompt: "{{ memory.text }}{{ recent.text }}{{ input.workspace ? 'This job runs on this server, @' + input.workspace + '. ' : '' }}{{ $job ? 'Your job id: ' + $job + '. ' : '' }}{{ checkouts.length ? 'Repositories checked out in your directory, one subdirectory each: ' + checkouts.map(c => c.repo).join(', ') + '. ' : '' }}{{ kindPage.text ? params.kindLead + kindPage.text + params.kindEnd : '' }}{{ input.prompt }}"
       # The message alone, what the graph keeps as this turn's text.
       message: "{{ input.prompt }}"
-      # The Recent Work section's hash, what the next turn's `recent` reads.
+      # Each section's hash and the ids of the lines picked, what the next
+      # turn's `memory` and `recent` read.
       tags:
+        memory: "{{ memory.hash }}"
+        lists: "{{ memory.lists || '' }}"
+        picked: "{{ memory.ids }}"
         recent: "{{ recent.hash }}"
+      # Both sections whole: a compaction, at the open of the turn or in the
+      # middle of it, drops the thread's copy, so it carries them over.
+      carry: ["{{ memory.carry }}", "{{ recent.carry }}"]
       agentTools: "{{ params.tools }}"
       approve: "{{ params.approve }}"
       # The person's SSH key, signed with by an agent in strut's process:
@@ -177,9 +201,20 @@ params:
   # it close the agent's system prompt: strut seeds `Job`
   # (src/concepts/Job.md), and each deployment grows the tree under it.
   concept: Job
-  # The root of what the person most likely means (the `recent` step): strut
-  # seeds it (src/concepts/Recent Work.md); a package hangs pages under it.
-  recentConcept: Recent Work
+  # The root of what the person most likely means, whose lists `memory`
+  # renders: strut seeds it (src/concepts/Recent Work.md); a package hangs
+  # pages under it.
+  listsConcept: Recent Work
+  # `Recent Work` here gives those lists to the `recent` step instead, as
+  # before 2026-12-23: a turn has them once either way, so the two can be
+  # compared, and a server can go back.
+  recentConcept: ""
+  # The root of this server's memory (the `memory` step), when a host keeps
+  # one: createStrut names the one its `concepts` seeds.
+  memoryConcept: ""
+  # Whether `memory` also picks from the graph for each message. Off, a turn
+  # has the root alone: how one is compared with and without.
+  memoryPicked: true
   # Around the page of the job's KIND (`input.kind`) at the head of a turn's
   # prompt. Text, so the framing evolves like `system`.
   kindLead: "\n\nThis job is the kind of work below, and its Concept is how that work is done here:\n\n"

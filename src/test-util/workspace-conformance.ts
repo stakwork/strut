@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import type { Automation } from "../automations.js";
+import type { GraphBackend } from "../graph/backend.js";
 import { noteRun } from "../graph/errors.js";
 import type { PublishOptions, WorkspaceStore } from "../workspace.js";
 import { contentHash } from "../version.js";
@@ -39,6 +40,8 @@ export interface WorkspaceImpl {
   make: (dir: string) => Promise<WorkspaceStore> | WorkspaceStore;
   /** Reset backend state between cases (graph wipe, …). */
   reset?: () => Promise<void>;
+  /** The graph the store keeps its records in, where it is one: what the rest of strut writes beside them is checked too. */
+  graph?: () => GraphBackend;
   /** `describe` skip reason (e.g. no live database configured). */
   skip?: string | false;
 }
@@ -1070,6 +1073,26 @@ export function workspaceConformance(impl: WorkspaceImpl): void {
       assert.ok((await stat(join(root, "flat.ts"))).isFile());
       assert.ok((await stat(join(root, "ns", "nested.ts"))).isFile());
       assert.equal(await ws.materializeCustomSteps(), root, "idempotent");
+    });
+
+    // What only a graph refuses: an attribute or a link its schema does not declare.
+    it("a graph holds what the dream reads and writes beside the workspace: a Concept's `types`, a pull request's `pr_state`, and a Concept ABOUT a record", { skip: impl.graph ? false : "not a graph" }, async () => {
+      const b = impl.graph!();
+      await ws.publishWorkflow("wf", "v1", { steps: [{ id: "a", type: "log", config: { message: "x" } }] });
+      const [concept, artifact] = await b.nodes.writeMany([
+        { type: "Concept", data: { name: "Finished Work", docs: "How work ends.", types: ["StrutJob", "StrutArtifact"] } },
+        { type: "StrutArtifact", data: { job_id: "j-1", artifact_id: "pr", kind: "pull_request", title: "Group invoices", url: "https://github.com/acme/app/pull/7", pr_state: "merged" } },
+      ]);
+      const props = async (ref: string) => (await b.reader.getNode(ref))!.properties;
+      assert.deepEqual((await props(concept!.ref_id))["types"], ["StrutJob", "StrutArtifact"]);
+      assert.equal((await props(artifact!.ref_id))["pr_state"], "merged");
+      await b.nodes.update(artifact!.ref_id, { remove: ["pr_state"] });
+      assert.equal((await props(artifact!.ref_id))["pr_state"] ?? null, null);
+
+      const [wf] = await b.query(`MATCH ${b.dialect.node("n", "StrutWorkflow")} RETURN n.ref_id AS ref`);
+      for (const ref of [String(wf!["ref"]), artifact!.ref_id]) await b.edges.write({ edge: "ABOUT", source_ref_id: concept!.ref_id, target_ref_id: ref });
+      const { edges } = await b.reader.neighbors(concept!.ref_id, { edge_types: ["ABOUT"], direction: "forward" });
+      assert.deepEqual(edges.map((e) => e.target).sort(), [String(wf!["ref"]), artifact!.ref_id].sort());
     });
   });
 }

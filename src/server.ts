@@ -36,6 +36,17 @@ import type { BuilderReach } from "./reach.js";
 
 let strutInstance: Strut | null = null;
 
+/** The Concepts this server seeds: what its host config says, and where that
+ *  names no root, an organization's (`Organization`, with the dream that tends
+ *  it on). `personal: true` names one, `organization: false` says there is
+ *  none, and so does a strut that says it is one person's (`STRUT_SOLO`, the
+ *  desktop package). Here and not in createStrut: a host that embeds strut
+ *  gets a root only by asking for one. */
+export function serverConcepts(said: StrutOptions["concepts"], solo: boolean): StrutOptions["concepts"] {
+  if (said === false || said?.personal || said?.organization !== undefined || solo) return said;
+  return { ...said, organization: true };
+}
+
 /** The host's delta for the shipped workflows, from the JSON file
  *  `STRUT_HOST_CONFIG` names: `{ job?, orchestrator?, builder? }`, each
  *  `{ tools?, approve?, system?, model? }` (and `peer: false` to close the
@@ -44,8 +55,9 @@ let strutInstance: Strut | null = null;
  *  `automation?: { workflow, approve?, grants? }`, and `graphReaders?`, who
  *  may read which namespaces of the graph (src/graph/scope.ts), and
  *  `memory?: "graph"`, accepted and ignored (the memory is always the
- *  graph), and `concepts?: false | { personal?: boolean; claims?: boolean }`,
- *  the Concept pages seeded (`StrutOptions.concepts`), and `assistant?: false
+ *  graph), and `concepts?: false | { personal?: boolean; organization?: boolean;
+ *  claims?: boolean }`, the Concept pages seeded (`StrutOptions.concepts`;
+ *  `serverConcepts` above fills in the root it does not name), and `assistant?: false
  *  | { title? }`, strut's own assistant app (`StrutOptions.assistant`), and
  *  `jamieConnect?: false`, Jamie offers no Connect because the host links
  *  Peel in its own settings (`StrutOptions.jamieConnect`; a key of its own,
@@ -101,8 +113,8 @@ export function hostConfigFromEnv(env: NodeJS.ProcessEnv = bootEnv()): Pick<Stru
   const concepts = (raw as Record<string, unknown> | null)?.["concepts"];
   if (
     concepts !== undefined && concepts !== false &&
-    !(concepts && typeof concepts === "object" && !Array.isArray(concepts) && Object.entries(concepts).every(([k, v]) => (k === "personal" || k === "claims") && typeof v === "boolean"))
-  ) throw new Error(`STRUT_HOST_CONFIG: ${file}: "concepts" must be false or { personal?: boolean, claims?: boolean }`);
+    !(concepts && typeof concepts === "object" && !Array.isArray(concepts) && Object.entries(concepts).every(([k, v]) => (k === "personal" || k === "organization" || k === "claims") && typeof v === "boolean"))
+  ) throw new Error(`STRUT_HOST_CONFIG: ${file}: "concepts" must be false or { personal?: boolean, organization?: boolean, claims?: boolean }`);
   if (concepts !== undefined) out.concepts = concepts as StrutOptions["concepts"];
   const jamie = (raw as Record<string, unknown> | null)?.["jamie"];
   if (jamie !== undefined && jamie !== false) throw new Error(`STRUT_HOST_CONFIG: ${file}: "jamie" must be false`);
@@ -196,7 +208,8 @@ async function getDefault(): Promise<Strut> {
       bootEnv()["STRUT_MOTHERSHIP"] === "1"
         ? (await import("./mothership.js")).createMothership({ dataDir, grantsUrl: bootEnv()["STRUT_MOTHERSHIP_GRANTS_URL"] || undefined })
         : null;
-    const shared: Pick<StrutOptions, "llmAuth" | "services" | "publicUrl" | "eventsSink" | "job" | "orchestrator" | "builder" | "automation" | "graphReaders"> = {
+    const host = hostConfigFromEnv();
+    const shared: Pick<StrutOptions, "llmAuth" | "services" | "publicUrl" | "eventsSink" | "job" | "orchestrator" | "builder" | "automation" | "graphReaders" | "concepts"> = {
       ...(mothership ? { llmAuth: mothership.llmAuth } : {}),
       ...(mothership?.grants ? { services: { llm: mothership.grants } } : {}),
       // Where a caller outside the UI (the MCP door) is told this server
@@ -205,7 +218,8 @@ async function getDefault(): Promise<Strut> {
       // Where every run's events are POSTed, the envelope only (src/events-sink.ts).
       ...(bootEnv()["STRUT_EVENTS_SINK"] ? { eventsSink: { url: bootEnv()["STRUT_EVENTS_SINK"]! } } : {}),
       // The host's delta for the shipped workflows (STRUT_HOST_CONFIG).
-      ...hostConfigFromEnv(),
+      ...host,
+      concepts: serverConcepts(host.concepts, bootEnv()["STRUT_SOLO"] === "1"),
     };
     // dataDir keeps its file default (STRUT_WORKSPACE / ./workspace) on a
     // graph workspace: runs, chats, secrets, artifacts, cassettes, and the
