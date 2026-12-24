@@ -1291,10 +1291,10 @@ index. A change in this area updates this file, not AGENTS.md.
   decision is asked at 0.95; two decisions take 0.36 in all, with 0.09 of
   reads between them. On Neo4j, where reads run together, the turn starts
   under 0.1 s with the pick off and the pick adds 0.7. Reading on four
-  connections brings LadybugDB to 0.4 and 0.85 s, and is NOT done: a read
-  that runs while the database rewrites its file (a checkpoint) can crash the
-  process. One connection can hit that too (LadybugDB 0.21.2), and four
-  looked more likely to.
+  connections brings LadybugDB to 0.4 and 0.85 s, and is not done yet: a read
+  that ran while the database rewrote its file (a checkpoint) could crash the
+  process, and four looked more likely to. Reads are held off a checkpoint
+  since (docs/graph.md), so it can be tried again.
 
   Defaults, each an input of the step: `maxHops` 3, `maxNodes` 12 lines (30
   at most), `maxMs` 1500, `inline` 3.

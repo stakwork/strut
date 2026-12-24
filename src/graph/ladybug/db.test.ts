@@ -3,7 +3,7 @@
  * probes, pinned. Skipped with the reason when the addon or its extensions
  * are not here.
  */
-import { after, before, describe, it } from "node:test";
+import { after, before, describe, it, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -306,6 +306,131 @@ describe("ladybug handle", { skip }, () => {
     assert.deepEqual(beside, [0], "one CHECKPOINT, no read beside it");
     for (const late of [() => c.query("RETURN 1 AS n"), () => ro.query("RETURN 1 AS n"), () => other.run("RETURN 1 AS n"), () => c.withWrite((tx) => tx.run("RETURN 1 AS n"))]) await assert.rejects(late, /the graph is closing/);
     await Promise.all([ro.close(), other.close()]);
+  });
+
+  /** The addon's statements as they run: how many CHECKPOINTs were asked, how
+   *  many statements ran beside one (each can end the process: a segfault in
+   *  the addon), and what the WAL held as each COMMIT ended. A read of
+   *  `SLOW` is in hand until `slow()` answers. */
+  const SLOW = "RETURN 'slow' AS n";
+  async function watchStatements(t: TestContext, file: string, slow: () => Promise<unknown> = async () => undefined) {
+    const { Connection } = await loadLadybug();
+    const seen = { checkpoints: 0, beside: 0, afterCommit: [] as number[], wal: () => statSync(`${file}.wal`, { throwIfNoEntry: false })?.size ?? 0 };
+    let running = 0;
+    let folding = false;
+    for (const m of ["query", "prepare", "execute"] as const) {
+      const real = Connection.prototype[m] as (...a: unknown[]) => Promise<unknown>;
+      t.mock.method(Connection.prototype, m, async function (this: unknown, ...a: unknown[]) {
+        const fold = a[0] === "CHECKPOINT";
+        if (fold) {
+          seen.checkpoints++;
+          seen.beside += running;
+          folding = true;
+        } else if (folding) seen.beside++;
+        running++;
+        try {
+          const out = await real.apply(this, a);
+          if (a[0] === "COMMIT") seen.afterCommit.push(seen.wal());
+          if (a[0] === SLOW) await slow();
+          return out;
+        } finally {
+          running--;
+          if (fold) folding = false;
+        }
+      });
+    }
+    return seen;
+  }
+  /** About 12 kB of WAL; a node with no name to speak of takes 6. */
+  const addNode = (g: LadybugHandle, id: string) => g.withWrite((tx) => tx.run("CREATE (:Node {ref_id: $id, name: $name})", { id, name: "n".repeat(6000) }));
+
+  it("a large WAL is folded in between two writes, never inside a COMMIT, and a read that runs on puts it off without holding up the others", async (t) => {
+    const file = join(dir, "fold", "graph.lbug");
+    const c = await openLadybug(file, { checkpointBytes: 10_000 });
+    let end!: () => void;
+    const seen = await watchStatements(t, file, () => new Promise<void>((r) => (end = r)));
+    // The engine's own checkpoint is due at every COMMIT now, were it on.
+    await c.exclusive((w) => w("CALL checkpoint_threshold=1"));
+    await c.exclusive(async () => undefined); // behind the checkpoint of what the open wrote
+    const opened = seen.checkpoints;
+    const slow = c.query(SLOW);
+    await addNode(c, "a");
+    assert.equal((await c.query("MATCH (n:Node {ref_id: 'a'}) RETURN count(n) AS c"))[0]!["c"], 1, "answered with the slow read still in hand");
+    await addNode(c, "b");
+    assert.ok(seen.afterCommit.length === 2 && seen.afterCommit.every((bytes) => bytes > 10_000), `a COMMIT folded the WAL beside a read: ${seen.afterCommit}`);
+    assert.equal(seen.checkpoints, opened, "put off while the slow read is in hand");
+    end();
+    assert.deepEqual(await slow, [{ n: "slow" }]);
+    await addNode(c, "c");
+    await c.exclusive(async () => undefined);
+    assert.deepEqual([seen.checkpoints, seen.beside, seen.wal() < 10_000], [opened + 1, 0, true], `the WAL holds ${seen.wal()} bytes`);
+    await c.close();
+  });
+
+  it("reads of every kind, and writes that read, all end beside a checkpoint after each write", async (t) => {
+    const file = join(dir, "busy", "graph.lbug");
+    const c = await openLadybug(file, { checkpointBytes: 1 });
+    const seen = await watchStatements(t, file);
+    const [ro, other] = [await c.readOnly(), await c.readOnly()];
+    const count = "MATCH (n:Node) WHERE n.ref_id STARTS WITH 'w' RETURN count(n) AS c";
+    const writes = Array.from({ length: 12 }, (_, i) =>
+      c.withWrite(async (tx) => {
+        const before = Number((await c.query(count))[0]!["c"]);
+        await tx.run("CREATE (:Node {ref_id: $id})", { id: `w${i}` });
+        return before;
+      }),
+    );
+    let writing = true;
+    const read = async (f: () => Promise<unknown>) => {
+      while (writing) await f();
+    };
+    const reads = [read(() => c.query(count)), read(() => c.query("MATCH (n:Node {ref_id: $id}) RETURN n.name AS name", { id: "w1" })), read(() => ro.query(count)), read(() => other.run(count))];
+    assert.deepEqual(await Promise.all(writes), Array.from({ length: 12 }, (_, i) => i), "each write read what the ones before it made");
+    writing = false;
+    await Promise.all(reads);
+    await c.exclusive(async () => undefined);
+    assert.ok(seen.checkpoints >= 12, `${seen.checkpoints} checkpoints`);
+    assert.equal(seen.beside, 0, "no statement ran beside one");
+    await Promise.all([ro.close(), other.close()]);
+    await c.close();
+  });
+
+  it("reads that overlap without end do not keep the checkpoint off for good", async (t) => {
+    const file = join(dir, "overlap", "graph.lbug");
+    const c = await openLadybug(file, { checkpointBytes: 10_000 });
+    const seen = await watchStatements(t, file, () => delay(300));
+    let stop = false;
+    const loop = async (after: number) => {
+      await delay(after);
+      while (!stop) await c.query(SLOW);
+    };
+    const loops = [loop(0), loop(150)];
+    for (let i = 0; seen.checkpoints === 0 && i < 300; i++) await addNode(c, `o${i}`);
+    stop = true;
+    await Promise.all(loops);
+    assert.deepEqual([seen.checkpoints, seen.beside], [1, 0]);
+    await c.close();
+  });
+
+  it("a checkpoint that fails fails no write, and is not asked again until the WAL has grown as much again", async (t) => {
+    const c = await openLadybug(join(dir, "failed", "graph.lbug"), { checkpointBytes: 10_000 });
+    const { Connection } = await loadLadybug();
+    const real = Connection.prototype.query as (...a: unknown[]) => Promise<unknown>;
+    let asked = 0;
+    t.mock.method(Connection.prototype, "query", function (this: unknown, ...a: unknown[]) {
+      return a[0] === "CHECKPOINT" && ++asked === 1 ? Promise.reject(new Error("no space left on device")) : real.apply(this, a);
+    });
+    const warned = t.mock.method(console, "warn", () => undefined);
+    await addNode(c, "a");
+    await c.withWrite((tx) => tx.run("CREATE (:Node {ref_id: 'small'})"));
+    await c.exclusive(async () => undefined);
+    assert.equal(asked, 1, "not again at the next write");
+    assert.deepEqual(warned.mock.calls.map((w) => w.arguments[0]), ["[graph] checkpoint failed: Error: no space left on device"]);
+    await addNode(c, "b");
+    await c.exclusive(async () => undefined);
+    assert.equal(asked, 2);
+    assert.equal((await c.query("MATCH (n:Node) WHERE n.ref_id IN ['a', 'small', 'b'] RETURN count(n) AS c"))[0]!["c"], 3);
+    await c.close();
   });
 
   it("a read asked as the connections close is refused, and the process lives", () => {
