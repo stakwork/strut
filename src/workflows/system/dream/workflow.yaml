@@ -70,7 +70,7 @@ description: Reads the new turns of the conversations with the assistant and wha
 # new turn and nothing changed no model is called, and no page is read.
 #
 # Once a day dream/changes also says in how many turns each Concept of the
-# tree was used: what the dream promotes by.
+# tree was used: when the dream looks over the top of its tree and its goals.
 #
 # One workflow, set up per tree by its input: `root` names the tree (none:
 # the root this server seeded, dream/root) and `review` whether a person
