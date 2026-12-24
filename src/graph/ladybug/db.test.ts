@@ -3,7 +3,7 @@
  * probes, pinned. Skipped with the reason when the addon or its extensions
  * are not here.
  */
-import { after, before, describe, it } from "node:test";
+import { after, before, describe, it, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -14,7 +14,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { EDGE_COLUMNS, LADYBUG_EDGE_TYPES, nodeColumns, ontologySeed } from "./registry.js";
-import { CORE_RENAME_MIGRATION, FTS_REBUILT_MIGRATION, MIGRATIONS, NAMESPACES_MIGRATION, ONE_WAY_MIGRATIONS, SCHEMA_RULES_MIGRATION, SEARCH_TEXT_ONE_LINE_MIGRATION, appliedLogPath, backupPath, ddlStatements, indexCalls, openLadybug, type LadybugHandle } from "./db.js";
+import { CORE_RENAME_MIGRATION, FTS_REBUILT_MIGRATION, MIGRATIONS, NAMESPACES_MIGRATION, ONE_WAY_MIGRATIONS, SCHEMA_RULES_MIGRATION, SEARCH_TEXT_ONE_LINE_MIGRATION, appliedLogPath, backupPath, ddlStatements, indexCalls, loadLadybug, openLadybug, type LadybugHandle } from "./db.js";
 import { openGraphBackend } from "../backend.js";
 import { testBackends } from "../test-util.js";
 
@@ -301,6 +301,190 @@ describe("ladybug handle", { skip }, () => {
     const again = await openLadybug(file);
     await again.close();
     assert.equal(existsSync(backupPath(file, CORE_RENAME_MIGRATION)), false, "a file this build made needs no backup");
+  });
+
+  it("close() lets the reads in hand end before it rewrites the file, and refuses the ones after", async (t) => {
+    const c = await openLadybug(join(dir, "reads", "graph.lbug"));
+    await c.withWrite((tx) => tx.run("CREATE (:Node {ref_id: 'a', name: 'one'})"));
+    const [ro, other] = [await c.readOnly(), await c.readOnly()];
+    // The addon's statements running when the CHECKPOINT is asked: a read
+    // beside it can end the process (a segfault in the addon).
+    const { Connection } = await loadLadybug();
+    let running = 0;
+    const beside: number[] = [];
+    for (const m of ["query", "prepare", "execute"] as const) {
+      const real = Connection.prototype[m] as (...a: unknown[]) => Promise<unknown>;
+      t.mock.method(Connection.prototype, m, function (this: unknown, ...a: unknown[]) {
+        if (a[0] === "CHECKPOINT") beside.push(running);
+        running++;
+        return real.apply(this, a).finally(() => running--);
+      });
+    }
+    const name = "MATCH (n:Node {ref_id: $id}) RETURN n.name AS name";
+    const reads = [c.query("MATCH (n:Node {ref_id: 'a'}) RETURN n.name AS name"), c.query(name, { id: "a" }), ro.query(name, { id: "a" }), other.run(name, { id: "a" }).then((r) => r.rows)];
+    const closed = c.close();
+    assert.equal(c.close(), closed, "one close, however often it is asked");
+    assert.deepEqual(await Promise.all(reads), Array(4).fill([{ name: "one" }]), "the reads in hand are answered");
+    await closed;
+    assert.deepEqual(beside, [0], "one CHECKPOINT, no read beside it");
+    for (const late of [() => c.query("RETURN 1 AS n"), () => ro.query("RETURN 1 AS n"), () => other.run("RETURN 1 AS n"), () => c.withWrite((tx) => tx.run("RETURN 1 AS n"))]) await assert.rejects(late, /the graph is closing/);
+    await Promise.all([ro.close(), other.close()]);
+  });
+
+  /** The addon's statements as they run: how many CHECKPOINTs were asked, how
+   *  many statements ran beside one (each can end the process: a segfault in
+   *  the addon), and what the WAL held as each COMMIT ended. A read of
+   *  `SLOW` is in hand until `slow()` answers. */
+  const SLOW = "RETURN 'slow' AS n";
+  async function watchStatements(t: TestContext, file: string, slow: () => Promise<unknown> = async () => undefined) {
+    const { Connection } = await loadLadybug();
+    const seen = { checkpoints: 0, beside: 0, afterCommit: [] as number[], wal: () => statSync(`${file}.wal`, { throwIfNoEntry: false })?.size ?? 0 };
+    let running = 0;
+    let folding = false;
+    for (const m of ["query", "prepare", "execute"] as const) {
+      const real = Connection.prototype[m] as (...a: unknown[]) => Promise<unknown>;
+      t.mock.method(Connection.prototype, m, async function (this: unknown, ...a: unknown[]) {
+        const fold = a[0] === "CHECKPOINT";
+        if (fold) {
+          seen.checkpoints++;
+          seen.beside += running;
+          folding = true;
+        } else if (folding) seen.beside++;
+        running++;
+        try {
+          const out = await real.apply(this, a);
+          if (a[0] === "COMMIT") seen.afterCommit.push(seen.wal());
+          if (a[0] === SLOW) await slow();
+          return out;
+        } finally {
+          running--;
+          if (fold) folding = false;
+        }
+      });
+    }
+    return seen;
+  }
+  /** About 12 kB of WAL; a node with no name to speak of takes 6. */
+  const addNode = (g: LadybugHandle, id: string) => g.withWrite((tx) => tx.run("CREATE (:Node {ref_id: $id, name: $name})", { id, name: "n".repeat(6000) }));
+
+  it("a large WAL is folded in between two writes, never inside a COMMIT, and a read that runs on puts it off without holding up the others", async (t) => {
+    const file = join(dir, "fold", "graph.lbug");
+    const c = await openLadybug(file, { checkpointBytes: 10_000 });
+    let end!: () => void;
+    const seen = await watchStatements(t, file, () => new Promise<void>((r) => (end = r)));
+    // The engine's own checkpoint is due at every COMMIT now, were it on.
+    await c.exclusive((w) => w("CALL checkpoint_threshold=1"));
+    await c.exclusive(async () => undefined); // behind the checkpoint of what the open wrote
+    const opened = seen.checkpoints;
+    const slow = c.query(SLOW);
+    await addNode(c, "a");
+    assert.equal((await c.query("MATCH (n:Node {ref_id: 'a'}) RETURN count(n) AS c"))[0]!["c"], 1, "answered with the slow read still in hand");
+    await addNode(c, "b");
+    assert.ok(seen.afterCommit.length === 2 && seen.afterCommit.every((bytes) => bytes > 10_000), `a COMMIT folded the WAL beside a read: ${seen.afterCommit}`);
+    assert.equal(seen.checkpoints, opened, "put off while the slow read is in hand");
+    end();
+    assert.deepEqual(await slow, [{ n: "slow" }]);
+    await addNode(c, "c");
+    await c.exclusive(async () => undefined);
+    assert.deepEqual([seen.checkpoints, seen.beside, seen.wal() < 10_000], [opened + 1, 0, true], `the WAL holds ${seen.wal()} bytes`);
+    await c.close();
+  });
+
+  it("reads of every kind, and writes that read, all end beside a checkpoint after each write", async (t) => {
+    const file = join(dir, "busy", "graph.lbug");
+    const c = await openLadybug(file, { checkpointBytes: 1 });
+    const seen = await watchStatements(t, file);
+    const [ro, other] = [await c.readOnly(), await c.readOnly()];
+    const count = "MATCH (n:Node) WHERE n.ref_id STARTS WITH 'w' RETURN count(n) AS c";
+    const writes = Array.from({ length: 12 }, (_, i) =>
+      c.withWrite(async (tx) => {
+        const before = Number((await c.query(count))[0]!["c"]);
+        await tx.run("CREATE (:Node {ref_id: $id})", { id: `w${i}` });
+        return before;
+      }),
+    );
+    let writing = true;
+    const read = async (f: () => Promise<unknown>) => {
+      while (writing) await f();
+    };
+    const reads = [read(() => c.query(count)), read(() => c.query("MATCH (n:Node {ref_id: $id}) RETURN n.name AS name", { id: "w1" })), read(() => ro.query(count)), read(() => other.run(count))];
+    assert.deepEqual(await Promise.all(writes), Array.from({ length: 12 }, (_, i) => i), "each write read what the ones before it made");
+    writing = false;
+    await Promise.all(reads);
+    await c.exclusive(async () => undefined);
+    assert.ok(seen.checkpoints >= 12, `${seen.checkpoints} checkpoints`);
+    assert.equal(seen.beside, 0, "no statement ran beside one");
+    await Promise.all([ro.close(), other.close()]);
+    await c.close();
+  });
+
+  it("reads that overlap without end do not keep the checkpoint off for good", async (t) => {
+    const file = join(dir, "overlap", "graph.lbug");
+    const c = await openLadybug(file, { checkpointBytes: 10_000 });
+    const seen = await watchStatements(t, file, () => delay(300));
+    let stop = false;
+    const loop = async (after: number) => {
+      await delay(after);
+      while (!stop) await c.query(SLOW);
+    };
+    const loops = [loop(0), loop(150)];
+    for (let i = 0; seen.checkpoints === 0 && i < 300; i++) await addNode(c, `o${i}`);
+    stop = true;
+    await Promise.all(loops);
+    assert.deepEqual([seen.checkpoints, seen.beside], [1, 0]);
+    await c.close();
+  });
+
+  it("a checkpoint that fails fails no write, and is not asked again until the WAL has grown as much again", async (t) => {
+    const c = await openLadybug(join(dir, "failed", "graph.lbug"), { checkpointBytes: 10_000 });
+    const { Connection } = await loadLadybug();
+    const real = Connection.prototype.query as (...a: unknown[]) => Promise<unknown>;
+    let asked = 0;
+    t.mock.method(Connection.prototype, "query", function (this: unknown, ...a: unknown[]) {
+      return a[0] === "CHECKPOINT" && ++asked === 1 ? Promise.reject(new Error("no space left on device")) : real.apply(this, a);
+    });
+    const warned = t.mock.method(console, "warn", () => undefined);
+    await addNode(c, "a");
+    await c.withWrite((tx) => tx.run("CREATE (:Node {ref_id: 'small'})"));
+    await c.exclusive(async () => undefined);
+    assert.equal(asked, 1, "not again at the next write");
+    assert.deepEqual(warned.mock.calls.map((w) => w.arguments[0]), ["[graph] checkpoint failed: Error: no space left on device"]);
+    await addNode(c, "b");
+    await c.exclusive(async () => undefined);
+    assert.equal(asked, 2);
+    assert.equal((await c.query("MATCH (n:Node) WHERE n.ref_id IN ['a', 'small', 'b'] RETURN count(n) AS c"))[0]!["c"], 3);
+    await c.close();
+  });
+
+  it("a read asked as the connections close is refused, and the process lives", () => {
+    // In a process of its own: without the refusal the addon runs one of these
+    // reads on a connection that is gone, and the process ends on SIGSEGV. The
+    // moment is one microtask wide, so a read is asked at each one before it.
+    const child = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "-e",
+        `import { loadLadybug, openLadybug } from ${JSON.stringify(fileURLToPath(new URL("./db.js", import.meta.url)))};
+         const { Connection } = await loadLadybug();
+         const h = await openLadybug(${JSON.stringify(join(dir, "late", "graph.lbug"))});
+         const real = Connection.prototype.close;
+         const late = [];
+         Connection.prototype.close = async function () {
+           for (let i = 0; i < 10; i++) {
+             late.push(h.query("RETURN 1 AS n").then(() => "answered", (e) => e.message));
+             await null;
+           }
+           return real.call(this);
+         };
+         await h.close();
+         console.log([...new Set(await Promise.all(late))].join("; "));`,
+      ],
+      { env: process.env, encoding: "utf-8" },
+    );
+    assert.deepEqual([child.signal, child.status, child.stdout.trim()], [null, 0, "the graph is closing"], child.stderr);
   });
 
   it("close() frees the native database: a GC during the next open of the file leaves that open's WAL alone", async () => {

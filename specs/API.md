@@ -690,8 +690,8 @@ graph's own namespace and the `PARENT_OF` edges among them — `pages` and
 page's attributes and docs, never its source stamp (`unique_source_id`):
 nothing reads it as a seeded or a package's page. `fork` is the commit its
 git branch started with, its `concepts/` the pages as copied: what a merge
-reads from (absent when the history was off, and on a branch made before it
-was kept). `name` is lowercase
+reads from (null when the history was off or failed: such a branch is not
+merged; absent on a branch made before it was kept). `name` is lowercase
 letters, digits, `-` and `_`, a letter first, at most 56, and never `main`,
 the history's own branch (400 otherwise); a name in use is a 409. `DELETE`
 removes the branch's pages and its record (`pages`: how many); 409 while a
@@ -761,7 +761,8 @@ one of the same pages since the fork (`merge_conflict:`, naming them;
 nothing is merged — run the trial again on a fresh branch; a page only main
 changed stays as it is, and both ending the same is no conflict); 409 while
 a run on the branch is in flight, for a branch made `from: "empty"`, and
-where the history is off (`merge_needs_history:`); 404 for no such branch.
+where the history is off, or was when the branch was made
+(`merge_needs_history:`); 404 for no such branch.
 The branch's evidence stays on the branch: main's new page versions start
 unmeasured. The same merge is the `knowledge/merge` step (granted to
 nothing; an eval workflow's door), whose `review: true` makes it a proposal
@@ -1191,7 +1192,7 @@ peer's credential. A sample (`PulseSample`; times in ms, sizes in bytes):
   wake waiting for their turn.
 - `waits`: per named queue, how many waited 1 ms or more, how long in all,
   the longest — `package-writes`, `projector`, `public-runs`,
-  `public-tools`, `wake`, `ladybug-writes`.
+  `public-tools`, `wake`, `ladybug-writes`, `ladybug-reads`.
 - `graph`: every statement on either backend, grouped by its Cypher with
   literal values stripped: the 10 that took longest in the second, and
   the 3 slowest statements in full. One over 200 ms is EXPLAINed once (on

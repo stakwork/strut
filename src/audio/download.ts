@@ -7,9 +7,9 @@
  */
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform } from "node:stream";
 
@@ -30,7 +30,8 @@ export type DownloadProgress =
   | { phase: "extract" }
   | { phase: "done" };
 
-/** Install `asset` at `dir` (idempotent; concurrent calls for one dir share a download). */
+/** Install `asset` at `dir` (idempotent; concurrent calls for one dir share a
+ *  download, and of two processes the first to finish stands). */
 export type Installer = (asset: ModelAsset, dir: string, onProgress?: (p: DownloadProgress) => void) => Promise<void>;
 
 export async function isInstalled(dir: string): Promise<boolean> {
@@ -67,8 +68,13 @@ async function download(
   log: (msg: string) => void,
   onProgress: (p: DownloadProgress) => void,
 ): Promise<void> {
-  await mkdir(dirname(dir), { recursive: true });
-  const part = `${dir}.part`, scratch = `${dir}.extract`;
+  const parent = dirname(dir), prefix = `${basename(dir)}.tmp-`;
+  await mkdir(parent, { recursive: true });
+  // What a killed install left: no download runs for a day.
+  for (const f of (await readdir(parent)).filter((f) => f.startsWith(prefix))) {
+    const s = await stat(join(parent, f)).catch(() => null);
+    if (s && Date.now() - s.mtimeMs > 86_400_000) await rm(join(parent, f), { recursive: true, force: true });
+  }
   log(`downloading ${asset.id} (${Math.round(asset.bytes / 1e6)} MB)`);
   const res = await fetchImpl(asset.url);
   if (!res.ok || !res.body) throw new Error(`download failed for ${asset.id}: HTTP ${res.status}`);
@@ -83,27 +89,30 @@ async function download(
       cb(null, chunk);
     },
   });
+  // A folder of this install's own: another process may be installing the same asset.
+  const work = await mkdtemp(join(parent, prefix));
+  const part = join(work, "part"), scratch = join(work, "out");
   try {
     await pipeline(res.body as unknown as NodeJS.ReadableStream, meter, createWriteStream(part));
     const digest = hash.digest("hex");
     if (digest !== asset.sha256) throw new Error(`sha256 mismatch for ${asset.id}: expected ${asset.sha256}, got ${digest}`);
-    await rm(scratch, { recursive: true, force: true });
-    await mkdir(scratch, { recursive: true });
+    await mkdir(scratch);
     if (asset.archiveDir) {
       onProgress({ phase: "extract" });
       await untar(part, scratch);
-      await rm(dir, { recursive: true, force: true });
-      await rename(join(scratch, asset.archiveDir), dir);
     } else {
       await rename(part, join(scratch, asset.file ?? "model"));
-      await rm(dir, { recursive: true, force: true });
-      await rename(scratch, dir);
     }
-    await writeFile(join(dir, ".ok"), new Date().toISOString());
+    const made = asset.archiveDir ? join(scratch, asset.archiveDir) : scratch;
+    await writeFile(join(made, ".ok"), new Date().toISOString());
+    await rename(made, dir).catch(async () => {
+      if (await isInstalled(dir)) return; // another process was first; it may have the files open
+      await rm(dir, { recursive: true, force: true });
+      await rename(made, dir);
+    });
   } finally {
     // A failed install leaves nothing behind: no partial download, no half-extracted archive.
-    await rm(part, { force: true });
-    await rm(scratch, { recursive: true, force: true });
+    await rm(work, { recursive: true, force: true });
   }
   onProgress({ phase: "done" });
   log(`installed ${asset.id} → ${dir}`);
