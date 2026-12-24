@@ -1,9 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { SECONDS, deal } from "./test-shards.mjs";
+import { longest } from "./longest-files.mjs";
+import { GRAPH_SECONDS, SECONDS, deal } from "./test-shards.mjs";
 
-describe("the shards of npm test", () => {
+describe("the shards of npm test and npm run test:graph", () => {
   const files = Array.from({ length: 50 }, (_, i) => `f${i}`);
 
   it("runs every file in one shard and no other, whatever order they came in", () => {
@@ -22,6 +23,11 @@ describe("the shards of npm test", () => {
   });
 
   it("times files that exist", () => {
-    assert.deepEqual(Object.keys(SECONDS).filter((f) => !existsSync(f)), []);
+    assert.deepEqual(Object.keys({ ...SECONDS, ...GRAPH_SECONDS }).filter((f) => !existsSync(f)), []);
+  });
+
+  it("prints the longest files, longest first, and not the whole run's own summary", () => {
+    const at = (file, s) => ({ file: file && `${process.cwd()}/${file}`, duration_ms: s * 1000 });
+    assert.equal(longest([at("src/a.test.ts", 2), at("src/b.test.ts", 61.4), at(undefined, 63)]), "\nThe longest files, in seconds:\n   61 src/b.test.ts\n    2 src/a.test.ts\n");
   });
 });
