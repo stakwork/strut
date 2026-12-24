@@ -50,11 +50,27 @@ import { HAPTICS_CAPABILITY, HAPTICS_PASS_THROUGH, HAPTICS_PLAY_METHOD, createHa
 import { LOCATION_CAPABILITY, LOCATION_PASS_THROUGH, LOCATION_READ_METHOD, geolocationOf, readPosition } from "@strut/kit/location";
 import { IMAGE_CAPABILITY, IMAGE_LOAD_METHOD, IMAGE_PASS_THROUGH, parseLoadParams } from "@strut/kit/image";
 import { LIVE_VIDEO_CAPABILITY, LIVE_VIDEO_MOUNT_METHOD, LIVE_VIDEO_PASS_THROUGH, LIVE_VIDEO_RECT_METHOD, LIVE_VIDEO_STATUS_METHOD, LIVE_VIDEO_UNMOUNT_METHOD, parseLiveVideoMount, parseLiveVideoRectParams, parseLiveVideoUnmount, type LiveVideoSpotStatus } from "@strut/kit/live-video";
+import {
+  UPLOAD_QUEUE_CAPABILITY,
+  UPLOAD_QUEUE_CHANGED_METHOD,
+  UPLOAD_QUEUE_CLEAR_METHOD,
+  UPLOAD_QUEUE_ENQUEUE_METHOD,
+  UPLOAD_QUEUE_LIST_METHOD,
+  UPLOAD_QUEUE_PASS_THROUGH,
+  UPLOAD_QUEUE_PREVIEW_METHOD,
+  UPLOAD_QUEUE_REMOVE_METHOD,
+  UPLOAD_QUEUE_RETRY_METHOD,
+  parseEnqueueParams,
+  parseItemParams,
+  parseRetryParams,
+  parseScopeParams,
+} from "@strut/kit/upload-queue";
 import { liveVideoPublishAllowed, mountSpot, moveSpot, unmountSpot, webrtcOf, type LiveVideoSpots } from "./live-video";
+import { createHostUploadQueue, type HostUploadQueue } from "./upload-queue";
 import { createImageLoader } from "./host-images";
 import { ACCOUNT_CAPABILITY, ACCOUNT_PLACEMENT_METHOD, VISITOR_CAPABILITY, VISITOR_PASS_THROUGH, VISITOR_SIGN_IN_METHOD, VISITOR_SIGN_OUT_METHOD } from "@strut/kit/visitor";
 import { API_BASE, apiHeaders, channelSocketUrl, channelTicket, claimPublicCredit, liveCredit, watchedFetch, type BrandStyles } from "./api";
-import { signedInWithKey, signOutVisitor, visitorAuth, visitorChannelTicket, visitorInfo, type SignInMethod, type VisitorSession, type WithdrawAnswer } from "./visitor-signin";
+import { signedInWithKey, signOutVisitor, visitorAuth, visitorChannelTicket, visitorInfo, visitorSession, type SignInMethod, type VisitorSession, type WithdrawAnswer } from "./visitor-signin";
 import { isWithdrawal, strutLink, tabOpen } from "./app-links";
 import { mcpPermissions, strangerMcpPermissions } from "./frame-permissions";
 import {
@@ -175,6 +191,11 @@ export interface AppHostOptions {
   /** The app's identity (its document's `strut-app-token`, ./account-widget
    *  `appIdentityOf`): what `run` calls `step_run` as. */
   identity?: string;
+  /** The hosted app's stable name (e.g. `book-scanner-v2` or `@peer/app`):
+   *  used with `origin` and `actor` to partition the persistent upload queue. */
+  appName?: string;
+  /** Optional explicit actor id for partitioning the persistent upload queue. */
+  actor?: string;
   /** The package whose worker steps answer the page (its `worker:`,
    *  `<meta name="strut-worker">`): the account widget reads and withdraws
    *  through its `me` and `withdraw`, and the withdraw sheet answers its
@@ -441,6 +462,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
     declaredHosts,
     hasWebRTC: webrtcOf(window),
   });
+  const uploadQueueOn = !!(opts.identity && opts.appName);
   const bridge = new AppBridge(
     client,
     { name: "strut-ui", version: "0" },
@@ -460,6 +482,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
         ...(geolocation ? { [LOCATION_CAPABILITY]: { v: 1 } } : {}),
         ...(loadImage ? { [IMAGE_CAPABILITY]: { v: 1, hosts: declaredHosts } } : {}),
         ...(liveVideoPublishOn ? { [LIVE_VIDEO_CAPABILITY]: { v: 1, publish: true, hosts: declaredHosts } } : {}),
+        ...(uploadQueueOn ? { [UPLOAD_QUEUE_CAPABILITY]: { v: 1 } } : {}),
       },
     },
     { hostContext: hostContextFor(opts.theme, opts.brand, opts.page, walletName, undefined, opts.ui) },
@@ -575,6 +598,80 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   // A remote page's links are its own server's: `?app=<other>` is an app
   // there, never one of this strut's (./remote-app `remoteHere`).
   const here = from ? remoteHere(from) : opts.here ?? { origin: location.origin, pathname: location.pathname };
+  const identity = opts.identity;
+  /** The host's own `step_run` as the app's viewer. */
+  const stepRun = async (type: string, config: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> => {
+    const r = (await client.request(
+      { method: "tools/call", params: { name: "step_run", arguments: { type, config, app: identity } } },
+      signal ? { signal } : undefined,
+    )) as CallResult;
+    const text = (r.content as Array<{ type: string; text?: string }> | undefined)?.find((c) => c.type === "text")?.text;
+    if (r.isError) throw new Error(text || `${type} failed`);
+    if (r.structuredContent !== undefined) return r.structuredContent;
+    try {
+      return text === undefined ? undefined : JSON.parse(text);
+    } catch {
+      return text;
+    }
+  };
+  let initialized = false;
+  let uploadQueue: HostUploadQueue | undefined;
+  if (uploadQueueOn) {
+    const queueActor =
+      opts.actor ??
+      (opts.visitor
+        ? signIn?.actor ?? visitorSession(from)?.actor ?? "visitor"
+        : (typeof sessionStorage !== "undefined" ? sessionStorage.getItem("strut/actor") : null) || "user");
+    const queueOrigin = (() => {
+      try {
+        return from ? new URL(from).origin : here.origin;
+      } catch {
+        return here.origin;
+      }
+    })();
+    uploadQueue = createHostUploadQueue({
+      origin: queueOrigin,
+      app: opts.appName!,
+      actor: queueActor,
+      stepRun,
+      onChanged(event) {
+        if (!initialized) return;
+        void bridge.notification({ method: UPLOAD_QUEUE_CHANGED_METHOD, params: event as unknown as Record<string, unknown> }).catch(() => {});
+      },
+    });
+    const uq = uploadQueue;
+    bridge.setRequestHandler(UPLOAD_QUEUE_LIST_METHOD as never, { params: UPLOAD_QUEUE_PASS_THROUGH } as never, (async (params: unknown) => {
+      const parsed = parseScopeParams(params);
+      if (!parsed.ok) throw new Error(parsed.error);
+      return { items: await uq.list(parsed.params.scope) };
+    }) as never);
+    bridge.setRequestHandler(UPLOAD_QUEUE_ENQUEUE_METHOD as never, { params: UPLOAD_QUEUE_PASS_THROUGH } as never, (async (params: unknown) => {
+      const parsed = parseEnqueueParams(params);
+      if (!parsed.ok) throw new Error(parsed.error);
+      return { item: await uq.enqueue(parsed.params) };
+    }) as never);
+    bridge.setRequestHandler(UPLOAD_QUEUE_REMOVE_METHOD as never, { params: UPLOAD_QUEUE_PASS_THROUGH } as never, (async (params: unknown) => {
+      const parsed = parseItemParams(params);
+      if (!parsed.ok) throw new Error(parsed.error);
+      return { removed: await uq.remove(parsed.params.scope, parsed.params.id) };
+    }) as never);
+    bridge.setRequestHandler(UPLOAD_QUEUE_CLEAR_METHOD as never, { params: UPLOAD_QUEUE_PASS_THROUGH } as never, (async (params: unknown) => {
+      const parsed = parseScopeParams(params);
+      if (!parsed.ok) throw new Error(parsed.error);
+      return { removed: await uq.clear(parsed.params.scope) };
+    }) as never);
+    bridge.setRequestHandler(UPLOAD_QUEUE_RETRY_METHOD as never, { params: UPLOAD_QUEUE_PASS_THROUGH } as never, (async (params: unknown) => {
+      const parsed = parseRetryParams(params);
+      if (!parsed.ok) throw new Error(parsed.error);
+      await uq.retry(parsed.params.scope, parsed.params.id);
+      return { ok: true };
+    }) as never);
+    bridge.setRequestHandler(UPLOAD_QUEUE_PREVIEW_METHOD as never, { params: UPLOAD_QUEUE_PASS_THROUGH } as never, (async (params: unknown) => {
+      const parsed = parseItemParams(params);
+      if (!parsed.ok) throw new Error(parsed.error);
+      return { dataUrl: await uq.preview(parsed.params.scope, parsed.params.id) };
+    }) as never);
+  }
   bridge.onopenlink = async ({ url }) => {
     const params = strutLink(url, here);
     const inTab = !!params && tabOpen(params);
@@ -605,7 +702,6 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
     return {};
   };
   // `tool-input` goes after the page's `initialized`, as the spec orders it.
-  let initialized = false;
   let toolInput: Record<string, string> | undefined;
   bridge.oninitialized = () => {
     initialized = true;
@@ -615,21 +711,8 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   const win = opts.frame.contentWindow;
   if (!win) throw new Error("the frame has no window yet");
   await bridge.connect(new PostMessageTransport(win, win));
-  const identity = opts.identity;
   /** The page's worker steps: its package's, when it names one. */
   const steps = opts.worker ? workerSteps(opts.worker) : undefined;
-  /** The host's own `step_run` as the app's viewer. */
-  const stepRun = async (type: string, config: Record<string, unknown>): Promise<unknown> => {
-    const r = (await client.request({ method: "tools/call", params: { name: "step_run", arguments: { type, config, app: identity } } })) as CallResult;
-    const text = (r.content as Array<{ type: string; text?: string }> | undefined)?.find((c) => c.type === "text")?.text;
-    if (r.isError) throw new Error(text || `${type} failed`);
-    if (r.structuredContent !== undefined) return r.structuredContent;
-    try {
-      return text === undefined ? undefined : JSON.parse(text);
-    } catch {
-      return text;
-    }
-  };
   // A visitor who signed in with this browser's key withdraws through the
   // host's sheet (plans/browser-workers.md): it reads what they may ask now,
   // then asks them where it goes. The page's own call of its package's
@@ -743,6 +826,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
     async close() {
       stopLocale();
       stopWallet();
+      uploadQueue?.close();
       channelRelay?.close();
       await bridge.close().catch(() => undefined);
       await client.close().catch(() => undefined);

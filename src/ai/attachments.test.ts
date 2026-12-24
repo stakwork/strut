@@ -50,8 +50,12 @@ describe("chat attachments", () => {
     const first = await appendUploadPart(undefined, 0, Buffer.from("hello "));
     assert.match(first.upload, /^[A-Za-z0-9_-]{24}$/);
     assert.equal(first.size, 6);
-    await assert.rejects(appendUploadPart(first.upload, 0, Buffer.from("again")), /has 6 bytes, and this part is for 0/);
-    assert.deepEqual(await appendUploadPart(first.upload, 6, Buffer.from("world")), { upload: first.upload, size: 11 });
+    await assert.rejects(appendUploadPart(first.upload, 0, Buffer.from("again")), /conflict at 0/);
+    await assert.rejects(appendUploadPart(first.upload, 10, Buffer.from("gap")), /has 6 bytes, and this part is for 10/);
+    assert.deepEqual(await appendUploadPart(first.upload, 0, Buffer.from("hello ")), { upload: first.upload, size: 6 }, "identical retry is idempotent");
+    assert.deepEqual(await appendUploadPart(first.upload, 3, Buffer.from("lo wor")), { upload: first.upload, size: 9 }, "matching overlap appends tail");
+    assert.deepEqual(await appendUploadPart(first.upload, 9, Buffer.from("ld")), { upload: first.upload, size: 11 });
+    await assert.rejects(appendUploadPart("AAAAAAAAAAAAAAAAAAAAAAAA", 0, Buffer.from("x")), /^Error: upload_expired:|upload_expired:/);
     await assert.rejects(appendUploadPart(undefined, 6, Buffer.from("x")), /starts at 0/);
     await assert.rejects(appendUploadPart("nope", 0, Buffer.from("x")), /no upload "nope"/);
 
