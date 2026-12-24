@@ -174,6 +174,23 @@ describe("decide step", () => {
     assert.ok(Math.abs(out.cost - 200 * 0.1e-6) < 1e-15, String(out.cost));
   });
 
+  it("a grant that explains its refusals, as the Mothership's does: the answers come, and a refusal is explained", async () => {
+    const explained: string[] = [];
+    const grant: LlmAuth = async () => ({
+      apiKey: "vk-1",
+      baseUrl: "https://gw.test",
+      explainError: (err) => (explained.push((err as Error).message), "nothing is left to spend"),
+    });
+    const ask = () => decide.run({ model: "google/gemini-decision-2", state: "s", questions: QUESTIONS as any }, ctx({ principal: "p" }, { llmAuth: grant }));
+    stub = stubFetch(() => OPENAI_ANSWER);
+    assert.equal((await ask()).answers.area.choice, "billing");
+    assert.deepEqual(explained, []);
+    stub.restore();
+    stub = stubFetch(() => ({ not: "an answer" }));
+    await assert.rejects(ask, /nothing is left to spend/);
+    assert.equal(explained.length, 1);
+  });
+
   it("a workflow branches on a probability", async () => {
     const { is_bug, area } = GEMINI_ANSWER.answers;
     stub = stubFetch(() => ({ ...GEMINI_ANSWER, answers: { is_bug, area } }));
