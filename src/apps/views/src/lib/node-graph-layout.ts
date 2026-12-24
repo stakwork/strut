@@ -682,6 +682,16 @@ export async function fetchAllEdgeTypeNeighbors(opts: {
   return out;
 }
 
+const MAX_ANCESTOR_HOPS = 20;
+
+function hasReverseEdgeCounts(edges: Record<string, number> | undefined): boolean {
+  if (!edges) return true;
+  for (const [key, count] of Object.entries(edges)) {
+    if (key.startsWith("<-") && count > 0) return true;
+  }
+  return false;
+}
+
 /**
  * Breadth-first multi-layer neighbourhood expansion around `root`, placing
  * layers outward (`col ± 1`) until either no more connected nodes remain,
@@ -689,13 +699,22 @@ export async function fetchAllEdgeTypeNeighbors(opts: {
  * are placed. All direct neighbours of `root` are always kept, and at least
  * `minLayers` (default 2, capped by `maxLayers`) are expanded even when a hub
  * root's direct neighbours already exceed `maxNodes`.
+ *
+ * When `maxIncomingLayers` exceeds `maxLayers` (e.g. `maxLayers: 1, maxIncomingLayers: Infinity`),
+ * layers beyond `maxLayers` continue walking incoming (`reverse`) edges only up to the
+ * top root(s) without pulling in outgoing siblings or descendants.
  */
 export async function expandNeighborhood(opts: {
   root: LayoutNodeInput;
-  fetchNeighbors: (id: string, edges?: Record<string, number>) => Promise<NeighborRecord[]>;
+  fetchNeighbors: (
+    id: string,
+    edges?: Record<string, number>,
+    direction?: "forward" | "reverse",
+  ) => Promise<NeighborRecord[]>;
   degreeOf: (edges: Record<string, number> | undefined) => number;
   maxNodes?: number;
   maxLayers?: number;
+  maxIncomingLayers?: number;
   minLayers?: number;
   hiddenTypes?: ReadonlySet<string>;
   isAlive?: () => boolean;
@@ -706,6 +725,7 @@ export async function expandNeighborhood(opts: {
     degreeOf,
     maxNodes = DEFAULT_MAX_NODES,
     maxLayers = Infinity,
+    maxIncomingLayers = maxLayers,
     minLayers = Math.min(DEFAULT_MIN_LAYERS, maxLayers),
     hiddenTypes,
     isAlive = () => true,
@@ -725,12 +745,16 @@ export async function expandNeighborhood(opts: {
     knownDegree.set(target, (knownDegree.get(target) ?? 0) + 1);
   };
 
+  const effectiveMaxLayers = Math.max(maxLayers, maxIncomingLayers);
   let frontier: string[] = [root.ref_id];
   let layer = 0;
   let layer1Size = 1;
 
-  while (frontier.length > 0 && layer < maxLayers && isAlive()) {
+  while (frontier.length > 0 && layer < effectiveMaxLayers && isAlive()) {
     layer++;
+    const incomingOnly = layer > maxLayers;
+    if (incomingOnly && layer > MAX_ANCESTOR_HOPS) break;
+
     const layerMaxNodes =
       layer <= minLayers
         ? Math.max(maxNodes, layer1Size + Math.min(maxNodes, DEFAULT_MIN_LAYER_BUDGET))
@@ -751,7 +775,10 @@ export async function expandNeighborhood(opts: {
       if (!isAlive()) break;
       const batch = toFetch.slice(i, i + BFS_CONCURRENCY);
       const results = await Promise.all(
-        batch.map(async (id) => ({ id, around: await fetchNeighbors(id, placed.get(id)?.edges) })),
+        batch.map(async (id) => ({
+          id,
+          around: await fetchNeighbors(id, placed.get(id)?.edges, incomingOnly ? "reverse" : undefined),
+        })),
       );
       if (!isAlive()) break;
 
@@ -761,13 +788,21 @@ export async function expandNeighborhood(opts: {
         let droppedAny = false;
 
         for (const n of around) {
+          if (incomingOnly && n.direction !== "reverse") {
+            if (placed.has(n.ref_id)) {
+              addLink(id, n.edge_type, n.ref_id);
+            } else {
+              droppedAny = true;
+            }
+            continue;
+          }
           if (placed.has(n.ref_id)) {
             const [source, target] = n.direction === "forward" ? [id, n.ref_id] : [n.ref_id, id];
             addLink(source, n.edge_type, target);
             continue;
           }
           if (hiddenTypes?.has(n.node_type)) continue;
-          if (id !== root.ref_id && placed.size >= layerMaxNodes) {
+          if (!incomingOnly && id !== root.ref_id && placed.size >= layerMaxNodes) {
             droppedAny = true;
             limitReached = true;
             continue;
@@ -784,18 +819,26 @@ export async function expandNeighborhood(opts: {
           });
           const [source, target] = n.direction === "forward" ? [id, n.ref_id] : [n.ref_id, id];
           addLink(source, n.edge_type, target);
-          nextFrontier.push(n.ref_id);
+          if (layer < maxLayers || (n.direction === "reverse" && layer < maxIncomingLayers)) {
+            nextFrontier.push(n.ref_id);
+          }
         }
 
-        if (!droppedAny) expanded.add(id);
+        if (!droppedAny && (!incomingOnly || from.degree <= (knownDegree.get(id) ?? 0))) {
+          expanded.add(id);
+        }
       }
 
-      if (layer > 1 && placed.size >= layerMaxNodes) break;
+      if (!incomingOnly && layer > 1 && placed.size >= layerMaxNodes) break;
     }
 
     if (layer === 1) layer1Size = placed.size;
 
-    if (layer >= minLayers && placed.size >= maxNodes) {
+    if (!incomingOnly && layer >= minLayers && placed.size >= maxNodes) {
+      if (maxIncomingLayers > maxLayers && layer < maxIncomingLayers) {
+        frontier = nextFrontier.filter((id) => (placed.get(id)?.col ?? 0) < 0);
+        continue;
+      }
       if (nextFrontier.some((id) => (placed.get(id)?.degree ?? 0) > (knownDegree.get(id) ?? 0))) {
         limitReached = true;
       }

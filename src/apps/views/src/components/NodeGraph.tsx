@@ -134,6 +134,8 @@ export interface NodeGraphProps {
   compact?: boolean;
   /** Whether to expand multiple layers initially (default true). */
   defaultMultiLayer?: boolean;
+  /** Walk the full chain of incoming ancestors up to the top root even when `defaultMultiLayer` is false. */
+  expandAncestors?: boolean;
   /** A node was clicked. Its chip opens or folds its neighbours instead. */
   onSelect?: (node: { ref_id: string; node_type: string; name: string }) => void;
   /** The selected node was deselected (clicking the already-selected node or empty canvas). */
@@ -515,12 +517,15 @@ function placedUnder(placed: Map<string, Placed>, id: string): Set<string> {
 
 /** Refit whenever the canvas changes size: a page drawn while hidden (a frame shown once it loads,
  *  a panel opened) is fitted to nothing until then. Inside <ReactFlow>, where its size is known. */
-function FitOnResize({ fit }: { fit: () => void }) {
+function FitOnResize({ fit, onVisible }: { fit: () => void; onVisible?: () => void }) {
   const width = useStore((s) => s.width);
   const height = useStore((s) => s.height);
   useEffect(() => {
-    if (width && height) fit();
-  }, [width, height, fit]);
+    if (width && height) {
+      onVisible?.();
+      fit();
+    }
+  }, [width, height, fit, onVisible]);
   return null;
 }
 
@@ -563,6 +568,7 @@ export function NodeGraph({
   centerBadge,
   compact = false,
   defaultMultiLayer = true,
+  expandAncestors = false,
   hiddenTypes,
   defaultHiddenEdgeTypes,
   maxNodes = DEFAULT_MAX_NODES,
@@ -582,6 +588,9 @@ export function NodeGraph({
   const [loadingHiddenEdge, setLoadingHiddenEdge] = useState<string | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [manualPositions, setManualPositions] = useState<Map<string, { x: number; y: number }>>(new Map());
+  const [measuredDimensions, setMeasuredDimensions] = useState<
+    Map<string, { width: number; height: number; layoutWidth: number; layoutHeight: number }>
+  >(new Map());
   const [multiLayer, setMultiLayer] = useState(defaultMultiLayer);
   const [limitReached, setLimitReached] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null);
@@ -618,12 +627,16 @@ export function NodeGraph({
   const neighborCacheRef = useRef<Map<string, NeighborRecord[]>>(new Map());
   const seededByRef = useRef<Map<string, { seeded: true; seededRepo?: string }>>(new Map());
   const inFlightRef = useRef<Map<string, Promise<NeighborRecord[]>>>(new Map());
+  const layoutSizesRef = useRef<Map<string, { width: number; height: number }>>(new Map());
   /** Opening places nodes: fit them in once React Flow has measured them (`onNodesChange`). */
   const fitPending = useRef(false);
   const fit = useCallback(
     () => requestAnimationFrame(() => void flow.current?.fitView({ duration: 280, maxZoom: 1, padding: 0.14 })),
     [],
   );
+  const clearFitPending = useCallback(() => {
+    fitPending.current = false;
+  }, []);
 
   useEffect(
     () => () => {
@@ -650,9 +663,20 @@ export function NodeGraph({
 
   /** Fetch all neighbours for `id` across every edge type, cached and deduplicated per graph load. */
   const fetchNodeNeighbors = useCallback(
-    async (id: string, edges?: Record<string, number>): Promise<NeighborRecord[]> => {
+    async (
+      id: string,
+      edges?: Record<string, number>,
+      direction?: "forward" | "reverse",
+    ): Promise<NeighborRecord[]> => {
       const cached = neighborCacheRef.current.get(id);
-      if (cached) return cached;
+      if (cached) return direction ? cached.filter((r) => r.direction === direction) : cached;
+      if (direction) {
+        const rows = await getNeighbors(client, id, { edgeTypes, direction });
+        for (const r of rows) {
+          if (r.seeded) seededByRef.current.set(r.ref_id, { seeded: true, ...(r.seededRepo ? { seededRepo: r.seededRepo } : {}) });
+        }
+        return defaultHiddenSet.size ? rows.filter((r) => !defaultHiddenSet.has(r.edge_type)) : rows;
+      }
       const inflight = inFlightRef.current.get(id);
       if (inflight) return inflight;
       const promise = fetchAllEdgeTypeNeighbors({
@@ -859,6 +883,7 @@ export function NodeGraph({
     setLoadingHiddenEdge(null);
     setCollapsedGroups(new Set());
     setManualPositions(new Map());
+    setMeasuredDimensions(new Map());
     setLimitReached(false);
     setContextMenu(null);
     setHoveredNodeId(null);
@@ -884,10 +909,11 @@ export function NodeGraph({
         setPlaced(initialPlaced);
         const result = await expandNeighborhood({
           root,
-          fetchNeighbors: (id, edges) => fetchNodeNeighbors(id, edges),
+          fetchNeighbors: (id, edges, direction) => fetchNodeNeighbors(id, edges, direction),
           degreeOf: (e) => degreeOf(e, edgeTypes, defaultHiddenSet),
           maxNodes,
           maxLayers: multiLayer ? Infinity : 1,
+          maxIncomingLayers: expandAncestors ? Infinity : undefined,
           isAlive: () => alive,
         });
         if (!alive) return;
@@ -933,7 +959,7 @@ export function NodeGraph({
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, refId, edgeKey, defaultHiddenKey, proposedKey, maxNodes, multiLayer, fit, fetchNodeNeighbors]);
+  }, [client, refId, edgeKey, defaultHiddenKey, proposedKey, maxNodes, multiLayer, expandAncestors, fit, fetchNodeNeighbors]);
 
   /** Merge any active hover preview over the committed `(placed, links)` state. */
   const effective = useMemo(() => {
@@ -1234,6 +1260,7 @@ export function NodeGraph({
     };
 
     const out: Node[] = [];
+    const sizes = new Map<string, { width: number; height: number }>();
 
     // 1. Swimlane containers (cards render inside so >5-item lanes scroll immediately)
     for (const lane of layout.lanes) {
@@ -1242,10 +1269,21 @@ export function NodeGraph({
       const isPreviewLane = lane.nodes.length > 0 && lane.nodes.every((n) => effective.addedNodeIds.has(n.ref_id));
       const highlighted = !!focusHighlight && focusHighlight.linkedLaneIds.has(lane.id);
       const dimmed = !!focusHighlight && !focusHighlight.linkedLaneIds.has(lane.id);
+      sizes.set(lane.id, { width: lane.width, height: lane.height });
+      const m = measuredDimensions.get(lane.id);
+      const measured =
+        m && m.layoutWidth === lane.width && m.layoutHeight === lane.height
+          ? { width: m.width, height: m.height }
+          : undefined;
       out.push({
         id: lane.id,
         type: "swimlane",
         position: manualPositions.get(lane.id) ?? { x: lane.x, y: lane.y },
+        width: lane.width,
+        height: lane.height,
+        initialWidth: lane.width,
+        initialHeight: lane.height,
+        ...(measured ? { measured } : {}),
         selectable: false,
         draggable: !isPreviewLane,
         focusable: !isPreviewLane,
@@ -1272,15 +1310,27 @@ export function NodeGraph({
     // 2. Centre node card
     if (layout.center) {
       const p = layout.center;
+      sizes.set(p.ref_id, { width: p.width, height: p.height });
+      const m = measuredDimensions.get(p.ref_id);
+      const measured =
+        m && m.layoutWidth === p.width && m.layoutHeight === p.height
+          ? { width: m.width, height: m.height }
+          : undefined;
       out.push({
         id: p.ref_id,
         type: "card",
         position: manualPositions.get(p.ref_id) ?? { x: p.x, y: p.y },
+        width: p.width,
+        height: p.height,
+        initialWidth: p.width,
+        initialHeight: p.height,
+        ...(measured ? { measured } : {}),
         zIndex: 10,
         data: toCardData(p),
       });
     }
 
+    layoutSizesRef.current = sizes;
     return out;
   }, [
     layout,
@@ -1302,6 +1352,7 @@ export function NodeGraph({
     centerBadge,
     loading,
     manualPositions,
+    measuredDimensions,
     toggleGroupCollapse,
     handleToggleExpand,
     openMenuAt,
@@ -1309,6 +1360,17 @@ export function NodeGraph({
     handleHoverStart,
     handleHoverEnd,
   ]);
+
+  // Flush a pending fitView once flowNodes has rendered into a visible container
+  // (covers cases where nodes already carry computed dimensions or no new
+  // ResizeObserver event fires; when hidden 0x0, fitPending stays true for FitOnResize).
+  useEffect(() => {
+    if (!fitPending.current || flowNodes.length === 0) return;
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+    fitPending.current = false;
+    fit();
+  }, [flowNodes.length, layout, fit]);
 
   const flowEdges = useMemo<Edge[]>(() => {
     const out: Edge[] = [];
@@ -1489,11 +1551,51 @@ export function NodeGraph({
         fitViewOptions={{ maxZoom: 1, padding: 0.14 }}
         onInit={(i) => {
           flow.current = i;
-        }}
-        onNodesChange={(changes) => {
-          if (fitPending.current && changes.some((c) => c.type === "dimensions")) {
+          const rect = containerRef.current?.getBoundingClientRect();
+          if (fitPending.current && rect && rect.width > 0 && rect.height > 0) {
             fitPending.current = false;
             fit();
+          }
+        }}
+        onNodesChange={(changes) => {
+          const resized = changes.filter(
+            (c): c is { id: string; type: "dimensions"; dimensions: { width: number; height: number } } =>
+              c.type === "dimensions" &&
+              !!c.dimensions &&
+              c.dimensions.width > 0 &&
+              c.dimensions.height > 0,
+          );
+          if (resized.length) {
+            setMeasuredDimensions((prev) => {
+              let next: Map<string, { width: number; height: number; layoutWidth: number; layoutHeight: number }> | null = null;
+              for (const c of resized) {
+                const expected = layoutSizesRef.current.get(c.id);
+                const layoutWidth = expected?.width ?? c.dimensions.width;
+                const layoutHeight = expected?.height ?? c.dimensions.height;
+                const cur = prev.get(c.id);
+                if (
+                  !cur ||
+                  cur.width !== c.dimensions.width ||
+                  cur.height !== c.dimensions.height ||
+                  cur.layoutWidth !== layoutWidth ||
+                  cur.layoutHeight !== layoutHeight
+                ) {
+                  next ??= new Map(prev);
+                  next.set(c.id, {
+                    width: c.dimensions.width,
+                    height: c.dimensions.height,
+                    layoutWidth,
+                    layoutHeight,
+                  });
+                }
+              }
+              return next ?? prev;
+            });
+            const rect = containerRef.current?.getBoundingClientRect();
+            if (fitPending.current && rect && rect.width > 0 && rect.height > 0) {
+              fitPending.current = false;
+              fit();
+            }
           }
           const moved = changes.filter(
             (c): c is { id: string; type: "position"; position: { x: number; y: number } } =>
@@ -1532,7 +1634,7 @@ export function NodeGraph({
       >
         <Background />
         <Controls showInteractive={false} />
-        <FitOnResize fit={fit} />
+        <FitOnResize fit={fit} onVisible={clearFitPending} />
       </ReactFlow>
       {menuNode && menuPos && (
         <div
