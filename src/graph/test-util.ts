@@ -69,13 +69,18 @@ process.on("exit", () => probed && rmSync(probed, { recursive: true, force: true
 /** Why Ladybug cannot run here, or null: switched off
  *  (`STRUT_TEST_LADYBUG=off`: CI's graph job, whose Ladybug half the unit
  *  job runs), else the addon, then an open with the extensions, tried once
- *  per process. */
+ *  per process. On CI only the switch skips: a suite skipped for want of the
+ *  engine would pass there and test nothing. */
 const LADYBUG_SKIP: string | null = await (async () => {
   if (process.env["STRUT_TEST_LADYBUG"] === "off") return "STRUT_TEST_LADYBUG=off";
+  const cannot = (e: unknown): string => {
+    if (process.env["GITHUB_ACTIONS"]) throw e;
+    return (e as Error).message.split("\n")[0]!;
+  };
   try {
     await loadLadybug();
   } catch (e) {
-    return (e as Error).message.split("\n")[0]!;
+    return cannot(e);
   }
   const dir = await mkdtemp(join(tmpdir(), "strut-lbug-test-"));
   try {
@@ -85,7 +90,7 @@ const LADYBUG_SKIP: string | null = await (async () => {
     return null;
   } catch (e) {
     await rm(dir, { recursive: true, force: true });
-    return (e as Error).message.split("\n")[0]!;
+    return cannot(e);
   }
 })();
 

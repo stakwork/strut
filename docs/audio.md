@@ -55,7 +55,7 @@ catalogs: STT_MODELS (id → release URL + sha256 + chunk latency + hotwords? + 
 
 ### `src/audio/download.ts`
 
-the ONE model downloader: fetch, sha256, extract a .tar.bz2 (`tar xjf`) or keep a single file, `.ok` marks it installed; concurrent installs of one dir share a download
+the ONE model downloader: fetch, sha256, extract a .tar.bz2 (`tar xjf`) or keep a single file, `.ok` marks it installed; concurrent installs of one dir share a download, and of two processes installing it each works in a `<dir>.tmp-…` folder of its own and the first to finish stands
 
 ### `src/audio/dictation-models.ts`
 

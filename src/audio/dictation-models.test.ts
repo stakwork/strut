@@ -2,7 +2,7 @@ import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { DictationModels } from "./dictation-models.js";
@@ -270,6 +270,45 @@ describe("model installer", () => {
     assert.deepEqual(seen.at(-1), { phase: "done" });
     await install(asset, dir);
     assert.equal(count.n, 1, "an installed model is not fetched again");
+  });
+
+  it("two processes installing one asset at once: both finish, on the first one's files", async () => {
+    const bytes = new TextEncoder().encode("GGUF fake weights");
+    const asset: ModelAsset = { id: "f", url: "https://x/f.gguf", sha256: sha(bytes), bytes: bytes.length, file: "f.gguf" };
+    const dir = join(root, "fixer", "f");
+    // An installer each, as two processes have; every download is halfway before any goes on.
+    let halfway = 0;
+    let go!: () => void;
+    const all = new Promise<void>((r) => (go = r));
+    const fetchImpl = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          async start(c) {
+            c.enqueue(bytes.slice(0, 5));
+            if (++halfway === 3) go();
+            await all;
+            c.enqueue(bytes.slice(5));
+            c.close();
+          },
+        }),
+      )) as unknown as typeof fetch;
+    await Promise.all([1, 2, 3].map(() => createInstaller({ fetchImpl })(asset, dir)));
+    assert.equal(await readFile(join(dir, "f.gguf"), "utf8"), "GGUF fake weights");
+    assert.deepEqual(await readdir(join(root, "fixer")), ["f"], "no part or scratch files left");
+  });
+
+  it("clears what a killed install left a day ago, and replaces a folder no install finished", async () => {
+    const bytes = new TextEncoder().encode("GGUF fake weights");
+    const parent = join(root, "fixer");
+    for (const d of ["f", "f.tmp-old", "f.tmp-new"]) {
+      await mkdir(join(parent, d), { recursive: true });
+      await writeFile(join(parent, d, "part"), "half");
+    }
+    const old = new Date(Date.now() - 2 * 86_400_000);
+    await utimes(join(parent, "f.tmp-old"), old, old);
+    await createInstaller({ fetchImpl: serve(bytes, { n: 0 }) })({ id: "f", url: "https://x/f", sha256: sha(bytes), bytes: bytes.length, file: "f.gguf" }, join(parent, "f"));
+    assert.deepEqual((await readdir(parent)).sort(), ["f", "f.tmp-new"], "one that may still run is left");
+    assert.deepEqual((await readdir(join(parent, "f"))).sort(), [".ok", "f.gguf"]);
   });
 
   it("a .tar.bz2: verified and its top directory extracted as the model dir", async () => {
