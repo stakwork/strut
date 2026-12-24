@@ -4,7 +4,9 @@ import type { JobIndex } from "../../../job-index.js";
 import { isFirstParty, type RunEvent, type StepContext } from "../../../core.js";
 import type { ArtifactsCapability } from "../../../capabilities.js";
 import { jobRoot, readJobRecord, type JobLaunch, type JobsCapability } from "../../../jobs.js";
+import type { SharedData } from "../../../apps/shared-data.js";
 import { pageCall } from "../../../run-step.js";
+import { appScoped } from "../../../session-store.js";
 import { loadRunAttachments, type Attachment } from "../../../ai/attachments.js";
 
 /**
@@ -23,6 +25,20 @@ export function requireJobIndex(services: unknown): JobIndex {
     );
   }
   return jobs as JobIndex;
+}
+
+/**
+ * A call about the files of an app's job, made where that app keeps its data
+ * (`data: { shared: true }`, src/apps/shared-data.ts): its answer, or
+ * undefined, and the step goes on here. `job` is the job's id, or the prefix
+ * a listing is held to. The job this run is working in is always here.
+ */
+export async function onJobsServer(ctx: StepContext | undefined, type: string, job: string | undefined, config: Record<string, unknown>): Promise<{ output: unknown } | undefined> {
+  const shared = (ctx?.services as { sharedData?: SharedData } | undefined)?.sharedData;
+  if (!shared || !job || job === ctx?.job) return undefined;
+  const own = ctx?.app && job.startsWith(appScoped(ctx.app.name, "")) ? ctx.app : undefined;
+  const name = own?.name ?? (await shared.appOfJob(job));
+  return name ? shared.call({ name, ...(own ? { version: own.version } : {}) }, type, config, ctx?.principal ?? ctx?.actor) : undefined;
 }
 
 /** `job/start` / `job/continue` launch through `ctx.services.jobs.launch`,

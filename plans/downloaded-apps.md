@@ -1,10 +1,11 @@
 # Apps you download from your Stadeum
 
-> **Status (2026-12-24): item 1, large files, is built. The rest is
-> proposed.**
+> **Status (2026-12-24): items 1 and 2, large files and shared data, are
+> built. The rest is proposed.** Shared data has no effect until an
+> application starts strut with `STRUT_SHARED_DATA=home` (item 4, Peel).
 >
 > - **Written against:** strut `main` @4f6c0781, Peel `main` @37930029,
->   stadeum `main` @1b2e2fe. Read from the code, and four things were run
+>   stadeum `main` @1b2e2fe. Read from the code, and the things below were run
 >   ("What was run", below).
 > - **Builds on:** [private-registry.md](private-registry.md) (a Stadeum
 >   keeps packages, a linked strut follows them),
@@ -65,6 +66,8 @@ differ:
 
 ## 1. Shared data
 
+**Built** (`src/apps/shared-data.ts`), but for live updates.
+
 ### What it looks like
 
 One line in the app's `app.yaml`:
@@ -112,9 +115,12 @@ the same call there, as this person, and returns the answer.
   (`src/apps/peer-pages.ts`) makes a page's call on a linked server, with
   that server's identity for the app, and sends an uploaded file on in
   parts. It moves out to a module both use. The one difference: it goes
-  with the person's own link, not the server's.
+  with the person's own link where the strut holds one, else the strut's
+  own, which on a person's Mac is theirs (Peel puts it there).
 - **A run's own job stays on the Mac.** Its folder is there, so a step that
-  reads the job it runs in reads it there. A page follows it with `run/*`.
+  reads the job it runs in reads it there. A page follows it with `run/*`,
+  which carries a binary file of up to about 3.7 MB. A larger one is saved
+  to a shared job first.
 - **A step that opens the tables' file itself is refused** in an app whose
   data is elsewhere (`ctx.services.appDb`, which a package's own steps may
   use). It would save on the Mac with nobody noticing. It uses `sqlite/*`
@@ -269,6 +275,8 @@ It applies to an app on the Mac and to a Stadeum's app opened in Peel.
 | Two struts over HTTP, one as the Stadeum and one as the Mac. The app is released on the first and followed from the second. Its page on the Mac saves a row and a 12 MB file on the Stadeum, through two steps the app carried itself, and reads the file back in parts | The same bytes came back. A second person's page on the Stadeum saw both. The Mac kept nothing |
 | A film's own code in a sandboxed frame inside the app's page, encoding 120 frames of 1080×1920 video | Works in Chrome and WebKit, with no network and no reach into the app. So a new film is data, not a new version of the app |
 | A 30 MB file saved from a page sandboxed as strut's is, in a Mac web view that allows it | Saved, with the right bytes |
+| Item 2: three struts over HTTP (`src/apps/shared-data.test.ts`). One keeps an app, one follows it with the setting, one without | Rows and files saved by a page, a run or an agent on the second are on the first alone. The third keeps its own. With the first stopped, a save fails and nothing is kept in its place |
+| Items 1 and 2 together: the 188 MB recording below, uploaded and played by the page on the second strut, kept on the first, all on one machine | Loads in 4 s in Chrome and 6 s in WebKit, with other tests running, and plays. The second strut has no copy |
 | Item 1: a 188 MB QuickTime recording (1080p, 40 s) uploaded and opened again by an app's page, on one machine | Loads in about 2.5 s in Chrome and 2 s in WebKit, plays, and the page can read its frames off a canvas |
 
 **Not run:** any of it inside Peel, with Claude Code, or over the internet,
@@ -281,7 +289,7 @@ link. strut's own tests cover a link calling an app's step
 | # | What | Where |
 | --- | --- | --- |
 | 1 | **Built.** Reading a large file: `job/file`, `useJobFileUrl` | strut |
-| 2 | Shared data: `data.shared`, `STRUT_SHARED_DATA`, the check in the `sqlite/*` and `job/*` steps, the sending moved out of `peer-pages.ts`. The two-strut test joins the suite | strut |
+| 2 | **Built.** Shared data: `data.shared`, `STRUT_SHARED_DATA`, the check in the `sqlite/*` and `job/*` steps, the sending moved out of `peer-pages.ts`. The two-strut test joins the suite | strut |
 | 3 | Live updates for a shared app | strut |
 | 4 | Peel's strut starts with `STRUT_SHARED_DATA=home` | Peel |
 | 5 | Saving a file | Peel |
@@ -314,7 +322,7 @@ Each item updates its area's doc: `docs/apps.md`, `docs/packages.md`,
 | --- | --- | --- |
 | 1 | The line's name | `data: { shared: true }`. It says what is true of the data and nothing about where the app runs |
 | 2 | An app a Stadeum follows from another Stadeum | Each Stadeum keeps its own data. Two teams sharing one app shouldn't find they share its contents |
-| 3 | A draft Jamie is building on a Mac | It uses tables on the Mac, not the team's. A draft with a new table can't run on the Stadeum's old ones, and a half-built page shouldn't write to the team's films. The cost: a draft starts empty |
+| 3 | A draft Jamie is building on a Mac | **Built so.** A draft is a preview, or a version not live yet. The live version uses the Stadeum's data, even with a change made here and not committed. A draft uses tables and files on the Mac, not the team's. A draft with a new table can't run on the Stadeum's old ones, and a half-built page shouldn't write to the team's films. The cost: a draft starts empty |
 | 4 | Data saved on a Mac before the app was first sent to a Stadeum | It stays on the Mac and is not moved. An app meant to be shared is easiest started on the Stadeum. If this turns out to matter, one step that sends it up once |
 | 5 | A file over 200 MB | Refused, as today |
 | 6 | Who sets **Who can get it** | An admin, as with the page's other settings |

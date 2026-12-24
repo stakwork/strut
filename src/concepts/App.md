@@ -135,6 +135,7 @@ grants:
 data:
   graph:
     types: {}                  # node types it declares and may WRITE (below: Graph types)
+  shared: false                # true: one set of data for everyone who has the app (below: Shared data)
 permissions: []                # motion, camera, geolocation, live-video: beyond every app's (below)
 account: { corner: top-right, style: pill }   # where strut's account widget sits on a public page (below); optional
 worker: acme/work              # the package whose worker steps its page calls (below: Worker apps); optional
@@ -1189,6 +1190,42 @@ file, shared by every version of the app.
   declares (Graph types).
 - Refused everywhere: `ATTACH`, `DETACH`, `VACUUM INTO`, `load_extension`
   and a `PRAGMA` that sets anything.
+
+## Shared data
+
+```yaml
+data:
+  shared: true
+```
+
+One set of data, the same for everyone who has the app. Someone may
+download the app from the strut server it is kept on and run it on their
+own computer; with this line, the app there still reads and saves on that
+server. Say it when the person wants everyone to see the same rows and
+files. Without it, each copy of the app keeps its own.
+
+- **What is shared**: the app's tables (`sqlite/*`) and the files of its
+  jobs (`job/upload`, `job/delete-upload`, `job/list`, `job/get`,
+  `job/read`, `job/file`). The page calls the same hooks either way.
+- **What stays on the computer the app runs on**: its runs and the files
+  they make, its models and secrets, and `useAppState`.
+- **Give runs a job of their own.** A run works in its job's folder on that
+  computer, while a page's `job/get` and uploads on the same job go to the
+  server. So keep what everyone sees in one job (`library`), launch in
+  another (`edit-<id>`), and follow the run with `useRun` and
+  `useRunFile`. When it is done, save the result with
+  `useUpload("library")`, or in the workflow with a `job/upload` step whose
+  `job` is the whole id, `app/<app name>/library`: up to 10 MB in `data`, a
+  larger file in parts with `app/upload` first, named by its `upload`.
+- **A draft keeps its own tables and files**: `app/look { path }` starts
+  with none, so trying a change never touches everyone's data.
+- **A new table works once the change is committed** to the server the app
+  came from. Until then the live app there has none, and the page's call
+  says "no such table".
+- With no connection to that server a call fails and says so. Show the
+  error: nothing is saved in its place.
+- Never open the tables' file in a custom step (`ctx.services.appDb`): it
+  is refused where the data is kept elsewhere. Use the `sqlite/*` steps.
 
 ## Graph types
 

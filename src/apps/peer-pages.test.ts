@@ -18,7 +18,8 @@ import { WorkspaceManager } from "../workspace.js";
 import { loadYaml } from "../yaml.js";
 import { existsSync } from "node:fs";
 import { UPLOADS_DIR, UPLOAD_PART_BYTES } from "../ai/attachments.js";
-import { copiedFile, copiedManifest, createPeerPages, identityIn, PEER_PAGE_CHECK_MS, relayed, uploadsNamed, withUploads, type PeerPagesDeps } from "./peer-pages.js";
+import { identityIn, uploadsNamed, withUploads } from "./app-calls.js";
+import { copiedFile, copiedManifest, createPeerPages, PEER_PAGE_CHECK_MS, relayed, type PeerPagesDeps } from "./peer-pages.js";
 
 const isRecord = (v: unknown): v is Record<string, any> => typeof v === "object" && v !== null && !Array.isArray(v);
 

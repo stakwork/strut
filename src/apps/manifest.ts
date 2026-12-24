@@ -303,6 +303,10 @@ export const manifestSchema = z
     hosts: hostsSchema.optional(),
     data: z
       .object({
+        /** One set of data for everyone who has the app (./shared-data.ts):
+         *  a copy running on a person's own strut reads and saves its tables
+         *  and its jobs' files on the server it was downloaded from. */
+        shared: z.boolean().optional(),
         graph: z
           .object({
             types: z.record(z.string().regex(/^[A-Z][A-Za-z0-9_]*$/, "a node type is CapitalizedLikeThis"), graphTypeSchema).default({}),

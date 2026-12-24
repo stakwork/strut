@@ -7,7 +7,20 @@ import { JOB_FILE_PART_BYTES, jobRoot, readJobFilePart } from "../../../jobs.js"
 import { pageCall } from "../../../run-step.js";
 import { mediaTypeOf } from "../../../runs.js";
 import { idProblem } from "../../../session-store.js";
+import { onJobsServer } from "./_shared.js";
 import { formatBytes } from "../../../ai/attachments.js";
+
+const output = z.object({
+  path: z.string(),
+  mediaType: z.string(),
+  size: z.number(),
+  version: z.string(),
+  at: z.number(),
+  data: z.string(),
+});
+
+/** What `job/file` answers. */
+export type JobFilePart = z.infer<typeof output>;
 
 /**
  * One PART of a job's file, for an app's page (plans/downloaded-apps.md
@@ -29,18 +42,13 @@ export default defineStep({
     path: z.string().min(1).describe("Relative to the job's directory: what job/upload returned, or one of job/get's `files`."),
     at: z.number().int().min(0).default(0).describe("Where the part starts, in bytes: 0, then the size read so far."),
   }),
-  output: z.object({
-    path: z.string(),
-    mediaType: z.string(),
-    size: z.number(),
-    version: z.string(),
-    at: z.number(),
-    data: z.string(),
-  }),
+  output,
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     if (!pageCall(ctx)) throw new Error("job/file is an app page's: it runs only from an app's page (step_run) — read a file with job/read");
     const problem = idProblem(cfg.job);
     if (problem) throw new Error(`job/file: job "${cfg.job}" ${problem}`);
+    const there = await onJobsServer(ctx, "job/file", cfg.job, cfg);
+    if (there) return there.output as JobFilePart;
     const dataDir = (ctx.services as Partial<StrutCapabilities> | undefined)?.dataDir ?? join(tmpdir(), "strut");
     const part = await readJobFilePart(jobRoot(dataDir, cfg.job), cfg.path, cfg.at);
     if (!part) throw new Error(`No file "${cfg.path}" in job "${cfg.job}"`);
