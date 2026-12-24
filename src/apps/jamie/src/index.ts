@@ -4,22 +4,20 @@
  *
  *   import { JamieEmbed, JamieDock, JamieProvider, useJamieEmbed } from "strut/jamie";
  *
- * The import compiles Jamie's shared Thread, Composer, JobCard, ProposalCard,
- * ArtifactCard, Deliverables, SecretBox, SignInCard, and animations directly
- * into the host app's bundle. When running inside standalone `strut/jamie`,
- * the thread uses first-party `conversation/*`; when embedded in a package
- * app, it uses app-scoped live `conversation/get { scope: "app", wait }`
- * restricted strictly to sessions created by that host app's own orchestrator
- * runs for the viewer.
+ * Core v1 layout modes:
+ * - `full`: standalone `strut/jamie` or full-container embed (default)
+ * - `left-sidebar` (with `trigger="bottom-bar"`): compact bottom bar with
+ *   context chip, input pill, and "Full chat" expand button expanding into a
+ *   floating rounded left sidebar (e.g. Infinite Canvas with `theme="paper"`
+ *   and `showCanvas`)
+ * - `right-drawer`: pop-out right sidebar with history toggle and close button
+ *   (e.g. DevOps and Cybersecurity with `theme="dark"`)
  *
  * Host app `app.yaml` grants required for live embedded chat:
  *   grants:
  *     workflows: [orchestrator]
  *     steps:
  *       - conversation/get
- *   (Plus optional `llm/models`, `acp/agents`, `acp/models`, `graph/find`,
- *   `job/get`, `job/plan`, `job/updates`, `proposal/get`, `secret/add` for
- *   the corresponding rich cards.)
  */
 export { JamieEmbed, type JamieEmbedProps } from "./components/JamieEmbed";
 export { JamieDock, type JamieDockProps } from "./components/JamieDock";
@@ -28,7 +26,30 @@ export {
   useJamieEmbed,
   type JamieProviderProps,
   type JamieEmbedContextValue,
+  type JamieAskOptions,
+  type JamieSeedOptions,
 } from "./components/JamieProvider";
 export { Thread, type ThreadProps } from "./components/Thread";
+export {
+  type JamieCodeBlockContext,
+  type JamieLinkContext,
+  type JamieRenderSlots,
+} from "./components/embed-slots";
 export { defaultJamieTransport, isConversationNotFoundError, type JamieTransport } from "./hooks";
 export { newAppSessionId } from "./lib/chat";
+export {
+  JAMIE_V1_LAYOUTS,
+  JAMIE_THEMES,
+  resolveJamieLayout,
+  resolveJamieTrigger,
+  normalizeJamiePlace,
+  buildJamieTurnContext,
+  isSettledTurnStatus,
+  newlySettledTurns,
+  type JamieLayout,
+  type JamieTrigger,
+  type JamieTheme,
+  type JamiePlace,
+  type JamieThreadSummary,
+  type JamieTurnRequest,
+} from "./lib/embed";

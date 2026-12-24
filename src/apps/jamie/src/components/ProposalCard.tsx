@@ -10,6 +10,7 @@ import { Check, ChevronRight, Lightbulb, Loader2, Pencil, RotateCcw, ShieldCheck
 import { useStrutClient } from "@strut/kit";
 import { ConceptNodeIcon } from "strut/views";
 import { Markdown } from "./Markdown";
+import { useJamieSlots } from "./embed-slots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -172,6 +173,7 @@ export function ProposalCard({
   const client = useStrutClient();
   const qc = useQueryClient();
   const readOnly = useReadOnly();
+  const { onProposalExpand } = useJamieSlots();
   const key = ["assistant", "proposal", brief.id] as const;
   const live = useQuery({
     queryKey: key,
@@ -320,7 +322,13 @@ export function ProposalCard({
                       type="button"
                       className="-ml-0.5 flex items-center gap-0.5 rounded text-xs text-muted-foreground hover:text-foreground"
                       aria-expanded={open}
-                      onClick={() => setOpen((o) => !o)}
+                      onClick={() => {
+                        setOpen((o) => {
+                          const next = !o;
+                          onProposalExpand?.(brief, next);
+                          return next;
+                        });
+                      }}
                       data-testid="proposal-details-toggle"
                     >
                       <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} />

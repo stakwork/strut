@@ -20,13 +20,14 @@
 // newest turn Try again (./SignInCard).
 import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Eye, Hash, Layers, Loader2, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Square, Zap } from "lucide-react";
+import { Eye, Hash, Layers, Loader2, MapPin, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Square, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useHost, useNames } from "@strut/kit";
 import { friendlyError } from "@strut/kit/folds";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
 import { NEW_CHAT, hostPlace, inFlight, mayContinue, modelCachePolicy, newestJobCards, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, resolveEffortState, selectedModelName, sendRefusal, signInOf, silentReply, turnContext, turnEffort, turnPick, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
+import { buildJamieTurnContext, isSettledTurnStatus, newlySettledTurns, normalizeJamiePlace, type JamiePlace, type JamieTurnRequest } from "../lib/embed";
 import { NEW_CHAT_PLACEHOLDER, REPLY_PLACEHOLDER, greetingParts } from "../lib/inbox";
 import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib/artifacts";
 import { formatDuration, formatExactDateTime, hasUserMessage, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "../lib/time";
@@ -81,6 +82,16 @@ export interface ThreadProps {
   about?: string;
   /** Extra host-app context merged into `turnContext(...)` on every turn. */
   extraContext?: Record<string, unknown>;
+  /** Dynamic location/context line sent with turns and rendered as a clean chip. */
+  place?: string | JamiePlace | null;
+  /** Infinite Canvas integration flag: sends `showCanvas: true` in turn context. */
+  showCanvas?: boolean;
+  /** Fired when a turn in this session transitions to a settled state. */
+  onTurnSettled?: (turn: ConversationTurn, session: string) => void;
+  /** One-shot programmatic turn (`ask` or `seed`) queued by the host app. */
+  pendingRequest?: JamieTurnRequest | null;
+  /** Called once `pendingRequest` has been dispatched. */
+  onRequestConsumed?: (id: string) => void;
   /** Optional fallback header title (e.g. `"Jamie"` when embedded). */
   title?: string;
   /** Optional composer placeholder override. */
@@ -128,7 +139,7 @@ function spawnExitGhost(el: HTMLElement | null, pane: HTMLElement | null, dirCla
   setTimeout(() => ghost.remove(), 300);
 }
 
-export function Thread({ session, draft, transport = "first-party", conversations = [], isAdmin = false, everyone = false, onReadAsAdmin, solo = false, about, extraContext, title: fallbackTitle, placeholder: placeholderOverride, showHeader = true, headerActions, onStarted, onOpen, onTriageChange, onShowList, focusJob }: ThreadProps) {
+export function Thread({ session, draft, transport = "first-party", conversations = [], isAdmin = false, everyone = false, onReadAsAdmin, solo = false, about, extraContext, place, showCanvas = false, onTurnSettled, pendingRequest, onRequestConsumed, title: fallbackTitle, placeholder: placeholderOverride, showHeader = true, headerActions, onStarted, onOpen, onTriageChange, onShowList, focusJob }: ThreadProps) {
   const embedded = transport === "app";
   const host = useHost();
   const qc = useQueryClient();
@@ -327,7 +338,34 @@ export function Thread({ session, draft, transport = "first-party", conversation
     card.animate([{ boxShadow: "0 0 0 2px var(--ring)" }, { boxShadow: "0 0 0 0 transparent" }], { duration: 1600 });
   }, [focusJob, turns]);
 
-  const buildTurnContext = () => ({ ...turnContext(new Date(), host.timeZone), ...(extraContext ?? {}) });
+  const placeInfo = useMemo(() => normalizeJamiePlace(place), [place]);
+  const buildTurnContext = (overrideContext?: Record<string, unknown>) =>
+    buildJamieTurnContext(turnContext(new Date(), host.timeZone), {
+      extraContext: overrideContext ? { ...(extraContext ?? {}), ...overrideContext } : extraContext,
+      place,
+      showCanvas,
+    });
+
+  // Notify host app when a turn transitions to a settled state (skipping
+  // already-settled turns from initial history load).
+  const settledSessionRef = useRef<string | null>(null);
+  const reportedSettledRef = useRef<Set<string>>(new Set());
+  const onTurnSettledRef = useRef(onTurnSettled);
+  onTurnSettledRef.current = onTurnSettled;
+  useEffect(() => {
+    if (!session) return;
+    if (settledSessionRef.current !== session) {
+      settledSessionRef.current = session;
+      reportedSettledRef.current = new Set(turns.filter((t) => isSettledTurnStatus(t.status)).map((t) => t.runId));
+      return;
+    }
+    const fresh = newlySettledTurns(turns, reportedSettledRef.current);
+    if (!fresh.length) return;
+    for (const t of fresh) {
+      reportedSettledRef.current.add(t.runId);
+      onTurnSettledRef.current?.(t, session);
+    }
+  }, [session, turns]);
 
   // A secret the reply asked for was stored: tell the assistant, in the
   // thread, by name alone (never the value), on the viewer's model.
@@ -462,7 +500,7 @@ export function Thread({ session, draft, transport = "first-party", conversation
     [],
   );
 
-  const onSend = async (text: string, files: File[], pick: string): Promise<boolean> => {
+  const onSend = async (text: string, files: File[], pick: string, overrideContext?: Record<string, unknown>, overrideAbout?: string): Promise<boolean> => {
     const agent = pickedAgent(pick);
     const agentModel = pickedAgentModel(pick);
     if (!session) return false;
@@ -485,14 +523,15 @@ export function Thread({ session, draft, transport = "first-party", conversation
       setOptimisticFirst({ session, prompt: promptText, title: promptText.slice(0, 80) || "New conversation" });
     }
     const revBeforeSend = conv.view?.rev;
+    const turnAbout = overrideAbout ?? about;
     try {
       await send.mutateAsync({
         session,
         prompt: promptText,
-        context: buildTurnContext(),
+        context: buildTurnContext(overrideContext),
         ...(agent ? { agent, ...(agentModel ? { agentModel } : {}) } : pick ? { model: pick } : {}),
         ...(agent || effortFixed ? {} : { effort }),
-        ...((draft || emptyAppSession) && about ? { about } : {}),
+        ...((draft || emptyAppSession) && turnAbout ? { about: turnAbout } : {}),
         files,
       });
       setEffortPick((cur) => (cur ? { value: cur.value, clearAfterRev: revBeforeSend ?? -1 } : null));
@@ -511,6 +550,18 @@ export function Thread({ session, draft, transport = "first-party", conversation
       return false;
     }
   };
+
+  // Dispatch one-shot programmatic `ask` / `seed` requests from the host app.
+  const dispatchedRequestRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!pendingRequest || !session) return;
+    if (pendingRequest.session && pendingRequest.session !== session) return;
+    if (dispatchedRequestRef.current === pendingRequest.id) return;
+    dispatchedRequestRef.current = pendingRequest.id;
+    onRequestConsumed?.(pendingRequest.id);
+    const pick = startedAgent ? (pickedAgent(remembered) === startedAgent ? remembered : "") : (pickedAgent(remembered) ? "" : remembered);
+    void onSend(pendingRequest.prompt, [], pick, pendingRequest.context, pendingRequest.about);
+  }, [pendingRequest, session]);
 
   const named = showingOptimistic
     ? optimisticFirst.title
@@ -569,6 +620,7 @@ export function Thread({ session, draft, transport = "first-party", conversation
       className="jamie-shell relative flex h-full min-h-0 flex-col overflow-hidden"
       data-mode={isEmptyMode ? "empty" : "thread"}
       data-transport={transport}
+      data-show-canvas={showCanvas ? "true" : undefined}
       data-send-glide={sendGlide ? "true" : undefined}
     >
       {showHeader && (
@@ -757,7 +809,17 @@ export function Thread({ session, draft, transport = "first-party", conversation
                     </div>
                   </>
                 ) : (
-                  <Composer
+                  <>
+                    {placeInfo && (
+                      <div className="flex items-center gap-1.5 px-1" data-testid="jamie-place-chip">
+                        <span className="inline-flex max-w-full items-center gap-1.5 rounded-full border bg-muted/60 px-2.5 py-0.5 text-xs text-muted-foreground">
+                          <MapPin className="size-3 shrink-0" />
+                          <span className="truncate font-medium text-foreground">{placeInfo.label}</span>
+                          {placeInfo.detail && <span className="truncate text-muted-foreground">· {placeInfo.detail}</span>}
+                        </span>
+                      </div>
+                    )}
+                    <Composer
                     placeholder={placeholderOverride ?? (isEmptyMode ? NEW_CHAT_PLACEHOLDER : REPLY_PLACEHOLDER)}
                     variant={isEmptyMode ? "centered" : "docked"}
                     popoverSide={isEmptyMode ? "bottom" : "top"}
@@ -777,6 +839,7 @@ export function Thread({ session, draft, transport = "first-party", conversation
                     running={running ? { stopping, onStop } : null}
                     restore={restore}
                   />
+                  </>
                 )}
               </div>
             </div>

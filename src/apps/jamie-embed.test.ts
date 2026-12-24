@@ -28,6 +28,16 @@ import { FileWorkspaceStore } from "../workspace.js";
 import { createRegistry } from "../steps/registry.js";
 import { kitForTests } from "../test-util/app-kit.js";
 import { defaultJamieTransport, isConversationNotFoundError, newAppSessionId } from "./jamie/src/lib/chat.js";
+import {
+  JAMIE_THEMES,
+  JAMIE_V1_LAYOUTS,
+  buildJamieTurnContext,
+  isSettledTurnStatus,
+  newlySettledTurns,
+  normalizeJamiePlace,
+  resolveJamieLayout,
+  resolveJamieTrigger,
+} from "./jamie/src/lib/embed.js";
 import { JAMIE_APP } from "./jamie-seed.js";
 import { STEP_RUN_TOOL, buildAppTools } from "./tools.js";
 
@@ -51,6 +61,61 @@ describe("strut/jamie kit — pure helpers", () => {
     const id = newAppSessionId("Finding / #42", () => 0.5);
     assert.equal(id, "Finding-42-888888888888");
     assert.equal(newAppSessionId("///", () => 0), "chat-000000000000");
+  });
+
+  it("supports only the 3 v1 layout modes and 2 themes, with sensible trigger defaults", () => {
+    assert.deepEqual(JAMIE_V1_LAYOUTS, ["full", "left-sidebar", "right-drawer"]);
+    assert.deepEqual(JAMIE_THEMES, ["dark", "paper"]);
+    assert.equal(resolveJamieLayout("left-sidebar"), "left-sidebar");
+    assert.equal(resolveJamieLayout("right-drawer"), "right-drawer");
+    assert.equal(resolveJamieLayout("full"), "full");
+    assert.equal(resolveJamieLayout(undefined, "right-drawer"), "right-drawer");
+    assert.equal(resolveJamieTrigger("left-sidebar"), "bottom-bar");
+    assert.equal(resolveJamieTrigger("right-drawer"), "button");
+    assert.equal(resolveJamieTrigger("full"), "none");
+    assert.equal(resolveJamieTrigger("left-sidebar", "none"), "none");
+  });
+
+  it("normalizes place chips and merges dynamic context, place, and showCanvas into turn context", () => {
+    assert.equal(normalizeJamiePlace(undefined), null);
+    assert.equal(normalizeJamiePlace("   "), null);
+    assert.deepEqual(normalizeJamiePlace("Canvas"), { label: "Canvas", line: "Canvas" });
+    assert.deepEqual(normalizeJamiePlace({ label: "Initiative", detail: "Single Jamie" }), {
+      label: "Initiative",
+      detail: "Single Jamie",
+      line: "Initiative: Single Jamie",
+    });
+
+    const ctx = buildJamieTurnContext(
+      { now: "2026-12-24T10:00:00Z", timeZone: "UTC" },
+      { extraContext: { nodeId: "n-1" }, place: { label: "Initiative", detail: "Single Jamie" }, showCanvas: true },
+    );
+    assert.deepEqual(ctx, {
+      now: "2026-12-24T10:00:00Z",
+      timeZone: "UTC",
+      nodeId: "n-1",
+      place: "Initiative: Single Jamie",
+      showCanvas: true,
+    });
+  });
+
+  it("detects newly settled turns without re-reporting already reported runs", () => {
+    assert.equal(isSettledTurnStatus("running"), false);
+    assert.equal(isSettledTurnStatus("paused"), false);
+    assert.equal(isSettledTurnStatus("success"), true);
+    assert.equal(isSettledTurnStatus("error"), true);
+    assert.equal(isSettledTurnStatus("cancelled"), true);
+
+    const turns = [
+      { runId: "r1", status: "success" },
+      { runId: "r2", status: "running" },
+      { runId: "r3", status: "error" },
+    ] as any[];
+    const reported = new Set(["r1"]);
+    assert.deepEqual(
+      newlySettledTurns(turns, reported).map((t) => t.runId),
+      ["r3"],
+    );
   });
 });
 
@@ -185,15 +250,25 @@ describe("strut/jamie kit — App-as-Kit build & app-scoped live thread transpor
       "src/App.tsx": [
         'import { JamieDock, JamieEmbed, JamieProvider, useJamieEmbed } from "strut/jamie";',
         "function Controls() {",
-        "  const { toggle, startNewSession } = useJamieEmbed();",
-        '  return <div><button onClick={toggle}>Toggle</button><button onClick={() => startNewSession()}>New</button></div>;',
+        "  const { toggle, startNewSession, ask, seed } = useJamieEmbed();",
+        '  return <div><button onClick={toggle}>Toggle</button><button onClick={() => startNewSession()}>New</button><button onClick={() => ask("ping")}>Ask</button><button onClick={() => seed("investigate finding", { prefix: "finding" })}>Seed</button></div>;',
         "}",
         "export default function App() {",
         "  return (",
-        '    <JamieProvider defaultOpen defaultSession="canvas-1">',
+        '    <JamieProvider defaultOpen={false} defaultSession="canvas-1" layout="left-sidebar" trigger="bottom-bar" theme="paper" showCanvas place={{ label: "Initiative", detail: "Single Jamie" }} context={{ nodeId: "n-1" }}>',
         "      <Controls />",
-        '      <JamieEmbed session="canvas-1" />',
-        '      <JamieDock side="right" />',
+        '      <JamieEmbed',
+        '        layout="left-sidebar"',
+        '        trigger="bottom-bar"',
+        '        theme="paper"',
+        "        showCanvas",
+        '        place={{ label: "Initiative", detail: "Single Jamie" }}',
+        '        renderLink={({ href, children }) => (href.startsWith("canvas://") ? <button type="button">{children}</button> : null)}',
+        '        renderCodeBlock={({ language, code }) => (language === "ssm-command" ? <pre data-ssm="1">{code}</pre> : null)}',
+        "        onProposalExpand={() => undefined}",
+        "        onTurnSettled={() => undefined}",
+        "      />",
+        '      <JamieDock layout="right-drawer" theme="dark" threads={[{ id: "canvas-1", title: "Canvas chat" }]} />',
         "    </JamieProvider>",
         "  );",
         "}",
@@ -234,6 +309,11 @@ describe("strut/jamie kit — App-as-Kit build & app-scoped live thread transpor
     const html = await readFile(join(info.dir, "dist", "index.html"), "utf8");
     assert.match(html, /\.jamie-shell/, "shared Jamie shell CSS compiled into host app");
     assert.match(html, /\.jamie-composer/, "shared Jamie composer CSS compiled into host app");
+    assert.match(html, /data-jamie-theme=paper|data-jamie-theme="paper"/, "paper theme CSS compiled into host app");
+    assert.match(html, /data-jamie-theme=dark|data-jamie-theme="dark"/, "dark theme CSS compiled into host app");
+    assert.match(html, /\.jamie-bottom-bar/, "bottom-bar trigger CSS compiled into host app");
+    assert.match(html, /\.jamie-left-sidebar/, "left-sidebar layout CSS compiled into host app");
+    assert.match(html, /\.jamie-right-drawer/, "right-drawer layout CSS compiled into host app");
   });
 
   it("reads its own viewer-scoped orchestrator thread live via conversation/get { scope: 'app' } and enforces the firstPartyApp privacy boundary", async () => {
