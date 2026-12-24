@@ -135,6 +135,9 @@ for (const tb of testBackends()) describe(`a run with a cut reads the graph as i
     assert.deepEqual((await view.reader.edgesAmong([id["Harbour"]!, id["Beacon"]!, id["Pier"]!])).edges, [{ source: id["Harbour"]!, target: id["Pier"]!, edge_type: "PARENT_OF" }]);
     assert.deepEqual(await view.reader.incoming([id["Beacon"]!, id["Moor"]!], "PARENT_OF"), []);
     assert.equal((await b.reader.incoming([id["Beacon"]!, id["Moor"]!], "PARENT_OF")).length, 2);
+    const under = async (reader: typeof b.reader) => (await reader.outgoing([id["Harbour"]!, id["Lantern"]!], "PARENT_OF")).map((x) => x.node.properties["name"]).sort();
+    assert.deepEqual(await under(view.reader), ["Pier"]);
+    assert.deepEqual(await under(b.reader), ["Beacon", "Lantern", "Moor", "Pier"]);
 
     assert.ok(!JSON.stringify(await run(graphNeighbors, { ref_id: id["Harbour"] }, then())).includes(id["Lantern"]!));
     assert.ok(JSON.stringify(await run(graphNeighbors, { ref_id: id["Harbour"] }, now())).includes(id["Lantern"]!));

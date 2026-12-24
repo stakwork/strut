@@ -530,6 +530,19 @@ export class LadybugReader implements GraphReader {
     return rows.map((r) => ({ target: String(r["target"]), node: serializeNode(hitNode(r["node"])) }));
   }
 
+  /** `GraphReader.outgoing`; an edge type the file has no table for has none. */
+  async outgoing(ref_ids: string[], edge_type: string, limit = EDGES_AMONG_MAX): Promise<Array<{ source: string; node: NodeEnvelope }>> {
+    if (ref_ids.length === 0 || !EDGE_TYPE_NAME.test(edge_type) || !(await this.engine.catalog.get()).edges.has(edge_type)) return [];
+    const sc = await this.sql();
+    const rows = await this.engine.query(
+      `UNWIND $ids AS id MATCH (p:Node {ref_id: id})-[r:${q(edge_type)}]->(c:Node)
+       WHERE ${LIVE("p")} AND ${LIVE("c")} AND ${EDGE_LIVE("r")} AND ${DATA("c")}${sc.node("p")}${sc.node("c")}${sc.edge("r")}
+       RETURN id AS source, ${await this.project("c")} AS node LIMIT ${Math.trunc(limit)}`,
+      { ids: ref_ids, ...sc.params },
+    );
+    return rows.map((r) => ({ source: String(r["source"]), node: serializeNode(hitNode(r["node"])) }));
+  }
+
   // ── search ──────────────────────────────────────────────────────────────
 
   /** A search's namespace clause: the one asked for (on a branch, with the

@@ -399,7 +399,7 @@ grant's spend is outside the run's own cap. Tests: `src/mothership.test.ts`
   when the host's `STRUT_MODELS` names no `google/` model, which stadeum
   writes only for the providers its gateway has a key for); else jev when
   its key is set (those two are `defaultDecisionModel`, all that
-  `context/memory` takes unasked: a language model is a generative call per
+  `context/memory` and `context/pages` take unasked: a language model is a generative call per
   hop, in front of every turn); else the deployment's language model. Through a stadeum
   gateway whose admin has saved a model list, each person's virtual key
   allows only the listed models, and that list comes from
@@ -430,7 +430,11 @@ grant's spend is outside the run's own cap. Tests: `src/mothership.test.ts`
   priced the call as strut did, but the Mothership's own budget hook counted
   it as $0 (`callUsageOf` in its `internal/hooks/llm_posthook.go` reads
   only chat, responses and image results), so a decision call is not yet
-  held to a person's cap. A virtual key needs `key_ids: ["*"]` on its
+  held to a person's cap. A refusal is explained as any model's is
+  (`explainingDecision`, llm.ts): the SDK has no wrapper for a decision
+  model, so it is the model itself with its call replaced; wrapped as an
+  image model, as it was until 2026-12-24, no decision went through the
+  Mothership at all. A virtual key needs `key_ids: ["*"]` on its
   gemini entry, as Stadeum writes it, or the gateway answers
   `no_key_supports_model`.
 

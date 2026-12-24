@@ -174,6 +174,23 @@ describe("decide step", () => {
     assert.ok(Math.abs(out.cost - 200 * 0.1e-6) < 1e-15, String(out.cost));
   });
 
+  it("a grant that explains its refusals, as the Mothership's does: the answers come, and a refusal is explained", async () => {
+    const explained: string[] = [];
+    const grant: LlmAuth = async () => ({
+      apiKey: "vk-1",
+      baseUrl: "https://gw.test",
+      explainError: (err) => (explained.push((err as Error).message), "nothing is left to spend"),
+    });
+    const ask = () => decide.run({ model: "google/gemini-decision-2", state: "s", questions: QUESTIONS as any }, ctx({ principal: "p" }, { llmAuth: grant }));
+    stub = stubFetch(() => OPENAI_ANSWER);
+    assert.equal((await ask()).answers.area.choice, "billing");
+    assert.deepEqual(explained, []);
+    stub.restore();
+    stub = stubFetch(() => ({ not: "an answer" }));
+    await assert.rejects(ask, /nothing is left to spend/);
+    assert.equal(explained.length, 1);
+  });
+
   it("a workflow branches on a probability", async () => {
     const { is_bug, area } = GEMINI_ANSWER.answers;
     stub = stubFetch(() => ({ ...GEMINI_ANSWER, answers: { is_bug, area } }));
@@ -220,12 +237,14 @@ steps:
     assert.ok(PAID_OR_SHELL_STEPS.includes("decide"));
     assert.ok(ALWAYS_IN_REACH.has("decide"), "it reaches nothing but the model");
     assert.match(stepRunnableProblem("decide", { decide } as any) ?? "", /spends or runs a shell/);
-    // context/memory picks by a walk of such decisions: on each of them too. It reads the graph, so a reach must name it.
-    assert.ok(SPENDING_STEPS.has("context/memory"));
-    assert.ok(PAID_OR_SHELL.includes("context/memory"));
-    assert.ok(PAID_OR_SHELL_STEPS.includes("context/memory"));
-    assert.ok(!ALWAYS_IN_REACH.has("context/memory"));
-    assert.match(stepRunnableProblem("context/memory", {}) ?? "", /spends or runs a shell/);
+    // context/memory and context/pages pick by such decisions: on each of them too. They read the graph, so a reach must name them.
+    for (const picks of ["context/memory", "context/pages"]) {
+      assert.ok(SPENDING_STEPS.has(picks));
+      assert.ok(PAID_OR_SHELL.includes(picks));
+      assert.ok(PAID_OR_SHELL_STEPS.includes(picks));
+      assert.ok(!ALWAYS_IN_REACH.has(picks));
+      assert.match(stepRunnableProblem(picks, {}) ?? "", /spends or runs a shell/);
+    }
   });
 
   describe("files: what the model sees beside the state", () => {

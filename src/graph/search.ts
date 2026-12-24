@@ -946,6 +946,8 @@ export interface GraphReader {
   edgesAmong(ref_ids: string[], among?: string[], limit?: number): Promise<{ edges: EdgeLink[]; truncated: boolean }>;
   /** The live nodes with an `edge_type` edge INTO each of `ref_ids` (`target`): a node's parents along PARENT_OF. */
   incoming(ref_ids: string[], edge_type: string): Promise<Array<{ target: string; node: NodeEnvelope }>>;
+  /** The live nodes each of `ref_ids` (`source`) has an `edge_type` edge INTO, at most `limit` rows: a tree's next level along PARENT_OF. */
+  outgoing(ref_ids: string[], edge_type: string, limit?: number): Promise<Array<{ source: string; node: NodeEnvelope }>>;
   /** Hybrid search: keyword + semantic, fused, boosted, paged. */
   search(p: SearchParams): Promise<SearchResult>;
   /** Every schema, split into core keys + attributes, with the edge triples. */
@@ -1273,6 +1275,18 @@ export class Neo4jReader implements GraphReader {
       { ids: ref_ids, ...this.scParams },
     );
     return rows.map((r) => ({ target: String(r["target"]), node: serializeNode(r["node"] as HitNode) }));
+  }
+
+  /** `GraphReader.outgoing`. */
+  async outgoing(ref_ids: string[], edge_type: string, limit = EDGES_AMONG_MAX): Promise<Array<{ source: string; node: NodeEnvelope }>> {
+    if (ref_ids.length === 0 || !EDGE_TYPE_NAME.test(edge_type)) return [];
+    const rows = await this.bolt.run(
+      `MATCH (p:Data_Bank) WHERE p.ref_id IN $ids AND ${NODE_LIVE("p")}${this.sc("p")}
+       MATCH (p)-[r:\`${edge_type}\`]->(c:Data_Bank) WHERE ${EDGE_LIVE("r")} AND ${NODE_LIVE("c")}${this.sc("c")}${this.cut.edge("r")}
+       RETURN p.ref_id AS source, c AS node LIMIT $cap`,
+      { ids: ref_ids, cap: int(limit), ...this.scParams },
+    );
+    return rows.map((r) => ({ source: String(r["source"]), node: serializeNode(r["node"] as HitNode) }));
   }
 
   // ── search ──────────────────────────────────────────────────────────────

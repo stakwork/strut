@@ -455,6 +455,15 @@ for (const tb of testBackends()) {
       assert.deepEqual(await reader.incoming([], "CHILD_OF"), []);
     });
 
+    it("outgoing: the nodes each has an edge of one type into, capped; an unknown or unsafe type has none", async () => {
+      const down = await reader.outgoing([ids["playbook"]!, ids["research"]!], "CHILD_OF");
+      assert.deepEqual(down.map((x) => [x.source, x.node.ref_id, x.node.node_type, x.node.properties["name"]]), [[ids["playbook"], ids["research"], "Concept", (await reader.getNode(ids["research"]!))!.properties["name"]]]);
+      assert.deepEqual(await reader.outgoing([ids["playbook"]!], "CHILD_OF", 0), []);
+      assert.deepEqual(await reader.outgoing([ids["playbook"]!], "NO_SUCH_EDGE"), []);
+      assert.deepEqual(await reader.outgoing([ids["playbook"]!], "CHILD_OF]->() DETACH DELETE (x"), []);
+      assert.deepEqual(await reader.outgoing([], "CHILD_OF"), []);
+    });
+
     it("graph/graph-edges: the edges, and the lineage climbed along one edge type, in one call", async () => {
       const { default: step } = await import("../steps/lib/graph/graph-edges.js");
       const ctx = { services: { graph: b } } as never;

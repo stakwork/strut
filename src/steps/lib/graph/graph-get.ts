@@ -123,7 +123,7 @@ const edgeName = (type: string) => type.trim().toUpperCase().replace(/ /g, "_");
 /** One hop along the edge `children` names, from a graph or from the files:
  *  the nodes on the other side, sorted by name, at most `cap`; `more` when
  *  there were more. */
-type Hop = (ref_id: string, direction: "forward" | "reverse", cap: number) => Promise<{ nodes: Array<{ ref_id: string; name: string }>; more: boolean }>;
+type Hop<N = { ref_id: string; name: string }> = (ref_id: string, direction: "forward" | "reverse", cap: number) => Promise<{ nodes: N[]; more: boolean }>;
 
 /** Each listed child with the names of its own children: the second level
  *  of the table of contents. */
@@ -162,7 +162,14 @@ async function pathsTo(ref_id: string, hop: Hop): Promise<string[][]> {
   );
 }
 
-const cutDescription = (d: string) => (d.length > CHILD_DESCRIPTION_MAX ? `${d.slice(0, CHILD_DESCRIPTION_MAX)}…` : d);
+/** Where a node sits, and its table of contents two levels deep; `more`
+ *  when it has children past CHILD_CAP. */
+export async function contentsOf<N extends { ref_id: string; name: string }>(ref_id: string, hop: Hop<N>): Promise<{ paths: string[][]; children: Array<N & { children?: string[]; children_truncated?: boolean }>; more: boolean }> {
+  const [top, paths] = await Promise.all([hop(ref_id, "forward", CHILD_CAP), pathsTo(ref_id, hop)]);
+  return { paths, children: await withGrandchildren(top.nodes, hop), more: top.more };
+}
+
+export const cutDescription = (d: string) => (d.length > CHILD_DESCRIPTION_MAX ? `${d.slice(0, CHILD_DESCRIPTION_MAX)}…` : d);
 
 /**
  * A Concept page strut ships, from its FILE (`ctx.services.conceptFiles`), in
@@ -345,10 +352,10 @@ async function fromGraph(cfg: Lookup, ctx: unknown): Promise<unknown> {
       nodes.sort((a, c) => a.name.localeCompare(c.name) || a.ref_id.localeCompare(c.ref_id));
       return { nodes: nodes.slice(0, cap), more: nodes.length > cap };
     };
-    const [top, paths] = await Promise.all([hop(raw.ref_id, "forward", CHILD_CAP), pathsTo(raw.ref_id, hop)]);
-    const childSeeded = await seededMapFor(stepCtx, top.nodes.filter((n) => n.node_type === "Concept").map((n) => n.ref_id));
-    const children = (await withGrandchildren(top.nodes, hop)).map((c) => ({ ...c, ...(childSeeded.get(c.ref_id) ?? {}) }));
-    return withAccessedNodes({ ...out, ...(paths.length ? { paths } : {}), children, ...(top.more ? { children_truncated: true } : {}) }, read);
+    const { paths, children: top, more } = await contentsOf(raw.ref_id, hop);
+    const childSeeded = await seededMapFor(stepCtx, top.filter((n) => n.node_type === "Concept").map((n) => n.ref_id));
+    const children = top.map((c) => ({ ...c, ...(childSeeded.get(c.ref_id) ?? {}) }));
+    return withAccessedNodes({ ...out, ...(paths.length ? { paths } : {}), children, ...(more ? { children_truncated: true } : {}) }, read);
   } catch (e) {
     return errText("graph/graph-get", e);
   }

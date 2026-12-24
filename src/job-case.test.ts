@@ -436,6 +436,8 @@ describe("a past job as a case", () => {
     // The root is a page like any other when the job wrote it, and nothing is read of a server with none.
     assert.deepEqual((await keep("memory-wrote", [memory, end("tool:graph_edit_node", "Organization")])).read, []);
     assert.deepEqual((await keep("memory-none", [end("context/concept", "Job"), end("context/memory")])).read, ["Job"]);
+    // What `context/pages` hands a turn is how its work is done: read, each of them, as the kind's page is.
+    assert.deepEqual((await keep("pages", [memory, end("context/pages", "Browser", "App")])).read, ["Organization", "Browser", "App"]);
   });
 
   it("is none for a job that is not there, never ran, or whose turn has no request", async () => {

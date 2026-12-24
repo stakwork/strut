@@ -24,6 +24,10 @@ export function memoryStandIn() {
       neighbors: async (ref: string, o: { direction: string; limit?: number }) => ({
         nodes: (o.direction === "forward" ? (pages[ref]!.under ?? []) : Object.keys(pages).filter((n) => pages[n]!.under?.includes(ref))).slice(0, o.limit).map(node),
       }),
+      outgoing: async (refs: string[], _edge: string, limit?: number) => {
+        if (state.failing) throw new Error("the graph is down");
+        return refs.flatMap((source) => (pages[source]?.under ?? []).map((name) => ({ source, node: node(name) }))).slice(0, limit);
+      },
     },
     schemas: { schema: async (t: string) => (t === "Concept" ? { type: "Concept", key_spec: "concept-name" } : null) },
   };

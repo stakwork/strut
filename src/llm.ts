@@ -315,7 +315,7 @@ export async function resolveMediaModel(kind: MediaKind, opts: ResolveModelOptio
     ...(viaGateway ? { baseUrl: grant!.baseUrl, headers: grant!.headers } : {}),
   });
   let model: any = r.model;
-  if (viaGateway && grant?.explainError) model = await explainingImage(model, grant.explainError);
+  if (viaGateway && grant?.explainError) model = await (kind === "decision" ? explainingDecision : explainingImage)(model, grant.explainError);
   return { provider: r.provider, modelId: r.modelId, name: r.name, model, routed: viaGateway };
 }
 
@@ -334,6 +334,21 @@ async function explainingImage(model: any, explain: (err: unknown) => string | u
           throw message ? new Error(message, { cause: err }) : err;
         }
       },
+    },
+  });
+}
+
+/** `explaining`, for a decision model. The SDK has no wrapper for one: the
+ *  model itself, its call replaced. */
+function explainingDecision(model: any, explain: (err: unknown) => string | undefined): any {
+  return Object.assign(Object.create(model), {
+    doDecide: async (options: unknown) => {
+      try {
+        return await model.doDecide(options);
+      } catch (err) {
+        const message = explain(err);
+        throw message ? new Error(message, { cause: err }) : err;
+      }
     },
   });
 }

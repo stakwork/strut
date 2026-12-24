@@ -67,7 +67,7 @@ export interface StepDefinition {
 /** The services a custom step reaches from its sandbox, by name. Adding one
  *  is adding its name. Not the whole bag: it holds calls that cross people
  *  (`secrets.forPrincipal`) and live objects (a graph transaction). */
-const GRAPH_READS = ["getNode", "getNodeByKey", "namesLike", "neighbors", "search", "getSchema", "listSchemas", "listNamespaces", "connectionCounts", "incoming", "edgesAmong"];
+const GRAPH_READS = ["getNode", "getNodeByKey", "namesLike", "neighbors", "search", "getSchema", "listSchemas", "listNamespaces", "connectionCounts", "incoming", "outgoing", "edgesAmong"];
 export const CROSSING: readonly string[] = [
   "http",
   "secrets.get",
