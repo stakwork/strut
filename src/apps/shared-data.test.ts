@@ -10,7 +10,9 @@ import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { secp256k1 } from "@noble/curves/secp256k1";
 import { UPLOAD_PART_BYTES } from "../ai/attachments.js";
+import { linkChallenge } from "../auth.js";
 import { mediaOf, type StepContext } from "../core.js";
 import { createStrut, type Strut } from "../createStrut.js";
 import { JOB_FILE_PART_BYTES, jobRoot } from "../jobs.js";
@@ -18,6 +20,7 @@ import { runSingleStep } from "../run-step.js";
 import { buildRegistryTools } from "../steps/core/agent.js";
 import { MemoryRunStore } from "../store.js";
 import { kitForTests } from "../test-util/app-kit.js";
+import { lnSign } from "../test-util/public-door.js";
 import { WorkspaceManager } from "../workspace.js";
 import type { AppDatabases } from "./data.js";
 import type { AppManifest } from "./manifest.js";
@@ -184,9 +187,16 @@ describe("an app downloaded from a Stadeum, its data on the Stadeum", () => {
     const made = await stadeum.app.request("/apps", json({ name: APP, files: FILES }));
     assert.equal(made.status, 201, await made.text());
     await accepted(stadeum, "evan", "package/commit", { package: "acme/film", message: "Films" });
-    // As Peel links a Mac: the record's token is the person's own there.
+    // As Peel links a Mac: the record's token is the one its link was given, the person's own there.
     const link = async (strut: Strut, who: string) => {
-      const { token } = (await (await stadeum.app.request("/peers/tokens", json({ actor: who }))).json()) as { token: string };
+      const key = secp256k1.utils.randomPrivateKey();
+      const { challenge } = linkChallenge({ host: new URL(url).hostname, actor: who })!;
+      const linked = await fetch(`${url}/people/link`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ challenge, key: Buffer.from(secp256k1.getPublicKey(key, true)).toString("hex"), sig: Buffer.from(lnSign(key, challenge)).toString("hex") }) });
+      assert.equal(linked.status, 200, await linked.clone().text());
+      const { token } = (await linked.json()) as { token: string };
+      // What Peel's Run on this Mac goes by.
+      const { apps } = (await (await fetch(`${url}/apps`, { headers: { authorization: `Bearer ${token}` } })).json()) as { apps: Array<{ name: string; shared?: boolean }> };
+      assert.deepEqual(apps.filter((a) => a.shared).map((a) => a.name), [APP]);
       assert.equal((await strut.app.request("/peers/acme", json({ baseUrl: url, token, label: "Acme" }, "PUT"))).status, 200);
       await accepted(strut, who, "package/follow", { from: "acme", package: "acme/film" });
     };
