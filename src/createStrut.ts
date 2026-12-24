@@ -159,6 +159,7 @@ import { boxWorkerPage, TASKS_APP } from "./apps/tasks-link.js";
 import { createKnowledge, type KnowledgeCapability } from "./knowledge.js";
 import type { KitLocation } from "./apps/kit.js";
 import { appsRoot, isPreviewLabel, listAppFiles, readAppFile, reservedAppName, validateAppName, writeAppFiles } from "./apps/files.js";
+import { createSharedData, databasesBeside, sharedDataMode } from "./apps/shared-data.js";
 import { createPeerPages, type PeerPagesDoor } from "./apps/peer-pages.js";
 import { DOCUMENT_FILE, readBuildInfo, withFileLinks, withPublicIdentity, withToken, withoutTokenMeta } from "./apps/build.js";
 import { MAX_UNPACKED_BYTES, packArchive, packTar, packZip, readCapped, unpackZip } from "./packages/archive.js";
@@ -728,6 +729,11 @@ export interface StrutOptions<TServices = unknown> {
    *  seeds the `home-sync` workflow that copy runs. Off unless set, or
    *  STRUT_HOME_SYNC=box | copy. */
   homeSync?: HomeSyncRole;
+
+  /** `"home"`: an app followed from a linked server that says `data: {
+   *  shared: true }` keeps its data on that server (src/apps/shared-data.ts).
+   *  For one person's own strut. Off unless set, or STRUT_SHARED_DATA=home. */
+  sharedData?: "home";
 
   /** The voice service beside this strut (src/voice.ts,
    *  plans/private-voice.md §4.1): `POST /voice/calls` forwards a person's
@@ -1794,6 +1800,17 @@ export async function createStrut<TServices = unknown>(
   // `<dataDir>/apps/<name>/data.db`, what the `sqlite/*` steps run on and an
   // app's migrations are applied to. Memory where the run store is.
   const appDb = createAppDatabases(store instanceof MemoryRunStore ? { memory: true } : { dataDir });
+  // An app followed from a linked server may keep its data there
+  // (src/apps/shared-data.ts): its tables and its jobs' files, by the
+  // `sqlite/*` and `job/*` steps that ask this first.
+  const sharedData =
+    (opts.sharedData ?? sharedDataMode(bootEnv()["STRUT_SHARED_DATA"])) === "home"
+      ? createSharedData({
+          manifestOf: (name) => apps.manifestOf(name),
+          followedFrom: async (pkg) => (await subscriptions.team(pkg))?.peer,
+          peers: peersFor,
+        })
+      : undefined;
   // SENDING AS SUPPORT (plans/people-and-hosts.md §4, src/payments/sphinx-dm.ts):
   // the treasury daemon on its MESSAGE token. Never on the shared bag: on
   // the admin door's (a first-party page shown to an admin), on a run such
@@ -2096,7 +2113,8 @@ export async function createStrut<TServices = unknown>(
     people: peopleReader(people),
     // The apps' own databases (`sqlite/*`): `ctx.app`'s, or the app a call
     // with none names.
-    appDb,
+    appDb: sharedData ? databasesBeside(appDb, sharedData) : appDb,
+    ...(sharedData ? { sharedData } : {}),
     // A person's linked accounts and a challenge that links one
     // (`account/*`, plans/people-and-hosts.md §2.1): strut's own app's page
     // alone. A challenge names strut's address, so the app door hands each
@@ -6191,6 +6209,8 @@ export async function createStrut<TServices = unknown>(
     const at = appRoute(c);
     if (at instanceof Response) return at;
     if (!(await workspace.getApp(at.name).catch(() => null))) return c.json({ error: `App "${at.name}" not found` }, 404);
+    const kept = await sharedData?.home({ name: at.name });
+    if (kept) return c.json({ error: `App "${at.name}" keeps its data on ${kept}: download it there` }, 409);
     const copy = await appDb.copy(at.name);
     if (!copy) return c.json({ error: `App "${at.name}" has no database yet: its migrations (db/*.sql) make one at publish` }, 404);
     return new Response(Readable.toWeb(copy.stream) as ReadableStream, {

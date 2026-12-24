@@ -363,8 +363,11 @@ export function migrateDb(db: DatabaseSync, migrations: readonly Migration[], no
 /** Every app's database (`ctx.services.appDb`). */
 export interface AppDatabases {
   /** The app's database, made on the first call (owner-only) and kept open.
-   *  The caller names an app that exists: the file is made for any name. */
-  open(app: string): Promise<DatabaseSync>;
+   *  The caller names an app that exists: the file is made for any name.
+   *  `version`, the version of the app the call is for, tells a draft's
+   *  tables from the live app's where those are kept on another server
+   *  (./shared-data.ts); the file is one either way. */
+  open(app: string, version?: string): Promise<DatabaseSync>;
   /** Does the app have a database yet? Nothing is made. */
   has(app: string): boolean;
   /** Applies `dir`'s migrations (`db/*.sql`) to the app's database. With

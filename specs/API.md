@@ -2762,7 +2762,7 @@ components as an app other apps import (`import { RunTimeline } from
 | GET    | `/apps` | `{ apps: [{ name, activeVersion, versions, title, description?, icon?, grants, publisher?, owner?, pinned?, live?, admin?, workers?, warnings? }] }` — `pinned: true` only on an app pinned as a tab; `live` (the release id) only on an app held at a release; `admin: true` only on an ADMIN-ONLY app, which is listed to full scope alone (§14.14); `workers: true` only on the box's Workers app (§14.15), to full scope; `strut/tasks` (§14.16) only on a box that has a Workers app, though it is seeded and served on every box; `warnings` (§14.6) only when the active version has some from the last day |
 | GET    | `/apps/:name[?version=vN]` | one version (the active one by default): the record (`version`, `hash`, `manifest`, `createdAt`, `upstream?`, `active`, `versions: { vN: { createdAt, hash, publisher?, source?, actor?, job?, runId?, upstream?, summary? } }`, `publisher?`, `owner?`, `pinned?`) plus `dir`, `files`, `build` (`dist/build.json`: `kit`, `builtAt`, `hash`, `imports: [{ name, version, hash, pinned? }]`, `bytes`, `warnings`, `title?`, `wallet?`, `permissions?` — what the version's frame is granted beyond every app's, `motion` / `camera` / `geolocation` / `live-video` from `app.yaml`'s `permissions:`, which a host adds to the frame's `allow` before the document loads — `live-video` adds nothing there: it lets the page connect to its `csp.resourceDomains` (the build's CSP), to join a live video room itself, docs/apps.md "LIVE VIDEO"), `stale` (the document is older than the sources, or an installed app it imports moved: the live version is then built again in the background, at boot and when that app is published), `missing` (the directory is not on this host), `inertGrants` (granted workflows that no longer exist), `live?` and `releases?: [{ id, version, createdAt, by? }]` (§14.5, without their locks); 404 |
 | GET    | `/apps/:name/usage` | what the app's pages cost the server (§14.6): `{ app, since, lastCallAt?, hour, day, minutes, types, warnings }`; 404 for an unknown app |
-| GET    | `/apps/:name/data` | the app's own SQLite database (§14.17) as a file: `application/vnd.sqlite3`, `content-disposition: attachment; filename="<name, / as ->.db"`, a copy taken in one go (`VACUUM INTO`), so consistent while pages write. Full scope only (the deployment key, an admin's session), 403 otherwise; 404 for an unknown app or one with no database yet |
+| GET    | `/apps/:name/data` | the app's own SQLite database (§14.17) as a file: `application/vnd.sqlite3`, `content-disposition: attachment; filename="<name, / as ->.db"`, a copy taken in one go (`VACUUM INTO`), so consistent while pages write. Full scope only (the deployment key, an admin's session), 403 otherwise; 404 for an unknown app or one with no database yet; 409 for a downloaded app whose data is on the strut it came from (§14.17 "Shared data") |
 | GET    | `/apps/:name/versions` | `{ name, active, versions` (each `{ createdAt, hash, source?, actor?, job?, runId?, publisher?, upstream?, summary? }` — `job` and `runId` are the job and run that made it; `summary` is the version's ONE-LINE change summary, written by a small model a moment AFTER the publish returns, so absent while pending, when no model was available, and on versions older than the feature), `publisher?, owner?, pinned?, live, releases, behind }` — `live` is the live release's id or `"latest"`; `releases` each with its `lock` (§14.5); `behind: [{ kind: "workflow" \| "step", name, locked, current }]`, what the live release's lock names that has moved on since (`current: null` when gone) |
 | GET    | `/apps/:name/:version/files` | `{ app, version, hash, files, token? }` — the version's directory, served exactly as a run's artifacts are (§5): the listing mints the app's FILE TOKEN (scope `app:<name>@<vN>`), absent with no secret to sign it. A version past the newest five (not the active one) is restored from its history and rebuilt first, ~2 s |
 | GET    | `/apps/:name/:version/files/<path>` | one file, by `?t=<token>` or the key, sandboxed (`CSP: sandbox`, `nosniff`). `dist/index.html` — the document — read by TOKEN carries the token in `<meta name="strut-app-token">` (written as it is served; `dist/` holds no credential) and gets `sandbox allow-scripts`; read by the KEY it carries no meta and runs no script. The document has an `ETag` and `Cache-Control: private, no-cache`: the same version is the same bytes every time it is served, so a host keeps it and sends `If-None-Match`, answered `304` while it is current. A token for another app or version is `401` whatever else the request carries |
@@ -2822,7 +2822,7 @@ the call against that app's manifest, in every host:
 | `llm`, `agent`, `exec`, `acp/prompt` | refused whatever the manifest says — the workflow is the unit of spend (§5.1): a paid or shell-shaped step runs inside a workflow the app launches |
 | a sealed step | refused |
 | a graph write (`graph/create-node`, `edit-node`, `create-triplet`, `create-batch-triplet`, `delete-edge`, `edit-edge`, `delete-node`, `move-node`) | refused on a type the manifest's `data.graph.types` does not declare, and on a type strut keeps whatever it declares — the type from the config for a create, the node read first for an edit or delete by `ref_id` (case-blind); every value checked must be a literal, an edge is located by its endpoints |
-| `job/upload`, `job/delete-upload`, `job/get`, `job/read`, `job/list` | only when `grants.steps` names them |
+| `job/upload`, `job/delete-upload`, `job/file`, `job/get`, `job/read`, `job/list` | only when `grants.steps` names them |
 | `sqlite/query`, `sqlite/exec`, `sqlite/batch` | only when the manifest says `grants: { sqlite: true }` (`sqlite/*` in `grants.steps` grants nothing), on the app's own database alone (§14.17) |
 | `automation/*` | "not available in this strut yet" (work item 7) |
 | `graph/create-schema`, `graph/register-namespace`, `graph/project`, `app/init`, `app/checkout`, `app/build`, `app/publish`, `app/pin`, `app/grant`, `job/dir`, `job/start`, `job/continue` | not a thing a page does (a page runs a workflow in its own job with `run/launch { job }`) |
@@ -2865,7 +2865,7 @@ as `agentTools: ["run/*"]`, and the §3 … §7 routes' layers one more way
 | `run/launch` | `{ workflow, input?, params?, job?, title?, key?, attachments?, conversation?, wake? }` | `{ runId }` at once (detached, like `POST …/run`; `params` may narrow a grant, never widen it, and may add to an `approve` list, never take from it); with `key`, the run of this workflow still in flight under the same key: `{ runId, existing: true }`. `attachments`: `POST …/run`'s (§3: `[{ name, mediaType?, data }]`, at most 10, 200 MB each and together, 5 MB an image; one over 10 MB is `{ name, mediaType?, upload }`, sent in parts first with `app/upload`; 15 MB together on a stranger's launch), saved under the run's artifacts as `attachments/<name>` and on each agent's prompt, never in `input`. `conversation`: `POST …/run`'s (§3), the conversation a JOB turn (`job`, `builder`) belongs to, so strut wakes it when the turn ends — in strut's own app one its viewer may continue (their own `<actor>/…`, one they took a turn in, a shared one: §9.1), in a package's one of that app's own chats with them (else `conversation_not_yours:`). `wake: true`: on a package page's chat turn, strut runs one more turn of the chat when a job it started ends (`POST …/run`'s `wake`, §3); strut's own app always gets it |
 | `run/cancel` | `{ workflow, runId, force? }` | `{ ok: true, runId, state }`; a run that is not live is an error. `force: true` is `POST …/cancel { force: true }` (§6.1): it abandons a step that never returns. A paired device's run is cancelled only by that device, an admin or a caller with no actor (§13.7) |
 | `run/workflow` | `{ workflow }` | `{ name, description?, category?, activeVersion?, input? (the \`input:\` block), params?, peer? }` |
-| `run/files` | `{ workflow, runId, path }` | `{ path, mediaType, bytes, text }` or `{ …, base64 }`, cut at 2 MB (`truncated: true`) — the job's directory for a job run, else the run's artifacts |
+| `run/files` | `{ workflow, runId, path }` | `{ path, mediaType, bytes, text }` or `{ …, base64 }`, cut at 10 MB (`truncated: true`); a page's answer is 5 MB of text at most, so a binary file up to about 3.7 MB — the job's directory for a job run, else the run's artifacts |
 
 **Files from a page** (plans/apps.md §12). A page can open no connection,
 so its files ride `step_run` as base64, a third larger. A file for one run
@@ -2877,6 +2877,7 @@ for an agent's thread, goes into one of the app's jobs (above: the page's
 | ---- | ------ | ------ |
 | `job/upload` | `{ job, name, mediaType?, data \| upload }` — `data` base64 or a data URL, or `upload` a file sent in parts (`app/upload`), at most 200 MB | `{ job, path, name, mediaType, size }`: saved at `<job's directory>/uploads/<name>`, a taken name numbered (`notes-2.txt`), never overwritten; the job is made when there is none. Takes no hold and is never kept as a run (its input is the bytes) |
 | `job/delete-upload` | `{ job, path }` | `{ job, path, removed }` — only a file under `uploads/`; `removed: false` when there was none |
+| `job/file` | `{ job, path, at? }` — `at` where the part starts, in bytes (default 0) | `{ path, mediaType, size, version, at, data }`: up to 3 MB of the file from `at` as base64, `size` the whole file's, `version` another once the file is written again. Any kind of file under the job's directory. Read on from `at` plus the part's bytes until `size`. Only from an app's page; kit: `useJobFileUrl(job, path)` |
 
 A run launched under the same job (`run/launch { job: "library", input:
 { file: "uploads/notes.txt" } }`) finds the file at that path in the folder
@@ -3022,9 +3023,10 @@ monitor does not count them.
 
 **The side panel** (`plans/jamie-app.md` §4; `web/src/components/AppWithPanel.tsx`,
 `panelTarget` in `web/src/app-links.ts`). An app's document frames
-nothing (`frame-src 'none'`) and `run/files` returns 2 MB at most, so an
-HTML page an agent wrote, another app, a PDF or a video cannot show inside
-it. The page hands such a thing to its host with `ui/open-link`, and
+nothing (`frame-src 'none'`), so an HTML page an agent wrote, another app
+or a PDF cannot show inside it, and a run's video over about 3.7 MB does
+not fit one `run/files` answer. The page hands such a thing to its host
+with `ui/open-link`, and
 strut's UI — in the canvas area and alone (`&solo=1`, which is how Hive
 and Peel frame an app, so the panel is inside that one page) — opens two
 deep links in a panel BESIDE the page, which stays on screen with its
@@ -3909,6 +3911,18 @@ whose file changed since is a publish WARNING, never a re-run (on a
 package install, one of the install's `warnings`, under the app's name). Rolling
 the app back never rolls its schema back, so migrations are additive. A
 migration that commits or rolls back strut's transaction itself fails.
+
+**Shared data** (`src/apps/shared-data.ts`). `app.yaml`'s `data: { shared:
+true }` says the app has one set of data for everyone who has it. On a
+strut started with `STRUT_SHARED_DATA=home`, such an app followed from a
+linked strut has its `sqlite/*` and `job/upload`, `job/delete-upload`,
+`job/list`, `job/get`, `job/read` and `job/file` calls made on that strut's
+copy of the app, as the person: its live version's grants hold, and `:actor`
+is their name there. A preview, or a version newer than the live one, keeps
+its data here, and the job a run is working in is always here. The errors
+are "Can't reach <server>", "Link <server> again to see this app's data" and
+"Ask an admin to add this app to <server>"; nothing is saved here instead.
+Anywhere else the line changes nothing.
 
 **The steps.** Each runs ONE statement (text holding another is refused,
 never cut short; comments after it are fine):

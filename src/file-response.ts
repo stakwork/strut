@@ -23,6 +23,12 @@ export function byteRange(header: string | undefined, size: number): { start: nu
   return start < size ? { start, end: Math.min(last, size - 1) } : null;
 }
 
+/** What changes when a file is written again: its size and the time it was
+ *  written. */
+export function fileVersion(info: { size: number; mtimeMs: number }): string {
+  return `${info.size.toString(36)}-${Math.floor(info.mtimeMs).toString(36)}`;
+}
+
 /** What of a request the answer depends on. */
 export interface FileRequest {
   method: string;
@@ -49,7 +55,7 @@ export async function fileResponse(req: FileRequest, path: string, headers: Reco
   const info = await stat(path);
   if (!info.isFile()) throw Object.assign(new Error(`not a file: ${path}`), { code: "EISDIR" });
   const size = info.size;
-  const etag = `"${size.toString(36)}-${Math.floor(info.mtimeMs).toString(36)}"`;
+  const etag = `"${fileVersion(info)}"`;
   const range = req.ifRange && req.ifRange.trim() !== etag ? undefined : byteRange(req.range, size);
   if (range === null) return new Response(null, { status: 416, headers: { ...headers, "content-range": `bytes */${size}` } });
   const { start, end } = range ?? { start: 0, end: size - 1 };

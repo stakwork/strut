@@ -135,6 +135,7 @@ grants:
 data:
   graph:
     types: {}                  # node types it declares and may WRITE (below: Graph types)
+  shared: false                # true: one set of data for everyone who has the app (below: Shared data)
 permissions: []                # motion, camera, geolocation, live-video: beyond every app's (below)
 account: { corner: top-right, style: pill }   # where strut's account widget sits on a public page (below); optional
 worker: acme/work              # the package whose worker steps its page calls (below: Worker apps); optional
@@ -398,6 +399,7 @@ tool (`step_run`) the host relays to the strut server:
 | `useRunFile(workflow, runId, path)`, `useRunFileUrl(workflow, runId, path)` → `{ url, file, pending, error }` | `run/files`: one file a run made (its job's folder when it ran under a job), as text or base64 — or, with `useRunFileUrl`, as a `blob:` URL for `<img>`, `<video>`, a model loader (`useGLTF(url)`) or `fetch(url)`, let go of when the component goes. One call's answer is capped at 5 MB of text: a binary file up to about 3.7 MB. `runFileBlob(file)` is the same outside a component |
 | `useLaunch(workflow, { job? })` → `{ launch(input, params?, key?, files?), pending }` | `run/launch`: a MUTATION — a function to call on a click, never a query; `job` launches under one of the app's jobs, `files` go with the run |
 | `useUpload(job)` → `{ upload(file), remove(path) }` | `job/upload` / `job/delete-upload`: a file into the app's job, its `path` back (see "Files a person brings") |
+| `useJobFileUrl(job, path)` → `{ url, progress, file, pending, error }` | `job/file`: any file of one of the app's jobs, whatever its size, as a `blob:` URL — a recording a person uploaded in a `<video>`. Read in parts: `progress` is 0 to 1 while it comes, `url` null until all of it is here. `jobFileBlob(client, job, path)` is the same outside a component |
 | `useCancel()` → `{ cancel(workflow, runId) }` | `run/cancel` |
 | `useWorkflow(workflow)` | `run/workflow`: description, the `input:` block, params defaults — what a launch form renders |
 | `useStep(type)` → `{ run(config, input) }` | any granted step, as a function |
@@ -989,8 +991,13 @@ and never read them yourself.
 - A workflow that only READS the uploads takes `job/dir { hold: false }`,
   so several people asking at once all run. One that writes into the folder
   holds it, one run at a time (`job_busy:`).
-- Grant `job/upload`, `job/delete-upload` and `job/get` (its `files` is
-  what the job holds) in `grants.steps`.
+- To show an upload again — a video, a sound, a picture — use
+  `useJobFileUrl("library", path)`, with `progress` as a bar while it
+  loads. It holds the whole file, so load the recording someone opened, not
+  every one in a list. `job/read` is for text and pictures an agent reads,
+  and refuses a video.
+- Grant `job/upload`, `job/delete-upload`, `job/file` and `job/get` (its
+  `files` is what the job holds) in `grants.steps`.
 
 **A PDF as its pages** (a document scanned on someone else's machine, sent
 on like photos): `import { openPdf, isPdf } from "@strut/kit/pdf"`. Let the
@@ -1183,6 +1190,42 @@ file, shared by every version of the app.
   declares (Graph types).
 - Refused everywhere: `ATTACH`, `DETACH`, `VACUUM INTO`, `load_extension`
   and a `PRAGMA` that sets anything.
+
+## Shared data
+
+```yaml
+data:
+  shared: true
+```
+
+One set of data, the same for everyone who has the app. Someone may
+download the app from the strut server it is kept on and run it on their
+own computer; with this line, the app there still reads and saves on that
+server. Say it when the person wants everyone to see the same rows and
+files. Without it, each copy of the app keeps its own.
+
+- **What is shared**: the app's tables (`sqlite/*`) and the files of its
+  jobs (`job/upload`, `job/delete-upload`, `job/list`, `job/get`,
+  `job/read`, `job/file`). The page calls the same hooks either way.
+- **What stays on the computer the app runs on**: its runs and the files
+  they make, its models and secrets, and `useAppState`.
+- **Give runs a job of their own.** A run works in its job's folder on that
+  computer, while a page's `job/get` and uploads on the same job go to the
+  server. So keep what everyone sees in one job (`library`), launch in
+  another (`edit-<id>`), and follow the run with `useRun` and
+  `useRunFile`. When it is done, save the result with
+  `useUpload("library")`, or in the workflow with a `job/upload` step whose
+  `job` is the whole id, `app/<app name>/library`: up to 10 MB in `data`, a
+  larger file in parts with `app/upload` first, named by its `upload`.
+- **A draft keeps its own tables and files**: `app/look { path }` starts
+  with none, so trying a change never touches everyone's data.
+- **A new table works once the change is committed** to the server the app
+  came from. Until then the live app there has none, and the page's call
+  says "no such table".
+- With no connection to that server a call fails and says so. Show the
+  error: nothing is saved in its place.
+- Never open the tables' file in a custom step (`ctx.services.appDb`): it
+  is refused where the data is kept elsewhere. Use the `sqlite/*` steps.
 
 ## Graph types
 
