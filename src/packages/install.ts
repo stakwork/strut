@@ -234,6 +234,12 @@ export interface InstallOptions extends PublishedBy {
    *     stays as it is: the next push carries it.
    *  `locked` names items as `kind:name`. */
   team?: TeamInstall;
+  /** The distro's door only: whose a package that is here is, when it is not
+   *  the set's to change, else undefined. A package of the set that requires
+   *  another build of one, itself or through what it requires, refuses the
+   *  install before a write (`PackageKept`): ./subscriptions.ts "WHAT AN
+   *  UPDATE MAY CHANGE". */
+  keep?(here: InstalledPackage): string | undefined;
   /** A workflow with a run in flight: one the release drops refuses the update. */
   busy?(workflow: string): boolean;
   /** Drops a retired workflow's schedules. */
@@ -273,6 +279,19 @@ interface Member {
 }
 
 const conflict = (msg: string) => new Error(`package_conflict: ${msg}`);
+
+/** `asked`, a package of the set, requires `here` at `digest`, and
+ *  `InstallOptions.keep` says it is `by`'s: nothing was written. */
+export class PackageKept extends Error {
+  constructor(
+    readonly asked: string,
+    readonly here: InstalledPackage,
+    readonly digest: string,
+    readonly by: string,
+  ) {
+    super(`package_held: ${asked} needs a different ${here.package} (${digest}) than the one here, which came from ${by} — nothing was changed`);
+  }
+}
 /** A package opened here as a git repo, which another door may not write. */
 export const repoOwned = (pkg: string) =>
   new Error(`package_repo_owned: ${pkg} is opened here as a git repo, which changes it through its commits alone — Pull brings in the repo's changes; to install it from elsewhere, close the repo (Packages → Repos) and uninstall it first`);
@@ -306,7 +325,7 @@ export async function installPackages(deps: PackageDeps, refs: PackageRef[], opt
   const door = opts.door ?? "install";
   opts.progress?.({ phase: "resolving" });
   const before = new Map((await listInstalledPackages(deps)).map((p) => [p.package, p]));
-  const members = await resolveSet(deps, refs, before, door, opts.actor);
+  const members = await resolveSet(deps, refs, before, door, opts.actor, opts.keep);
   const registry = await deps.getRegistry();
   // The apps are copied out of the cache to build (a build writes `dist/`),
   // and the steps to a trial directory to load.
@@ -745,13 +764,15 @@ async function installSet(
  *  cache holds its digest already — in install order, requirements first.
  *  Exact pins union; a name pinned at two digests is refused, and so is one
  *  required at one digest and installed at another — unless the distro's
- *  door is installing, which updates it first (§4). */
+ *  door is installing, which updates it first (§4), but for one `keep`
+ *  says is another's. */
 async function resolveSet(
   deps: PackageDeps,
   refs: PackageRef[],
   installed: Map<string, InstalledPackage>,
   door: PackageDoor,
   actor?: string,
+  keep?: InstallOptions["keep"],
 ): Promise<Member[]> {
   const order: Member[] = [];
   const inSet = new Map<string, string>();
@@ -771,6 +792,8 @@ async function resolveSet(
   // package's requirement names, so a package cannot spend another token.
   const tokenHosts = new Set(refs.map((r) => gitHostOfRef(r.ref)).filter((h): h is string => !!h));
   const tokenFor = (ref: string, asked: boolean) => (asked || tokenHosts.has(gitHostOfRef(ref) ?? "") ? secret : {});
+  /** The package asked for whose requirements are being resolved. */
+  let root = "";
   const visit = async (ref: string, digest: string | undefined, base: string | undefined, expected?: { package: string; by: string }, url?: string, commit?: string, named?: string): Promise<void> => {
     const asked = !expected;
     // A `pk:` ref is always resolved: the catalog is the key's word on the
@@ -789,6 +812,7 @@ async function resolveSet(
     if (expected && pkg !== expected.package) {
       throw new Error(`package_name_mismatch: ${expected.by} requires ${expected.package} from ${ref}, which is the package ${pkg}`);
     }
+    if (asked) root = pkg;
     if (named && pkg !== named) throw new Error(`package_name_mismatch: the index lists ${named} at ${ref}, which holds the package ${pkg}`);
     // Asked for once already — as another package's requirement, or twice.
     const seen = inSet.get(pkg);
@@ -817,6 +841,8 @@ async function resolveSet(
       if (here && door !== "distro") {
         throw conflict(`${pkg} requires ${req.package} at ${req.digest}, and this strut server has it at ${here.digest ?? "another digest"} — updating a package from a person's door is not built yet`);
       }
+      const by = here && keep?.(here);
+      if (by) throw new PackageKept(root, here, req.digest, by);
       await visit(req.source, req.digest, member.base, { package: req.package, by: pkg });
     }
     order.push(member);

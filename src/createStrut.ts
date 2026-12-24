@@ -7178,7 +7178,11 @@ export async function createStrut<TServices = unknown>(
           },
           () => ({ cause: `uninstall ${pkg}` }),
         ),
-      ),
+      ).then(async (out) => {
+        // Once the install queue is let go: a subscription's apply waits for it in its own turn.
+        await subscriptions.forget(pkg);
+        return out;
+      }),
   };
   // `package/install`'s door (src/steps/lib/package/install.ts; plans/
   // marketplace.md §8, ruled 2026-10-29: an agent ASKS, a person accepts):

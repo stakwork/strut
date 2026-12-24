@@ -28,8 +28,10 @@ import type { GraphBackend } from "../graph/backend.js";
 import { seedStrutDomain } from "../graph/schema-seed.js";
 import { testBackends } from "../graph/test-util.js";
 import { GraphWorkspaceStore } from "../graph/workspace-store.js";
+import follows from "../steps/lib/package/follow.js";
 import { MemoryRunStore } from "../store.js";
 import { WorkspaceManager, type WorkspaceStore } from "../workspace.js";
+import { readPackage } from "./format.js";
 import type { SubscriptionInfo, SyncOutcome } from "./subscriptions.js";
 
 const KEY = "fleet-api-key";
@@ -446,6 +448,244 @@ describe("a desktop following its box through a peer", () => {
   });
 });
 
+/**
+ * An update that needs a package which is here from SOMEWHERE ELSE
+ * (subscriptions.ts "WHAT AN UPDATE MAY CHANGE"): any catalog can hold a
+ * package under any name, so a release could otherwise put its own code in
+ * place of a package its publisher never brought here.
+ */
+describe("an update that needs a package that is here from somewhere else", () => {
+  let root: string;
+  let desktop: Strut;
+  let desktopWs: WorkspaceManager;
+  let acme: Awaited<ReturnType<typeof publisher>>;
+  let other: Awaited<ReturnType<typeof publisher>>;
+
+  const UTIL = "bob/util";
+  /** `bob/util`'s one step says who wrote it. */
+  const utilStep = (says: string) =>
+    `import { z, defineStep } from "strut";\nexport default defineStep({ type: "bob/util/fmt", input: z.object({}), output: z.any(), async run() { return ${JSON.stringify(says)}; } });\n`;
+  const USES_UTIL = (name: string) => `name: ${name}\ndescription: Format it\nsteps:\n  - { id: s, type: bob/util/fmt }\n`;
+
+  /** A strut that publishes to its `main`, linked on the desktop as the peer `id`. */
+  const publisher = async (id: string) => {
+    const ws = new WorkspaceManager(join(root, id));
+    const strut = await boot(ws);
+    const baseUrl = `http://127.0.0.1:${await strut.listen(0, "127.0.0.1")}`;
+    const { token } = (await (await strut.app.request("/peers/tokens", json({ actor: "ana" }))).json()) as { token: string };
+    assert.equal((await desktop.app.request(`/peers/${id}`, json({ baseUrl, token }, "PUT"))).status, 200);
+    const publish = async (pkg: string, version: string, body: Record<string, unknown>, channel: string | undefined = "main") => {
+      const res = await strut.app.request("/packages/publish", json({ package: pkg, version, ...body, ...(channel ? { channel } : {}) }));
+      const out = (await res.json()) as { digest: string };
+      assert.equal(res.status, 201, JSON.stringify(out));
+      return out.digest;
+    };
+    return {
+      strut,
+      /** Its own `bob/util`, whose step says `says`; `""`: in its catalog and on no channel. */
+      util: async (version: string, says: string, channel?: string) => {
+        await ws.publishStep("bob/util/fmt", utilStep(says));
+        return publish(UTIL, version, { steps: ["bob/util/fmt"] }, channel);
+      },
+      /** An app of one workflow: `needs`, the build of `bob/util` (or of the package named) it requires. */
+      app: async (pkg: string, version: string, needs?: string, named = UTIL) => {
+        const name = `${pkg}/go`;
+        await ws.publishWorkflow(name, `v${version}`, needs && named === UTIL ? USES_UTIL(name) : LOG(name, version));
+        return publish(pkg, version, { workflows: [name], ...(needs ? { requires: { packages: [{ package: named, digest: needs }] } } : {}) });
+      },
+    };
+  };
+  const state = async (id: string) => (await desktop.subscriptions.get(id))!;
+  /** Follow and read it: the `PUT` starts the first read itself, so what it did is in the state. */
+  const follow = async (id: string, body: Record<string, unknown>) => {
+    const res = await desktop.app.request(`/packages/subscriptions/${id}`, json({ channel: "main", ...body }, "PUT"));
+    assert.equal(res.status, 200, await res.clone().text());
+    await desktop.subscriptions.sync(id);
+    return state(id);
+  };
+  const installed = async () => {
+    const { packages } = (await (await desktop.app.request("/packages", { headers: auth })).json()) as { packages: Array<{ package: string; version?: string; digest?: string }> };
+    return Object.fromEntries(packages.map((p) => [p.package, p.version]));
+  };
+  /** What the desktop's `bob/util` says: whose code runs. */
+  const utilSays = async () => {
+    if (!(await desktopWs.getWorkflowMetadata("mine/check"))) await desktopWs.publishWorkflow("mine/check", "v1", USES_UTIL("mine/check"));
+    return (await desktop.run("mine/check", {})).output;
+  };
+  /** `bob/util` as the person here put it in, from a file. */
+  const byHand = async () => {
+    const dir = join(root, "by-hand");
+    await mkdir(join(dir, "steps"), { recursive: true });
+    await writeFile(join(dir, "strut.yaml"), "package: bob/util\nversion: 1.0.0\n");
+    await writeFile(join(dir, "steps", "fmt.ts"), utilStep("bob's own"));
+    const res = await desktop.app.request("/packages/install", json({ ref: `file:${dir}` }));
+    assert.equal(res.status, 201, await res.clone().text());
+    return `file:${dir}`;
+  };
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "strut-elsewhere-"));
+    desktopWs = new WorkspaceManager(join(root, "desktop"));
+    desktop = await boot(desktopWs);
+    [acme, other] = await Promise.all([publisher("acme"), publisher("other")]);
+  });
+  afterEach(async () => {
+    await desktop.close();
+    await Promise.all([acme.strut.close(), other.strut.close()]);
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("holds the update: both stay as they were, it says why, and it goes in once the other package is gone", async () => {
+    const from = await byHand();
+    const one = await acme.app("acme/film", "1.0.0");
+    await follow("film", { peer: "acme", package: "acme/film" });
+    assert.deepEqual(await installed(), { "acme/film": "1.0.0", [UTIL]: "1.0.0" });
+
+    const util = await acme.util("9.0.0", "acme's");
+    await acme.app("acme/film", "1.1.0", util);
+    const out = await desktop.subscriptions.sync("film");
+    const held = [{ package: UTIL, by: from, for: "acme/film", digest: util }];
+    assert.deepEqual([out.status, out.error, out.held], ["held", undefined, held]);
+    // What the person who followed it reads (package/follow's outcome).
+    assert.equal(
+      follows.outcome!({ package: "acme/film", from: "acme", status: out.status, held: out.held }),
+      "Following acme/film from acme, but acme/film needs a different bob/util than the one here, so this version isn't in yet.",
+    );
+    assert.equal(await utilSays(), "bob's own");
+    assert.deepEqual(await installed(), { "acme/film": "1.0.0", [UTIL]: "1.0.0" });
+    let s = await state("film");
+    assert.deepEqual([s.held, s.error, s.warnings], [held, undefined, []]);
+    assert.deepEqual(s.applied?.packages, [{ package: "acme/film", version: "1.0.0", digest: one }]);
+
+    // Nothing moved: still held, nothing tried again.
+    const again = await desktop.subscriptions.sync("film");
+    assert.deepEqual([again.status, again.held, again.result], ["held", held, undefined]);
+    // A release that does not need it goes in, and the next that does is held again.
+    await acme.app("acme/film", "1.2.0");
+    assert.deepEqual([(await desktop.subscriptions.sync("film")).status, (await state("film")).held], ["applied", undefined]);
+    await acme.app("acme/film", "1.3.0", util);
+    assert.equal((await desktop.subscriptions.sync("film")).status, "held");
+    assert.deepEqual(await installed(), { "acme/film": "1.2.0", [UTIL]: "1.0.0" });
+
+    // The person removes theirs: the next sync brings both, with no new release.
+    assert.equal((await desktop.app.request(`/packages/${UTIL}`, { method: "DELETE", headers: auth })).status, 200);
+    assert.equal((await desktop.subscriptions.sync("film")).status, "applied");
+    assert.equal(await utilSays(), "acme's");
+    assert.deepEqual(await installed(), { "acme/film": "1.3.0", [UTIL]: "9.0.0" });
+    s = await state("film");
+    assert.equal(s.held, undefined);
+  });
+
+  it("updates what the same publisher brought, for any package followed from it, and never for another publisher's", async () => {
+    // Two packages of acme's, each followed alone, share acme's bob/util.
+    const one = await acme.util("1.0.0", "acme's one");
+    await acme.app("acme/film", "1.0.0", one);
+    await acme.app("acme/cut", "1.0.0", one);
+    await follow("film", { peer: "acme", package: "acme/film" });
+    await follow("cut", { peer: "acme", package: "acme/cut" });
+    assert.equal(await utilSays(), "acme's one");
+
+    // Another publisher's app needs the very build that is here: it goes in, and does not make the package its own.
+    await other.util("1.0.0", "acme's one");
+    await other.app("other/tool", "1.0.0", one);
+    await follow("tool", { peer: "other", package: "other/tool" });
+    assert.equal((await installed())["other/tool"], "1.0.0");
+    const theirs = await other.util("9.0.0", "other's");
+    await other.app("other/tool", "1.1.0", theirs);
+    const out = await desktop.subscriptions.sync("tool");
+    assert.deepEqual([out.status, out.held], ["held", [{ package: UTIL, by: "subscription:film", for: "other/tool", digest: theirs }]]);
+    assert.equal(await utilSays(), "acme's one");
+
+    // Still so when what brought it is followed no longer, its packages kept.
+    assert.equal((await desktop.app.request("/packages/subscriptions/film", { method: "DELETE", headers: auth })).status, 200);
+    await other.app("other/tool", "1.2.0", theirs);
+    assert.equal((await desktop.subscriptions.sync("tool")).status, "held");
+    assert.equal(await utilSays(), "acme's one");
+
+    // acme's own update of it, through the package that did not bring it.
+    await acme.app("acme/cut", "1.1.0", await acme.util("2.0.0", "acme's two"));
+    assert.equal((await desktop.subscriptions.sync("cut")).status, "applied");
+    assert.equal(await utilSays(), "acme's two");
+    assert.deepEqual(await installed(), { "acme/film": "1.0.0", "acme/cut": "1.1.0", "other/tool": "1.0.0", [UTIL]: "2.0.0" });
+  });
+
+  it("leaves alone a package followed from another publisher, or followed once and kept", async () => {
+    await acme.util("1.0.0", "acme's");
+    await follow("util", { peer: "acme", package: UTIL });
+    await other.app("other/tool", "1.0.0", await other.util("9.0.0", "other's"));
+    let s = await follow("tool", { peer: "other", package: "other/tool" });
+    assert.deepEqual(s.held?.map((h) => [h.package, h.by, h.for]), [[UTIL, "subscription:util", "other/tool"]]);
+    assert.deepEqual([s.applied?.packages, await installed()], [[], { [UTIL]: "1.0.0" }], "nothing of it goes in");
+
+    // No longer followed: kept, and still not other's to change.
+    assert.equal((await desktop.app.request("/packages/subscriptions/util", { method: "DELETE", headers: auth })).status, 200);
+    assert.equal((await desktop.subscriptions.sync("tool")).status, "held");
+    assert.equal(await utilSays(), "acme's");
+
+    // It lets go when the package goes with what followed it.
+    await follow("util", { peer: "acme", package: UTIL });
+    assert.equal((await desktop.app.request("/packages/subscriptions/util?uninstall=1", { method: "DELETE", headers: auth })).status, 200);
+    s = await follow("tool", { peer: "other", package: "other/tool" });
+    assert.deepEqual([s.held, await installed()], [undefined, { "other/tool": "1.0.0", [UTIL]: "9.0.0" }]);
+  });
+
+  it("two updates at once that bring one name: the first in keeps it, and the other's is held", async () => {
+    await acme.app("acme/film", "1.0.0");
+    await other.app("other/tool", "1.0.0");
+    await follow("film", { peer: "acme", package: "acme/film" });
+    await follow("tool", { peer: "other", package: "other/tool" });
+    await acme.app("acme/film", "1.1.0", await acme.util("1.0.0", "acme's"));
+    await other.app("other/tool", "1.1.0", await other.util("9.0.0", "other's"));
+    const status = async () => (await desktop.subscriptions.syncAll()).map((o) => o.status).sort();
+    assert.deepEqual(await status(), ["applied", "held"]);
+    const says = await utilSays();
+    assert.deepEqual(await status(), ["current", "held"]);
+    assert.equal(await utilSays(), says);
+  });
+
+  it("leaves alone one that came by another door of the distro's, or that nothing is noted of", async () => {
+    const dir = join(root, "served");
+    await mkdir(join(dir, "steps"), { recursive: true });
+    await writeFile(join(dir, "strut.yaml"), "package: bob/util\nversion: 1.0.0\n");
+    await writeFile(join(dir, "steps", "fmt.ts"), utilStep("served"));
+    await desktop.packages.install(`file:${dir}`, { door: "distro" });
+    await acme.app("acme/film", "1.0.0", await acme.util("9.0.0", "acme's"));
+    assert.deepEqual((await follow("film", { peer: "acme", package: "acme/film" })).held?.map((h) => h.by), [`file:${dir}`]);
+    assert.equal(await utilSays(), "served");
+    // Followed from acme by the person here, it is acme's, and the update goes in.
+    await follow("util", { peer: "acme", package: UTIL });
+    assert.equal((await desktop.subscriptions.sync("film")).status, "applied");
+    assert.equal(await utilSays(), "acme's");
+  });
+
+  it("what it brought moves with a subscription a person points at another publisher", async () => {
+    await acme.app("acme/film", "1.0.0", await acme.util("1.0.0", "acme's"));
+    await follow("film", { peer: "acme", package: "acme/film" });
+    await other.app("acme/film", "2.0.0", await other.util("9.0.0", "other's"));
+    const s = await follow("film", { peer: "other", package: "acme/film" });
+    assert.deepEqual([s.held, await installed()], [undefined, { "acme/film": "2.0.0", [UTIL]: "9.0.0" }]);
+    assert.equal(await utilSays(), "other's");
+  });
+
+  it("holds what needs it at any depth, and the rest of the channel goes in", async () => {
+    await byHand();
+    // acme/set needs acme/film, which needs bob/util; acme/notes needs nothing.
+    const film = await acme.app("acme/film", "1.0.0", await acme.util("9.0.0", "acme's", ""));
+    await acme.app("acme/set", "1.0.0", film, "acme/film");
+    await acme.app("acme/notes", "1.0.0");
+    const s = await follow("acme", { peer: "acme" });
+    assert.deepEqual(s.held?.map((h) => [h.package, h.for]).sort(), [[UTIL, "acme/film"], [UTIL, "acme/set"]]);
+    assert.deepEqual(await installed(), { "acme/notes": "1.0.0", [UTIL]: "1.0.0" });
+    assert.equal(await utilSays(), "bob's own");
+    const again = await desktop.subscriptions.sync("acme");
+    assert.deepEqual([again.status, again.result], ["held", undefined]);
+    // The rest still moves.
+    await acme.app("acme/notes", "1.1.0");
+    assert.equal((await desktop.subscriptions.sync("acme")).status, "held");
+    assert.deepEqual(await installed(), { "acme/notes": "1.1.0", [UTIL]: "1.0.0" });
+  });
+});
+
 const GIT_ID = ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"];
 const git = (cwd: string, ...args: string[]): string => {
   const r = spawnSync("git", [...GIT_ID, ...args], { cwd, encoding: "utf8" });
@@ -730,6 +970,40 @@ for (const tb of testBackends()) {
       assert.deepEqual(((await del.json()) as { uninstalled: string[] }).uninstalled, ["acme/media"]);
       assert.equal(await listed(), undefined);
       for (const t of ["Clip", "Reel", "Frame"]) assert.ok(await backend.schemas.resolveType(t), `${t} stays`);
+    });
+
+    it("updates a package of Concept pages it brought, and leaves alone the one a person put in its place", async () => {
+      const pages = async (version: string, text: string) => {
+        const dir = join(root, `pages-${version}`);
+        await mkdir(join(dir, "concepts"), { recursive: true });
+        await writeFile(join(dir, "strut.yaml"), `package: acme/pages\nversion: "${version}"\n`);
+        await writeFile(join(dir, "concepts", "Cutting.md"), `---\ndescription: Cut a film\n---\n${text}\n`);
+        return dir;
+      };
+      /** acme/pods at `version`, requiring the acme/pages at `dir`. */
+      const release = async (version: string, dir: string) => {
+        await writeFile(join(repo, "pkg", "strut.yaml"), `package: acme/pods\nversion: ${version}\nrequires:\n  packages:\n    - { package: acme/pages, digest: "${(await readPackage(dir)).digest}", source: "file:${dir}" }\n  secrets: [PODS_KEY]\n`);
+        git(repo, "add", ".");
+        git(repo, "commit", "--quiet", "-m", version);
+      };
+      const says = async () =>
+        ((await backend.query(`MATCH ${backend.dialect.node("c", "Concept", { namespace: "$ns", name: "$name" })} WHERE ${backend.dialect.live("c")} RETURN ${backend.dialect.project("c", ["docs"])} AS p`, { ns: backend.namespace, name: "Cutting" }))[0]?.["p"] as { docs: string } | undefined)?.docs.trim();
+      assert.equal((await setSecret(strut, "PODS_KEY", "pk_1")).status, 200);
+      await release("0.2.0", await pages("1", "acme's one"));
+      assert.equal((await strut.app.request("/packages/subscriptions/pods", json({ ref: `git+${pathToFileURL(repo).href}@stable#pkg` }, "PUT"))).status, 200);
+      await strut.subscriptions.sync("pods");
+      assert.equal(await says(), "acme's one");
+      await release("0.3.0", await pages("2", "acme's two"));
+      assert.equal((await strut.subscriptions.sync("pods")).status, "applied");
+      assert.equal(await says(), "acme's two");
+
+      // A package of pages alone records no door, so a person removes it; theirs of that name is theirs.
+      assert.equal((await strut.app.request("/packages/acme/pages", { method: "DELETE", headers: auth })).status, 200);
+      assert.equal((await strut.app.request("/packages/install", json({ ref: `file:${await pages("mine", "my own")}` }))).status, 201);
+      await release("0.4.0", await pages("3", "acme's three"));
+      const out = await strut.subscriptions.sync("pods");
+      assert.deepEqual([out.status, out.held?.map((h) => [h.package, h.for])], ["held", [["acme/pages", "acme/pods"]]], out.error);
+      assert.equal(await says(), "my own");
     });
 
     it("waits with nothing of the package here, goes in once the secret is set, and out (edits kept) once it is removed — with no new commit", async () => {

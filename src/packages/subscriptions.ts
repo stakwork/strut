@@ -107,6 +107,21 @@
  * its next sync. One nobody follows — installed by hand, at boot, or by a
  * subscription since deleted — a subscription takes, as it always has: it
  * updates it through the distro's door from then on.
+ *
+ * WHAT AN UPDATE MAY CHANGE (2026-12-24). A release may require another
+ * package (`requires.packages`), and the distro's door updates one that is
+ * here first. A catalog holds what its publisher put in it, under any name,
+ * so an update changes a required package only when a subscription to the
+ * same place brought it: one publisher's key, one repository folder (a
+ * bundle's for every part), or this box's own catalog (`placeOf`), noted for
+ * every package as it goes in (`Places`). One from anywhere else — a
+ * person's install, a repo opened here, another publisher — or that nothing
+ * is noted of (it came before this rule) is left alone, and the package
+ * that needs another build of it is HELD at the release it is at (not
+ * installed, when it is not here yet): `held: [{ package, by, for, digest }]`,
+ * `for` the package not updated and `digest` the build it needs. The rest of
+ * the set goes in. The next sync after that package goes, is at that build,
+ * or is followed from that same place, brings the update.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -120,7 +135,7 @@ import { branchRefProblem, parseGitRef, refSource, TOKEN_SECRET_GONE } from "./g
 import { strutGitSecret, type GitSecretOf } from "../git-hosts.js";
 import { readCard, releaseFor, z32Decode, type Catalog, type CatalogRelease } from "./card.js";
 import { PACKAGE_NAME, type PackageManifest } from "./format.js";
-import type { InstallResult, PackageDoor, TeamInstall } from "./install.js";
+import { PackageKept, type InstallOptions, type InstallResult, type PackageDoor, type TeamInstall } from "./install.js";
 import { hasValue, type InstalledPackage } from "./installed.js";
 import { CHANNEL_NAME } from "./publisher.js";
 import type { PublishedBy } from "../workspace.js";
@@ -134,6 +149,13 @@ const idOf = (name: string) => Buffer.from(name.slice(PREFIX.length), "hex").toS
 /** What `source.ref` an installed package records when a subscription installed it. */
 export const subscriptionRef = (id: string): string => `subscription:${id}`;
 const SUBSCRIPTION_REF = "subscription:";
+/** Beside the subscriptions' states (whose files are named in hex): where
+ *  each package a subscription brought here came from (`placeOf`), what its
+ *  releases required included, and which one brought it. Kept when that one
+ *  is deleted: the package stays, and is still that place's. It goes with
+ *  the package (`forget`). */
+const PLACES_FILE = "places.json";
+type Places = Record<string, { place: string; by: string }>;
 /** The subscription, or bundle part, that installed a package: what its `source.ref` names. */
 const holderOf = (p: InstalledPackage): string | undefined => (p.source?.ref.startsWith(SUBSCRIPTION_REF) ? p.source.ref.slice(SUBSCRIPTION_REF.length) : undefined);
 
@@ -179,6 +201,20 @@ export interface Subscription {
   actor?: string;
 }
 
+/** A package of the release that did not go in because of one that is here. */
+export interface HeldPackage {
+  /** The package that is here and not this subscription's to change. */
+  package: string;
+  /** Whose it is: `subscription:<id>`, else where it was installed from. */
+  by: string;
+  /** The package of the release that needs another build of it, and stays as
+   *  it is. Absent: the release's own `package`, which another subscription
+   *  here holds. */
+  for?: string;
+  /** With `for`: the build it needs. */
+  digest?: string;
+}
+
 export interface SubscriptionState {
   /** The last catalog accepted (§13's order: never back). */
   accepted?: { seq: number; digest: string; at: string };
@@ -203,9 +239,10 @@ export interface SubscriptionState {
    *  not set (for its person, theirs or the deployment's): it is not
    *  installed until the next sync after they are. */
   waiting?: { secrets: string[] };
-  /** The packages of the release another subscription here holds
-   *  (`by`: `subscription:<its id>`): left to it, never installed twice. */
-  held?: Array<{ package: string; by: string }>;
+  /** What of the release is left out for a package that is here: one
+   *  another subscription holds (never installed twice), or one that needs
+   *  another build of a package from somewhere else (`for`). */
+  held?: HeldPackage[];
   /** What the last apply said without failing (a removal it could not make, a claim that did not record). */
   warnings?: string[];
   /** A team's subscription (`followsTeam`; src/packages/pushes.ts): releases
@@ -245,8 +282,8 @@ export interface SyncOutcome {
   id: string;
   /** `applied`: a new release is in; `current`: nothing new; `waiting`: a
    *  package lacks a secret and is not here (the rest of the set may have
-   *  gone in: `result`); `held`: a package another subscription holds is
-   *  left to it; `error`: see `error`. A bundle's is the most pressing of
+   *  gone in: `result`); `held`: a package is left out for one that is here
+   *  (`HeldPackage`); `error`: see `error`. A bundle's is the most pressing of
    *  its own and its parts' (error, waiting, held, applied, current). */
   status: "applied" | "current" | "waiting" | "held" | "error";
   seq?: number;
@@ -258,7 +295,7 @@ export interface SyncOutcome {
   error?: string;
   /** With `waiting`: the secrets to set. */
   waiting?: { secrets: string[] };
-  held?: Array<{ package: string; by: string }>;
+  held?: HeldPackage[];
   result?: InstallResult;
   /** A bundle's: each part's outcome, in the bundle's order. */
   parts?: SyncOutcome[];
@@ -274,7 +311,7 @@ const STATUS_ORDER: Array<SyncOutcome["status"]> = ["current", "applied", "held"
 /** The most pressing of several outcomes' statuses. */
 const pressing = (all: Array<SyncOutcome["status"]>): SyncOutcome["status"] => all.reduce((a, b) => (STATUS_ORDER.indexOf(b) > STATUS_ORDER.indexOf(a) ? b : a), "current");
 /** What a gate left out, as a state or an outcome carries it. */
-const leftOut = (w?: { secrets: string[] }, h?: Array<{ package: string; by: string }>) => ({ ...(w?.secrets.length ? { waiting: w } : {}), ...(h?.length ? { held: h } : {}) });
+const leftOut = (w?: { secrets: string[] }, h?: HeldPackage[]) => ({ ...(w?.secrets.length ? { waiting: w } : {}), ...(h?.length ? { held: h } : {}) });
 
 export interface SubscriptionsDeps {
   secrets: SecretStore;
@@ -283,7 +320,7 @@ export interface SubscriptionsDeps {
   cache: PackageCache;
   /** One install of the whole set, through the distro's door: `commit`, a
    *  `git+` ref's, goes on each version's upstream. */
-  install(refs: Array<{ ref: string; digest: string; commit?: string }>, opts: { door: PackageDoor; team?: TeamInstall } & PublishedBy): Promise<InstallResult>;
+  install(refs: Array<{ ref: string; digest: string; commit?: string }>, opts: { door: PackageDoor } & Pick<InstallOptions, "team" | "keep"> & PublishedBy): Promise<InstallResult>;
   uninstall(pkg: string, opts: { door: PackageDoor }): Promise<unknown>;
   installed(): Promise<InstalledPackage[]>;
   fetch?: typeof fetch;
@@ -328,6 +365,8 @@ export interface Subscriptions {
   /** `by`: the run and the job this one read is for, `package/follow`'s,
    *  recorded on what it installs. A later read is nobody's. */
   sync(id: string, by?: SyncedBy): Promise<SyncOutcome>;
+  /** `pkg` was uninstalled: where it came from says nothing of the next one of that name. */
+  forget(pkg: string): Promise<void>;
   /** Note a release this strut pushed to what `id` follows (`pushed`), and
    *  that its person saw what was set aside (`setAside` cleared). */
   markPushed(id: string, digest: string): Promise<void>;
@@ -653,7 +692,7 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
     id: string,
     set: T[],
     actor: string | undefined,
-  ): Promise<{ go: T[]; waiting?: { secrets: string[] }; held?: Array<{ package: string; by: string }> }> => {
+  ): Promise<{ go: T[]; waiting?: { secrets: string[] }; held?: HeldPackage[] }> => {
     const others = [...(await holders())].filter((h) => h !== id);
     // Only another subscription can hold one: with none, nothing is read.
     const heldBy = new Map<string, string>();
@@ -665,7 +704,7 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
     }
     const out = new Set<string>();
     const secrets = new Set<string>();
-    const held: Array<{ package: string; by: string }> = [];
+    const held: HeldPackage[] = [];
     for (const t of set) {
       const by = heldBy.get(t.package);
       if (by) {
@@ -682,10 +721,95 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
     }
     return { go: set.filter((t) => !out.has(t.package) && !heldBy.has(t.package)), ...leftOut({ secrets: [...secrets].sort() }, held) };
   };
-  /** The last sync put in exactly what may go in now. */
-  const sameAs = (applied: SubscriptionState["applied"], go: Array<{ package: string }>) =>
-    !!applied && applied.packages.map((p) => p.package).sort().join("\n") === go.map((p) => p.package).sort().join("\n");
+  /** The last sync put in exactly what may go in now, but for what it held
+   *  (`holds`), which is or is not here. */
+  const sameAs = (applied: SubscriptionState["applied"], go: Array<{ package: string }>, holds: HeldPackage[]) => {
+    const names = (set: Array<{ package: string }>) => set.map((p) => p.package).filter((p) => !holds.some((h) => h.for === p)).sort().join("\n");
+    return !!applied && names(applied.packages) === names(go);
+  };
 
+  const readPlaces = async (): Promise<Places> => {
+    try {
+      return JSON.parse(await readFile(join(deps.dir, PLACES_FILE), "utf8")) as Places;
+    } catch (err: any) {
+      if (err?.code === "ENOENT") return {};
+      throw err;
+    }
+  };
+  /** One at a time, over every subscription: an apply, or a change to `Places`. */
+  let turn: Promise<unknown> = Promise.resolve();
+  const inTurn = <T>(f: () => Promise<T>): Promise<T> => {
+    const run = turn.then(f);
+    turn = run.catch(() => undefined);
+    return run;
+  };
+  const writePlaces = (places: Places) => write(join(deps.dir, PLACES_FILE), JSON.stringify(places, null, 2));
+  /** Where a subscription's packages come from: a publisher (its key), this
+   *  box's own catalog, or a repository folder (a part's: its bundle's). */
+  const placeOf = async (sub: Subscription): Promise<string> => {
+    if (sub.here) return "here";
+    if (sub.key !== undefined) return sub.key;
+    const top = sub.id.includes("/") ? await read(sub.id.split("/")[0]!) : undefined;
+    const parsed = parseGitRef(top?.ref ?? sub.ref!);
+    return typeof parsed === "string" ? sub.id : refSource(parsed);
+  };
+  /** Whose a package that is here is, when `sub` may not change it for one
+   *  of its own that requires it (the header's "WHAT AN UPDATE MAY CHANGE"). */
+  const elsewhere = async (sub: Subscription): Promise<NonNullable<InstallOptions["keep"]>> => {
+    const [place, places] = await Promise.all([placeOf(sub), readPlaces()]);
+    return (here) => {
+      const from = here.door === "install" || here.door === "repo" ? undefined : places[here.package];
+      return from?.place === place ? undefined : (from?.by ?? here.source?.ref ?? "an install");
+    };
+  };
+
+  /** What the last sync held of `go`, when none of it can go in yet: the
+   *  package each needs is still another's, and not at the build it needs.
+   *  Undefined when one may. */
+  const stillHeld = async (sub: Subscription, state: SubscriptionState, go: Array<{ package: string }>): Promise<HeldPackage[] | undefined> => {
+    const holds = (state.held ?? []).filter((h) => h.for !== undefined && go.some((t) => t.package === h.for));
+    if (!holds.length) return holds;
+    const keep = await elsewhere(sub);
+    const here = new Map((await deps.installed()).map((p) => [p.package, p]));
+    const still = holds.flatMap((h) => {
+      const p = here.get(h.package);
+      const by = p && p.digest !== h.digest ? keep(p) : undefined;
+      return by ? [{ ...h, by }] : [];
+    });
+    return still.length === holds.length ? still : undefined;
+  };
+
+  /** Install what may go in, less each package that needs another build of
+   *  one from elsewhere: that one is left as it is, and said (`held`). With
+   *  it, `packages`: what of the release is here, one held at the release it
+   *  was at. In turn: where each package came from (`Places`) is read before
+   *  the install and written after it. */
+  const put = async (
+    sub: Subscription,
+    state: SubscriptionState,
+    go: Array<{ package: string; version: string; digest: string }>,
+    install: (go: Array<{ package: string; digest: string }>, keep: InstallOptions["keep"]) => Promise<InstallResult>,
+  ): Promise<{ result?: InstallResult; held: HeldPackage[]; packages: NonNullable<SubscriptionState["applied"]>["packages"] }> => {
+    const out = await inTurn(async () => {
+      const keep = await elsewhere(sub);
+      const held: HeldPackage[] = [];
+      for (let set = go; set.length; set = go.filter((t) => !held.some((h) => h.for === t.package))) {
+        try {
+          const result = await install(set, keep);
+          const from = { place: await placeOf(sub), by: subscriptionRef(sub.id) };
+          await writePlaces({ ...(await readPlaces()), ...Object.fromEntries(result.packages.map((p) => [p.package, from])) });
+          return { result, held };
+        } catch (err) {
+          // Refused before a write. One this set does not name is not ours to leave out.
+          if (!(err instanceof PackageKept) || !set.some((t) => t.package === err.asked)) throw err;
+          held.push({ package: err.here.package, by: err.by, for: err.asked, digest: err.digest });
+        }
+      }
+      return { held };
+    });
+    const was = (pkg: string) => state.applied?.packages.find((p) => p.package === pkg) ?? [];
+    return { ...out, packages: go.flatMap((t) => (out.held.some((h) => h.for === t.package) ? was(t.package) : { package: t.package, version: t.version, digest: t.digest })) };
+  };
   /** A `git+` ref: the branch read as serve mode reads it, its package
    *  installed when its digest moved. */
   const syncGit = async (sub: Subscription & { ref: string }, state: SubscriptionState, at: string, by?: SyncedBy): Promise<SyncOutcome> => {
@@ -728,14 +852,18 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
       const { error: _error, waiting: _waiting, held: _held, ...kept } = state;
       const release = [{ package: info.manifest.package, version: info.manifest.version, digest: info.digest, requires: info.manifest.requires }];
       const { go, waiting, held } = await gate(id, release, actor);
-      const out = leftOut(waiting, held);
-      const status = (moved: boolean): SyncOutcome["status"] => (waiting ? "waiting" : held ? "held" : moved ? "applied" : "current");
-      if (last?.digest === info.digest && sameAs(last, go)) {
+      const status = (moved: boolean, out: { held?: HeldPackage[] }): SyncOutcome["status"] => (waiting ? "waiting" : out.held ? "held" : moved ? "applied" : "current");
+      const holds = last?.digest === info.digest ? await stillHeld(sub, state, go) : undefined;
+      if (last && holds && sameAs(last, go, holds)) {
         // The package did not move, and neither did the gate: the commit is recorded.
+        const out = leftOut(waiting, [...(held ?? []), ...holds]);
         await writeState(id, { ...kept, ...out, applied: { ...last, commit: to }, checkedAt: at });
-        return { id, status: status(false), ...(from ? { from } : {}), to, ...out };
+        return { id, status: status(false, out), ...(from ? { from } : {}), to, ...out };
       }
-      const result = go.length ? await deps.install([{ ref: subscriptionRef(id), digest: info.digest, commit: to }], { door: "distro", ...by, ...(actor ? { actor } : {}) }) : undefined;
+      const { result, held: stopped, ...here } = await put(sub, state, go, (set, keep) =>
+        deps.install(set.map((t) => ({ ref: subscriptionRef(id), digest: t.digest, commit: to! })), { door: "distro", keep, ...by, ...(actor ? { actor } : {}) }),
+      );
+      const out = leftOut(waiting, [...(held ?? []), ...stopped]);
       const warnings = [...(result?.warnings ?? [])];
       // What it installed under another name goes, and so does every part
       // of a bundle the branch held before.
@@ -743,11 +871,11 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
       await writeState(id, {
         ...kept,
         ...out,
-        applied: { ref, commit: to, digest: info.digest, at, packages: go.map((p) => ({ package: p.package, version: p.version, digest: p.digest })) },
+        applied: { ref, commit: to, digest: info.digest, at, packages: here.packages },
         checkedAt: at,
         warnings,
       });
-      return { id, status: status(true), ...(from ? { from } : {}), to, ...out, ...(result ? { result } : {}) };
+      return { id, status: status(true, out), ...(from ? { from } : {}), to, ...out, ...(result ? { result } : {}) };
     } catch (err) {
       let error = err instanceof Error ? err.message : String(err);
       if (actor && tokenless && error.startsWith("package_repo_denied:")) {
@@ -845,41 +973,47 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
       // package that waits is never fetched.
       const { go, waiting, held } = await gate(id, targets.map((t) => ({ ...t, requires: t.release.requires })), sub.actor);
       const { error: _error, waiting: _waiting, held: _held, ...kept } = state;
-      const wait = leftOut(waiting, held);
-      const status = (moved: boolean): SyncOutcome["status"] => (waiting ? "waiting" : held ? "held" : moved ? "applied" : "current");
-      if (state.applied?.digest === digest && !state.error && sameAs(state.applied, go)) {
-        await writeState(id, { ...kept, ...wait, checkedAt: at });
-        return { id, status: status(false), seq: card.seq, ...wait };
+      const status = (moved: boolean, out: { held?: HeldPackage[] }): SyncOutcome["status"] => (waiting ? "waiting" : out.held ? "held" : moved ? "applied" : "current");
+      const holds = state.applied?.digest === digest && !state.error ? await stillHeld(sub, state, go) : undefined;
+      if (holds && sameAs(state.applied, go, holds)) {
+        const out = leftOut(waiting, [...(held ?? []), ...holds]);
+        await writeState(id, { ...kept, ...out, checkedAt: at });
+        return { id, status: status(false, out), seq: card.seq, ...out };
       }
       const warnings: string[] = [];
       if (sub.package !== undefined && !targets.some((t) => t.package === sub.package)) {
         warnings.push(`${sub.channel !== undefined ? `the channel ${sub.channel}` : "the catalog"} holds no ${sub.package}`);
       }
-      let result: InstallResult | undefined;
       // A team's: its rules, the releases of the set this strut pushed, and what is locked.
       const own = (state.pushed ?? []).filter((d) => go.some((t) => t.release.digest === d));
       const team = followsTeam(sub) ? { own, locked: state.locked ?? [] } : undefined;
-      if (go.length) {
-        await fetchAll(sub, card, go);
-        result = await deps.install(
-          go.map((t) => ({ ref: subscriptionRef(id), digest: t.release.digest })),
-          { door: "distro", ...by, ...(sub.actor ? { actor: sub.actor } : {}), ...(team ? { team } : {}) },
-        );
-        warnings.push(...result.warnings);
-      }
-      const pushed = (state.pushed ?? []).filter((d) => !own.includes(d));
+      if (go.length) await fetchAll(sub, card, go);
+      const { result, held: stopped, ...here } = await put(
+        sub,
+        state,
+        go.map((t) => ({ package: t.package, version: t.release.version, digest: t.release.digest })),
+        (set, keep) =>
+          deps.install(
+            set.map((t) => ({ ref: subscriptionRef(id), digest: t.digest })),
+            { door: "distro", keep, ...by, ...(sub.actor ? { actor: sub.actor } : {}), ...(team ? { team } : {}) },
+          ),
+      );
+      const out = leftOut(waiting, [...(held ?? []), ...stopped]);
+      warnings.push(...(result?.warnings ?? []));
+      // One held is not applied: what was pushed of it stays noted.
+      const pushed = (state.pushed ?? []).filter((d) => !here.packages.some((p) => p.digest === d));
       // What it installed that the channel no longer holds, or that waits, goes the same way.
       await dropOthers(id, targets, go, warnings, "channel");
       await writeState(id, {
         ...kept,
-        ...wait,
-        applied: { seq: card.seq, digest, at, packages: go.map((t) => ({ package: t.package, version: t.release.version, digest: t.release.digest })) },
+        ...out,
+        applied: { seq: card.seq, digest, at, packages: here.packages },
         checkedAt: at,
         ...(warnings.length ? { warnings } : { warnings: [] }),
         ...(pushed.length ? { pushed } : { pushed: undefined }),
         ...(team ? await marks(state, result, at) : {}),
       });
-      return { id, status: status(true), seq: card.seq, ...wait, ...(result ? { result } : {}) };
+      return { id, status: status(true, out), seq: card.seq, ...out, ...(result ? { result } : {}) };
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
       await writeState(id, { ...state, checkedAt: at, error }).catch(() => undefined);
@@ -946,6 +1080,10 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
       if (before && (before.key !== rest.key || before.ref !== rest.ref || before.here !== rest.here)) {
         await rm(fileOf(id, "json"), { force: true });
         await rm(fileOf(id, "catalog.json"), { force: true });
+        // What it brought moves with it: a person pointed it there.
+        const place = await placeOf({ id, ...rest });
+        const mine = (by: string) => by === subscriptionRef(id) || by.startsWith(`${subscriptionRef(id)}/`);
+        await inTurn(async () => writePlaces(Object.fromEntries(Object.entries(await readPlaces()).map(([pkg, from]) => [pkg, mine(from.by) ? { ...from, place } : from]))));
       }
       return info({ id, ...rest });
     },
@@ -971,6 +1109,11 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
       return { removed: true, uninstalled };
     },
     sync,
+    forget: (pkg) =>
+      inTurn(async () => {
+        const { [pkg]: was, ...rest } = await readPlaces();
+        if (was) await writePlaces(rest);
+      }),
     markPushed: (id, digest) => amend(id, ({ setAside: _seen, ...state }) => ({ ...state, pushed: [...(state.pushed ?? []).filter((d) => d !== digest), digest].slice(-10) })),
     lock: (id, item, locked) =>
       amend(id, (state) => {

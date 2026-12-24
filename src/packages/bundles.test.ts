@@ -380,6 +380,50 @@ describe("a bundle", () => {
     assert.equal((await at("acme/one"))?.by, by("one"));
   });
 
+  it("a part may update another part's package that it requires; one from somewhere else holds that part alone", async () => {
+    /** `files` at a directory of its own, and what a release pins it at. */
+    const tree = async (files: Record<string, string>) => {
+      const dir = await mkdtemp(join(root, "tree-"));
+      for (const [rel, text] of Object.entries(files)) {
+        await mkdir(dirname(join(dir, rel)), { recursive: true });
+        await writeFile(join(dir, rel), text);
+      }
+      return { dir, digest: (await readPackage(dir)).digest };
+    };
+    const needs = (name: string, digest: string) => `requires:\n  packages:\n    - { package: acme/${name}, digest: "${digest}", source: "${refOf(name)}" }\n`;
+    await commit("one", PKG("one", "1.0.0"));
+    await commit("shared", PKG("shared", "1.0.0"));
+    await commit("suite", BUNDLE("1.0.0", [refOf("one"), refOf("shared")]));
+    await follow("suite", SUITE);
+
+    const shared = PKG("shared", "1.1.0");
+    await commit("shared", shared);
+    await commit("one", PKG("one", "1.1.0", needs("shared", (await tree(shared)).digest)));
+    let out = await sync();
+    assert.deepEqual([out.status, out.held, (await at("acme/one"))?.version, (await at("acme/shared"))?.version], ["applied", undefined, "1.1.0", "1.1.0"]);
+
+    // acme/hand is here by hand, and acme/one's next release needs another build of it.
+    const mine = await tree(PKG("hand", "1.0.0"));
+    assert.equal((await call("POST", "/packages/install", { ref: `file:${mine.dir}` })).status, 201);
+    const hand = PKG("hand", "2.0.0");
+    await commit("hand", hand);
+    const { digest } = await tree(hand);
+    await commit("one", PKG("one", "1.2.0", needs("hand", digest)));
+    await commit("shared", PKG("shared", "1.2.0"));
+    out = await sync();
+    const held = [{ package: "acme/hand", by: `file:${mine.dir}`, for: "acme/one", digest }];
+    assert.deepEqual([out.status, out.held, out.parts?.map((p) => p.status)], ["held", held, ["held", "applied"]]);
+    assert.deepEqual([(await at("acme/one"))?.version, (await at("acme/shared"))?.version, (await at("acme/hand"))?.version], ["1.1.0", "1.2.0", "1.0.0"]);
+    assert.deepEqual((await subscription()).parts?.[0]?.held, held);
+    out = await sync();
+    assert.deepEqual([out.status, out.parts?.[0]?.result], ["held", undefined], "nothing moved: nothing tried again");
+
+    assert.equal((await call("DELETE", "/packages/acme/hand")).status, 200);
+    out = await sync();
+    assert.deepEqual([out.status, out.held], ["applied", undefined]);
+    assert.deepEqual([(await at("acme/one"))?.version, (await at("acme/hand"))?.version], ["1.2.0", "2.0.0"]);
+  });
+
   it("never lists a bundle: such a part fails and says so, and the others go in", async () => {
     await commit("one", PKG("one", "0.1.0"));
     await commit("inner", { "strut.yaml": `package: acme/inner\nversion: 0.1.0\nbundle:\n  - ${refOf("two")}\n` });

@@ -66,10 +66,12 @@ export default defineStep({
     return { title: `Follow ${pkg} from ${cfg.from}`, summary: `Every release ${cfg.from} gets of it installs here by itself.`, fields, actions };
   },
   // What the person reads once it applied.
-  outcome(out: { package?: string; from?: string; status?: string; version?: string; error?: string; waiting?: { secrets: string[] }; held?: Array<{ package: string; by: string }> }) {
+  outcome(out: { package?: string; from?: string; status?: string; version?: string; error?: string; waiting?: { secrets: string[] }; held?: Array<{ package: string; by: string; for?: string }> }) {
     const what = `${out?.package ?? "It"}${out?.from ? ` from ${out.from}` : ""}`;
     if (out?.status === "error") return `Following ${what}, but its first read failed: ${out.error ?? "unknown"}.`;
     if (out?.status === "waiting") return `Following ${what}: it waits for ${out.waiting?.secrets.join(", ") ?? "a secret"} to be set.`;
+    const other = out?.held?.find((h) => h.for);
+    if (out?.status === "held" && other) return `Following ${what}, but ${other.for} needs a different ${other.package} than the one here, so this version isn't in yet.`;
     if (out?.status === "held") return `Following ${what}, but ${out.held?.map((h) => `${h.package} is held by ${h.by}`).join(", ") ?? "another subscription holds it"}.`;
     return `Following ${what}${out?.version ? `: ${out.version} runs here` : ""}.`;
   },

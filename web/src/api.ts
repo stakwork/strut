@@ -3076,8 +3076,10 @@ export interface SubscriptionInfo {
   error?: string;
   /** The secrets a package of it waits for before it goes in. */
   waiting?: { secrets: string[] };
-  /** Packages another subscription holds, left to it (`by`: `subscription:<id>`). */
-  held?: Array<{ package: string; by: string }>;
+  /** What is left out for a package that is here: one another subscription
+   *  holds (`by`: `subscription:<id>`), or `for`, which needs another build
+   *  (`digest`) of a `package` that came from somewhere else. */
+  held?: Array<{ package: string; by: string; for?: string; digest?: string }>;
   warnings?: string[];
   /** Each package it installed, and the items edited here since (a bundle's: every part's). */
   packages: Array<{ package: string; version?: string; digest?: string; diverged: string[] }>;
