@@ -176,9 +176,9 @@ export const README_MAX_CHARS = 64_000;
 const DOCS_MAX_CHARS = 32_000;
 /** The steps that spend: on a model (`graph/walk` asks a decision model at
  *  every hop, its `evaluate` grader, and `context/memory` picks by such a
- *  walk), or the credit this strut bought at
+ *  walk, `context/pages` by such decisions), or the credit this strut bought at
  *  another strut's public door (src/remote.ts) — the `spends` flag. */
-export const SPENDING_STEPS: ReadonlySet<string> = new Set(["agent", "llm", "image", "decide", "acp/prompt", "graph/walk", "context/memory", "remote/run-workflow", "remote/call", "remote/buy-credit"]);
+export const SPENDING_STEPS: ReadonlySet<string> = new Set(["agent", "llm", "image", "decide", "acp/prompt", "graph/walk", "context/memory", "context/pages", "remote/run-workflow", "remote/call", "remote/buy-credit"]);
 
 /** Regexes over a step's SOURCE — a reading of `defineStep({ … })` without
  *  loading it: its description, `effect`, declared `secrets`, and every

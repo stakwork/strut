@@ -140,23 +140,26 @@ export function hasRecentWorkText(step: Pick<TraceHarnessStep, "output">): boole
   return false;
 }
 
-/** A step that hands the agent a root Concept. */
-const isConceptStep = (step: Pick<TraceHarnessStep, "stepType">) => step.stepType === "context/concept" || step.stepType === "context/memory";
+/** A step that puts Concepts in the turn's own prompt, those the session has not. */
+const isTurnSection = (step: Pick<TraceHarnessStep, "stepType">) => step.stepType === "context/memory" || step.stepType === "context/pages";
+
+/** A step that hands the agent Concepts. */
+const isConceptStep = (step: Pick<TraceHarnessStep, "stepType">) => step.stepType === "context/concept" || isTurnSection(step);
 
 /** Whether this turn carried what the step rendered: `context/concept` goes in
  *  the system prompt, which a continued session keeps from its first turn;
- *  `context/memory` in the turn's own, "" while the session already has it. */
+ *  `context/memory` and `context/pages` in the turn's own, "" while the session already has it. */
 const injectsConcept = (step: Pick<TraceHarnessStep, "stepType" | "output">, keptSystem: boolean) =>
-  step.stepType === "context/memory" ? hasRecentWorkText(step) : !keptSystem;
+  isTurnSection(step) ? hasRecentWorkText(step) : !keptSystem;
 
-/** The Concepts whose text a `context/memory` step put in this turn's prompt
- *  (its `sent`): the root on a turn that got it, a picked one that came whole.
+/** The Concepts whose text a `context/memory` or `context/pages` step put in this
+ *  turn's prompt (its `sent`): the root on a turn that got it, a picked one.
  *  It opened others too, which the session already has. Undefined when the
  *  output does not say (a preview cut short). */
 const sentConcepts = (step: Pick<TraceHarnessStep, "stepType" | "output">): string[] | undefined =>
-  step.stepType === "context/memory" && isRecord(step.output) && Array.isArray(step.output.sent) ? step.output.sent.filter((r): r is string => typeof r === "string") : undefined;
+  isTurnSection(step) && isRecord(step.output) && Array.isArray(step.output.sent) ? step.output.sent.filter((r): r is string => typeof r === "string") : undefined;
 
-/** A `context/memory` step that put only picked lines in the prompt, no
+/** One of those that put only picked lines in the prompt, no
  *  Concept's text: a step of the run like any other. */
 const onlyLines = (step: Pick<TraceHarnessStep, "stepType" | "output">) => sentConcepts(step)?.length === 0 && hasRecentWorkText(step);
 
@@ -244,7 +247,7 @@ export function groupHarnessSteps(steps: readonly TraceHarnessStep[], runId: str
  * Extract Session Setup / Turn Setup / Job Setup from a folded `AgentTraceModel`:
  * - `context/concept` steps → injected root Concepts (with `listed` TOC count),
  *   omitted on Turn 2+ when the session kept Turn 1's saved system prompt (`keptSystem`)
- * - `context/memory` step → the Concepts whose text it put in the prompt (`sent`): the root, a picked one;
+ * - `context/memory` and `context/pages` steps → the Concepts whose text they put in the prompt (`sent`);
  *   one that put only picked lines there stays among the other steps
  * - `context/recent` step → `recentWork` ONLY when it produced non-empty `text`
  * - First root agent session's `system` → `systemPrompt` (omitted when `keptSystem`)

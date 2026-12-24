@@ -24,6 +24,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openGraphBackend, type GraphBackend } from "./backend.js";
 import { Bolt, type Neo4jConfig } from "./bolt.js";
+import type { Flow } from "../core.js";
 import type { GraphKind } from "./engine.js";
 import { loadLadybug, openLadybug } from "./ladybug/db.js";
 import { PRIVATE_NAMESPACE } from "./ladybug/namespaces.js";
@@ -369,4 +370,31 @@ export async function schemaObjectNames(bolt: Bolt): Promise<{ constraints: stri
   const c = await bolt.run(`SHOW CONSTRAINTS YIELD name RETURN name`);
   const i = await bolt.run(`SHOW INDEXES YIELD name, type WHERE type <> 'LOOKUP' RETURN name`);
   return { constraints: c.map((r) => r["name"] as string).sort(), indexes: i.map((r) => r["name"] as string).sort() };
+}
+
+// ── A turn's opening steps, on a slow server ────────────────────────────────
+
+/** The `context/*` steps a shipped workflow opens a turn with, in the chain
+ *  they are in, without the steps that read nothing of the graph. */
+export function openingSteps(flow: Flow): Flow["steps"] {
+  const opening = flow.steps.filter((s) => s.type.startsWith("context/"));
+  const ids = new Set(opening.map((s) => s.id));
+  return opening.map((s, k) => ({ ...s, depends: ids.has(opening[k - 1]?.id ?? "") && s.depends === undefined ? [opening[k - 1]!.id] : [] }));
+}
+
+/** Every read of a LadybugDB file in one line, each `ms` slower, as a small
+ *  server's are. Neo4j is left as it is: its reads run side by side. */
+export function slowLine(b: GraphBackend, ms: number): { reads(): number; restore(): void } {
+  let reads = 0;
+  if (b.kind !== "ladybug") return { reads: () => reads, restore: () => {} };
+  const engine = (b.reader as unknown as { engine: { query: (c: string, p?: Record<string, unknown>) => Promise<unknown> } }).engine;
+  const query = engine.query;
+  let line: Promise<unknown> = Promise.resolve();
+  engine.query = (c, p) => {
+    reads++;
+    const mine = line.then(() => new Promise((ok) => setTimeout(ok, ms))).then(() => query.call(engine, c, p));
+    line = mine.catch(() => {});
+    return mine;
+  };
+  return { reads: () => reads, restore: () => void (engine.query = query) };
 }

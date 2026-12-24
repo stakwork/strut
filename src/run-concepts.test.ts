@@ -10,8 +10,8 @@ const concept = (ref_id: string, name: string, more: Record<string, unknown> = {
 describe("runConcepts: the Concepts a run read, off its log", () => {
   it("conceptUse: edited, given, neighbours, search, else opened — a workflow step and an agent's tool alike", () => {
     assert.deepEqual(
-      ["tool:knowledge_edit_page", "tool:knowledge_add_page", "graph/edit-node", "context/concept", "context/memory", "tool:graph_graph_neighbors", "graph/graph-edges", "tool:graph_graph_search", "graph/find", "tool:graph_graph_get", "graph/graph-get-batched"].map(conceptUse),
-      ["proposed", "proposed", "proposed", "injected", "injected", "neighbors", "neighbors", "searched", "searched", "opened", "opened"],
+      ["tool:knowledge_edit_page", "tool:knowledge_add_page", "graph/edit-node", "context/concept", "context/memory", "context/pages", "tool:graph_graph_neighbors", "graph/graph-edges", "tool:graph_graph_search", "graph/find", "tool:graph_graph_get", "graph/graph-get-batched"].map(conceptUse),
+      ["proposed", "proposed", "proposed", "injected", "injected", "injected", "neighbors", "neighbors", "searched", "searched", "opened", "opened"],
     );
   });
 

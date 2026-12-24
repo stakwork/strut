@@ -16,8 +16,9 @@ import { createConceptSources } from "../concept-sources.js";
 import { trialJobId } from "../jobs.js";
 import type { GraphBackend } from "./backend.js";
 import { seedStrutDomain } from "./schema-seed.js";
-import { nodeCount, testBackends } from "./test-util.js";
+import { nodeCount, openingSteps, slowLine, testBackends } from "./test-util.js";
 import { exchangeOf, gist, MemorySessionStore, sessionsCapability, type NewTurn } from "../session-store.js";
+import { decisions } from "../test-util/decisions.js";
 import { setEnv } from "../test-util/public-door.js";
 import { goalOf, kindWords, lastSent, PICKED, pickedId, pickedLine, queryOf, renderPicked, wasSent, wholeDocs, type PickedItem } from "../steps/lib/context/_picked.js";
 import memory, { appsInOrder, listedLine, listHead, MEMORY } from "../steps/lib/context/memory.js";
@@ -128,43 +129,6 @@ describe("the lines of what was picked (pure)", () => {
 });
 
 // ── over a graph ────────────────────────────────────────────────────────────
-
-interface Asked { state: any; questions: Record<string, any> }
-interface Decider {
-  /** By candidate name (an app's is its `name`); anything else is not relevant. */
-  relevant: Record<string, number>;
-  /** The name to expand next, hop by hop; none left: stop. */
-  next?: string[];
-  delayMs?: number;
-  status?: number;
-}
-
-/** Google's Decisions API, played. */
-function decisions(d: Decider): { asked: Asked[]; restore: () => void } {
-  const asked: Asked[] = [];
-  const real = globalThis.fetch;
-  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
-    const body = JSON.parse(String(init?.body));
-    const text = body.input.find((p: any) => p.type === "text").text;
-    asked.push({ state: JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)), questions: body.questions });
-    if (d.delayMs) await new Promise((r) => setTimeout(r, d.delayMs));
-    if (d.status) return new Response("{}", { status: d.status });
-    const want = d.next?.[asked.length - 1];
-    const answers = Object.fromEntries(
-      Object.entries(body.questions as Record<string, any>).map(([k, q]) => {
-        if (q.type === "noul") {
-          const name = /\((\w+) "(.*)"\) relevant/.exec(q.instructions)?.[2];
-          return [k, { type: "noul", noul: name ? (d.relevant[name] ?? 0.1) : 0 }];
-        }
-        const keys = Object.keys(q.criteria);
-        const pick = keys.find((o) => want && q.criteria[o].includes(`: ${want}`)) ?? "none";
-        return [k, { type: "choice", choice: pick, probabilities: Object.fromEntries(keys.map((o) => [o, o === pick ? 1 : 0])) }];
-      }),
-    );
-    return new Response(JSON.stringify({ answers, usage: { total_input_tokens: 1000, total_output_tokens: 0 } }), { status: 200, headers: { "content-type": "application/json" } });
-  }) as typeof fetch;
-  return { asked, restore: () => void (globalThis.fetch = real) };
-}
 
 for (const tb of testBackends()) describe(`context/memory picks for the message on ${tb.name}`, { skip: tb.skip }, () => {
   let b: GraphBackend;
@@ -398,32 +362,18 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
   it("beside the orchestrator's other opening steps, every read in one slow line, the turn still gets its pick", async () => {
     await seedConcepts(b, SHIPPED_CONCEPTS);
     const flow = flowFromYaml("opening", "v1", await orchestratorWorkflowYaml({ memoryConcept: "Organization" }));
-    const opening = flow.steps.filter((s) => s.type.startsWith("context/"));
-    assert.deepEqual(opening.map((s) => s.id), ["rules", "concepts", "builds", "recent", "memory"]);
-    const ids = new Set(opening.map((s) => s.id));
-    // The chain they are in, without the steps that read nothing here.
-    const steps = opening.map((s, k) => ({ ...s, depends: ids.has(opening[k - 1]?.id ?? "") && s.depends === undefined ? [opening[k - 1]!.id] : [] }));
-    const engine = b.kind === "ladybug" ? (b.reader as unknown as { engine: { query: (c: string, p?: Record<string, unknown>) => Promise<unknown> } }).engine : undefined;
-    const query = engine?.query;
-    let line: Promise<unknown> = Promise.resolve();
-    let reads = 0;
-    if (engine) {
-      engine.query = (c, p) => {
-        reads++;
-        const mine = line.then(() => new Promise((ok) => setTimeout(ok, 15))).then(() => query!.call(engine, c, p));
-        line = mine.catch(() => {});
-        return mine;
-      };
-    }
+    const steps = openingSteps(flow);
+    assert.deepEqual(steps.map((s) => s.id), ["rules", "concepts", "builds", "recent", "memory"]);
+    const line = slowLine(b, 15);
     played = decisions({ relevant: ALL, next: ["Checkout desk"] });
     try {
       const events: any[] = [];
       const res = await runWorkflow({ ...flow, steps }, { prompt: "the checkout thing is acting up again. what do we know about it from last time?", session: "s-opening", context: {} }, await createRegistry([]), { services: services() as never, actor: "ada-c1", onEvent: (e) => void events.push(e) });
       assert.equal(res.status, "success", JSON.stringify(res.error));
       const out = events.find((e) => e.type === "step.end" && e.path.endsWith("/memory")).output;
-      assert.match(out.text, /- app "Checkout desk" \(checkout\): Where orders are paid\./, JSON.stringify([out.stopped, out.hops, reads]));
+      assert.match(out.text, /- app "Checkout desk" \(checkout\): Where orders are paid\./, JSON.stringify([out.stopped, out.hops, line.reads()]));
     } finally {
-      if (engine) engine.query = query!;
+      line.restore();
     }
   });
 
@@ -605,9 +555,10 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
       /** What the two steps put at the head of a turn's prompt, and its tags. */
       const opening = async (memoryConcept: string | undefined, params: Record<string, unknown>, prompt: string, launch: Record<string, unknown> = {}) => {
         const flow = flowFromYaml("opening", "v1", await yaml(memoryConcept ? { memoryConcept } : {}));
-        const agent = flow.steps.find((s) => s.type === "agent")!.config as { prompt: string; tags: unknown };
+        const agent = flow.steps.find((s) => s.type === "agent")!.config as { prompt: string; tags: Record<string, string> };
         assert.ok(agent.prompt.includes("{{ memory.text }}{{ recent.text }}"));
-        const steps = [...flow.steps.filter((s) => s.id === "recent" || s.id === "memory"), { id: "prompt", type: "pack", depends: ["recent", "memory"], config: { text: "{{ memory.text }}{{ recent.text }}", tags: agent.tags } }];
+        const { pages, ...tags } = agent.tags; // the pages that apply are another step's (pages-picked.test.ts)
+        const steps = [...flow.steps.filter((s) => s.id === "recent" || s.id === "memory"), { id: "prompt", type: "pack", depends: ["recent", "memory"], config: { text: "{{ memory.text }}{{ recent.text }}", tags } }];
         const ctx = await listing();
         const res = await runWorkflow({ ...flow, steps: steps as never }, { prompt }, ctx.registry as never, { services: ctx.services as never, actor: "ada-c1", params, ...launch } as never);
         assert.equal(res.status, "success", JSON.stringify(res.error));

@@ -2,12 +2,11 @@ import { z } from "zod";
 import { defineStep, withAccessedNodes, withUsage, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { listedFileSchema } from "../../../ai/attachments.js";
-import { usageForCost } from "../../../pricing.js";
 import { CONCEPT_TYPE } from "../../../graph/seed-types.js";
 import { graphCtx } from "../graph/_shared.js";
 import { isStrutsRoot } from "./_root.js";
 import { childLines, readConceptPage, type ConceptPage } from "./concept.js";
-import { appsAsPicked, flat, lastSent, nameOf, nothingSpent, pickedLine, PICKED, pickMemory, recordKey, soon, startPick, type Picked, type PickedItem, type PickRoot, type PickSpent, type Told } from "./_picked.js";
+import { appsAsPicked, costOf, flat, lastSent, nameOf, nothingSpent, pickedLine, PICKED, pickMemory, reason, recordKey, soon, startPick, within, type Picked, type PickedItem, type PickRoot, type PickSpent, type Told } from "./_picked.js";
 import { alreadySent, capRecent, readRecent, recentHash, recentLine, recentLines, type RecentItem, type RecentPage } from "./recent.js";
 
 /**
@@ -198,8 +197,6 @@ async function by<T>(until: number, what: string, p: Promise<T>): Promise<T | un
   return out;
 }
 
-const reason = (err: unknown) => (err instanceof Error ? err.message : String(err));
-
 export default defineStep({
   type: "context/memory",
   description:
@@ -284,7 +281,7 @@ export default defineStep({
       },
       sent: [...(rootNew ? [node.ref_id] : []), ...(picked?.inlined ?? [])],
       ...(picked ? { kept: picked.kept, stopped: picked.stopped, hops: picked.hops } : {}),
-      ...(await costOf(spent)),
+      ...(await costOf(spent, "context/memory")),
     };
     const { usage, cost } = out as { usage?: PickSpent["usage"]; cost?: number };
     // The root first: a job kept as a test takes the first as read by that turn,
@@ -303,26 +300,5 @@ async function pick(cfg: Parameters<typeof pickMemory>[0], ctx: StepContext<Stru
   } catch (err) {
     console.warn(`[context/memory] nothing was picked for this turn: ${reason(err)}`);
     return undefined;
-  }
-}
-
-/** `p`, or a throw that says `late` once `ms` are up. */
-async function within<T>(ms: number, p: Promise<T>, late: string): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const over = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(late)), Math.max(0, ms));
-  });
-  return Promise.race([p, over]).finally(() => clearTimeout(timer));
-}
-
-/** What the decisions spent, priced; nothing when none was made. */
-async function costOf({ model, calls, usage }: PickSpent): Promise<{ model?: string; usage?: PickSpent["usage"]; cost?: number }> {
-  if (!model || !calls) return {};
-  try {
-    const { loadAieo } = await import("../../../llm.js");
-    return { model: model.name, usage, cost: (await loadAieo()).computeSessionCost(model.provider, usageForCost(usage), model.modelId) };
-  } catch (err) {
-    console.warn(`[context/memory] the pick's cost is not known: ${reason(err)}`);
-    return { model: model.name, usage };
   }
 }

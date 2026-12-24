@@ -83,7 +83,7 @@ export const DEFAULT_TEMPLATE = "default";
 
 /** Never a direct grant from a model-written manifest (§5.1): a paid or
  *  shell-shaped step runs inside a workflow the app launches. */
-export const PAID_OR_SHELL_STEPS: readonly string[] = ["llm", "agent", "image", "decide", "context/memory", "exec", "remote/run-workflow", "remote/call", "remote/buy-credit"];
+export const PAID_OR_SHELL_STEPS: readonly string[] = ["llm", "agent", "image", "decide", "context/memory", "context/pages", "exec", "remote/run-workflow", "remote/call", "remote/buy-credit"];
 
 /** What `next`'s `hosts:` lets a host do that `active`'s does not: a host it
  *  does not name, a step its entry does not list (as written, globs

@@ -767,6 +767,12 @@ export function publicReader(inner: GraphReader, visible: (ref_id: string, node_
       for (const g of got) if (await visible(g.node.ref_id, g.node.node_type)) out.push(g);
       return out;
     },
+    outgoing: async (refs, edge_type, limit) => {
+      const got = await inner.outgoing(await visibleRefs(refs), edge_type, limit);
+      const out: typeof got = [];
+      for (const g of got) if (await visible(g.node.ref_id, g.node.node_type)) out.push(g);
+      return out;
+    },
     search: async (p: SearchParams): Promise<SearchResult> => {
       const limit = p.limit ?? 20;
       const got = await inner.search({ ...p, limit: Math.min(limit * 4, 400), skip: 0 });

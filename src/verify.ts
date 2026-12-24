@@ -628,7 +628,7 @@ export const DEFAULT_VERIFY_CONCURRENCY = 6;
 const NODE_VERIFY_RUN_KEY = stepRunKey("node/verify");
 const MAX_VERIFY_CONCURRENCY = 32;
 const AI_STAMP = "ai";
-const PAID_STEP_TYPES = ["agent", "llm", "image", "decide", "context/memory"];
+const PAID_STEP_TYPES = ["agent", "llm", "image", "decide", "context/memory", "context/pages"];
 
 const nonNegative = (raw: string | undefined, fallback: number) => {
   const n = raw === undefined || raw === "" ? NaN : Number(raw);

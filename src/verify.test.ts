@@ -215,9 +215,9 @@ describe("subjectsOfRun", () => {
     // the model, so the run observes only what its agent opened itself.
     const kept = events.map((e) => (e.path === "job/work" && e.type === "step.end" ? { ...e, output: { result: "done", session: { id: "s", turn: 3, offset: 0, keptSystem: true } } } : e));
     assert.deepEqual(subjectsOfRun("job", kept).filter((o) => o.subject.kind === "concept").map((o) => o.subject), [{ kind: "concept", name: "Planning" }]);
-    // The server's memory goes in the turn's own prompt (context/memory), so its root was read whatever the thread kept.
-    const remembered = [...kept.slice(0, -1), ev("step.end", "job/memory", { stepType: "context/memory", nodes: [concept("Organization", "v-org")] }), ...kept.slice(-1)];
-    assert.deepEqual(subjectsOfRun("job", remembered).filter((o) => o.subject.kind === "concept").map((o) => (o.subject as { name: string }).name).sort(), ["Organization", "Planning"]);
+    // The server's memory and the pages that apply go in the turn's own prompt (context/memory, context/pages), so they were read whatever the thread kept.
+    const remembered = [...kept.slice(0, -1), ev("step.end", "job/memory", { stepType: "context/memory", nodes: [concept("Organization", "v-org")] }), ev("step.end", "job/pages", { stepType: "context/pages", nodes: [concept("Browser", "v-browser")] }), ...kept.slice(-1)];
+    assert.deepEqual(subjectsOfRun("job", remembered).filter((o) => o.subject.kind === "concept").map((o) => (o.subject as { name: string }).name).sort(), ["Browser", "Organization", "Planning"]);
     // A page rendered into the prompt AND opened by the agent was read: the agent's read stands.
     const both = [...kept.slice(0, 4), ev("step.end", "job/work/000-graph_graph_get", { stepType: "tool:graph_graph_get", nodes: [concept("Job", "v-job")] }), ...kept.slice(4)];
     assert.deepEqual(subjectsOfRun("job", both).filter((o) => o.subject.kind === "concept").map((o) => (o.subject as { name: string }).name).sort(), ["Job", "Planning"]);

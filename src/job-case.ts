@@ -89,10 +89,11 @@ export async function caseFromJob(
 /** The steps, and an agent's tools of the same names, that hand a turn a page
  *  or open one. Any other that reports a page listed it, wrote it, or passes
  *  on what a run it started touched (`meta/run-workflow`). */
-const PAGE_READS = new Set(["context_concept", "context_memory", "graph_graph_get", "graph_graph_get_batched"]);
+const PAGE_READS = new Set(["context_concept", "context_memory", "context_pages", "graph_graph_get", "graph_graph_get_batched"]);
 const toolName = (stepType: string) => stepType.replace(/^tool:/, "").replace(/[/-]/g, "_");
 const readsPage = (stepType: string) => PAGE_READS.has(toolName(stepType));
-/** `context/memory` reports its root first, then the pages picked for that one message. */
+/** `context/memory` reports its root first, then the pages picked for that one message: what is
+ *  known here, not how the work is done, as the pages `context/pages` hands over are. */
 const isPicked = (n: { by: string; nth: number }) => toolName(n.by) === "context_memory" && n.nth > 0;
 
 /** Each node a log's steps reported, with the step's type and its place among that step's. */

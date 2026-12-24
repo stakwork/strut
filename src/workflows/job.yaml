@@ -98,6 +98,20 @@ steps:
       message: "{{ input.prompt }}"
       have: ["{{ params.concept }}", "{{ input.kind }}", "{{ params.recentConcept }}"]
       picked: "{{ params.memoryPicked }}"
+  # The pages under the `Job` Concept that apply to this message, in full
+  # (plans/job-pages.md): a decision model judges every one of them, so what
+  # a page says is there whether or not the agent would have opened it. After
+  # the kind's page, which it leaves out; each once per thread, as the
+  # sections above. `params.pagesPicked` off: none, as before.
+  - id: pages
+    type: context/pages
+    depends: []
+    config:
+      under: "{{ params.pagesPicked ? params.concept : '' }}"
+      message: "{{ input.prompt }}"
+      have: ["{{ input.kind }}"]
+      session: "{{ input.session || $job }}"
+      lead: "{{ params.pagesLead }}"
   # The turn. With the launch's `agent`, a coding agent over ACP takes it:
   # its own login, model (the launch's `model`, when it offers that one) and
   # tools, in `mode`, with strut's tools below over MCP; `system` opens its
@@ -107,7 +121,7 @@ steps:
   # a job's turn has no one to ask (an `edit` turn's refusals had no way back).
   - id: work
     type: agent
-    depends: [kindPage, recent, memory]
+    depends: [kindPage, recent, memory, pages]
     config:
       agent: "{{ input.agent }}"
       mode: "{{ input.mode || 'auto' }}"
@@ -126,20 +140,22 @@ steps:
         {{ concepts.text }}
       # The memory and the Recent Work section, each when it changed, the server line, then the
       # job's id (what a claim's subject and the builder's thread are named
-      # by), then the checkouts, then the kind's page, then the message.
-      prompt: "{{ memory.text }}{{ recent.text }}{{ input.workspace ? 'This job runs on this server, @' + input.workspace + '. ' : '' }}{{ $job ? 'Your job id: ' + $job + '. ' : '' }}{{ checkouts.length ? 'Repositories checked out in your directory, one subdirectory each: ' + checkouts.map(c => c.repo).join(', ') + '. ' : '' }}{{ kindPage.text ? params.kindLead + kindPage.text + params.kindEnd : '' }}{{ input.prompt }}"
+      # by), then the checkouts, then the kind's page and the others that
+      # apply, then the message.
+      prompt: "{{ memory.text }}{{ recent.text }}{{ input.workspace ? 'This job runs on this server, @' + input.workspace + '. ' : '' }}{{ $job ? 'Your job id: ' + $job + '. ' : '' }}{{ checkouts.length ? 'Repositories checked out in your directory, one subdirectory each: ' + checkouts.map(c => c.repo).join(', ') + '. ' : '' }}{{ kindPage.text ? params.kindLead + kindPage.text : '' }}{{ pages.text }}{{ kindPage.text || pages.text ? params.kindEnd : '' }}{{ input.prompt }}"
       # The message alone, what the graph keeps as this turn's text.
       message: "{{ input.prompt }}"
-      # Each section's hash and the ids of the lines picked, what the next
-      # turn's `memory` and `recent` read.
+      # Each section's hash and the ids of the lines and pages picked, what
+      # the next turn's `memory`, `recent` and `pages` read.
       tags:
         memory: "{{ memory.hash }}"
         lists: "{{ memory.lists || '' }}"
         picked: "{{ memory.ids }}"
         recent: "{{ recent.hash }}"
-      # Both sections whole: a compaction, at the open of the turn or in the
+        pages: "{{ pages.ids }}"
+      # Each section whole: a compaction, at the open of the turn or in the
       # middle of it, drops the thread's copy, so it carries them over.
-      carry: ["{{ memory.carry }}", "{{ recent.carry }}"]
+      carry: ["{{ memory.carry }}", "{{ recent.carry }}", "{{ pages.carry }}"]
       agentTools: "{{ params.tools }}"
       approve: "{{ params.approve }}"
       # The person's SSH key, signed with by an agent in strut's process:
@@ -219,6 +235,12 @@ params:
   # prompt. Text, so the framing evolves like `system`.
   kindLead: "\n\nThis job is the kind of work below, and its Concept is how that work is done here:\n\n"
   kindEnd: "\n\nThe message:\n\n"
+  # Whether `pages` hands over the pages under `concept` that apply to the
+  # message. Off, a turn has the kind's page alone: how one is compared with
+  # and without.
+  pagesPicked: true
+  # Before those pages, after the kind's.
+  pagesLead: "\n\nThese Concepts apply to this work, and are how it is done here. Each is given whole unless it says it was cut, so there is no need to open it again:\n\n"
   # THE evolvable surface: registry steps granted to the agent as tools
   # (agentTools), on top of its built-ins — repo_overview, fulltext_search,
   # bash, str_replace_based_edit_tool, web_search, web_fetch — which are

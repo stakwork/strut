@@ -9,7 +9,7 @@ import { bootEnv } from "../../../env.js";
 import { isTrialJob } from "../../../jobs.js";
 import type { PeopleReader } from "../../../people.js";
 import { defaultDecisionModel, resolveEvaluationModel, stepAuth, type ResolvedEvaluationModel } from "../../../llm.js";
-import { addUsage, emptyUsage, type TokenUsage } from "../../../pricing.js";
+import { addUsage, emptyUsage, usageForCost, type TokenUsage } from "../../../pricing.js";
 import { CONCEPT_TYPE, PERSON_TYPE } from "../../../graph/seed-types.js";
 import type { NodeEnvelope } from "../../../graph/search.js";
 import { nodeTitle } from "../../../graph/title.js";
@@ -143,10 +143,10 @@ export function wholeDocs(docs: string | undefined): string | undefined {
  *  "Broken") is news again. Each turn's line keeps its own ids, and of the
  *  turns before the last compaction only what it carried over is there. */
 export type Sent = ReadonlyMap<string, string>;
-export function lastSent(turns: readonly ThreadLine[]): Sent {
+export function lastSent(turns: readonly ThreadLine[], tag: string = PICKED.tag): Sent {
   const from = turns[turns.length - 1]?.replayFrom ?? 0;
   const lists = [carriedOver(turns), ...turns.filter((t) => t.offset >= from).map((t) => t.tags)];
-  return new Map(lists.flatMap((tags) => (tags?.[PICKED.tag] ?? "").split(" ").filter(Boolean)).map((id) => [id.slice(0, 8), id]));
+  return new Map(lists.flatMap((tags) => (tags?.[tag] ?? "").split(" ").filter(Boolean)).map((id) => [id.slice(0, 8), id]));
 }
 
 /** An item as it goes in the prompt, and its id. `inlined`: a page that comes
@@ -158,13 +158,14 @@ function told(i: PickedItem, inlined: ReadonlySet<string>): { id: string; line?:
   return whole && inlined.has(i.ref_id) ? { id: whole, page: `${line}, in full:\n${docs}` } : { id: pickedId(i, line), line, ...(whole ? { whole } : {}) };
 }
 
-/** Whether the thread's last word on a record is what this turn would say of
- *  it. A page it was given whole is not listed again. */
-export function wasSent(i: PickedItem, inlined: ReadonlySet<string>, sent: Sent): boolean {
-  const t = told(i, inlined);
-  const last = sent.get(t.id.slice(0, 8));
-  return last !== undefined && (last === t.id || last === t.whole);
+/** Whether the thread's last word on a record is `id`, what this turn would say
+ *  of it, or `whole`, its id with its text: a page it was given whole is not
+ *  listed again. */
+export function isKnown(sent: Sent, { id, whole }: { id: string; whole?: string }): boolean {
+  const last = sent.get(id.slice(0, 8));
+  return last !== undefined && (last === id || last === whole);
 }
+export const wasSent = (i: PickedItem, inlined: ReadonlySet<string>, sent: Sent): boolean => isKnown(sent, told(i, inlined));
 
 /** The items as the section's text, in order, and the ids to keep. */
 export function renderPicked(items: readonly PickedItem[], inlined: ReadonlySet<string>): { text: string; ids: string[] } {
@@ -272,6 +273,50 @@ export interface PickSpent {
 }
 export const nothingSpent = (): PickSpent => ({ calls: 0, usage: emptyUsage() });
 
+/** The model that picks: the one named, which may be a language model, else
+ *  Gemini Decision or jev; undefined with neither in reach. */
+export async function pickModel(cfg: { model?: string; provider?: string }, ctx: Ctx): Promise<ResolvedEvaluationModel | undefined> {
+  const opts = { secrets: ctx.services.secrets, ...stepAuth(ctx) };
+  if (!cfg.model && !cfg.provider) return defaultDecisionModel(opts);
+  return resolveEvaluationModel({ ...opts, model: cfg.model, provider: cfg.provider, fallback: { model: bootEnv()["STRUT_LLM_MODEL"], provider: bootEnv()["STRUT_LLM_PROVIDER"] } });
+}
+
+/** `model` as a decider, each call it answered added to `spent`. */
+export function countedEvaluate(model: ResolvedEvaluationModel, spent: PickSpent, opts: Parameters<typeof modelEvaluate>[1]): Evaluate {
+  spent.model = model;
+  const ask = modelEvaluate(model.model, opts);
+  return async (q) => {
+    const r = await ask(q);
+    spent.calls++;
+    spent.usage = addUsage(spent.usage, r.usage);
+    return r;
+  };
+}
+
+/** What the decisions spent, priced; nothing when none was made. */
+export async function costOf({ model, calls, usage }: PickSpent, step: string): Promise<{ model?: string; usage?: TokenUsage; cost?: number }> {
+  if (!model || !calls) return {};
+  try {
+    const { loadAieo } = await import("../../../llm.js");
+    return { model: model.name, usage, cost: (await loadAieo()).computeSessionCost(model.provider, usageForCost(usage), model.modelId) };
+  } catch (err) {
+    console.warn(`[${step}] the pick's cost is not known: ${reason(err)}`);
+    return { model: model.name, usage };
+  }
+}
+
+/** Why something failed, in a log line. */
+export const reason = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+/** `p`, or a throw that says `late` once `ms` are up. */
+export async function within<T>(ms: number, p: Promise<T>, late: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const over = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(late)), Math.max(0, ms));
+  });
+  return Promise.race([p, over]).finally(() => clearTimeout(timer));
+}
+
 /** `p`, or undefined once `ms` are up or it failed. */
 export async function soon<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
   let timer: NodeJS.Timeout | undefined;
@@ -285,13 +330,16 @@ type Ctx = StepContext<StrutCapabilities>;
 
 const isPage = (n: { node_type?: string }) => n.node_type === CONCEPT_TYPE;
 
+/** Whether a node goes by one of these names. */
+export function isNamed(n: { properties: Record<string, unknown> }, names: PickInput["have"]): boolean {
+  const name = string(n.properties["name"])?.trim().toLowerCase();
+  return !!names?.some((h) => h?.trim().toLowerCase() === name);
+}
+
 /** Whether the turn has a page in full without the pick: one named in `have`,
  *  or one with a `step`, a list of Recent Work, which the turn has with its
  *  items. */
-function hasAlready(n: { node_type?: string; properties: Record<string, unknown> }, have: PickInput["have"]): boolean {
-  const name = string(n.properties["name"])?.trim().toLowerCase();
-  return isPage(n) && (!!string(n.properties["step"]) || !!have?.some((h) => h?.trim().toLowerCase() === name));
-}
+const hasAlready = (n: { node_type?: string; properties: Record<string, unknown> }, have: PickInput["have"]): boolean => isPage(n) && (!!string(n.properties["step"]) || isNamed(n, have));
 
 /** The name strut knows an actor by, when it knows one. */
 export async function nameOf(ctx: Ctx, actor: string): Promise<string | undefined> {
@@ -439,11 +487,7 @@ export async function startPick(cfg: PickInput, ctx: Ctx, thread: Promise<readon
   const message = cfg.message?.trim() ?? "";
   const files = Array.isArray(cfg.attachments) ? cfg.attachments.length : cfg.attachments && !ctx.agentTool ? (ctx.attachments?.length ?? 0) : 0;
   if (!message && !files) return undefined;
-  const opts = { secrets: ctx.services.secrets, ...stepAuth(ctx) };
-  const model =
-    cfg.model || cfg.provider
-      ? await resolveEvaluationModel({ ...opts, model: cfg.model, provider: cfg.provider, fallback: { model: bootEnv()["STRUT_LLM_MODEL"], provider: bootEnv()["STRUT_LLM_PROVIDER"] } })
-      : await defaultDecisionModel(opts);
+  const model = await pickModel(cfg, ctx);
   if (!model) return undefined;
 
   const b = await graphCtx(ctx);
@@ -475,15 +519,8 @@ export async function pickMemory(cfg: PickInput, ctx: Ctx, root: PickRoot, start
   const until = Date.now() + cfg.maxMs * PICKED.waitShare;
   const left = () => until - Date.now();
   const { b } = start;
-  spent.model = start.model;
   const stop = new AbortController();
-  const ask = modelEvaluate(start.model.model, { parts: start.parts, abortSignal: stop.signal });
-  const evaluate: Evaluate = async (q) => {
-    const r = await ask(q);
-    spent.calls++;
-    spent.usage = addUsage(spent.usage, r.usage);
-    return r;
-  };
+  const evaluate = countedEvaluate(start.model, spent, { parts: start.parts, abortSignal: stop.signal });
   const walked = await runWalk(
     {
       goal: start.goal,

@@ -338,6 +338,26 @@ function mergeEvidence(cands: Candidate[], groups: Map<string, Candidate>): { ca
 /** "N more like it" for a merged Evidence group, as the decider sees it. */
 const similar = (c: Candidate) => (c.merged?.length ? { similar_results: c.merged.length } : {});
 
+/** A candidate as the decider reads it: `id` is what a question calls it, `via` how it was found. */
+const candidateState = (c: Candidate, id: string, via: string) => ({ id, type: c.node_type, name: c.name, via, connections: c.edges, snippet: c.snippet, ...similar(c) });
+
+/** What the decider is asked of each candidate. */
+const isRelevant = (c: Candidate, id: string, asker?: string): EvalQuestion => ({
+  type: "boolean",
+  instructions: `Is candidate ${id} (${c.node_type} "${c.name}") relevant context for the goal${asker ? `, asked by ${asker}` : ""} — worth including in what an assistant reads before answering it?`,
+});
+
+/** The walk's judging alone, in one call, for a caller that has every node
+ *  already and opens none: how relevant each is to `goal`, in order. */
+export async function judgeNodes(goal: string, nodes: readonly NodeEnvelope[], evaluate: Evaluate): Promise<number[]> {
+  const candidates = nodes.map((n) => candidateOf(n, 0));
+  const { answers } = await evaluate({
+    state: { goal, candidates: candidates.map((c, i) => candidateState(c, `c${i}`, "seed")) },
+    questions: Object.fromEntries(candidates.map((c, i) => [`relevant_c${i}`, isRelevant(c, `c${i}`)])),
+  });
+  return candidates.map((_, i) => prob(answers[`relevant_c${i}`]));
+}
+
 /** The top `limit` nodes a search for the walk's `query` finds. */
 export async function searchSeeds(cfg: Pick<WalkConfig, "query" | "node_type" | "exclude_node_type" | "namespace" | "include_deleted">, reader: Pick<WalkReader, "search">, limit = SEED_LIMIT): Promise<NodeEnvelope[]> {
   const q = cfg.query?.trim();
@@ -531,23 +551,12 @@ async function walkWithin(cfg: WalkConfig, deps: WalkDeps, within: <T>(p: () => 
         ...(asker ? { asked_by: asker } : {}),
         gathered: [...kept.values()].sort(byPriority).map((k) => ({ type: k.node_type, name: k.name, snippet: k.snippet, ...similar(k) })),
         expanded: current.length > 1 ? current.map(shownAs) : current[0] ? shownAs(current[0]) : null,
-        candidates: candidates.map((c, i) => ({
-          id: `c${i}`,
-          type: c.node_type,
-          name: c.name,
-          via: c.via ? viaText(c.via, current.length > 1 ? current.find((e) => e.ref_id === c.via!.from)?.name : undefined) : "seed",
-          connections: c.edges,
-          snippet: c.snippet,
-          ...similar(c),
-        })),
+        candidates: candidates.map((c, i) => candidateState(c, `c${i}`, c.via ? viaText(c.via, current.length > 1 ? current.find((e) => e.ref_id === c.via!.from)?.name : undefined) : "seed")),
         frontier: shown.map((f, i) => ({ id: `f${i}`, type: f.node_type, name: f.name, relevance: round(f.relevance ?? 0), snippet: f.snippet })),
       };
       const questions: Record<string, EvalQuestion> = {};
       candidates.forEach((c, i) => {
-        questions[`relevant_c${i}`] = {
-          type: "boolean",
-          instructions: `Is candidate c${i} (${c.node_type} "${c.name}") relevant context for the goal${asker ? `, asked by ${asker}` : ""} — worth including in what an assistant reads before answering it?`,
-        };
+        questions[`relevant_c${i}`] = isRelevant(c, `c${i}`, asker);
       });
       const criteria: Record<string, string> = {};
       for (const [k, c] of options) criteria[k] = `${c.node_type}: ${c.name}${c.via ? ` (via ${c.via.edge_type}, ${c.via.direction}${c.via.properties ? ` ${JSON.stringify(c.via.properties)}` : ""})` : ""}`;

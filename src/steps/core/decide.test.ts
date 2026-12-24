@@ -220,12 +220,14 @@ steps:
     assert.ok(PAID_OR_SHELL_STEPS.includes("decide"));
     assert.ok(ALWAYS_IN_REACH.has("decide"), "it reaches nothing but the model");
     assert.match(stepRunnableProblem("decide", { decide } as any) ?? "", /spends or runs a shell/);
-    // context/memory picks by a walk of such decisions: on each of them too. It reads the graph, so a reach must name it.
-    assert.ok(SPENDING_STEPS.has("context/memory"));
-    assert.ok(PAID_OR_SHELL.includes("context/memory"));
-    assert.ok(PAID_OR_SHELL_STEPS.includes("context/memory"));
-    assert.ok(!ALWAYS_IN_REACH.has("context/memory"));
-    assert.match(stepRunnableProblem("context/memory", {}) ?? "", /spends or runs a shell/);
+    // context/memory and context/pages pick by such decisions: on each of them too. They read the graph, so a reach must name them.
+    for (const picks of ["context/memory", "context/pages"]) {
+      assert.ok(SPENDING_STEPS.has(picks));
+      assert.ok(PAID_OR_SHELL.includes(picks));
+      assert.ok(PAID_OR_SHELL_STEPS.includes(picks));
+      assert.ok(!ALWAYS_IN_REACH.has(picks));
+      assert.match(stepRunnableProblem(picks, {}) ?? "", /spends or runs a shell/);
+    }
   });
 
   describe("files: what the model sees beside the state", () => {
