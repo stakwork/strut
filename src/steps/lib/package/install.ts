@@ -4,6 +4,7 @@ import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import type { JobDetail } from "../../../packages/detail.js";
 import { PACKAGE_NAME } from "../../../packages/format.js";
+import { publishedFrom } from "../../../workspace.js";
 
 /**
  * An AGENT asks to install a package; a PERSON says yes (plans/marketplace.md
@@ -135,7 +136,7 @@ export default defineStep({
       ...(cfg.index ? { index: cfg.index } : {}),
       ...(cfg.digest ? { digest: cfg.digest } : {}),
       ...(cfg.url ? { url: cfg.url } : {}),
-      ...(ctx.actor ? { actor: ctx.actor } : {}),
+      ...publishedFrom(ctx),
     });
   },
 });

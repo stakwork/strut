@@ -624,6 +624,9 @@ export interface WorkflowMeta {
     description?: string;
     source?: string;
     actor?: string;
+    /** The job and the run that made it. */
+    job?: string;
+    runId?: string;
     /** The package this version came from — or, on a fork, derives from. */
     upstream?: Upstream;
   }>;
@@ -742,6 +745,9 @@ export interface WorkflowVersionStats {
   source?: string;
   /** Who published it, when known. */
   actor?: string;
+  /** The job and the run that made it. */
+  job?: string;
+  runId?: string;
   /** Finished runs that executed this version's content, by status. */
   runs: number;
   success: number;
@@ -2352,7 +2358,7 @@ export interface AppVersionsResponse {
   name: string;
   active: string;
   /** `source: "seed"`: strut makes this version live at every start (it cannot be held). */
-  versions: Record<string, { createdAt: string; hash: string; source?: string; actor?: string; publisher?: string; summary?: string }>;
+  versions: Record<string, { createdAt: string; hash: string; source?: string; actor?: string; job?: string; runId?: string; publisher?: string; summary?: string }>;
   /** The live release's id, or `latest` while following. */
   live: string;
   releases: AppRelease[];

@@ -46,6 +46,7 @@ import type { Flow } from "./core.js";
 import type { SecretStore } from "./secret-store.js";
 import type { RunStore } from "./store.js";
 import { runsAs, workflowDisabled, type WorkspaceStore } from "./workspace.js";
+import { SYSTEM_CATEGORY } from "./system-workflows.js";
 import { principalRequired } from "./auth.js";
 
 export interface AutomationsDeps {
@@ -708,6 +709,7 @@ export function createAutomations(deps: AutomationsDeps): Automations {
           ...(callback ? { callback } : {}),
           ...(current.package ? { package: current.package } : {}),
           ...(current.each ? { each: current.each } : {}),
+          ...(meta.category === SYSTEM_CATEGORY ? { setBy: "person" as const } : {}),
         };
         return save(workflow, list.map((a) => (a.id === id ? automation : a)), automation, meta.category);
       }),

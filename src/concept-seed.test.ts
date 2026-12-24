@@ -5,7 +5,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import http from "node:http";
-import { PERSONAL_CONCEPTS, conceptFiles, parseConceptFile, planConceptSeed, renderConceptPage, seedConcepts, stampOf, STRUT_CONCEPTS, type ConceptFile, type ConceptSet } from "./concept-seed.js";
+import { conceptFiles, hostConcepts, MEMORY_CONCEPTS, ORGANIZATION_CONCEPTS, parseConceptFile, PERSONAL_CONCEPTS, planConceptSeed, renderConceptPage, seedConcepts, stampOf, STRUT_CONCEPTS, type ConceptFile, type ConceptSet } from "./concept-seed.js";
 import graphGet from "./steps/lib/graph/graph-get.js";
 import { builderSystem, renderBuilderSystem } from "./ai/builder-system.js";
 import conceptStep, { renderConceptSection } from "./steps/lib/context/concept.js";
@@ -15,6 +15,7 @@ import { z } from "zod";
 import { createRegistry } from "./steps/registry.js";
 import { buildRegistryTools } from "./steps/core/agent.js";
 import { createStrut } from "./createStrut.js";
+import { serverConcepts } from "./server.js";
 import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
 import { MemoryChatStore } from "./chat-store.js";
@@ -387,14 +388,70 @@ describe("concept files (pure)", () => {
     for (const c of [dream, convs]) assert.doesNotMatch(c.docs!, /hive|@<slug>|\bpod\b|pull request|knowledge_|graph_/i, `${c.name}: no deployment, no tool's name (the workflow says how a tool is called)`);
   });
 
-  it("ships Personal as a root of its own set, kept as shipped, and apart from strut's pages", async () => {
-    const file = "Personal.md";
-    const c = parseConceptFile(file, await readFile(join(PERSONAL_CONCEPTS.dir, file), "utf-8"), PERSONAL_CONCEPTS.prefix);
-    assert.deepEqual(c.parents, [], "a root");
-    assert.ok(c.description && c.docs?.includes("PARENT_OF"), "says how to walk it");
-    assert.doesNotMatch(c.docs!, /hive|@<slug>|\bpod\b|workspace/i, "names nothing one deployment has");
-    assert.equal(PERSONAL_CONCEPTS.keepEdited, undefined, "the page is strut's; the person's knowledge is its children");
-    assert.notEqual(PERSONAL_CONCEPTS.dir, STRUT_CONCEPTS.dir);
+  it("Dream says what happened is learned from too: a cause nobody named, events, goals, and how the tree is used", async () => {
+    const docs = parseConceptFile("Dream.md", await readFile(join(STRUT_CONCEPTS.dir, "Dream.md"), "utf-8"), STRUT_CONCEPTS.prefix).docs!;
+    assert.match(docs, /You learn only from what a person actually said and what actually\s+happened/);
+    assert.match(docs, /What caused an error\s+is one[^]*A cause you would have to guess is not one/);
+    assert.match(docs, /A lesson\s+nobody said has no words to record: it is the claim and the change, and the\s+Concept links the record it came from/);
+    // Pages the dream writes, only where the tree has a place for them (any other tree is tended as before).
+    assert.match(docs, /Where the tree has a `Recent Events` Concept/);
+    assert.match(docs, /Where the tree has a `Goals`\s+Concept/);
+    assert.match(docs, /A goal with no live work under it says so\s+on its own Concept, or is\s+folded into the goal it served/);
+    assert.match(docs, /used on almost every turn belongs\s+directly under the\s+root/);
+    // When a Concept goes, and when it does not.
+    assert.match(docs, /what is still true in it moves there first\. What a person asked for\s+stays until a person says otherwise/);
+    assert.match(docs, /its use says nothing of whether it is right, and is no reason for\s+it to go/);
+    assert.ok(docs.length < 6000, "a page read whole on every dream");
+  });
+
+  it("ships a source page under Dream for each kind of record strut keeps: the types it is made of, and what to look for in them", async () => {
+    const files = (await readdir(STRUT_CONCEPTS.dir)).filter((f) => f.endsWith(".md"));
+    const pages = await Promise.all(files.map(async (f) => parseConceptFile(f, await readFile(join(STRUT_CONCEPTS.dir, f), "utf-8"), STRUT_CONCEPTS.prefix)));
+    const sources = pages.filter((c) => c.parents.includes("Dream"));
+    assert.deepEqual(Object.fromEntries(sources.map((c) => [c.name, c.attributes["types"]])), {
+      "App Use": ["Usage"],
+      "Assistant Conversations": undefined,
+      Errors: ["Error"],
+      "Finished Work": ["StrutJob", "StrutArtifact", "StrutProposal"],
+    }, "the conversations are read by their turns, not by a type");
+    for (const c of sources.filter((x) => x.attributes["types"])) {
+      assert.match(c.docs!, /^The material is /, `${c.name}: what the source is`);
+      assert.match(c.docs!, /Look for /, `${c.name}: what to look for in it`);
+      assert.ok(c.description && c.docs!.length < 1800, c.name);
+      assert.doesNotMatch(`${c.description} ${c.docs}`, /hive|@<slug>|\bpod\b|workspace|\bbox\b|knowledge_|graph_|\bpages?\b/i, `${c.name}: names nothing one deployment or one agent has, and calls a Concept a Concept`);
+    }
+  });
+
+  it("ships Personal and Organization, each a root of its own set, kept as shipped, and Goals and Recent Events under both", async () => {
+    const read = async (set: ConceptSet) => Promise.all((await readdir(set.dir)).filter((f) => f.endsWith(".md")).sort().map(async (f) => parseConceptFile(f, await readFile(join(set.dir, f), "utf-8"), set.prefix)));
+    const personal = await read(PERSONAL_CONCEPTS);
+    const organization = await read(ORGANIZATION_CONCEPTS);
+    const shared = await read(MEMORY_CONCEPTS);
+    assert.deepEqual([personal, organization, shared].map((l) => l.map((c) => [c.name, c.parents])), [
+      [["Personal", []]],
+      [["Organization", []]],
+      [["Goals", ["Personal", "Organization"]], ["Recent Events", ["Personal", "Organization"]]],
+    ]);
+    for (const root of [...personal, ...organization]) assert.ok(root.docs?.includes("PARENT_OF"), `${root.name} says how to walk it`);
+    for (const c of [...personal, ...organization, ...shared]) {
+      assert.ok(c.description, c.name);
+      assert.ok(c.docs!.length < 1600, `${c.name}: a short page, the tree grows under it`);
+      assert.match(c.docs!, /put back on every\s+start: write under\s+it, never on it\./, c.name);
+      assert.doesNotMatch(`${c.description} ${c.docs}`, /hive|@<slug>|\bpod\b|workspace|\bbox\b|graph_|knowledge_/i, `${c.name}: names nothing one deployment or one agent has`);
+    }
+    for (const set of [PERSONAL_CONCEPTS, ORGANIZATION_CONCEPTS, MEMORY_CONCEPTS]) assert.equal(set.keepEdited, undefined, "the page is strut's; what is learned here is under it");
+  });
+
+  it("a host asks for one root: its sets and its name; none for neither, and both is refused", () => {
+    assert.deepEqual(hostConcepts({ personal: true }), { sets: [STRUT_CONCEPTS, PERSONAL_CONCEPTS, MEMORY_CONCEPTS], root: "Personal" });
+    assert.deepEqual(hostConcepts({ organization: true, personal: false }), { sets: [STRUT_CONCEPTS, ORGANIZATION_CONCEPTS, MEMORY_CONCEPTS], root: "Organization", dream: true });
+    for (const none of [undefined, false, {}, { claims: false }] as const) assert.deepEqual(hostConcepts(none), { sets: [STRUT_CONCEPTS] });
+    // Strut's own server asks for an organization's where its host names no root; a host that embeds strut asks for itself.
+    for (const none of [undefined, {}, { personal: false }] as const) assert.deepEqual(serverConcepts(none, false), { ...none, organization: true });
+    assert.deepEqual(serverConcepts({ claims: false }, false), { claims: false, organization: true });
+    for (const said of [false, { personal: true }, { organization: true }, { organization: false }] as const) assert.equal(serverConcepts(said, false), said);
+    assert.equal(serverConcepts(undefined, true), undefined, "one person's strut (STRUT_SOLO) is no organization");
+    assert.throws(() => hostConcepts({ personal: true, organization: true }), /"personal" and "organization" are both true, and a server has one root/);
   });
 
   it("renders the builder's section: the page, its kinds, and how to open one", () => {
@@ -540,6 +597,83 @@ for (const tb of testBackends()) {
     });
     afterEach(async () => {
       await rm(dir, { recursive: true, force: true });
+    });
+
+    it("Goals and Recent Events attach under whichever root is seeded, with no warning for the other; with neither, each says so", async (t) => {
+      const warned: string[] = [];
+      t.mock.method(console, "warn", (...a: unknown[]) => void warned.push(a.map(String).join(" ")));
+      const alone = byName(await seedConcepts(b, [MEMORY_CONCEPTS]));
+      assert.deepEqual(warned.filter((w) => w.includes("no live Concept")).length, 4, "no root at all: every parent it names is missed");
+      warned.length = 0;
+      for (const [root, set] of [["Personal", PERSONAL_CONCEPTS], ["Organization", ORGANIZATION_CONCEPTS]] as const) {
+        await tb.wipe(b);
+        if (b.kind === "neo4j") await seedStrutDomain(b);
+        for (const boot of ["first", "second"]) {
+          const out = byName(await seedConcepts(b, [set, MEMORY_CONCEPTS]));
+          assert.deepEqual(await children(out[root]!.ref_id!), [out["Goals"]!.ref_id!, out["Recent Events"]!.ref_id!].sort(), `${root}, ${boot} boot`);
+        }
+      }
+      assert.deepEqual(warned, []);
+      assert.equal(alone["Goals"]!.action, "create");
+    });
+
+    it("Goals and Recent Events never attach under a Concept a person made under a root's name, the root this server asked for included", async (t) => {
+      const warned: string[] = [];
+      t.mock.method(console, "warn", (...a: unknown[]) => void warned.push(a.map(String).join(" ")));
+      const theirs = (await b.nodes.write({ type: "Concept", data: { name: "Organization", description: "Who we are", docs: "The charity we volunteer for." } }, "create")).ref_id;
+      for (const boot of ["first", "second"]) {
+        const out = byName(await seedConcepts(b, [PERSONAL_CONCEPTS, MEMORY_CONCEPTS]));
+        assert.deepEqual(await children(out["Personal"]!.ref_id!), [out["Goals"]!.ref_id!, out["Recent Events"]!.ref_id!].sort(), `${boot} boot`);
+        assert.deepEqual(await children(theirs), [], `${boot} boot: theirs has nothing under it`);
+      }
+      assert.deepEqual(warned, [], "a root this server does not seed is no news");
+      // The root it asks for is theirs: skipped, so the two pages have no root of strut's to hang under.
+      const out = byName(await seedConcepts(b, [ORGANIZATION_CONCEPTS, MEMORY_CONCEPTS]));
+      assert.equal(out["Organization"]!.action, "skip");
+      assert.deepEqual(await children(theirs), []);
+      assert.ok(warned.some((w) => w.includes('no live Concept "Organization" to parent "Goals" under')), warned.join("\n"));
+    });
+
+    it("a server that changes roots moves Goals and Recent Events under the new one, and what a person wrote stays where it is", async () => {
+      const personal = byName(await seedConcepts(b, [PERSONAL_CONCEPTS, MEMORY_CONCEPTS]));
+      const [old, goals, events] = [personal["Personal"]!.ref_id!, personal["Goals"]!.ref_id!, personal["Recent Events"]!.ref_id!];
+      /** When each of the two was put under a root, as its link there says. */
+      const dated = async (root: string) => {
+        const { edges } = (await b.tx((tx) => b.edgeEngine.liveEdgesOf(tx, root, "PARENT_OF", true)))!;
+        return Object.fromEntries(edges.filter((e) => e.other === goals || e.other === events).map((e) => [e.other, Number(e.props["date_added_to_graph"] ?? e.props["created_at"])]));
+      };
+      const was = await dated(old);
+      assert.equal(Object.values(was).filter((at) => at > 0).length, 2);
+      await new Promise((r) => setTimeout(r, 5));
+      const own = async (name: string, parent: string) => {
+        const { ref_id } = await b.nodes.write({ type: "Concept", data: { name, docs: name } }, "create");
+        await b.edges.write({ edge: "PARENT_OF", source_ref_id: parent, target_ref_id: ref_id });
+        return ref_id;
+      };
+      const [routine, goal] = [await own("Morning routine", old), await own("Ship the store", goals)];
+      // Goals also sits under a page a person made: theirs to keep.
+      const work = (await b.nodes.write({ type: "Concept", data: { name: "Work", docs: "Mine." } }, "create")).ref_id;
+      await b.edges.write({ edge: "PARENT_OF", source_ref_id: work, target_ref_id: goals });
+      for (const boot of ["first", "second"]) {
+        const out = byName(await seedConcepts(b, [ORGANIZATION_CONCEPTS, MEMORY_CONCEPTS]));
+        assert.deepEqual([out["Goals"]!.ref_id, out["Recent Events"]!.ref_id], [goals, events], "the same two pages");
+        assert.deepEqual(await children(out["Organization"]!.ref_id!), [goals, events].sort(), `${boot} boot`);
+        assert.deepEqual(await children(old), [routine], `${boot} boot: the former root keeps what was written under it, and neither of the two`);
+        assert.deepEqual([await children(goals), await children(work)], [[goal], [goals]]);
+        assert.deepEqual(await dated(out["Organization"]!.ref_id!), was, `${boot} boot: under it since they were under the former one`);
+      }
+      const back = byName(await seedConcepts(b, [PERSONAL_CONCEPTS, MEMORY_CONCEPTS]));
+      assert.deepEqual(await children(old), [routine, goals, events].sort(), "and back again");
+      assert.equal(back["Organization"], undefined);
+    });
+
+    it("says when a package has a page under a name strut ships: its own is not seeded", async (t) => {
+      const warned: string[] = [];
+      t.mock.method(console, "warn", (...a: unknown[]) => void warned.push(a.map(String).join(" ")));
+      await b.nodes.write({ type: "Concept", data: { name: "Organization", docs: "The CRM's organizations.", unique_source_id: "pkg/acme/crm/Organization.md@0123456789ab" } }, "create");
+      const out = byName(await seedConcepts(b, [ORGANIZATION_CONCEPTS, MEMORY_CONCEPTS]));
+      assert.equal(out["Organization"]!.action, "skip");
+      assert.ok(warned.some((w) => w.includes("left 1 Concept(s) another seeder has") && w.includes("Organization (pkg/acme/crm/Organization.md)")), warned.join("\n"));
     });
 
     it("creates the pages and their tree, then keeps them; every boot puts a graph-side edit back to the file's text", async () => {
@@ -886,7 +1020,9 @@ const ladybug = testBackends().find((t) => t.kind === "ladybug")!;
 describe("createStrut with a graph", { skip: ladybug.skip }, () => {
   let b: GraphBackend;
   let workspaceDir: string;
-  const ENV = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"];
+  // A turn's memory is picked by a decision model where one is in reach: never here.
+  const DECIDERS = ["GOOGLE_API_KEY", "TYPESAFE_AI_API_KEY"];
+  const ENV = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", ...DECIDERS];
   let saved: Record<string, string | undefined> = {};
   before(async () => {
     b = await ladybug.open();
@@ -898,6 +1034,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
     await ladybug.wipe(b);
     workspaceDir = await mkdtemp(join(tmpdir(), "strut-concepts-ws-"));
     saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
+    for (const k of DECIDERS) delete process.env[k];
   });
   afterEach(async () => {
     await rm(workspaceDir, { recursive: true, force: true });
@@ -1002,7 +1139,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
     await make({ concepts: false });
     assert.deepEqual(await names(), []);
     const strut = await make();
-    assert.deepEqual(await names(), ["App", "App Grants", "Artifact Design Style", "Asking About Needs", "Assistant Conversations", "Browser", "Dream", "Game", "Installing Packages", "Job", "Journey Tests", "Orchestrator", "Packages", "Peers and Lookups", "Plan", "Problems Found", "Product Development", "Public View", "Recent Apps", "Recent Jobs", "Recent Packages", "Recent Work", "Recent Workflows", "Requirements First", "Secrets", "Testing a Page Change", "User Story Mappings", "Work for People", "Workflow Builder", "Workflow Language"]);
+    assert.deepEqual(await names(), ["App", "App Grants", "App Use", "Artifact Design Style", "Asking About Needs", "Assistant Conversations", "Browser", "Dream", "Errors", "Finished Work", "Game", "Installing Packages", "Job", "Journey Tests", "Orchestrator", "Packages", "Peers and Lookups", "Plan", "Problems Found", "Product Development", "Public View", "Recent Apps", "Recent Jobs", "Recent Packages", "Recent Work", "Recent Workflows", "Requirements First", "Secrets", "Testing a Page Change", "User Story Mappings", "Work for People", "Workflow Builder", "Workflow Language"]);
     // Each Recent Work page keeps the read step it names (`Concept.step`),
     // and context/recent renders the pages under the root from the graph.
     for (const [page, step] of [["Recent Apps", "app/recent"], ["Recent Jobs", "job/recent"], ["Recent Packages", "package/recent"], ["Recent Workflows", "meta/recent-workflows"]] as const) {
@@ -1017,7 +1154,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
   it("concepts: { personal: true } seeds Personal; an agent walks it with context/concept and graph_get, and the run records both reads", async () => {
     const store = new MemoryRunStore();
     const strut = await make({ concepts: { personal: true }, store });
-    assert.deepEqual(await names(), ["App", "App Grants", "Artifact Design Style", "Asking About Needs", "Assistant Conversations", "Browser", "Dream", "Game", "Installing Packages", "Job", "Journey Tests", "Orchestrator", "Packages", "Peers and Lookups", "Personal", "Plan", "Problems Found", "Product Development", "Public View", "Recent Apps", "Recent Jobs", "Recent Packages", "Recent Work", "Recent Workflows", "Requirements First", "Secrets", "Testing a Page Change", "User Story Mappings", "Work for People", "Workflow Builder", "Workflow Language"]);
+    assert.deepEqual(await names(), ["App", "App Grants", "App Use", "Artifact Design Style", "Asking About Needs", "Assistant Conversations", "Browser", "Dream", "Errors", "Finished Work", "Game", "Goals", "Installing Packages", "Job", "Journey Tests", "Orchestrator", "Packages", "Peers and Lookups", "Personal", "Plan", "Problems Found", "Product Development", "Public View", "Recent Apps", "Recent Events", "Recent Jobs", "Recent Packages", "Recent Work", "Recent Workflows", "Requirements First", "Secrets", "Testing a Page Change", "User Story Mappings", "Work for People", "Workflow Builder", "Workflow Language"]);
     const root = (await b.reader.namesLike("Concept", "Personal", 1))[0]!.ref_id;
     // A page the person taught, under the root.
     const cooking = (await b.nodes.write({ type: "Concept", data: { name: "Cooking", description: "How meals are planned", docs: "Plan on Sundays." } })).ref_id;
@@ -1071,36 +1208,61 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
     assert.ok(!system!.includes("open the `Job` Concept: graph/graph-get"), "no tool call to make for the list");
   });
 
-  it("with Personal, the orchestrator's prompt closes with it and the pages under it, with how to open one; without it, nothing of it", async () => {
-    const systems: string[] = [];
+  it("with a root, the assistant's turn and a job's open with it and the Concepts under it, in the prompt and never the system prompt; without one, Recent Work's lists alone", async () => {
+    const { default: agent } = await import("./steps/core/agent.js");
+    type Carry = { text: string; tags: Record<string, string> } | undefined;
+    type Turn = { system: string; prompt: string; tags?: Record<string, string>; carry?: Carry[] };
+    const turns: Turn[] = [];
     const fakeAgent = defineStep({
       type: "agent",
-      input: z.object({ system: z.string() }).passthrough(),
+      input: z.object({ system: z.string(), prompt: z.string() }).passthrough(),
       output: z.any(),
       async run(cfg) {
-        systems.push(cfg.system);
+        turns.push(cfg as unknown as Turn);
         return { result: "ok", object: { text: "ok", artifacts: [] }, steps: 1, usage: {}, cost: 0 };
       },
     });
-    const strut = await make({ concepts: { personal: true }, registry: await createRegistry([fakeAgent]) });
-    const root = (await b.reader.namesLike("Concept", "Personal", 1))[0]!.ref_id;
-    const style = (await b.nodes.write({ type: "Concept", data: { name: "Communication style", description: "Short, plain replies; start a message sent for me with [peel agent].", docs: "Short." } })).ref_id;
-    await b.edges.write({ edge: "PARENT_OF", source_ref_id: root, target_ref_id: style });
-    let res = await strut.run("orchestrator", { prompt: "send hive a test", session: "s-1" });
-    assert.equal(res.status, "success", JSON.stringify(res.error));
-    const system = systems.at(-1)!;
-    const at = system.indexOf('Knowledge on this server — the "Personal" Concept');
-    assert.ok(at > system.indexOf('the "Job" Concept'), "after the kinds of job");
-    assert.ok(system.includes("write under it, never on it"), "the root's own docs: where to write");
-    assert.ok(system.includes("- Communication style — Short, plain replies; start a message sent for me with [peel agent]."), system.slice(at));
-    assert.ok(system.slice(at).includes('graph_graph_get({ node_type: "Concept", name: "<name>", children: "PARENT_OF" })'), "and how to open one");
-    await strut.close();
+    const registry = await createRegistry([fakeAgent]);
+    const both = async (strut: Awaited<ReturnType<typeof make>>): Promise<Turn[]> => {
+      turns.length = 0;
+      for (const [workflow, o] of [["orchestrator", {}], ["job", { job: "job-memory" }]] as const) {
+        const res = await strut.run(workflow, { prompt: "send hive a test", ...(workflow === "orchestrator" ? { session: "s-1" } : {}) }, o);
+        assert.equal(res.status, "success", JSON.stringify(res.error));
+      }
+      await strut.close();
+      return [...turns];
+    };
+    for (const [root, concepts] of [["Personal", { personal: true }], ["Organization", { organization: true }]] as const) {
+      await ladybug.wipe(b);
+      const strut = await make({ concepts, registry });
+      const ref = (await b.reader.namesLike("Concept", root, 1))[0]!.ref_id;
+      const style = (await b.nodes.write({ type: "Concept", data: { name: "Communication style", description: "Short, plain replies; start a message sent for me with [peel agent].", docs: "Short." } })).ref_id;
+      await b.edges.write({ edge: "PARENT_OF", source_ref_id: ref, target_ref_id: style });
+      for (const turn of await both(strut)) {
+        assert.ok(turn.prompt.startsWith(`[Memory: this server's notes, not the person's words]\nWhat the people here are working toward, and what happened lately`), turn.prompt.slice(0, 200));
+        const section = turn.prompt.slice(0, turn.prompt.indexOf("[end of Memory]\n\n"));
+        assert.match(section, /write under it, never on it/, "the root's own docs: where to write");
+        for (const line of ["- Communication style — Short, plain replies; start a message sent for me with [peel agent].", "- Goals — ", "- Recent Events — "]) assert.ok(section.includes(line), section);
+        assert.ok(section.includes(`Under "${root}":`) && !/\bkinds?\b of request|OPEN ITS CONCEPT/.test(section), "in its own words, not a page of instructions'");
+        assert.equal(turn.tags!["picked"], "", "no decision model in reach: the root alone");
+        assert.ok(turn.prompt.endsWith("send hive a test"), "the message last");
+        assert.ok(!turn.system.includes("What the people here are working toward"), "never in the system prompt, which a thread keeps from its first turn");
+        assert.match(turn.tags!["memory"]!, /^[0-9a-f]{16}$/, "kept on the turn: what the next one's step reads back");
+        // What a compaction of this turn carries over: the whole section, as the real step takes it.
+        const carry = (agent.input as z.ZodType<{ carry?: Carry[] }>).parse(turn).carry!;
+        assert.deepEqual(carry.filter((c) => c?.text).map((c) => c!.tags), [{ memory: turn.tags!["memory"]!, lists: turn.tags!["lists"]!, picked: "" }]);
+        assert.ok(section.includes("\nRecent Work:\n") && turn.prompt.includes(carry[0]!.text), section);
+      }
+    }
 
-    const plain = await make({ registry: await createRegistry([fakeAgent]) });
-    res = await plain.run("orchestrator", { prompt: "send hive a test", session: "s-2" });
-    assert.equal(res.status, "success", JSON.stringify(res.error));
-    assert.ok(!systems.at(-1)!.includes('the "Personal" Concept'), "a host without Personal: not in the prompt, even with the page in the graph");
-    await plain.close();
+    for (const turn of await both(await make({ registry }))) {
+      assert.ok(turn.prompt.startsWith("[Memory: this server's notes, not the person's words]\nRecent Work:\n") && turn.prompt.endsWith("send hive a test"), turn.prompt.slice(0, 200));
+      assert.ok(!/What the people here are working toward|Under "/.test(turn.prompt + turn.system), "a host that asks for no root: nothing of one, even with the page in the graph");
+      assert.deepEqual([turn.tags!["memory"], turn.tags!["picked"], turn.tags!["recent"]], ["", "", ""]);
+      const carry = (agent.input as z.ZodType<{ carry?: Carry[] }>).parse(turn).carry!;
+      assert.deepEqual(carry.filter((c) => c?.text).map((c) => c!.tags), [{ lists: turn.tags!["lists"]! }], "the lists alone are carried over");
+    }
+    await assert.rejects(make({ concepts: { personal: true, organization: true } }), /a server has one root/);
   });
 
   it("a page under Orchestrator reaches the assistant: listed right after its rules, before the mechanics", async () => {

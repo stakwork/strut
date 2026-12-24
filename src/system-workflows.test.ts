@@ -7,7 +7,8 @@ import { createRegistry } from "./steps/registry.js";
 import { validateWorkflowYaml } from "./validate.js";
 import { WorkspaceManager, flowFromYaml } from "./workspace.js";
 import { createStrut } from "./createStrut.js";
-import { MemoryRunStore } from "./store.js";
+import { createAutomations } from "./scheduler.js";
+import { FileRunStore, MemoryRunStore } from "./store.js";
 import { SYSTEM_DIR, installSystemWorkflow, installSystemWorkflows, isSystemWorkflow, shippedVersionLabel } from "./system-workflows.js";
 
 const yamlV = (n: number) => `name: sys\ndescription: A system workflow.\nsteps:\n  - id: out\n    type: pack\n    config: { n: ${n} }\n`;
@@ -67,7 +68,7 @@ describe("system workflows", () => {
   it("an older shipped version moves forward; the automation's enabled flag and trigger are left alone", async () => {
     await installSystemWorkflow(ws, "sys", yamlV(1), automationJson);
     const [a] = (await ws.getWorkflowMetadata("sys"))!.automations!;
-    const mine = { ...a!, enabled: true, trigger: { ...a!.trigger, at: ["08:00"] } as typeof a.trigger };
+    const mine = { ...a!, enabled: true, trigger: { ...a!.trigger, at: ["08:00"] } as typeof a.trigger, setBy: "person" as const };
     await ws.setWorkflowAutomations("sys", [mine]);
 
     const r = await installSystemWorkflow(ws, "sys", yamlV(2), automationJson);
@@ -97,7 +98,7 @@ describe("system workflows", () => {
     const renamed = { ...automationJson, name: "Merge duplicates", formerNames: ["Tidy memory"] };
     await installSystemWorkflow(ws, "sys", yamlV(1), { ...automationJson, name: "Tidy memory" });
     const [a] = (await ws.getWorkflowMetadata("sys"))!.automations!;
-    const mine = { ...a!, enabled: true, trigger: { ...a!.trigger, at: ["08:00"] } as typeof a.trigger };
+    const mine = { ...a!, enabled: true, trigger: { ...a!.trigger, at: ["08:00"] } as typeof a.trigger, setBy: "person" as const };
     await ws.setWorkflowAutomations("sys", [mine]);
 
     await installSystemWorkflow(ws, "sys", yamlV(1), renamed);
@@ -119,6 +120,79 @@ describe("system workflows", () => {
     assert.equal(after!.id, r.automation);
     assert.notEqual(after!.id, before!.id);
     assert.equal(after!.enabled, false);
+  });
+
+  it("one that is on by default is made on, and off again where it no longer is; a person's change is the last word, and one they deleted comes back off", async () => {
+    const dream = async () => (await ws.getWorkflowMetadata("sys"))!.automations![0]!;
+    const install = (on: boolean) => installSystemWorkflow(ws, "sys", yamlV(1), automationJson, { on, store: new MemoryRunStore() });
+    const made = await install(true);
+    assert.deepEqual([(await dream()).enabled, (await dream()).setBy, made.on], [true, "strut", true]);
+    assert.equal((await install(true)).automation, undefined, "nothing done, nothing said");
+    assert.deepEqual([(await install(false)).on, (await dream()).enabled], [false, false]);
+    assert.deepEqual([(await install(true)).on, (await dream()).enabled], [true, true]);
+
+    const autos = createAutomations({ workspace: ws, store: new MemoryRunStore(), isInFlight: () => false, launch: () => "r" });
+    assert.ok("ok" in (await autos.update("sys", (await dream()).id, { enabled: false })));
+    await install(true);
+    assert.deepEqual([(await dream()).enabled, (await dream()).setBy], [false, "person"]);
+    // On, at their own hour: strut switches it off no more than on.
+    const theirs = { type: "schedule" as const, every: "day" as const, at: ["08:00"], tz: "UTC" };
+    await autos.update("sys", (await dream()).id, { enabled: true, trigger: theirs });
+    await install(false);
+    assert.deepEqual([(await dream()).enabled, (await dream()).trigger], [true, theirs]);
+
+    await autos.remove("sys", (await dream()).id);
+    for (let i = 0; i < 2; i++) {
+      await install(true);
+      assert.deepEqual([(await dream()).enabled, (await dream()).setBy], [false, "person"]);
+    }
+  });
+
+  it("one from before strut kept who set it is switched on only when nothing on record shows a person's hand", async () => {
+    await installSystemWorkflow(ws, "sys", yamlV(1), automationJson);
+    const { setBy: _, ...before } = (await ws.getWorkflowMetadata("sys"))!.automations![0]!;
+    let n = 0;
+    /** A run of the automation `id`: over, its log evicted since, or dead with its process. */
+    const ran = (id: string, over: boolean) => async (s: FileRunStore) => {
+      await s.append("sys", "1-a", { ts: "2026-12-01T00:00:00.000Z", runId: "1-a", path: "sys", type: "run.start", automation: { id } } as never);
+      if (!over) return;
+      await s.finalize("sys", "1-a", { runId: "1-a", workflow: "sys", status: "error", startedAt: "2026-12-01T00:00:00.000Z", finishedAt: "2026-12-01T00:00:01.000Z", automation: { id } } as never);
+      await s.evictRun("sys", "1-a");
+      assert.deepEqual(await s.getRunEvents("sys", "1-a"), []);
+    };
+    /** What it is after an update: `did`, what happened to it; `runs`, what ran. */
+    const after = async (did: object = {}, runs?: (s: FileRunStore) => Promise<unknown>, more: object[] = []) => {
+      const store = new FileRunStore(join(dir, `runs-${n++}`));
+      await runs?.(store);
+      await ws.setWorkflowAutomations("sys", [{ ...before, ...did }, ...more] as never);
+      await installSystemWorkflow(ws, "sys", yamlV(2), automationJson, { on: true, store });
+      const [a] = (await ws.getWorkflowMetadata("sys"))!.automations!;
+      return [a!.enabled, a!.setBy];
+    };
+    assert.deepEqual(await after(), [true, "strut"]);
+    assert.deepEqual(await after({}, ran("a-other", true)), [true, "strut"], "a run by hand is not the schedule's");
+    const theirs = [false, "person"];
+    assert.deepEqual(await after({}, ran(before.id, true)), theirs, "it fired, so it was on");
+    assert.deepEqual(await after({}, ran(before.id, false)), theirs, "and died with its process");
+    assert.deepEqual(await after({ trigger: { ...before.trigger, at: ["08:00"] } }), theirs);
+    assert.deepEqual(await after({ input: { review: true } }), theirs);
+    assert.deepEqual(await after({ name: "Mine" }), theirs);
+    assert.deepEqual(await after({}, undefined, [{ ...before, id: "a-second", name: "Second", enabled: true }]), theirs, "one of their own beside it");
+    assert.deepEqual(await after({ enabled: true }), [true, "person"]);
+
+    // One strut has since given another rhythm: as it was shipped then is untouched too, and takes the new one.
+    const hourly = { ...automationJson, trigger: { every: "interval", minutes: 60 }, formerTriggers: [automationJson.trigger] };
+    for (const [did, was] of [[{}, "strut"], [{ trigger: { ...before.trigger, at: ["08:00"] } }, "person"]] as const) {
+      await ws.setWorkflowAutomations("sys", [{ ...before, ...did } as never]);
+      for (let i = 0; i < 2; i++) await installSystemWorkflow(ws, "sys", yamlV(2), hourly, { on: true, store: new MemoryRunStore() });
+      const [a] = (await ws.getWorkflowMetadata("sys"))!.automations!;
+      assert.deepEqual([a!.enabled, a!.setBy, a!.trigger.every], was === "strut" ? [true, "strut", "interval"] : [false, "person", "day"]);
+    }
+
+    // Not on by default here: nothing to decide, and nothing written.
+    await ws.setWorkflowAutomations("sys", [before]);
+    await installSystemWorkflow(ws, "sys", yamlV(2), automationJson, { store: new MemoryRunStore() });
+    assert.deepEqual((await ws.getWorkflowMetadata("sys"))!.automations, [before]);
   });
 
   it("a same-named workflow strut never shipped is the user's own and is left alone", async () => {

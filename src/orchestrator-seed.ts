@@ -1,5 +1,4 @@
 import { readFile } from "node:fs/promises";
-import yaml from "js-yaml";
 import { parseConceptFile } from "./concept-seed.js";
 import type { WorkspaceStore } from "./workspace.js";
 import { templateWithDelta, type JobSeedOptions } from "./job-seed.js";
@@ -29,10 +28,6 @@ import { idProblem } from "./session-store.js";
  * first host: it adds sphinx/*, calendar/* and its automation steps.
  */
 export type OrchestratorSeedOptions = JobSeedOptions & {
-  /** The root of the person's own pages, closing the prompt with the
-   *  pages under it (`params.personalConcept`); createStrut names
-   *  `Personal` when it seeds that root (`concepts: { personal: true }`). */
-  personalConcept?: string;
   /** Strut wakes a conversation when a job it started ends (src/wake.ts,
    *  plans/jamie-app.md §1): one more turn whose prompt is the template's
    *  `params.wake`. `false` turns it off, for a host that still wakes
@@ -72,9 +67,7 @@ export async function orchestratorRules(): Promise<string> {
 
 /** The `orchestrator` template with the host's delta applied. */
 export async function orchestratorWorkflowYaml(opts?: OrchestratorSeedOptions): Promise<string> {
-  const doc = yaml.load(await templateWithDelta(ORCHESTRATOR_YAML, opts)) as { params: Record<string, unknown> };
-  if (opts?.personalConcept) doc.params["personalConcept"] = opts.personalConcept;
-  return yaml.dump(doc, { lineWidth: -1, noRefs: true });
+  return templateWithDelta(ORCHESTRATOR_YAML, opts);
 }
 
 /**

@@ -92,7 +92,7 @@ export async function caseFromJob(
 const PAGE_READS = new Set(["context_concept", "context_memory", "graph_graph_get", "graph_graph_get_batched"]);
 const toolName = (stepType: string) => stepType.replace(/^tool:/, "").replace(/[/-]/g, "_");
 const readsPage = (stepType: string) => PAGE_READS.has(toolName(stepType));
-/** `context/memory` (no step yet: it comes with stakwork/strut#1456) reports its root first, then the pages picked for that one message. */
+/** `context/memory` reports its root first, then the pages picked for that one message. */
 const isPicked = (n: { by: string; nth: number }) => toolName(n.by) === "context_memory" && n.nth > 0;
 
 /** Each node a log's steps reported, with the step's type and its place among that step's. */

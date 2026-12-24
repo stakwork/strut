@@ -97,11 +97,17 @@ function CycleCard({ cycle, parentsOf, showTree, only }: { cycle: DreamCycle; pa
         <ul className="space-y-2.5">
           {lessons.map((l, i) => (
             <li key={`${l.session}-${l.turn}-${i}`} className="space-y-0.5 text-sm" data-testid="cycle-lesson">
-              <p className="break-words italic text-muted-foreground">“{readableText(l.said)}”</p>
-              <p className="break-words">
-                <span className="text-xs text-muted-foreground">Claim on {l.concept}: </span>
-                {readableText(l.claim)}
-              </p>
+              {l.said ? (
+                <p className="break-words italic text-muted-foreground">“{readableText(l.said)}”</p>
+              ) : (
+                l.happened && <p className="break-words text-muted-foreground">{readableText(l.happened)}</p>
+              )}
+              {l.claim && (
+                <p className="break-words">
+                  <span className="text-xs text-muted-foreground">Claim on {l.concept}: </span>
+                  {readableText(l.claim)}
+                </p>
+              )}
               {l.change && (
                 <p className="break-words">
                   <span className="text-xs text-muted-foreground">{cycle.review ? "Proposed: " : "Changed: "}</span>

@@ -1011,6 +1011,9 @@ describe("strut/knowledge: what the dream learned, cycle by cycle", () => {
     assert.equal(cycleWords(cycle("1", { lessons: [lesson("A"), lesson("B")], turns: 14 })), "2 lessons · 14 turns read");
     assert.equal(cycleWords(cycle("1", { turns: 1, more: true })), "nothing learned · 1 turn read, more waiting");
     assert.equal(cycleWords(cycle("1", { status: "error", turns: 0 })), "it did not finish");
+    // What it read of the graph, beside the turns or alone.
+    assert.equal(cycleWords(cycle("1", { lessons: [lesson("A")], turns: 2, changes: 3 })), "1 lesson · 2 turns and 3 records read");
+    assert.equal(cycleWords(cycle("1", { turns: 0, changes: 1 })), "nothing learned · 1 record read");
     assert.equal(cyclesUnavailable("knowledge/cycles is an admin's: only strut's own page, shown to an admin of this server, reads what the dream learned"), null);
     assert.equal(
       cyclesUnavailable('knowledge/cycles: this caller may not read "private", where the Concept tree is kept'),

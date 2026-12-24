@@ -36,6 +36,8 @@ const GRAPH_WRITES = new Set([
   "graph/move-node",
   "graph/restore-node",
 ]);
+/** The step whose Concepts a package is offered. Not `context/memory`: what
+ *  a server remembers is its own, and is never offered to anyone else. */
 const CONCEPT_STEP = "context/concept";
 
 /** How many successful runs of a workflow are read, and how many run ids

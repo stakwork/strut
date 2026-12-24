@@ -64,8 +64,9 @@ const CHANGES: Record<string, string> = {
   "graph/delete-node": "ref_id",
   // A page added under another: the parent's.
   "graph/create-triplet": "source_ref_id",
-  // The dream's own two (plans/concept-evals.md item e): the same inputs.
+  // The dream's own (plans/concept-evals.md item e): the same inputs.
   "knowledge/edit-page": "ref_id",
+  "knowledge/delete-page": "ref_id",
   "knowledge/add-page": "source_ref_id",
 };
 

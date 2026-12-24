@@ -2,6 +2,7 @@ import { z } from "zod";
 import { defineStep } from "../../../core.js";
 import { requireAuthoring } from "./_shared.js";
 import { claimsArgSchema } from "../../../claims-schemas.js";
+import { publishedFrom } from "../../../workspace.js";
 
 export default defineStep({
   type: "meta/create-step",
@@ -21,6 +22,6 @@ export default defineStep({
   }),
   output: z.any(),
   async run(cfg, ctx) {
-    return requireAuthoring(ctx.services).createStep(cfg.name, cfg.code, cfg.description, cfg.claims);
+    return requireAuthoring(ctx.services).createStep(cfg.name, cfg.code, cfg.description, cfg.claims, publishedFrom(ctx));
   },
 });

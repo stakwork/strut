@@ -9,8 +9,8 @@ import { seededMeta, type ConceptSources } from "./concept-sources.js";
 import { CONCEPT_TYPE } from "./graph/seed-types.js";
 
 /** How a run touched a Concept, strongest first: edited it (a proposed
- *  change), opened it, listed its neighbours, was given it (`context/concept`,
- *  the page every turn is handed), or saw it in search results. */
+ *  change), opened it, listed its neighbours, was given it (`context/concept`
+ *  and `context/memory`, the pages every turn is handed), or saw it in search results. */
 export type ConceptUse = "proposed" | "opened" | "neighbors" | "injected" | "searched";
 
 const ORDER: Record<ConceptUse, number> = { proposed: 0, opened: 1, neighbors: 2, injected: 3, searched: 4 };
@@ -59,7 +59,7 @@ export function conceptUse(stepType: string): ConceptUse {
   const tool = stepType.replace(/^tool:/, "").toLowerCase();
   const norm = tool.replace(/[/-]/g, "_");
   if (WRITE_RE.test(tool) || norm === "knowledge_add_page") return "proposed";
-  if (norm.endsWith("_concept")) return "injected";
+  if (norm.endsWith("_concept") || norm === "context_memory") return "injected";
   if (norm.includes("neighbor") || norm.includes("edges")) return "neighbors";
   if (SEARCH_RE.test(tool) || norm === "graph_find") return "searched";
   return "opened";

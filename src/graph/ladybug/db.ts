@@ -34,7 +34,7 @@
  * and the next statement would run auto-commit), so a transaction that saw
  * one error refuses every later statement with that error.
  */
-import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { GraphTx, Params, Row } from "../engine.js";
 import { EDGE_COLUMNS, EDGE_CORE_COLUMNS, LADYBUG_EDGE_TYPES, edgeColumnsOf, nodeColumns, type ColumnType } from "./registry.js";
@@ -445,37 +445,32 @@ async function seedOnce(read: Query, write: Query): Promise<void> {
   }
 }
 
-/** After an exit without `close()` Ladybug replays its WAL but not the FTS
- *  index: a later SET or DELETE of an older node fails "FTS index 'node_fts'
- *  is inconsistent". A SET of every node, rolled back, finds that (a LIMIT
- *  would miss it: only nodes written before the kill are affected), and the
- *  index, being derived data, is dropped and built again. It costs a rewrite
- *  of every node, so it runs when a WAL was left (an unclean exit) and once
- *  per file otherwise, for files an older build left broken. A check that
- *  fails any other way is skipped: it never keeps a healthy file from opening. */
-async function rebuildBrokenFts(read: Query, write: Query, unclean: boolean): Promise<void> {
-  const marker = "fts-probed";
-  const probed = (await read("MATCH (m:Migration {migration_id: $id}) RETURN count(m) AS c", { id: marker }))[0]?.["c"];
-  if (!unclean && Number(probed) > 0) return;
-  let broken = false;
-  try {
-    await write("BEGIN TRANSACTION");
-    await write("MATCH (n:Node) SET n.title = n.title");
-  } catch (err) {
-    const why = err instanceof Error ? err.message : String(err);
-    if (!/FTS index '[^']*' is inconsistent/.test(why)) return console.warn(`[graph] full-text index check skipped: ${why.split("\n")[0]}`);
-    broken = true;
-  } finally {
-    await write("ROLLBACK").catch(() => undefined);
+/** After an exit without `close()` Ladybug replays its WAL, but of the FTS
+ *  index only what is new: a node changed or deleted since the last
+ *  checkpoint stays indexed as it was. Search then answers with the old
+ *  text, and a later write to such a node may fail "FTS index 'node_fts' is
+ *  inconsistent". No cheap check finds every such index (a SET of every node
+ *  passes while a word's count is only too low), and the index is derived
+ *  data, so it is dropped here and `openFresh` builds it again: after every
+ *  unclean exit, and once per file for those an older build left broken.
+ *  True when the file is to be stamped once the index is built. */
+export const FTS_REBUILT_MIGRATION = "fts_rebuilt_v1";
+
+async function dropStaleFts(read: Query, write: Query, unclean: boolean): Promise<boolean> {
+  const stamped = Number((await read("MATCH (m:Migration {migration_id: $id}) RETURN count(m) AS c", { id: FTS_REBUILT_MIGRATION }))[0]?.["c"]) > 0;
+  if (!unclean && stamped) return false;
+  if ((await read("CALL SHOW_INDEXES() RETURN index_name")).some((r) => r["index_name"] === "node_fts")) {
+    console.warn(`[graph] building the full-text index again${unclean ? ": the last exit was not clean" : ", once for this file"}`);
+    await write("CALL DROP_FTS_INDEX('Node', 'node_fts')");
   }
-  if (broken) {
-    console.warn("[graph] the full-text index did not survive the last exit; building it again");
-    const [name, call] = indexCalls().find(([n]) => n === "node_fts")!;
-    await write(`CALL DROP_FTS_INDEX('Node', '${name}')`);
-    await write(call);
-  }
-  await write("MERGE (m:Migration {migration_id: $id}) ON CREATE SET m.executed_at = $now", { id: marker, now: Date.now() });
+  return !stamped;
 }
+
+/** Beside the file from an unclean open until its full-text index is built
+ *  again. The WAL cannot say it: a kill during a checkpoint leaves it as
+ *  `.wal.checkpoint`, which the engine folds into the file at the first
+ *  query, so an open that then died would leave nothing to see. */
+const ftsStalePath = (path: string): string => `${path}.fts-stale`;
 
 let shuttingDown = false;
 /** Closes in flight, so a shutdown waits for a `close()` someone else began. */
@@ -701,9 +696,11 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
   // A WAL left beside a file that is gone fails every query on the new
   // file ("Database ID … does not match"): it belongs to nothing now.
   if (!existsSync(path) && existsSync(`${path}.wal`)) rmSync(`${path}.wal`, { force: true });
-  // A WAL still here means the last process did not close the file.
-  const unclean = existsSync(`${path}.wal`);
   const existed = existsSync(path);
+  // A WAL still here means the last process did not close the file.
+  const ftsStale = ftsStalePath(path);
+  const unclean = [`${path}.wal`, `${path}.wal.checkpoint`, ftsStale].some((f) => existsSync(f));
+  if (unclean) writeFileSync(ftsStale, "", { mode: 0o600 });
 
   const lbug = await loadLadybug();
   const db = new lbug.Database(path, 0, true, false, ladybugMaxDbSize());
@@ -762,6 +759,8 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
       }
     }
     for (const ddl of [...ddlStatements(), ...MIGRATIONS]) await write(ddl);
+    // Before the migrations: they write to nodes a stale index fails on.
+    const stampFts = await dropStaleFts(read, write, unclean);
     await renameCoreColumns(read, write);
     await addSchemaRuleColumns(read, write);
     await moveToNamespaces(read, write);
@@ -770,7 +769,8 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
     await searchTextOneLine(read, write);
     const have = new Set((await read(`CALL SHOW_INDEXES() RETURN index_name`)).map((r) => String(r["index_name"]))); // `_PK` rows included; harmless
     for (const [name, call] of indexCalls()) if (!have.has(name)) await write(call);
-    await rebuildBrokenFts(read, write, unclean);
+    if (stampFts) await write("MERGE (m:Migration {migration_id: $id}) ON CREATE SET m.executed_at = $now", { id: FTS_REBUILT_MIGRATION, now: Date.now() });
+    rmSync(ftsStale, { force: true });
     await seedOnce(read, write);
 
     let queue: Promise<unknown> = Promise.resolve();

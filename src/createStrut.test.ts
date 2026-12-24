@@ -773,12 +773,14 @@ describe("createStrut", () => {
       strut.app.request(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     assert.equal((await post("/workflows", { name: "src-flow", steps, source: "ui" })).status, 201);
     assert.equal((await post("/workflows/src-flow", { version: "v2", steps: [...steps, { id: "h", type: "log", config: { message: "x" } }] })).status, 201);
-    assert.equal((await post("/workflows/src-flow", { version: "v3", steps, source: "seed" })).status, 201);
+    assert.equal((await post("/workflows/src-flow", { version: "v3", steps: [...steps, { id: "h", type: "log", config: { message: "y" } }], source: "seed" })).status, 201);
+    // v1's content under another label is still what the UI published.
+    assert.equal((await post("/workflows/src-flow", { version: "v4", steps })).status, 201);
     const body = (await (await strut.app.request("/workflows/src-flow/versions")).json()) as {
       versions: Array<{ version: string; source?: string }>;
     };
     const by = Object.fromEntries(body.versions.map((v) => [v.version, v.source]));
-    assert.deepEqual(by, { v1: "ui", v2: "api", v3: "api" });
+    assert.deepEqual(by, { v1: "ui", v2: "api", v3: "api", v4: "ui" });
   });
 
   it("returns a declared input block from the flow endpoint and validates runs against it", async () => {

@@ -43,6 +43,6 @@ export default defineStep({
     const publisher = name
       ? { name: `${name}/…`, what: `this server's publisher name: a new package is named under it (${name}/<package>/<item>)` }
       : { name: "no publisher name", what: "this server has none yet: an admin names it (Publishing) before a package is released here" };
-    return { items: [...(ctx.services?.packages?.publisherName ? [publisher] : []), ...rows.map((r) => r.item)] };
+    return { total: rows.length, items: [...(ctx.services?.packages?.publisherName ? [publisher] : []), ...rows.map((r) => r.item)] };
   },
 });

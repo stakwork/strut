@@ -31,7 +31,7 @@ import {
 } from "./chat-store.js";
 import { CHAT_RETAIN, cachedSystem, compactAtFromEnv, compactionMessage, overMark, resultCapChars, summarize } from "./compaction.js";
 import { createDrain, DrainingError, parseDrainBody } from "./drain.js";
-import { assertWorkflowEnabled, workflowDisabled, FileWorkspaceStore, claimsBlockOf, readClaimsBlock, versionLabelOrder, type PublishOptions, type WorkspaceStore } from "./workspace.js";
+import { assertWorkflowEnabled, workflowDisabled, FileWorkspaceStore, claimsBlockOf, provenance, publishedBy, readClaimsBlock, versionLabelOrder, type PublishedBy, type PublishOptions, type WorkspaceStore } from "./workspace.js";
 import type { InputBlock } from "./input-block.js";
 import { buildRegistry, resolveStep } from "./steps/registry.js";
 import { GraphWorkspaceStore } from "./graph/workspace-store.js";
@@ -113,7 +113,7 @@ import { RUN_GET_MAX_WAIT_MS, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LI
 import { blankSecrets, launchedBy, runSecrets, secretsReader } from "./run-secrets.js";
 import type { AppManifest } from "./apps/manifest.js";
 import type { GraphReader } from "./graph/search.js";
-import { isFirstParty, type AppRef, type PublicVia, type PreparedJob, type StartedBy, type WakeMark } from "./core.js";
+import { isFirstParty, knowsActor, type AppRef, type PublicVia, type PreparedJob, type StartedBy, type WakeMark } from "./core.js";
 import { WAKE_MAX, artifactsOf, createWakes, parseWakeDoor, replyOf, unmarked, type WakeEnd, type WakeOutcome } from "./wake.js";
 import { createConversations, isConversationFlow, outsideConversations, type ConversationStart, type ConversationViewer } from "./conversations.js";
 import { createVerifier, type Verifier, type VerifyResult } from "./verify.js";
@@ -131,7 +131,7 @@ import { ACTOR_SECRETS_FILE, actorSecretStore, connectRefresher, isValidProvider
 import { packageJobGrants, seedJobWorkflow, strutGrantProblem, withJobGrants, type JobSeedOptions } from "./job-seed.js";
 import { installedSchedules } from "./packages/schedules.js";
 import { eventMatches, installedTriggers, jobEndedInput, matches, ON_CHAIN_MAX, payoutMatches, payoutPaidInput, type EventBy, type InstalledTrigger, type PaidPayout } from "./packages/on.js";
-import { conceptFiles, findConcept, PERSONAL_CONCEPTS, PERSONAL_ROOT, STRUT_CONCEPTS, seedConcepts, type ConceptFiles } from "./concept-seed.js";
+import { conceptFiles, findConcept, hostConcepts, seedConcepts, SHIPPED_CONCEPTS, STRUT_CONCEPTS, type ConceptFiles } from "./concept-seed.js";
 import { builderSystem } from "./ai/builder-system.js";
 import { ORCHESTRATOR_WORKFLOW, seedOrchestratorWorkflow, type OrchestratorSeedOptions } from "./orchestrator-seed.js";
 import { seedBuilderWorkflow, type BuilderSeedOptions } from "./builder-seed.js";
@@ -214,8 +214,9 @@ import { createConceptSources, DEV_CONCEPTS_ENV, devConcepts, type ConceptSource
 import { graphFor, graphView, mayQueryRaw, sealedHeldBy, readerFor, listFor, type GraphReaders, type PrivateDomains } from "./graph/scope.js";
 import { isStrutType } from "./graph/strut-schemas.js";
 import { createUsagePass } from "./usage.js";
-import { backfillPeople, projectChatOnce, projectProposalOnce, projectRunOnce, type ConversationReader } from "./graph/projector.js";
-import { createGraphChangeFeed, GRAPH_FEED_READ_MAX, type NodeValues, type OnWrites } from "./graph-writes.js";
+import { CRASH_KEY, noteChecks, noteCrash, noteUse, type ChecksRead } from "./graph/errors.js";
+import { backfillPeople, jobNodeRef, projectChatOnce, projectProposalOnce, projectRunOnce, type ConversationReader } from "./graph/projector.js";
+import { createGraphChangeFeed, GRAPH_FEED_READ_MAX, type NodeValues, type OnWrites, type WriteBy } from "./graph-writes.js";
 import { bindNodeFiles, nodeFilesCapability, nodeFileStore } from "./node-files.js";
 // No runtime graph dependency in here either (type-only imports inside).
 import type { ClaimsReader } from "./graph/claims.js";
@@ -645,11 +646,16 @@ export interface StrutOptions<TServices = unknown> {
    *  graph. A host seeds its own pages under them with
    *  `seedConcepts` once this returned. `false` seeds nothing.
    *  `{ personal: true }` also seeds `Personal`, the root of a person's
-   *  own knowledge (`PERSONAL_CONCEPTS`), for a host whose graph is one
-   *  person's. `{ claims: false }` seeds the pages without the claims and
+   *  own knowledge, for a host whose graph is one person's;
+   *  `{ organization: true }` seeds `Organization` instead, for a server
+   *  that serves one (what strut's own server asks for when its host names no
+   *  root: src/server.ts). Either brings `Goals` and `Recent Events` under it,
+   *  and the assistant and its jobs are handed that root (`context/memory`);
+   *  with an organization's the dream is on until a person switches it off.
+   *  Both at once is refused. `{ claims: false }` seeds the pages without the claims and
    *  cases their files carry (src/trials.ts): the checks of strut's own
    *  pages are not recorded, so nothing judges work against them. */
-  concepts?: false | { personal?: boolean; claims?: boolean };
+  concepts?: false | { personal?: boolean; organization?: boolean; claims?: boolean };
   /** The `orchestrator` workflow strut ships (`src/orchestrator-seed.ts`):
    *  one conversation turn that answers with its tools and starts jobs
    *  detached. Seeded as `job` is, with the same host delta (`{ tools,
@@ -1235,6 +1241,10 @@ export async function createStrut<TServices = unknown>(
   // first, so a bad value fails the boot before anything opens; installed
   // once the boot is done.
   const bootPackages = [...parseBootPackagesEnv(bootEnv()["STRUT_PACKAGES"]), ...checkBootPackages(opts.packages ?? [])];
+  // The Concept pages the host asks for, and the root of the memory its
+  // agents are handed (src/concept-seed.ts): two roots fail the boot.
+  const { sets: conceptSets, root: memoryRoot, dream } = hostConcepts(opts.concepts);
+  const memory = memoryRoot ? { memoryConcept: memoryRoot } : {};
   // The package this box SERVES (src/packages/serve.ts), checked as early.
   const serveRef = serveRefOf(opts.serve, bootEnv());
   // Who a public request is from: the socket's peer, or `x-forwarded-for`
@@ -1297,11 +1307,18 @@ export async function createStrut<TServices = unknown>(
   // written through this store, whoever writes it — the apps capability, a
   // seed, a package install.
   const appVersions = appManifests();
+  // When a use of each app version was last told (`appMonitor`, below).
+  const appUsedAt = new Map<string, number>();
+  const appWritten = (name: string): void => {
+    appVersions.forget(name);
+    // Another version may be live: the next use of any says which people are on.
+    for (const key of appUsedAt.keys()) if (key.startsWith(`${name}@`)) appUsedAt.delete(key);
+  };
   /** Before a person's write to an item of a package followed on Released:
    *  the move to its latest (package-homes Decided 24). Set with the
    *  subscriptions, below. */
   let beforeEdit: BeforeEdit | undefined;
-  const workspace: WorkspaceStore = latestFirst(watchAppWrites(history ? history.watch(baseWorkspace) : baseWorkspace, appVersions.forget), () => beforeEdit);
+  const workspace: WorkspaceStore = latestFirst(watchAppWrites(history ? history.watch(baseWorkspace) : baseWorkspace, appWritten), () => beforeEdit);
   /** `fn` as one commit under its own cause (an install, an uninstall). */
   const recorded = <T,>(fn: () => Promise<T>, touchOf: (r: T | undefined) => HistoryTouch): Promise<T> => (history ? history.hold(fn, touchOf) : fn());
   const store: RunStore = opts.store ?? (fileBacked ? new FileRunStore(dataDir) : new MemoryRunStore());
@@ -1395,7 +1412,7 @@ export async function createStrut<TServices = unknown>(
   // or the dream; a change to one is a proposal into its checkout — strut's
   // own in dev mode (STRUT_DEV_CONCEPTS=1, strut run from a git checkout),
   // or a package opened here as a repo — and skipped where there is none.
-  const devSets = graph && opts.concepts !== false ? await devConcepts([STRUT_CONCEPTS, PERSONAL_CONCEPTS]) : undefined;
+  const devSets = graph && opts.concepts !== false ? await devConcepts(SHIPPED_CONCEPTS) : undefined;
   if (devSets && "sets" in devSets) console.log(`[concepts] dev: a change to strut's own pages is proposed into ${STRUT_CONCEPTS.dir} (${DEV_CONCEPTS_ENV}=1)`);
   else if (devSets && bootEnv()[DEV_CONCEPTS_ENV] === "1") console.log(`[concepts] ${DEV_CONCEPTS_ENV}=1 is not honoured: ${devSets.off}`);
   let reposForSources: Repos | undefined;
@@ -1756,6 +1773,10 @@ export async function createStrut<TServices = unknown>(
         if (self) await postCallback(self.hook, { event: "places" }, { tag: `[places] ${host} nudge` });
       })().catch((err) => console.error(`[places] ${host} was not nudged:`, err)),
   });
+  // The nodes a version's `PUBLISHED` links start from (src/graph/workspace-store.ts).
+  if (baseWorkspace instanceof GraphWorkspaceStore) {
+    baseWorkspace.setPublishers({ people, jobs: () => (services as Record<string, unknown>)["jobs"] as JobsCapability | undefined });
+  }
   // INBOX (src/inbox.ts): durable per-actor message store with persistent
   // sequence cursor and GET /rooms push. Opened lazily on first write; memory
   // where the run store is.
@@ -1867,12 +1888,19 @@ export async function createStrut<TServices = unknown>(
     return {
       ...(conversation ? { conversation } : {}),
       ...(start.actor ? { actor: start.actor } : {}),
+      ...(knowsActor(start) ? {} : { unknownActor: true as const }),
       ...(start.principal ? { principal: start.principal } : {}),
       ...(typeof model === "string" ? { model } : {}),
       ...(typeof prompt === "string" ? { prompt } : {}),
       ...(start.trial ? { trial: true as const } : {}),
     };
   };
+  // What goes wrong is kept in the workspace's graph (src/graph/errors.ts):
+  // beside the runs the projector writes, a page's crash and use (below) and
+  // a pull request's checks. Detached and best effort, as the projector is.
+  const errorGraph = baseWorkspace.graph;
+  const errorJob = (job: string) => jobNodeRef(errorGraph!, jobIndex, job);
+  const errorNotKept = (what: string) => (err: unknown) => console.warn(`[errors] ${what}:`, err instanceof Error ? err.message : err);
   /** A run of the job is in flight: what `job/start` refuses on. */
   const jobBusy = (job: string) => [...controllers.values()].some((c) => c.job?.id === job);
   /** A job turn's `input` with each of the job's `CARRIED_INPUTS` it leaves
@@ -1896,7 +1924,7 @@ export async function createStrut<TServices = unknown>(
    *  `job_budget_spent:` once the job has spent its budget, as every door
    *  is, and `job_busy:` while a run of the job is in flight, checked with
    *  nothing awaited between it and the launch, as `job/start`'s is. */
-  const launchJobTurn = async (o: { job: string; workflow: string; prompt: string; conversation?: string; actor?: string; principal?: string; model?: string }): Promise<string> => {
+  const launchJobTurn = async (o: { job: string; workflow: string; prompt: string; conversation?: string; actor?: string; unknownActor?: true; principal?: string; model?: string }): Promise<string> => {
     await assertWorkflowEnabled(workspace, o.workflow);
     const flow = await workspace.getWorkflow(o.workflow);
     const record = await readJobRecord(jobRoot(dataDir, o.job));
@@ -1907,7 +1935,7 @@ export async function createStrut<TServices = unknown>(
     return launchDetached(
       flow,
       { input, job: o.job, ...(o.conversation ? { conversation: o.conversation, wake: true } : {}), ...(o.model ? { params: { model: o.model } } : {}) },
-      { ...(o.actor ? { actor: o.actor } : {}), ...(o.principal ? { principal: o.principal } : {}) },
+      { ...(o.actor ? { actor: o.actor } : {}), ...(o.unknownActor ? { unknownActor: true } : {}), ...(o.principal ? { principal: o.principal } : {}) },
     );
   };
   // A job's pull request fails its checks (src/pr-checks.ts,
@@ -1938,6 +1966,7 @@ export async function createStrut<TServices = unknown>(
     },
     busy: jobBusy,
     launch: launchJobTurn,
+    ...(errorGraph ? { note: (r: ChecksRead) => noteChecks(errorGraph, r, errorJob) } : {}),
   });
   // A step says "look again later" (src/follow-ups.ts,
   // plans/job-follow-ups.md): strut runs its look as the asking run's
@@ -2095,7 +2124,7 @@ export async function createStrut<TServices = unknown>(
     // name answers where no graph holds the page (graph/graph-get), so an
     // agent whose instructions are one (`Job`, `Orchestrator`) has them on
     // a server with no graph too.
-    conceptFiles: conceptFiles(opts.concepts && opts.concepts.personal ? [STRUT_CONCEPTS, PERSONAL_CONCEPTS] : [STRUT_CONCEPTS]),
+    conceptFiles: conceptFiles(conceptSets),
     ...(graphChanges ? { graphChanges } : {}),
     // The box's git hosts and their forge steps (src/git-hosts.ts), as the
     // last package write left them.
@@ -2608,7 +2637,30 @@ export async function createStrut<TServices = unknown>(
   // so a restart loses only the last few seconds.
   // A worker's step (`task/*`, plans/human-steps.md §5.2) is counted per
   // viewer by the volume rules: a worker app's calls grow with its workers.
-  const appMonitor = createAppMonitor({ root: appsRoot(dataDir), perViewer: (type) => registry[type]?.worker === true, personTag: appUserTag });
+  const callCounts = createAppMonitor({ root: appsRoot(dataDir), perViewer: (type) => registry[type]?.worker === true, personTag: appUserTag });
+  // A call that worked is also a use of the app's version, which may say an
+  // error of its is over (src/graph/errors.ts): told once an hour a version,
+  // since a page may poll every 2 s. Never a call that is nobody's use.
+  const appMonitor: AppMonitor = {
+    ...callCounts,
+    record(call) {
+      callCounts.record(call);
+      if (call.use === false || (call.viewer && testPerson(call.viewer))) return;
+      const [key, now] = [`${call.app}@${call.version}`, Date.now()];
+      if (!errorGraph || call.status !== "ok" || `step:${call.type}` === CRASH_KEY || now - (appUsedAt.get(key) ?? 0) < 60 * 60_000) return;
+      appUsedAt.set(key, now);
+      void noteUse(errorGraph, { name: call.app, version: call.version }, Math.floor(now / 1000), errorJob).catch(errorNotKept(`app ${key}: its use was not kept`));
+    },
+  };
+  /** A single-step run was kept: its checks are due, and a page's crash
+   *  report is an error of its app. */
+  const stepKept = (key: string, runId: string): void => {
+    verifier?.schedule(key, runId);
+    if (!errorGraph || key !== CRASH_KEY) return;
+    // The next use of any version is told at once: people may go back to the one before.
+    appUsedAt.clear();
+    void noteCrash(errorGraph, store, runId, errorJob, testPerson).catch(errorNotKept(`crash ${runId} was not kept as an error`));
+  };
   // A person's grants of sealed workflows to an app — the assistant for an
   // app's own chat (src/apps/grants.ts): read by the publish and by the run
   // doors below (`openFlow`), on every backend under dataDir.
@@ -2872,7 +2924,7 @@ export async function createStrut<TServices = unknown>(
       const grants = await packageJobGrants({ workspace, cache: packageStore, ...(graph ? { graph } : {}) }, (t) => strutGrantProblem(t, registry, stepSources));
       const key = JSON.stringify(grants);
       if (key === jobGrants) return;
-      const { version, changed } = await seedJobWorkflow(workspace, withJobGrants(opts.job, grants));
+      const { version, changed } = await seedJobWorkflow(workspace, { ...withJobGrants(opts.job, grants), ...memory });
       jobGrants = key;
       const n = grants.tools.length;
       if (changed) console.log(`[job] seeded workflow: job @ ${version}${n ? ` (${n} tool${n === 1 ? "" : "s"} from packages)` : ""}`);
@@ -2898,9 +2950,7 @@ export async function createStrut<TServices = unknown>(
   await syncGitHosts();
   if (opts.orchestrator !== false) {
     try {
-      // A host that keeps the person's own pages: the orchestrator follows them.
-      const personal = opts.concepts !== false && opts.concepts?.personal ? { personalConcept: PERSONAL_ROOT } : {};
-      const { version, changed } = await seedOrchestratorWorkflow(workspace, { ...opts.orchestrator, ...personal });
+      const { version, changed } = await seedOrchestratorWorkflow(workspace, { ...opts.orchestrator, ...memory });
       if (changed) console.log(`[orchestrator] seeded workflow: orchestrator @ ${version}`);
     } catch (err) {
       console.warn(`[orchestrator] could not seed the orchestrator workflow:`, err instanceof Error ? err.message : err);
@@ -3033,13 +3083,17 @@ export async function createStrut<TServices = unknown>(
   // The claims and cases those pages' files carry (plans/claim-trials.md
   // §3): recorded once the claims layer is up (`trials.seed`, below).
   const seededClaims: Array<{ name: string; claims: PageClaim[] }> = [];
+  // Whether the dream is on here by default: it writes claims, so it needs that layer.
+  let dreams = !!dream && !!workspace.graph && (opts.claims ?? bootEnv()["STRUT_CLAIMS"] !== "0");
   // The Concept pages strut ships (src/concepts/): the `Workflow Builder`
   // page the builder's prompt reads, the `Job` page the job agent opens
   // first, and the `Dream` pages the dream's rules are. On a graph only; a
   // page that will not seed is a warning.
   if (graph && opts.concepts !== false) {
     try {
-      const seeded = await seedConcepts(graph, opts.concepts?.personal ? [STRUT_CONCEPTS, PERSONAL_CONCEPTS] : [STRUT_CONCEPTS]);
+      const seeded = await seedConcepts(graph, conceptSets);
+      // A Concept somebody made here under the root's name is theirs: no tree of strut's to tend.
+      dreams &&= seeded.some((p) => p.name === memoryRoot && p.action !== "skip");
       // Every page that is the seed's, a block or none: a sentence its file no longer carries is retired.
       if (opts.concepts?.claims !== false) for (const p of seeded) if (p.action !== "error" && p.action !== "skip") seededClaims.push({ name: p.name, claims: p.claims ?? [] });
     } catch (err) {
@@ -3087,11 +3141,12 @@ export async function createStrut<TServices = unknown>(
   }
 
   // The built-in automations strut ships (src/system-workflows.ts): each a
-  // workflow of category "system" plus its automation, installed off. Before
+  // workflow of category "system" plus its automation, installed off, but for
+  // the dream where strut seeded an organization's root (`dreams`). Before
   // the scheduler's first load, so a new one is scheduled once turned on.
   if (opts.systemWorkflows !== false) {
-    for (const w of await installSystemWorkflows(workspace)) {
-      if (w.action !== "unchanged" || w.automation) console.log(`[system] ${w.name} @ ${w.version}: ${w.action}${w.automation ? `, automation ${w.automation} (off)` : ""}`);
+    for (const w of await installSystemWorkflows(workspace, { on: dreams ? ["dream"] : [], store })) {
+      if (w.action !== "unchanged" || w.automation) console.log(`[system] ${w.name} @ ${w.version}: ${w.action}${w.automation ? `, automation ${w.automation} (${w.on ? "on" : "off"})` : ""}`);
     }
   }
 
@@ -4666,6 +4721,7 @@ export async function createStrut<TServices = unknown>(
         // Billed to whoever the original launch was billed to — never
         // re-derived, the owner may have changed since (§2).
         ...(p.runStart.actor ? { actor: p.runStart.actor } : {}),
+        ...(p.runStart.unknownActor ? { unknownActor: true as const } : {}),
         ...(p.runStart.principal ? { principal: p.runStart.principal } : {}),
         ...(p.callback ? { callback: p.callback } : {}),
         ...(p.mcp ? { mcp: p.mcp } : {}),
@@ -4708,6 +4764,7 @@ export async function createStrut<TServices = unknown>(
       ...(start?.conversation ? { conversation: start.conversation } : {}),
       ...(start?.wakeAsked ? { asked: true } : {}),
       ...(start?.actor ? { actor: start.actor } : {}),
+      ...(start && !knowsActor(start) ? { unknownActor: true as const } : {}),
       ...(start?.principal ? { principal: start.principal } : {}),
       ...(typeof session === "string" ? { session } : {}),
       ...(start?.branch ? { branch: start.branch } : {}),
@@ -5212,8 +5269,7 @@ export async function createStrut<TServices = unknown>(
         version,
         createdAt: info.createdAt,
         description: info.description,
-        ...(info.source ? { source: info.source } : {}),
-        ...(info.actor ? { actor: info.actor } : {}),
+        ...provenance(info),
       }))
       // Newest first; two published in one millisecond, the later label first.
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || versionLabelOrder(b.version, a.version));
@@ -7112,7 +7168,7 @@ export async function createStrut<TServices = unknown>(
   // or installed, reaches this with a forged `ctx.proposal`; `applied` and
   // `failed` records do not open it again (a failed apply is accepted again
   // by the person, which puts it back to `accepted`).
-  packagesBag["install"] ??= async (ref: string, opts: { proposal: string; index?: string; digest?: string; url?: string; actor?: string }) => {
+  packagesBag["install"] ??= async (ref: string, opts: { proposal: string; index?: string; digest?: string; url?: string } & PublishedBy) => {
     const rec = typeof opts?.proposal === "string" ? await readProposal(proposalsDir, opts.proposal) : null;
     const asked = (rec?.input ?? {}) as { package?: unknown; digest?: unknown };
     if (!rec || rec.step !== "package/install" || rec.status !== "accepted" || asked.package !== ref || (asked.digest !== undefined && asked.digest !== opts.digest)) {
@@ -7330,7 +7386,7 @@ export async function createStrut<TServices = unknown>(
   // applies the result. Git merges; strut writes files and applies trees. A
   // person's act like install — behind the key, one write at a time — or an
   // accepted `package/commit` proposal (the door below).
-  const repoInstall = (ref: string, o: { digest: string; commit: string; actor?: string; adoptLocal?: boolean; takeOver?: boolean }) =>
+  const repoInstall = (ref: string, o: { digest: string; commit: string; adoptLocal?: boolean; takeOver?: boolean } & PublishedBy) =>
     installs.start({ ref, door: "repo", ...(o.actor ? { actor: o.actor } : {}) }, (progress) =>
       recorded(
         () =>
@@ -7341,7 +7397,7 @@ export async function createStrut<TServices = unknown>(
             busy: busyWorkflow,
             forget: forgetWorkflow,
             progress,
-            ...(o.actor ? { actor: o.actor } : {}),
+            ...publishedBy(o),
             ...(o.adoptLocal ? { adoptLocal: true } : {}),
             ...(o.takeOver ? { takeOver: true } : {}),
           }),
@@ -7642,7 +7698,7 @@ export async function createStrut<TServices = unknown>(
   };
   // `package/move-to-repo`'s door: a move only as the apply of an ACCEPTED
   // proposal of that step for this very package and repository.
-  packagesBag["moveToRepo"] ??= async (pkg: string, o: { proposal: string; url: string; ref?: string; path?: string; actor?: string }) => {
+  packagesBag["moveToRepo"] ??= async (pkg: string, o: { proposal: string; url: string; ref?: string; path?: string } & PublishedBy) => {
     const rec = typeof o?.proposal === "string" ? await readProposal(proposalsDir, o.proposal) : null;
     const asked = (rec?.input ?? {}) as { package?: unknown; url?: unknown; ref?: unknown; path?: unknown };
     if (!rec || rec.step !== "package/move-to-repo" || rec.status !== "accepted" || asked.package !== pkg || asked.url !== o.url || asked.ref !== o.ref || asked.path !== o.path) {
@@ -7652,11 +7708,11 @@ export async function createStrut<TServices = unknown>(
       );
     }
     if (registryWasInjected) throw new Error("package_unsupported: moving a package to a repo is disabled when the registry is provided at construction time");
-    return oneAtATime(() => repos.adopt({ package: pkg, url: o.url, ...(o.ref ? { ref: o.ref } : {}), ...(o.path ? { path: o.path } : {}), ...(o.actor ? { actor: o.actor } : {}) }));
+    return oneAtATime(() => repos.adopt({ package: pkg, url: o.url, ...(o.ref ? { ref: o.ref } : {}), ...(o.path ? { path: o.path } : {}), ...publishedBy(o) }));
   };
   // `package/create-repo`'s door: a build and first push only as the apply of
   // an ACCEPTED proposal of that step with this very request.
-  packagesBag["createRepo"] ??= async (pkg: string, o: { proposal: string; request: Record<string, unknown>; actor?: string }) => {
+  packagesBag["createRepo"] ??= async (pkg: string, o: { proposal: string; request: Record<string, unknown> } & PublishedBy) => {
     const rec = typeof o?.proposal === "string" ? await readProposal(proposalsDir, o.proposal) : null;
     const asked = (rec?.input ?? {}) as Record<string, unknown>;
     if (!rec || rec.step !== "package/create-repo" || rec.status !== "accepted" || asked["package"] !== pkg || JSON.stringify(asked) !== JSON.stringify(o.request)) {
@@ -7669,9 +7725,9 @@ export async function createStrut<TServices = unknown>(
     const { url, branch, path, ...rest } = o.request as { url: string; branch?: string; path?: string };
     const req = buildRequestOf(rest);
     if (typeof req === "string") throw new Error(`package_build_refused: ${req}`);
-    return oneAtATime(() => repos.create({ ...req, url, ...(branch ? { branch } : {}), ...(path ? { path } : {}), ...(o.actor ? { actor: o.actor } : {}) }));
+    return oneAtATime(() => repos.create({ ...req, url, ...(branch ? { branch } : {}), ...(path ? { path } : {}), ...publishedBy(o) }));
   };
-  packagesBag["commit"] ??= async (pkg: string, o: { proposal: string; message: string; branch?: string; pr?: boolean; actor?: string }) => {
+  packagesBag["commit"] ??= async (pkg: string, o: { proposal: string; message: string; branch?: string; pr?: boolean } & PublishedBy) => {
     const rec = typeof o?.proposal === "string" ? await readProposal(proposalsDir, o.proposal) : null;
     const asked = (rec?.input ?? {}) as { package?: unknown; message?: unknown; branch?: unknown; pr?: unknown };
     if (!rec || rec.step !== "package/commit" || rec.status !== "accepted" || asked.package !== pkg || asked.message !== o.message || asked.branch !== o.branch || asked.pr !== o.pr) {
@@ -7719,7 +7775,7 @@ export async function createStrut<TServices = unknown>(
     // (`commitBranch`) — the HTTP door's own default stays a new branch.
     const branch = opened ? commitBranch(o, opened) : o.branch;
     return oneAtATime(() =>
-      repos.commit(pkg, { message: o.message, ...(branch ? { branch } : {}), ...(o.pr !== undefined ? { pr: o.pr } : {}), ...(o.actor ? { actor: o.actor } : {}) }),
+      repos.commit(pkg, { message: o.message, ...(branch ? { branch } : {}), ...(o.pr !== undefined ? { pr: o.pr } : {}), ...publishedBy(o) }),
     );
   };
 
@@ -8538,7 +8594,7 @@ export async function createStrut<TServices = unknown>(
   // subscription strut already has, written and read once, on an admin's
   // accepted yes. A linked strut's package follows its latest (Decided 23):
   // the team's, whose changes go back by Commit….
-  packagesBag["follow"] ??= async (target: { from: string; package?: string }, o: { proposal: string; actor?: string }) => {
+  packagesBag["follow"] ??= async (target: { from: string; package?: string }, o: { proposal: string } & PublishedBy) => {
     const rec = await acceptedFor("package/follow", o?.proposal, (a) => a["from"] === target.from && a["package"] === target.package, `following ${target.package ?? target.from}`);
     const ref = followRef(target.from);
     const subs = await subscriptions.list();
@@ -8562,7 +8618,8 @@ export async function createStrut<TServices = unknown>(
     const problem = subscriptionProblem(sub);
     if (problem) throw new Error(`package_follow_invalid: ${problem}`);
     await subscriptions.set(sub);
-    const out = await subscriptions.sync(sub.id);
+    const { job, runId } = publishedBy(o);
+    const out = await subscriptions.sync(sub.id, { job, runId });
     const pkg = target.package ?? out.result?.package;
     const report = out.result?.packages.find((p) => p.package === pkg);
     return {
@@ -10535,7 +10592,9 @@ export async function createStrut<TServices = unknown>(
     const { type, version } = c.req.param();
     try {
       const src = await workspace.getStepVersionSource(type, version);
-      return c.json({ type, version, source: src });
+      // `source` is the code here, so of what published it: who, and from which run and job.
+      const info = (await workspace.getStepMetadata(type))?.versions[version];
+      return c.json({ type, version, source: src, ...publishedBy(info ?? {}) });
     } catch {
       return c.json(
         { error: `Version "${version}" of step "${type}" not found` },
@@ -10640,7 +10699,7 @@ export async function createStrut<TServices = unknown>(
           ? { cassette: { mode, path: cassettePath(dataDir, body.cassetteName ?? type) } }
           : {}),
       },
-      { store, workspace, claims, onKept: (key, runId) => verifier?.schedule(key, runId) },
+      { store, workspace, claims, onKept: stepKept },
     );
     return c.json(result);
   });
@@ -10844,6 +10903,10 @@ export async function createStrut<TServices = unknown>(
        *  to launch, never a request's — so here, not on the body. Recorded on
        *  `run.start`; no wake and no callback follow its end. */
       trial?: RunTrial;
+      /** `actor` is a name nobody here knows (`RunEvent.unknownActor`), from
+       *  the run this one resumes or answers: strut's own to say, so here.
+       *  A job's says it of itself, from the turn that starts it. */
+      unknownActor?: true;
       /** The job whose budget the run spends, when not its own
        *  (`RunOptions.budgetJob`): never a request's, so here. */
       budgetJob?: string;
@@ -10876,6 +10939,9 @@ export async function createStrut<TServices = unknown>(
     if (extra?.origin === "public" || (extra?.origin === "peer" && !extra.peerPerson) || (launcher && treeSpendsNot(launcher))) {
       noRemoteSpend.add(controller);
     }
+    // Its actor is a name nobody here knows: a peer's or a stranger's own, or
+    // handed on by the run it resumes, answers, or was started by.
+    if (extra?.unknownActor || treeSpendsNot(controller) || launcher?.unknownActor) controller.unknownActor = true;
     // A run a package's `on:` started, and the job runs it starts, carry its
     // mark (src/packages/on.ts): their writes are its work.
     const onWrite = extra?.onWrite ?? (launcher ? onWriteMarkOf(launcher) : undefined);
@@ -11016,6 +11082,7 @@ export async function createStrut<TServices = unknown>(
         ...(extra?.continues ? { continues: extra.continues } : {}),
         ...(extra?.automation ? { automation: extra.automation } : {}),
         ...(onWrite ? { onWrite } : {}),
+        ...(controller.unknownActor ? { unknownActor: true as const } : {}),
         ...(extra?.app ? { app: extra.app } : {}),
         ...(extra?.actor ? { actor: extra.actor } : {}),
         ...(principal ? { principal } : {}),
@@ -11079,6 +11146,7 @@ export async function createStrut<TServices = unknown>(
           ...(body.conversation ? { conversation: body.conversation } : {}),
           ...(body.wake === true ? { asked: true } : {}),
           ...(extra?.actor ? { actor: extra.actor } : {}),
+          ...(controller.unknownActor ? { unknownActor: true as const } : {}),
           ...(principal ? { principal } : {}),
           ...(extra?.wake ? { mark: extra.wake } : {}),
           ...(session ? { session } : {}),
@@ -11209,6 +11277,7 @@ export async function createStrut<TServices = unknown>(
       conversation?: string;
       asked?: boolean;
       actor?: string;
+      unknownActor?: true;
       principal?: string;
       mark?: WakeMark;
       session?: string;
@@ -11228,7 +11297,7 @@ export async function createStrut<TServices = unknown>(
       let read: Promise<WakeEnd> | undefined;
       const endOf = () => (read ??= wakeEndOf(workflow, res, { ...info, job }));
       const person = info.actor ?? info.principal;
-      if (!info.branch && !info.trial) onJobEnded?.(endOf, { runId: res.runId, job, ...(person ? { actor: person } : {}), ...(info.onWrite ? { mark: info.onWrite } : {}) });
+      if (!info.branch && !info.trial) onJobEnded?.(endOf, { runId: res.runId, job, ...(person ? { actor: person } : {}), ...(info.unknownActor ? { unknownActor: true } : {}), ...(info.onWrite ? { mark: info.onWrite } : {}) });
       const session = info.startedBy?.session ?? info.conversation;
       if (!session || !wakes.enabled) return "none";
       return await wakes.jobEnded(session, await endOf());
@@ -12144,7 +12213,7 @@ export async function createStrut<TServices = unknown>(
     }
   };
   await syncOn();
-  const launchOn = async (t: InstalledTrigger, mark: OnNodeMark, actor: string, job: string | undefined, node: NodeValues | undefined): Promise<void> => {
+  const launchOn = async (t: InstalledTrigger, mark: OnNodeMark, { actor, unknownActor, job }: WriteBy, node: NodeValues | undefined): Promise<void> => {
     const what = `${mark.op} ${mark.type} ${mark.ref_id}`;
     try {
       await assertWorkflowEnabled(workspace, t.workflow);
@@ -12152,7 +12221,7 @@ export async function createStrut<TServices = unknown>(
       // `job`: the writing run's, so a workflow can tell a job's write from a person's.
       // `node`: a deleted node's values as they were — it may be gone for good.
       const input = { ref_id: mark.ref_id, type: mark.type, op: mark.op, by: mark.by, ...(job ? { job } : {}), ...(node ? { node } : {}) };
-      const runId = launchDetached(flow, { input }, { actor, onWrite: mark });
+      const runId = launchDetached(flow, { input }, { actor: actor!, ...(unknownActor ? { unknownActor } : {}), onWrite: mark });
       console.log(`[on] ${what} (by ${mark.by}) started ${t.workflow} run ${runId}`);
     } catch (err) {
       console.warn(`[on] ${what} (by ${mark.by}) did not start ${t.workflow}:`, err instanceof Error ? err.message : err);
@@ -12176,7 +12245,7 @@ export async function createStrut<TServices = unknown>(
           try {
             await assertWorkflowEnabled(workspace, trigger.workflow);
             const flow = await workspace.getWorkflow(trigger.workflow);
-            const runId = launchDetached(flow, { input }, { actor: by.actor!, onWrite: mark });
+            const runId = launchDetached(flow, { input }, { actor: by.actor!, ...(by.unknownActor ? { unknownActor: true } : {}), onWrite: mark });
             console.log(`[on] job.ended ${by.job} (run ${by.runId}) started ${trigger.workflow} run ${runId}`);
           } catch (err) {
             console.warn(`[on] job.ended ${by.job} (run ${by.runId}) did not start ${trigger.workflow}:`, err instanceof Error ? err.message : err);
@@ -12225,7 +12294,7 @@ export async function createStrut<TServices = unknown>(
       for (const { trigger, write } of stopped) {
         console.warn(`[on] run ${by.runId}: ${write.op} ${write.type} ${write.ref_id} would start ${trigger.workflow}, but its chain of on: runs holds ${ON_CHAIN_MAX} already — nothing started`);
       }
-      for (const { trigger, write, mark } of launches) void launchOn(trigger, mark, by.actor!, by.job, write.node);
+      for (const { trigger, write, mark } of launches) void launchOn(trigger, mark, by, write.node);
     },
   };
   // The `automation/*` steps' door (src/steps/lib/automation/), unless the
@@ -13847,7 +13916,7 @@ export async function createStrut<TServices = unknown>(
         ...workerServicesOf(actor, undefined),
         // A linked box's page copied here: its own calls go to that box.
         peerPages,
-        runStepDeps: { store, workspace, claims, onKept: (key, runId) => verifier?.schedule(key, runId) },
+        runStepDeps: { store, workspace, claims, onKept: stepKept },
         // What a replay of a past job does in a look is written on no app's day.
         ...(inProcessOf(c)?.replay ? {} : { monitor: appMonitor }),
         notUse: nobodysUse(c, actor),
@@ -14160,7 +14229,7 @@ export async function createStrut<TServices = unknown>(
               }
             : hostAppName,
         },
-        runStepDeps: { store, workspace, claims, onKept: (key, runId) => verifier?.schedule(key, runId) },
+        runStepDeps: { store, workspace, claims, onKept: stepKept },
         monitor: appMonitor,
         arrivedAt: arrivedAt.get(c.req.raw),
       });

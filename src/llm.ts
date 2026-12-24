@@ -382,10 +382,9 @@ function typesafeModelId(model: string | undefined): string | undefined {
  *   its provider's Decisions API, with the keys and `llmAuth` grant an image
  *   model gets (`resolveMediaModel`): through the Mothership it is made as
  *   the run's person, like any call.
- * - no model and no provider: `DEFAULT_DECISION_MODEL` (Gemini Decision)
- *   where Google can answer (`googleReachable`); else jev when its key is
- *   configured; else `fallback` (the caller's default language model, e.g.
- *   STRUT_LLM_*) as below.
+ * - no model and no provider: the decision model in reach
+ *   (`defaultDecisionModel`); else `fallback` (the caller's default language
+ *   model, e.g. STRUT_LLM_*) as below.
  * - anything else: `resolveModel` (same names, aliases and key errors as
  *   the llm step) wrapped in the SDK's `DecisionLanguageModel`, which
  *   answers the questions with one structured-output call.
@@ -394,22 +393,15 @@ export async function resolveEvaluationModel(
   opts: ResolveModelOptions & { fallback?: { model?: string; provider?: string } } = {},
 ): Promise<ResolvedEvaluationModel> {
   const named = !!(opts.model || opts.provider);
-  if (!named && (await googleReachable(opts))) return decisionModel({ ...opts, model: DEFAULT_DECISION_MODEL });
-  const getKey = async () =>
-    (await opts.secrets?.get(TYPESAFE_KEY_NAME))?.trim() || bootEnv()[TYPESAFE_KEY_NAME]?.trim() || undefined;
-  let jevId = opts.provider ? undefined : typesafeModelId(opts.model);
-  let apiKey: string | undefined;
-  if (jevId) {
-    apiKey = await getKey();
-    if (!apiKey) throw new Error(`model "${opts.model}" needs ${TYPESAFE_KEY_NAME} (set it under Secrets or in env)`);
-  } else if (!opts.model && !opts.provider) {
-    apiKey = await getKey();
-    if (apiKey) jevId = "jev-latest";
+  if (!named) {
+    const inReach = await defaultDecisionModel(opts);
+    if (inReach) return inReach;
   }
-  if (jevId && apiKey) {
-    const { createTypeSafeAi } = await import("@ai-sdk/typesafe-ai");
-    // jev reads png and jpeg images (`@ai-sdk/typesafe-ai`).
-    return { name: `typesafe/${jevId}`, provider: "typesafe", modelId: jevId, model: createTypeSafeAi({ apiKey }).decisionModel(jevId), media: ["image/png", "image/jpeg"] };
+  const jevId = opts.provider ? undefined : typesafeModelId(opts.model);
+  if (jevId) {
+    const apiKey = await typesafeKey(opts);
+    if (!apiKey) throw new Error(`model "${opts.model}" needs ${TYPESAFE_KEY_NAME} (set it under Secrets or in env)`);
+    return typesafeModel(jevId, apiKey);
   }
   if (named && (await isDecisionModelName(opts.model, opts.provider))) return decisionModel(opts);
   const r = await resolveModel({
@@ -428,6 +420,28 @@ export async function resolveEvaluationModel(
     model: new Experimental_DecisionLanguageModel({ model: r.model, provider: `${r.provider}.decision` }),
     media: LANGUAGE_MODEL_MEDIA,
   };
+}
+
+/**
+ * The decision model used when none is named: `DEFAULT_DECISION_MODEL`
+ * (Gemini Decision) where Google can answer (`googleReachable`), else jev
+ * when its key is configured. Undefined where neither is in reach: a caller
+ * that would not have a language model stand in (a generative call per
+ * decision) goes without.
+ */
+export async function defaultDecisionModel(opts: ResolveModelOptions = {}): Promise<ResolvedEvaluationModel | undefined> {
+  if (await googleReachable(opts)) return decisionModel({ ...opts, model: DEFAULT_DECISION_MODEL });
+  const apiKey = await typesafeKey(opts);
+  return apiKey ? typesafeModel("jev-latest", apiKey) : undefined;
+}
+
+const typesafeKey = async (opts: ResolveModelOptions): Promise<string | undefined> =>
+  (await opts.secrets?.get(TYPESAFE_KEY_NAME))?.trim() || bootEnv()[TYPESAFE_KEY_NAME]?.trim() || undefined;
+
+async function typesafeModel(jevId: string, apiKey: string): Promise<ResolvedEvaluationModel> {
+  const { createTypeSafeAi } = await import("@ai-sdk/typesafe-ai");
+  // jev reads png and jpeg images (`@ai-sdk/typesafe-ai`).
+  return { name: `typesafe/${jevId}`, provider: "typesafe", modelId: jevId, model: createTypeSafeAi({ apiKey }).decisionModel(jevId), media: ["image/png", "image/jpeg"] };
 }
 
 /** A decision model aieo knows, through `resolveMediaModel`. */

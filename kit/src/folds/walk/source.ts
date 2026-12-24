@@ -82,7 +82,7 @@ export interface WalkSource {
   label: string;
   goal?: string;
   status: WalkStatus;
-  /** Why a `graph/walk` stopped: sufficient | plateau | hops | nodes | exhausted. */
+  /** Why a `graph/walk` stopped: sufficient | plateau | hops | nodes | exhausted | time. */
   stopped?: string;
   error?: string;
   /** When it started (the log's `ts`). */

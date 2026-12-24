@@ -16,6 +16,9 @@
  *     scans for the rules that do not hold, without opening every page;
  *   - `opened`: which pages a run opened, read off its log — what tells
  *     "the page was never opened" from "it was opened and not followed";
+ *   - `used` and `tree`: how many of the assistant's and its jobs' turns
+ *     used each Concept, off the runs' logs, and every Concept of a tree:
+ *     what a keeper promotes by;
  *   - `addClaim`: one sentence a Concept's readers must hold to, written
  *     directly, with the STANDARD check: the `concept-check` workflow, a
  *     model judging each piece of work that opened the page (src/work.ts)
@@ -25,10 +28,11 @@
  *   - `addEvidence`: what a person SAID about a run's work, as their word
  *     against (or for) a claim — only about a run that opened the page;
  *   - `cycles`: what the dream did, afterwards — its recent runs that read
- *     something, each with its lessons (what a person said, the claim, the
- *     change). Read off the run store, so it quotes the conversations the
- *     dream read: its step (`knowledge/cycles`) answers strut's own page
- *     shown to an admin and no one else;
+ *     something, each with its lessons (what a person said or what
+ *     happened, the claim, the change). Read off the run store, so it
+ *     quotes the conversations the dream read: its step
+ *     (`knowledge/cycles`) answers strut's own page shown to an admin and
+ *     no one else;
  *   - `compare`: main against a Concept BRANCH over the same claims
  *     (plans/concept-evals.md item d) — each side's status, and what the
  *     works run on each said — so a candidate tree is measured.
@@ -61,7 +65,9 @@ import {
   type ConceptVersionScope,
   type EvidenceRow,
 } from "./graph/claims.js";
-import type { RunStatus, RunSummary } from "./core.js";
+import type { RunEvent, RunStatus, RunSummary } from "./core.js";
+import { JOB_WORKFLOW } from "./job-seed.js";
+import { ORCHESTRATOR_WORKFLOW } from "./orchestrator-seed.js";
 import type { RunStore } from "./store.js";
 import { conceptsOpenedIn, type Verifier } from "./verify.js";
 
@@ -128,14 +134,25 @@ export interface KnowledgeClaimed {
   claims: KnowledgeClaim[];
 }
 
-/** One lesson as the dream answers it: what a person said, the claim it
- *  wrote on a page, and the change it made to the tree. */
+/** The most turns one `used` read looks through in each workflow, newest first. */
+export const USED_TURNS_SCAN = 300;
+
+/** The workflows whose turns are handed the server's memory (`context/memory`). */
+const MEMORY_WORKFLOWS = [ORCHESTRATOR_WORKFLOW, JOB_WORKFLOW];
+
+/** One lesson as the dream answers it: what a person said, or what happened
+ *  when nobody said it, the claim it wrote on a page, and the change it made
+ *  to the tree. */
 export interface DreamLesson {
-  session: string;
-  turn: number;
-  said: string;
+  /** Where a person said it. */
+  session?: string;
+  turn?: number;
+  said?: string;
+  /** What happened, when no person's words are behind it. */
+  happened?: string;
   concept: string;
-  claim: string;
+  /** Absent when nothing is asked of later work: an event, a goal, a page moved. */
+  claim?: string;
   claim_id?: string;
   recorded?: boolean;
   /** The change, in a line (`proposed` before review became a switch). */
@@ -157,6 +174,8 @@ export interface DreamCycle {
   review: boolean;
   /** The turns it read; 0 when it failed before reading them. */
   turns: number;
+  /** The records it read that changed in the graph; absent: none. */
+  changes?: number;
   /** It stopped at its limit: the rest wait for the next dream. */
   more?: true;
   lessons: DreamLesson[];
@@ -172,18 +191,21 @@ export function cycleOf(s: RunSummary): DreamCycle | null {
   if (s.status === "waiting") return null;
   const input = isRecord(s.input) ? s.input : {};
   const out = isRecord(s.output) ? s.output : {};
-  const turns = typeof out["turns"] === "number" ? out["turns"] : 0;
-  if (s.status === "success" && turns === 0) return null;
+  const count = (k: string) => (typeof out[k] === "number" ? (out[k] as number) : 0);
+  const turns = count("turns");
+  const changes = count("changes");
+  if (s.status === "success" && turns + changes === 0) return null;
   const tree = text(out["root"]) ?? text(input["root"]) ?? "";
   const source = text(input["source"]);
   const lessons = (Array.isArray(out["lessons"]) ? out["lessons"] : []).filter(isRecord).map((l): DreamLesson => {
     const change = text(l["change"]) ?? text(l["proposed"]);
     return {
-      session: String(l["session"] ?? ""),
-      turn: typeof l["turn"] === "number" ? l["turn"] : 0,
-      said: String(l["said"] ?? ""),
+      ...(text(l["session"]) ? { session: String(l["session"]) } : {}),
+      ...(typeof l["turn"] === "number" ? { turn: l["turn"] } : {}),
+      ...(text(l["said"]) ? { said: String(l["said"]) } : {}),
+      ...(text(l["happened"]) ? { happened: String(l["happened"]) } : {}),
       concept: String(l["concept"] ?? ""),
-      claim: String(l["claim"] ?? ""),
+      ...(text(l["claim"]) ? { claim: String(l["claim"]) } : {}),
       ...(text(l["claim_id"]) ? { claim_id: String(l["claim_id"]) } : {}),
       ...(typeof l["recorded"] === "boolean" ? { recorded: l["recorded"] } : {}),
       ...(change ? { change } : {}),
@@ -198,6 +220,7 @@ export function cycleOf(s: RunSummary): DreamCycle | null {
     ...(source ? { source } : {}),
     review: (out["review"] ?? input["review"]) === true,
     turns,
+    ...(changes ? { changes } : {}),
     ...(out["more"] === true ? { more: true as const } : {}),
     lessons,
     stuck: (Array.isArray(out["stuck"]) ? out["stuck"] : []).filter((x): x is string => typeof x === "string"),
@@ -298,6 +321,24 @@ export interface KnowledgeCompare {
   suite: CompareSuite;
 }
 
+/** What a stretch of turns used (`used`). */
+export interface ConceptsUsed {
+  /** The turns read. */
+  turns: number;
+  /** There were more: these are the newest. */
+  cut?: true;
+  /** A Concept's name → how many of them used it. */
+  concepts: Record<string, number>;
+}
+
+/** A Concept of a tree (`tree`). */
+export interface TreeConcept {
+  ref_id: string;
+  name: string;
+  /** The Concepts of the tree that list it. */
+  parents: string[];
+}
+
 export interface KnowledgeCapability {
   /** One Concept, by its exact name; null when there is none. */
   page(name: string): Promise<KnowledgePage | null>;
@@ -305,6 +346,19 @@ export interface KnowledgeCapability {
   claims(opts?: { includeSealed?: boolean }): Promise<KnowledgeClaimed[]>;
   /** The Concepts a run opened, by name; null when its log does not say. */
   opened(workflow: string, runId: string): Promise<string[] | null>;
+  /** The Concepts used by the assistant's and its jobs' turns that started
+   *  after `since` and by `until`: picked for the turn (`context/memory`), or
+   *  opened in it, whatever came of the pick. Read off the logs, the newest
+   *  `USED_TURNS_SCAN` runs of each. */
+  used(q: { since: string; until: string }): Promise<ConceptsUsed>;
+  /** The records a dream's run was handed (`dream/changes`), with what each
+   *  links to, by ref_id; null when its log has no such step. */
+  handed(workflow: string, runId: string): Promise<Set<string> | null>;
+  /** The root of the tree a dream's run tends, as its `dream/root` answered;
+   *  null when its log has no such step: the run is no dream. */
+  tends(workflow: string, runId: string): Promise<string | null>;
+  /** A Concept and every one under it; null when there is no such Concept. */
+  tree(root: string): Promise<TreeConcept[] | null>;
   addClaim(input: { concept: string; text: string }, by?: { runId?: string }): Promise<{ ok: true; id: string; existing?: true } | { error: string }>;
   addEvidence(input: { claim: string; workflow: string; runId: string; supports: boolean; said: string; by?: string }): Promise<{ ok: true; evidence: string; concept: string } | { error: string }>;
   /** The dream's recent cycles, newest first: its runs that read something
@@ -349,6 +403,38 @@ interface DoorOn {
 }
 
 const text = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v : undefined);
+
+const MEMORY_STEP = "context/memory";
+const CHANGES_STEP = "dream/changes";
+const ROOT_STEP = "dream/root";
+
+/** Pure: the Concepts a turn used, by name: those picked for it and those it
+ *  opened, whether or not anything was picked (no decision model, or a pick
+ *  that failed). Null when there is no log to read. */
+export function conceptsUsedIn(events: readonly RunEvent[]): string[] | null {
+  if (!events.length) return null;
+  const picked = events.flatMap((e) => {
+    const out = e.type === "step.end" && e.stepType === MEMORY_STEP ? e.output : undefined;
+    return isRecord(out) && Array.isArray(out["kept"]) ? out["kept"].filter(isRecord) : [];
+  });
+  return [...new Set([...picked.flatMap((k) => (k["node_type"] === CONCEPT && typeof k["name"] === "string" ? [k["name"]] : [])), ...(conceptsOpenedIn(events) ?? [])])];
+}
+
+/** Pure: the records a run's `dream/changes` handed over, with what each
+ *  links to, by ref_id; null when it has no such step. */
+export function handedIn(events: readonly RunEvent[]): Set<string> | null {
+  const steps = events.filter((e) => e.type === "step.end" && e.stepType === CHANGES_STEP && isRecord(e.output));
+  if (!steps.length) return null;
+  const list = (o: unknown, k: string) => (isRecord(o) && Array.isArray(o[k]) ? o[k].filter(isRecord) : []);
+  const records = steps.flatMap((e) => list(e.output, "read").flatMap((t) => list(t, "records")));
+  return new Set(records.flatMap((r) => [r, ...list(r, "links")]).flatMap((n) => (typeof n["ref_id"] === "string" ? [n["ref_id"]] : [])));
+}
+
+/** Pure: the root a run's `dream/root` answered with; null when it has no such step. */
+export function tendsIn(events: readonly RunEvent[]): string | null {
+  const root = events.find((e) => e.type === "step.end" && e.stepType === ROOT_STEP && isRecord(e.output))?.output;
+  return isRecord(root) && typeof root["name"] === "string" && root["name"] ? root["name"] : null;
+}
 
 /** How many Concepts `claims` reads at once. */
 const CLAIMS_AT_ONCE = 8;
@@ -546,30 +632,38 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
   /** Where a claim's status is read: this door's branch, else main. */
   const where = on.branch ? { branch: on.branch } : {};
 
-  /** A tree on main, by its root's name: the root and every page under it
-   *  (`PARENT_OF`, one read per level); null when there is no such page. */
-  async function treeOf(root: string): Promise<Set<string> | null> {
+  /** A tree in namespace `ns`, by its root's name: the root and every page
+   *  under it (`PARENT_OF`, one read per level); null when there is no such
+   *  page. */
+  async function treeOf(root: string, ns: string): Promise<TreeConcept[] | null> {
     const d = graph.dialect;
-    const [top] = await graph.query(`MATCH ${d.node("p", CONCEPT, { namespace: "$ns", name: "$name" })} WHERE ${d.live("p")} RETURN p.ref_id AS ref LIMIT 1`, { ns: on.home, name: root });
+    const row = (r: Record<string, unknown>, parents: string[]): TreeConcept => ({ ref_id: String(r["ref"]), name: String(r["name"]), parents });
+    const [top] = await graph.query(
+      `MATCH ${d.node("p", CONCEPT, { namespace: "$ns", name: "$name" })} WHERE ${d.live("p")} RETURN p.ref_id AS ref, p.name AS name LIMIT 1`,
+      { ns, name: root },
+    );
     if (!top || typeof top["ref"] !== "string") return null;
-    const names = new Set([root]);
-    const seen = new Set<string>([top["ref"]]);
+    const seen = new Map<string, TreeConcept>([[top["ref"], row(top, [])]]);
     for (let level = [top["ref"]]; level.length; ) {
       const rows = await graph.query(
         `MATCH ${d.node("p", CONCEPT)}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT, { namespace: "$ns" })}
-         WHERE p.ref_id IN $refs AND ${d.edgeLive("r")} AND ${d.live("c")} RETURN c.ref_id AS ref, c.name AS name`,
-        { ns: on.home, refs: level },
+         WHERE p.ref_id IN $refs AND ${d.edgeLive("r")} AND ${d.live("c")} RETURN p.ref_id AS parent, c.ref_id AS ref, c.name AS name`,
+        { ns, refs: level },
       );
       level = [];
       for (const r of rows) {
-        const ref = String(r["ref"]);
-        if (seen.has(ref)) continue;
-        seen.add(ref);
-        names.add(String(r["name"]));
-        level.push(ref);
+        const parent = seen.get(String(r["parent"]))!;
+        const known = seen.get(String(r["ref"]));
+        if (known) {
+          known.parents.push(parent.name);
+          continue;
+        }
+        const c = row(r, [parent.name]);
+        seen.set(c.ref_id, c);
+        level.push(c.ref_id);
       }
     }
-    return names;
+    return [...seen.values()];
   }
 
   const whole: KnowledgeCapability = {
@@ -655,6 +749,43 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
       return conceptsOpenedIn(await deps.store.getRunEvents(workflow, runId).catch(() => []));
     },
 
+    async handed(workflow, runId) {
+      return handedIn(await deps.store.getRunEvents(workflow, runId).catch(() => []));
+    },
+
+    async tends(workflow, runId) {
+      return tendsIn(await deps.store.getRunEvents(workflow, runId).catch(() => []));
+    },
+
+    async used({ since, until }) {
+      const out: ConceptsUsed = { turns: 0, concepts: {} };
+      const after = Date.parse(since);
+      const by = Date.parse(until);
+      for (const workflow of MEMORY_WORKFLOWS) {
+        let read = 0;
+        for (const id of await deps.store.listRuns(workflow)) {
+          const summary = await deps.store.getRunSummary(workflow, id).catch(() => null);
+          if (!summary) continue; // in flight
+          const at = Date.parse(summary.startedAt);
+          if (at <= after) break; // newest first
+          // A trial's turn is no use of the tree: it is a case run again. A
+          // branch's turn read that branch's tree.
+          if (at > by || summary.trial || (summary.branch && summary.branch !== on.branch)) continue;
+          if (read++ === USED_TURNS_SCAN) {
+            out.cut = true;
+            break;
+          }
+          const names = conceptsUsedIn(await deps.store.getRunEvents(workflow, id).catch(() => []));
+          if (!names) continue;
+          out.turns++;
+          for (const name of names) out.concepts[name] = (out.concepts[name] ?? 0) + 1;
+        }
+      }
+      return out;
+    },
+
+    tree: (root) => treeOf(root, graph.namespace),
+
     async cycles(opts = {}) {
       const limit = Math.max(1, Math.min(opts.limit ?? 20, 100));
       const out: DreamCycle[] = [];
@@ -707,8 +838,9 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
       let names = claimed;
       if (input.concept) names = claimed.filter((n) => n === input.concept);
       else if (input.tree) {
-        const under = await treeOf(input.tree);
-        if (!under) return { error: `no Concept "${input.tree}" on main` };
+        const tree = await treeOf(input.tree, on.home);
+        if (!tree) return { error: `no Concept "${input.tree}" on main` };
+        const under = new Set(tree.map((c) => c.name));
         names = claimed.filter((n) => under.has(n));
       }
       const cap = Math.max(1, Math.min(Math.trunc(input.works ?? COMPARE_WORKS), 50));

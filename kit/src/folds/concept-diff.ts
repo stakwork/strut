@@ -191,7 +191,7 @@ export function proposalRefs(p: ConceptProposal): string[] {
 }
 
 /** The steps a proposal can change a Concept page with. */
-export const CONCEPT_PROPOSAL_STEPS = ["graph/edit-node", "graph/move-node", "graph/create-node", "graph/delete-node", "graph/create-triplet", "knowledge/edit-page", "knowledge/add-page"] as const;
+export const CONCEPT_PROPOSAL_STEPS = ["graph/edit-node", "graph/move-node", "graph/create-node", "graph/delete-node", "graph/create-triplet", "knowledge/edit-page", "knowledge/add-page", "knowledge/delete-page"] as const;
 
 /**
  * SOURCE TWO: a pending proposal laid over the page as it is now (`current`,
@@ -207,8 +207,9 @@ export const CONCEPT_PROPOSAL_STEPS = ["graph/edit-node", "graph/move-node", "gr
  *   graph/delete-node  a removed page
  *   graph/create-triplet  a new Concept under an existing one (PARENT_OF,
  *                      source_ref_id → target_data): an added page, its parent named
- *   knowledge/edit-page, knowledge/add-page  the dream's: graph/edit-node's
- *                      and graph/create-triplet's inputs, read the same way
+ *   knowledge/edit-page, knowledge/add-page, knowledge/delete-page  the
+ *                      dream's: graph/edit-node's, graph/create-triplet's and
+ *                      graph/delete-node's inputs, read the same way
  */
 export function proposalEntry(
   p: ConceptProposal,
@@ -224,6 +225,7 @@ export function proposalEntry(
       return { path: keylessPath(page.name), after: page };
     }
     case "graph/delete-node":
+    case "knowledge/delete-page":
       return current ? { path: current.path, before: current.page } : null;
     case "graph/create-triplet":
     case "knowledge/add-page": {

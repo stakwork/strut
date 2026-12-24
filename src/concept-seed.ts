@@ -111,6 +111,12 @@ export interface ConceptSet {
    *  no seeder stamped — a page made here — is taken as that page and
    *  stamped, so a page put in a repo by Create repo stays the same node. */
   adopt?: boolean;
+  /** Its pages hang only under a page this same call seeds
+   *  (`MEMORY_CONCEPTS`): each names every root it may have, a server seeds
+   *  one of them, and a Concept someone made here under a root's name is
+   *  not one. The names this call does not seed are skipped without a
+   *  warning when one is found. */
+  ownParents?: boolean;
 }
 
 export interface ConceptFile {
@@ -184,19 +190,50 @@ export const STRUT_CONCEPTS: ConceptSet = {
   retired: ["Workflow Build.md", "Job App.md", "Worker Tasks.md", "HTML Artifact Design Style.md"],
 };
 
-/** The root page's name (src/concepts/personal/Personal.md). */
-export const PERSONAL_ROOT = "Personal";
-
 /** The root of a PERSON's own knowledge (`Personal`,
  *  src/concepts/personal/): the page a personal graph's assistant starts
- *  from, with every page they teach it under it. A host with a personal
- *  graph seeds it (`createStrut`'s `concepts: { personal: true }`); a
- *  company graph's roots are its own. Like strut's pages it always
- *  matches git: what the person teaches lives in the pages under it. */
+ *  from, with every page they teach it under it. Like strut's pages it
+ *  always matches git: what the person teaches lives in the pages under it. */
 export const PERSONAL_CONCEPTS: ConceptSet = {
   dir: fileURLToPath(new URL("./concepts/personal/", import.meta.url)),
   prefix: "strut/concepts/personal/",
 };
+
+/** The same for a server that serves an ORGANIZATION (`Organization`,
+ *  src/concepts/organization/). */
+export const ORGANIZATION_CONCEPTS: ConceptSet = {
+  dir: fileURLToPath(new URL("./concepts/organization/", import.meta.url)),
+  prefix: "strut/concepts/organization/",
+};
+
+/** The roots a server's memory can have, each with the set strut ships it
+ *  in: what tells strut's own page from another of that name, by its stamp. */
+export const MEMORY_ROOTS: Readonly<Record<string, ConceptSet>> = { Personal: PERSONAL_CONCEPTS, Organization: ORGANIZATION_CONCEPTS };
+
+/** The pages under either root (`Goals`, `Recent Events`,
+ *  src/concepts/memory/): one set of files, each naming both roots. */
+export const MEMORY_CONCEPTS: ConceptSet = {
+  dir: fileURLToPath(new URL("./concepts/memory/", import.meta.url)),
+  prefix: "strut/concepts/memory/",
+  ownParents: true,
+};
+
+/** Every set strut ships, whichever of them a server seeds: what a page's
+ *  stamp is matched against (src/concept-sources.ts). */
+export const SHIPPED_CONCEPTS: ConceptSet[] = [STRUT_CONCEPTS, PERSONAL_CONCEPTS, ORGANIZATION_CONCEPTS, MEMORY_CONCEPTS];
+
+/** What a host asks for with `createStrut`'s `concepts`: the sets to seed,
+ *  and the root of the server's memory (plans/organization-memory.md §3),
+ *  when it keeps one. A server has one root: both asked for is refused.
+ *  `dream`: the dream that tends that root is on unless a person switches it
+ *  off. An organization's is; a person's own waits for them to switch it on. */
+export function hostConcepts(concepts: false | { personal?: boolean; organization?: boolean } | undefined): { sets: ConceptSet[]; root?: string; dream?: true } {
+  const { personal, organization } = concepts || {};
+  if (personal && organization) throw new Error(`concepts: "personal" and "organization" are both true, and a server has one root: "personal" when its graph is one person's, "organization" when it serves an organization`);
+  if (personal) return { sets: [STRUT_CONCEPTS, PERSONAL_CONCEPTS, MEMORY_CONCEPTS], root: "Personal" };
+  if (organization) return { sets: [STRUT_CONCEPTS, ORGANIZATION_CONCEPTS, MEMORY_CONCEPTS], root: "Organization", dream: true };
+  return { sets: [STRUT_CONCEPTS] };
+}
 
 /** A page read from its FILE, in the shape a reader of the graph gets one. */
 export interface ConceptFilePage {
@@ -503,12 +540,14 @@ export async function seedConcepts(graph: GraphBackend | undefined, sets: Concep
     return planConceptSeed(existing, page.c!.stamp, pathsOf(set, page.file).slice(1), page.c!, set.keepEdited, set.keepEdited ? set.prefix : undefined, set.adopt);
   };
   const madeHere: string[] = []; // live pages with no stamp under a file's name, their text not the file's
+  const theirs: string[] = []; // live pages another seeder stamped under a file's name
   /** A page kept or skipped: nothing written. */
   const leave = (page: SeedPage, existing: ExistingConcept, action: "keep" | "skip") => {
     const c = page.c!;
     if (!existing.deleted) refs.set(c.name, existing.ref_id); // a deleted node is nobody's parent
     if (action === "keep") owned.set(c.name, existing.ref_id);
-    if (action === "skip" && !existing.deleted && !(typeof existing.unique_source_id === "string" && existing.unique_source_id)) madeHere.push(c.name);
+    const stamp = typeof existing.unique_source_id === "string" ? existing.unique_source_id : "";
+    if (action === "skip" && !existing.deleted) stamp ? theirs.push(`${c.name} (${stamp.replace(/@[^@]*$/, "")})`) : madeHere.push(c.name);
     const edited = action === "keep" && conceptEdited(existing, c);
     page.outcome = { name: c.name, file: page.file, action, ref_id: existing.ref_id, ...(edited ? { edited: true as const } : {}) };
   };
@@ -591,7 +630,8 @@ export async function seedConcepts(graph: GraphBackend | undefined, sets: Concep
   // The tree: each owned page under each of its parents.
   const declared = new Set<string>(); // `<parent ref_id>><child ref_id>`, as the files have it
   const missing = new Set<string>();
-  for (const c of parsed) if (owned.has(c.name)) for (const p of c.parents) if (!refs.has(p)) missing.add(p);
+  const underOwn = new Set(pages.filter((p) => p.set.ownParents).map((p) => p.name)); // `ConceptSet.ownParents`
+  for (const c of parsed) if (owned.has(c.name) && !underOwn.has(c.name)) for (const p of c.parents) if (!refs.has(p)) missing.add(p);
   const parentsFound = new Map<string, string>();
   if (missing.size) {
     try {
@@ -601,12 +641,14 @@ export async function seedConcepts(graph: GraphBackend | undefined, sets: Concep
     }
   }
   const edges: Array<{ parentName: string; childName: string; source_ref_id: string; target_ref_id: string }> = [];
+  const parentRef = (child: string, name: string) => (underOwn.has(child) ? owned.get(name) : (refs.get(name) ?? parentsFound.get(name)));
   for (const c of parsed) {
     const child = owned.get(c.name);
     if (!child) continue;
     for (const parentName of c.parents) {
-      const parent = refs.get(parentName) ?? parentsFound.get(parentName);
+      const parent = parentRef(c.name, parentName);
       if (!parent) {
+        if (underOwn.has(c.name) && c.parents.some((p) => parentRef(c.name, p))) continue;
         console.warn(`[concepts] no live Concept "${parentName}" to parent "${c.name}" under`);
         continue;
       }
@@ -614,12 +656,25 @@ export async function seedConcepts(graph: GraphBackend | undefined, sets: Concep
       edges.push({ parentName, childName: c.name, source_ref_id: parent, target_ref_id: child });
     }
   }
+  // The root this server had before (`Personal`, once it asks for
+  // `Organization`): strut's page still, which this call does not seed. The
+  // pages under the roots go with the one that is, and only there.
+  const former = new Map<string, string>(); // ref_id → name
+  const notSeeded = new Set(parsed.filter((c) => underOwn.has(c.name) && owned.has(c.name) && c.parents.some((p) => owned.has(p))).flatMap((c) => c.parents.filter((p) => !owned.has(p))));
+  if (notSeeded.size) {
+    const ours = (stamp: unknown) => typeof stamp === "string" && SHIPPED_CONCEPTS.some((s) => stamp.startsWith(s.prefix));
+    try {
+      for (const [name, node] of await findConcepts(graph, schema, notSeeded)) if (!node.deleted && ours(node.unique_source_id)) former.set(node.ref_id, name);
+    } catch (err) {
+      console.warn(`[concepts] could not read ${someOf([...notSeeded])}:`, errorText(err));
+    }
+  }
   // What is there already, from every parent the files name (one read per
   // CHUNK): a live edge the files declare is not written again — a MERGE
   // on it would change nothing — and, between two pages we own, one no
   // file declares goes.
   const names = new Map([...owned].map(([name, ref]) => [ref, name]));
-  const parentRefs = [...new Set([...owned.values(), ...edges.map((e) => e.source_ref_id)])];
+  const parentRefs = [...new Set([...owned.values(), ...edges.map((e) => e.source_ref_id), ...former.keys()])];
   const present = new Map<string, Array<{ other: string; edge_ref_id: string; props: Record<string, unknown> }>>();
   for (let i = 0; i < parentRefs.length; i += CHUNK) {
     const chunk = parentRefs.slice(i, i + CHUNK);
@@ -633,11 +688,15 @@ export async function seedConcepts(graph: GraphBackend | undefined, sets: Concep
   }
   const isThere = (e: (typeof edges)[number]) => present.get(e.source_ref_id)?.some((x) => x.other === e.target_ref_id) ?? false;
   const toWrite = edges.filter((e) => !isThere(e));
-  // The links between two pages we own that no file declares any more: they
-  // go below. A page that leaves one for another place is moved: its new link
-  // is dated as the one it leaves.
-  const undeclared = [...owned.values()].flatMap((parent) =>
-    (present.get(parent) ?? []).flatMap((e) => (names.has(e.other) && !declared.has(`${parent}>${e.other}`) ? [{ ...e, parent }] : [])),
+  // The links between two pages we own that no file declares any more, and
+  // those of a former root to the pages that moved from it: they go below. A
+  // page that leaves one for another place is moved: its new link is dated as
+  // the one it leaves.
+  const undeclared = [...names, ...former].flatMap(([parent, name]) =>
+    (present.get(parent) ?? []).flatMap((e) => {
+      const child = names.get(e.other);
+      return child && !declared.has(`${parent}>${e.other}`) && (!former.has(parent) || underOwn.has(child)) ? [{ ...e, name, child }] : [];
+    }),
   );
   const linked: string[] = [];
   for (let i = 0; i < toWrite.length; i += CHUNK) {
@@ -658,14 +717,15 @@ export async function seedConcepts(graph: GraphBackend | undefined, sets: Concep
     opts.progress?.({ phase: "edges", done: Math.min(i + CHUNK, toWrite.length), total: toWrite.length });
   }
 
-  // Between two Concepts we own, the files are the whole truth.
+  // Between two Concepts we own, the files are the whole truth; under a
+  // former root, what they say of the pages that moved from it.
   const unlinked: string[] = [];
   for (const e of undeclared) {
     try {
       await graph.edges.delete({ ref_id: e.edge_ref_id, edge: EDGE });
-      unlinked.push(`${names.get(e.parent)} → ${names.get(e.other)}`);
+      unlinked.push(`${e.name} → ${e.child}`);
     } catch (err) {
-      console.warn(`[concepts] could not unlink ${names.get(e.parent)} -${EDGE}-> ${names.get(e.other)}:`, errorText(err));
+      console.warn(`[concepts] could not unlink ${e.name} -${EDGE}-> ${e.child}:`, errorText(err));
     }
   }
 
@@ -679,6 +739,9 @@ export async function seedConcepts(graph: GraphBackend | undefined, sets: Concep
   if (said.length) console.log(`[concepts] ${said.join("; ")}${of("keep").length ? `; ${of("keep").length} kept` : ""}`);
   if (madeHere.length) {
     console.warn(`[concepts] left ${madeHere.length} Concept(s) made here as they are (${someOf(madeHere)}): a file ships the name with other text; once the texts match, the next seed takes the page`);
+  }
+  if (theirs.length) {
+    console.warn(`[concepts] left ${theirs.length} Concept(s) another seeder has under a name of these files as they are (${someOf(theirs)}): the files' own are not seeded`);
   }
   return outcomes;
 }

@@ -9,7 +9,8 @@
  * Either way the page's version moves, the claim reads stale, and the next
  * turn that opens the page is judged by `concept-check`. What a cycle
  * learned is read back afterwards (`knowledge/cycles`). A dream with
- * nothing new calls no model.
+ * nothing new calls no model. It learns from what happened too: what
+ * `dream/changes` hands over is dream-changes.test.ts's.
  */
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -23,7 +24,7 @@ import { join } from "node:path";
 import type { GraphBackend } from "./backend.js";
 import { projectionsSettled } from "./projector.js";
 import { parseGraphReaders } from "./scope.js";
-import { testBackends } from "./test-util.js";
+import { setNodeProps, testBackends } from "./test-util.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
 import { PERSONAL_CONCEPTS, STRUT_CONCEPTS } from "../concept-seed.js";
 import { createStrut, type Strut } from "../createStrut.js";
@@ -88,14 +89,21 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
   let verdict: boolean | null = false;
   /** What the stand-in tender does: the usual script, or nothing to learn. */
   let lesson = true;
+  /** The model refuses the dream's agent: the run fails before it answers. */
+  let broken = false;
   /** A page of its own guidance the stand-in tender opens first, by name. */
   let openFirst = "";
+  /** The pages the tender deletes, by ref_id, one a turn. */
+  let drops: string[] = [];
   /** A page from git the stand-in tender changes in place of adding one (its ref_id), and what it was last sent. */
   let editSeeded = "";
   /** The first line of that page's docs, which the dream's edit quotes. */
   let editSeededLine = "";
   let tendLast = "";
-  const ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "STRUT_API_KEY", "AI_SDK_LOG_WARNINGS"];
+  /** A record the stand-in tender's new page is about, and a page it links to that record with no other change (ref_ids). */
+  let about = "";
+  let linkOnly = "";
+  const ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "STRUT_API_KEY", "AI_SDK_LOG_WARNINGS", "GOOGLE_API_KEY", "TYPESAFE_AI_API_KEY"];
   const saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
 
   before(async () => {
@@ -108,6 +116,11 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
         const system = JSON.stringify(body.system ?? "");
         const all = JSON.stringify(body.messages);
         const say = (name: string, input: unknown) => res.end(toolUse(`toolu_${++n}`, name, input));
+        if (broken && system.includes("You are the dream.")) {
+          calls.push("tend");
+          res.writeHead(400, { "content-type": "application/json" });
+          return res.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "no" } }));
+        }
         res.writeHead(200, { "content-type": "text/event-stream" });
         if (system.includes("You are the dream.")) {
           calls.push("tend");
@@ -115,6 +128,7 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
           if (turn === 0) [tendSystem, tendPrompt, tendTools] = [system, all, JSON.stringify(body.tools ?? [])];
           tendLast = all;
           if (openFirst && turn === 0) return say("graph_graph_get", { node_type: "Concept", name: openFirst, children: "PARENT_OF" });
+          if (drops[turn]) return say("knowledge_delete_page", { ref_id: drops[turn], reason: "It holds no more." });
           if (!lesson) return say("final_answer", { lessons: [] });
           // The run whose work was corrected (turn 0's), the root's ref_id, and the claim once it is written.
           const run = /turn 0 · [^\]]*? · run orchestrator (\d+)/.exec(all)?.[1];
@@ -132,7 +146,9 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
               target_type: "Concept",
               target_data: { name: "Summaries", description: "How long a summary may be: open it before writing one.", docs: NEW_DOCS },
               rationale: "The person said summaries run long; no page says how long they may be.",
+              ...(about ? { about: [about] } : {}),
             });
+          if (turn === 3 && linkOnly) return say("knowledge_edit_page", { ref_id: linkOnly, about: [about], rationale: "It is about the same job." });
           return say("final_answer", { lessons: [{ session: "c-1", turn: 1, said: SAID, concept: "Personal", claim: CLAIM, claim_id: claim, recorded: true, change: "a Summaries page under Personal" }] });
         }
         if (system.includes("You judge whether a piece of work did what a rule says")) {
@@ -148,7 +164,7 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     process.env["ANTHROPIC_BASE_URL"] = `http://127.0.0.1:${(provider.address() as { port: number }).port}`;
     process.env["ANTHROPIC_API_KEY"] = "test-key";
     process.env["AI_SDK_LOG_WARNINGS"] = "false";
-    delete process.env["STRUT_API_KEY"];
+    for (const k of ["STRUT_API_KEY", "GOOGLE_API_KEY", "TYPESAFE_AI_API_KEY"]) delete process.env[k]; // no decision model: a turn's memory is the root alone
     backend = await tb.open();
     await tb.wipe(backend);
     const { seedStrutDomain } = await import("./schema-seed.js");
@@ -172,9 +188,13 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     tendTools = "";
     verdict = false;
     lesson = true;
+    broken = false;
     openFirst = "";
+    drops = [];
     editSeeded = "";
     tendLast = "";
+    about = "";
+    linkOnly = "";
     dir = join(tmpdir(), `strut-dream-${randomUUID()}`);
     await mkdir(dir, { recursive: true });
     strut = await createStrut({
@@ -256,7 +276,8 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     for (const s of ["You are the dream.", 'the \\"Dream\\" Concept', "## Where a lesson goes", "- Assistant Conversations — ", 'the \\"Assistant Conversations\\" Concept', "Look for the moments a person corrected the assistant"]) assert.ok(at(s) >= 0, s);
     assert.ok(at("You are the dream.") < at('the \\"Dream\\" Concept') && at("## Where a lesson goes") < at('the \\"Assistant Conversations\\" Concept'), "mechanics, the root, then the source");
     // Not reviewed: the tools that change the tree run, and none says it waits for a person.
-    assert.ok(tendTools.includes("knowledge_add_page") && tendTools.includes("knowledge_edit_page"), tendTools.slice(0, 300));
+    for (const t of ["knowledge_add_page", "knowledge_edit_page", "knowledge_delete_page"]) assert.ok(tendTools.includes(t), t);
+    assert.ok(!tendTools.includes("graph_delete_node"), "and it deletes nothing else");
     assert.ok(!tendTools.includes("PROPOSED") && !tendSystem.includes("nothing changes until"), "nothing waits");
     // The transcript the agent was handed: each turn with its run and the pages that run opened, then the root as a tender reads it.
     assert.match(tendPrompt, new RegExp(`\\[session c-1 · turn 0 · [^\\]]* · run orchestrator ${first["runId"]}[^\\]]*\\]\\\\+nOPENED: [^\\\\]*Personal`));
@@ -312,17 +333,15 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     assert.deepEqual(await knowledge.opened("dream", quiet["runId"]), []);
     assert.deepEqual((await verified("dream", run["runId"]))["checks"], []);
 
-    // The conversation the correction was made in keeps its first turn's prompt, which holds the page as it
-    // was: its next turn never read the new wording, so it is not judged against it (verify.ts `keptSystem`).
+    // The root is in the turn's prompt, not the system prompt a conversation keeps from its first turn
+    // (context/memory): the page the dream added is new under it, so the conversation the correction was
+    // made in is sent it on its next turn, and the judge is handed that run.
     verdict = true;
     calls = [];
-    const same = await say("and Monday's again");
-    assert.equal(same["output"]["session"]["keptSystem"], true);
-    assert.deepEqual((await verified(ORCHESTRATOR_WORKFLOW, same["runId"]))["checks"], []);
-    assert.equal(judged.length, 0);
-
-    // A new conversation's first turn reads the new page, and the judge is handed that run.
-    const next = await say("summarise Tuesday's notes", "c-2");
+    const next = await say("summarise Tuesday's notes");
+    assert.equal(next["output"]["session"]["keptSystem"], undefined, "the system prompt did not move");
+    const sent = (await json<Array<Record<string, any>>>(`/workflows/${ORCHESTRATOR_WORKFLOW}/runs/${next["runId"]}/events`)).find((e) => e["type"] === "step.end" && e["stepType"] === "context/memory")!["output"] as { text: string };
+    assert.match(sent.text, /- Summaries — How long a summary may be/);
     const pass = await verified(ORCHESTRATOR_WORKFLOW, next["runId"]);
     assert.deepEqual(pass["checks"].map((k: any) => [k.path, k.lastVerify]), [["concept:Personal", { ran: true }]]);
     assert.equal(judged.length, 1);
@@ -340,6 +359,21 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
   });
 
   it("a tree under review: each change is a proposal and the tree is as it was until a person accepts it", async () => {
+    // What a page is about is a change to the tree like its text: a new page's link, and a call that only links.
+    const [job, tone] = await backend.nodes.writeMany([
+      { type: "StrutJob", data: { job_id: "j-1", title: "Monday's notes", started_at: 1766000000 } },
+      { type: "Concept", data: { name: "Tone", docs: "Plain." } },
+    ]);
+    const root = (await (strut!.services as unknown as { knowledge: KnowledgeCapability }).knowledge.page("Personal"))!;
+    await backend.edges.write({ edge: "PARENT_OF", source_ref_id: root.ref_id, target_ref_id: tone!.ref_id });
+    // Handed over with what happened, so it may be linked. A personal strut's lists hide its jobs from the dream: nothing to link there.
+    await setNodeProps(backend, job!.ref_id, { updated_at: Date.now() - 60 * 60_000 });
+    if (!readers) [about, linkOnly] = [job!.ref_id, tone!.ref_id];
+    const aboutJob = async () => {
+      const { nodes, edges } = await backend.reader.neighbors(job!.ref_id, { edge_types: ["ABOUT"] });
+      return edges.map((e) => nodes.find((n) => n.ref_id === e.source)?.properties?.["name"]).sort();
+    };
+
     await say("summarise my notes from Monday");
     await say(SAID);
     const docsBefore = await docsOf("Personal");
@@ -351,9 +385,10 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     assert.deepEqual([run["output"]["review"], run["output"]["lessons"].length], [true, 1]);
 
     const { proposals } = await json<{ proposals: Array<Record<string, any>> }>(`/proposals?runId=${run["runId"]}`);
-    assert.deepEqual(proposals.map((p) => [p["step"], p["status"]]), [["knowledge/add-page", "pending"]]);
+    assert.deepEqual(proposals.map((p) => [p["step"], p["status"]]), [...(readers ? [] : [["knowledge/edit-page", "pending"]]), ["knowledge/add-page", "pending"]], "newest first");
     assert.equal(await docsOf("Personal"), docsBefore);
     assert.equal(await docsOf("Summaries"), undefined);
+    assert.deepEqual(await aboutJob(), [], "no link before a person's yes");
     assert.equal((await claimsOn("Personal"))[0]!["status"], "refuted");
     // Nothing in the tree changed under the dream's run, and its cycle says its changes waited.
     const commits = await commitsOf(run["runId"]);
@@ -361,11 +396,40 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     assert.deepEqual((await cycles()).map((c) => [c["run"], c["review"]]), [[run["runId"], true]]);
 
     // A person accepts: the page lands, and the claim reads stale.
-    const decided = await post(`/proposals/${proposals[0]!["id"]}/decide`, { action: "accept" });
+    const added = proposals.at(-1);
+    const decided = await post(`/proposals/${added!["id"]}/decide`, { action: "accept" });
     assert.equal(decided["status"], "applied", JSON.stringify(decided).slice(0, 600));
     assert.equal(await docsOf("Personal"), docsBefore);
     assert.equal(await docsOf("Summaries"), NEW_DOCS);
     assert.equal((await claimsOn("Personal"))[0]!["status"], "stale");
+    if (readers) return;
+    assert.deepEqual(await aboutJob(), ["Summaries"], "accepted with its page; the other still waits");
+    assert.equal((await post(`/proposals/${proposals[0]!["id"]}/decide`, { action: "accept" }))["status"], "applied");
+    assert.deepEqual(await aboutJob(), ["Summaries", "Tone"]);
+  });
+
+  it("the dream deletes a page of the tree it tends at once, and one of another tree not at all; under review a person decides", async () => {
+    const pages = await backend.nodes.writeMany(["Tone", "Length", "Cooking"].map((name) => ({ type: "Concept", data: { name, docs: `${name}.` } })));
+    const [tone, length, cooking] = pages.map((p) => p!.ref_id) as [string, string, string];
+    const { knowledge } = strut!.services as unknown as { knowledge: KnowledgeCapability };
+    const root = (await knowledge.page("Personal"))!;
+    for (const target_ref_id of [tone, length]) await backend.edges.write({ edge: "PARENT_OF", source_ref_id: root.ref_id, target_ref_id });
+    lesson = false;
+    await say("summarise my notes from Monday");
+    drops = [cooking, root.ref_id, tone];
+    await dream();
+    assert.match(tendLast, /Nothing deleted: Cooking is not in the tree you tend, the Concepts under Personal/);
+    assert.match(tendLast, /Nothing deleted: the text of Personal comes from git/);
+    assert.deepEqual([await docsOf("Tone"), await docsOf("Length"), await docsOf("Cooking")], [undefined, "Length.", "Cooking."]);
+
+    await say("and Tuesday's");
+    drops = [cooking, length];
+    const run = await dream({ review: true });
+    const { proposals } = await json<{ proposals: Array<Record<string, any>> }>(`/proposals?runId=${run["runId"]}`);
+    assert.deepEqual(proposals.map((p) => [p["step"], p["status"], p["title"]]), [["knowledge/delete-page", "pending", "Delete Concept: Length"]], "the refused one is no card");
+    assert.equal(await docsOf("Length"), "Length.");
+    assert.equal((await post(`/proposals/${proposals[0]!["id"]}/decide`, { action: "accept" }))["status"], "applied");
+    assert.equal(await docsOf("Length"), undefined);
   });
 
   it("a page whose text comes from git is never changed by the dream, whatever the review says: on a strut with no checkout for it the change is skipped, and the tool says so", async () => {
@@ -480,6 +544,49 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     assert.deepEqual(JSON.parse(await readFile(join(dir, "dream", "personal.json"), "utf-8")).marks, { "c-1": 2 });
   });
 
+  it("what happened is read beside what was said: finished work with its page, its marks moved only once the agent finished; with no turns, that alone", async () => {
+    lesson = false;
+    const [job] = await backend.nodes.writeMany([{ type: "StrutJob", data: { job_id: "j-1", title: "Rename the price field", summary: "Closed unmerged", started_at: 1766000000 } }]);
+    const when = Date.now() - 60 * 60_000;
+    await setNodeProps(backend, job!.ref_id, { updated_at: when });
+    const marks = async () => JSON.parse(await readFile(join(dir, "dream", "personal.json"), "utf-8").catch(() => "{}")) as { changes?: Record<string, { at: string }> };
+
+    // A personal strut's lists keep strut's own records from a job, and the dream is one: nothing to read there.
+    if (readers) {
+      const none = await dream();
+      assert.deepEqual([calls, none["output"]["changes"]], [[], 0]);
+      return;
+    }
+
+    broken = true;
+    calls = [];
+    const failed = await runOf("dream", { input: {} });
+    assert.equal(failed["status"], "error");
+    assert.ok(calls.length > 0 && !(await marks()).changes, "a dream that failed marked nothing");
+
+    broken = false;
+    const run = await dream();
+    assert.deepEqual(calls, ["tend"]);
+    assert.ok(tendPrompt.includes("Rename the price field") && tendPrompt.includes(`ref ${job!.ref_id}`) && tendPrompt.includes("Closed unmerged"), "read again");
+    assert.ok(tendSystem.includes('the \\"Finished Work\\" Concept') && tendSystem.includes("How work ended is in whether it landed."), "with the page that says how to read it");
+    assert.ok(!tendSystem.includes('the \\"Assistant Conversations\\" Concept'), "nobody spoke: not the conversations' page");
+    assert.ok(tendSystem.includes("## Events and goals"), "the rules for what happened");
+    assert.deepEqual([run["output"]["root"], run["output"]["turns"], run["output"]["changes"]], ["Personal", 0, 1]);
+    assert.ok(Date.parse((await marks()).changes!["StrutJob"]!.at) > when);
+    const knowledge = (strut!.services as unknown as { knowledge: KnowledgeCapability }).knowledge;
+    assert.deepEqual((await knowledge.opened("dream", run["runId"]))?.sort(), ["Dream", "Finished Work"]);
+    assert.deepEqual((await cycles()).map((c) => [c["run"], c["status"], c["turns"], c["changes"]]), [[run["runId"], "success", 0, 1], [failed["runId"], "error", 0, undefined]]);
+
+    await dream();
+    assert.deepEqual(calls, [], "nothing changed since: no model is called");
+
+    // Both at once: each source's page, and what each handed over.
+    await setNodeProps(backend, job!.ref_id, { updated_at: Date.now() + 1000 });
+    await say("hello");
+    assert.deepEqual((await dream())["output"]["turns"], 1);
+    assert.ok(tendSystem.includes('the \\"Assistant Conversations\\" Concept') && !tendPrompt.includes("Rename the price field"), "changed this minute: it waits for the next dream");
+  });
+
   it("the dream's rules are pages: the shipped ones a fixed base, the pages a workspace adds around them read and measured, another source swapped in by name", async () => {
     lesson = false;
     const knowledge = (strut!.services as unknown as { knowledge: KnowledgeCapability }).knowledge;
@@ -534,7 +641,7 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
 
     // A page as a tender reads it: its own claims, and which of the pages under it carry any.
     const page = await knowledge.page("Personal");
-    assert.deepEqual([page!.parents, page!.children, page!.claims], [[], [{ name: "Communication Style", description: "tone", has_claims: true }], []]);
+    assert.deepEqual([page!.parents, page!.children.map((c) => [c.name, c.name === "Communication Style" ? c.description : undefined, ...(c.has_claims ? [true] : [])]), page!.claims], [[], [["Communication Style", "tone", true], ["Goals", undefined], ["Recent Events", undefined]], []]);
     const style = await knowledge.page("Communication Style");
     assert.deepEqual([style!.parents, style!.docs, style!.claims.map((c) => [c.text, c.status, c.speaker])], [["Personal"], "No greeting.", [["Messages have no greeting", "unknown", "ai"]]]);
     assert.equal(await knowledge.page("Nope"), null);
@@ -544,7 +651,7 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
 
     // What a person said is evidence only about a run that opened the claim's page.
     const turn = await say("write to Sam");
-    assert.deepEqual(await knowledge.opened(ORCHESTRATOR_WORKFLOW, turn["runId"]), ["Orchestrator", "Job", "Workflow Builder", "Personal"], "its own rules, and the three roots an orchestrator turn reads");
+    assert.deepEqual((await knowledge.opened(ORCHESTRATOR_WORKFLOW, turn["runId"]))!.sort(), ["Job", "Orchestrator", "Personal", "Workflow Builder"], "its own rules, and the three roots an orchestrator turn reads");
     assert.equal(await knowledge.opened(ORCHESTRATOR_WORKFLOW, "1"), null, "no such run: its log does not say");
     const unread = await knowledge.addEvidence({ claim: (made as { id: string }).id, workflow: ORCHESTRATOR_WORKFLOW, runId: turn["runId"], supports: false, said: "no greeting, I said" });
     assert.match((unread as { error: string }).error, /did not execute a subject of this claim[^]*only about a run that OPENED "Communication Style"/);

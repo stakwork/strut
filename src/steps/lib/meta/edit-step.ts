@@ -2,6 +2,7 @@ import { z } from "zod";
 import { defineStep } from "../../../core.js";
 import { editsSchema, requireAuthoring } from "./_shared.js";
 import { claimsArgSchema } from "../../../claims-schemas.js";
+import { publishedFrom } from "../../../workspace.js";
 
 export default defineStep({
   type: "meta/edit-step",
@@ -19,6 +20,6 @@ export default defineStep({
     if (cfg.code !== undefined && cfg.edits) return { error: "Pass either the full step source or `edits`, not both. Nothing was published." };
     const given = cfg.edits ? { edits: cfg.edits } : cfg.code;
     if (given === undefined) return { error: "Pass the full step source or `edits` (exact-string replacements). Nothing was published." };
-    return requireAuthoring(ctx.services).editStep(cfg.type, given, cfg.description, cfg.claims);
+    return requireAuthoring(ctx.services).editStep(cfg.type, given, cfg.description, cfg.claims, publishedFrom(ctx));
   },
 });
