@@ -236,9 +236,9 @@ moved the heavy shard elsewhere.
 `npm run test:graph` (`scripts/test-graph.mjs`) deals its files the same way,
 by a table of its own, `GRAPH_SECONDS`, where a file that is not there counts
 as 13: CI's graph job runs each file's Neo4j half only, one file at a time, so
-its times are not the unit job's (`node-writer.test.ts` is its longest, 6
-minutes, and is not in `SECONDS`). By turns its six shards took from 6 to 18 of
-their 20 minutes (2026-12-24).
+its times are not the unit job's (`memory-picked.test.ts` is its longest, 5
+minutes, and takes 3 there). By turns its six shards took from 6 to 18 of their
+20 minutes (2026-12-24).
 
 Each shard prints its longest files, in seconds, at its end
 (`scripts/longest-files.mjs`). When a file of a minute or more is missing from
