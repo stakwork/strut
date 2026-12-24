@@ -321,6 +321,11 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       description: "?string",
       /** When the version was published (epoch seconds, from disk). */
       published_at: "datetime",
+      /** Its first use that worked, a top-level run's start or a page's
+       *  call, and the first days (UTC) it had one; never a test's
+       *  (errors.ts). */
+      first_used_at: "?datetime",
+      used_days: "?list",
       /** Full workflow source — deliberately NOT indexed. */
       source: "?string",
       input_schema: "?string",
@@ -330,6 +335,9 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       /** Which door wrote the version (`WorkflowVersionInfo.source`). */
       version_source: "?string",
       actor: "?string",
+      /** The job and the run that made the version (`PublishOptions.job`). */
+      job: "?string",
+      run_id: "?string",
       /** `Upstream`, JSON-encoded (marketplace.md §3). */
       upstream: "?string",
     },
@@ -401,6 +409,9 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       /** Which door wrote the version (`StepVersionInfo.source`). */
       version_source: "?string",
       actor: "?string",
+      /** The job and the run that made the version (`PublishOptions.job`). */
+      job: "?string",
+      run_id: "?string",
       /** `Upstream`, JSON-encoded (marketplace.md §3). */
       upstream: "?string",
     },
@@ -452,11 +463,19 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       description: "?string",
       /** When the version was published (epoch seconds, from disk). */
       published_at: "datetime",
+      /** Its first use that worked, a top-level run's start or a page's
+       *  call, and the first days (UTC) it had one; never a test's
+       *  (errors.ts). */
+      first_used_at: "?datetime",
+      used_days: "?list",
       /** The manifest (`app.yaml`), JSON-encoded. */
       manifest: "?string",
       publisher: "?string",
       version_source: "?string",
       actor: "?string",
+      /** The job and the run that made the version (`PublishOptions.job`). */
+      job: "?string",
+      run_id: "?string",
       /** `Upstream`, JSON-encoded (marketplace.md §3). */
       upstream: "?string",
       /** The one-line change summary (`AppVersionInfo.summary`). */
@@ -775,6 +794,10 @@ export const STRUT_EDGES: readonly StrutEdgeDef[] = [
   { edge: "VERSION_OF", source: "StrutAppVersion", target: "StrutApp" },
   { edge: "ACTIVE_VERSION", source: "StrutApp", target: "StrutAppVersion" },
   { edge: "USES_WORKFLOW", source: "StrutAppVersion", target: "StrutWorkflow" },
+  // The job whose run published a version (a Person's PUBLISHED is a seed rule, seed-types.ts).
+  { edge: "PUBLISHED", source: "StrutJob", target: "StrutWorkflowVersion" },
+  { edge: "PUBLISHED", source: "StrutJob", target: "StrutStepVersion" },
+  { edge: "PUBLISHED", source: "StrutJob", target: "StrutAppVersion" },
   { edge: "EXECUTED", source: "StrutRun", target: "StrutWorkflowVersion" },
   // Single-step runs (`run_step`), projected only when evidence attaches
   // (plans/claims.md §3).
@@ -800,6 +823,11 @@ export const STRUT_EDGES: readonly StrutEdgeDef[] = [
   // record, so a card on any package's board reaches the jobs about it, and a
   // job's Plan reaches the card through its job (projector `writeJobAbout`).
   { edge: "ABOUT", source: "StrutJob", target: "Thing", note: "any node" },
+  // What caused an error and what fixed it (errors.ts), each with `how` and
+  // `at`. `Error` is a type both engines seed (seed-types.ts).
+  { edge: "CAUSED", source: "StrutJob", target: "Error", note: "a seed type" },
+  { edge: "CAUSED", source: "StrutArtifact", target: "Error", note: "a seed type" },
+  { edge: "FIXED", source: "StrutJob", target: "Error", note: "a seed type" },
   // Proposals (plans/proposals.md §2): the run that made one, and each node
   // its apply wrote (`result.nodes`, what the step reported).
   { edge: "IN_RUN", source: "StrutProposal", target: "StrutRun" },

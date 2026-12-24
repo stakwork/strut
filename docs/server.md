@@ -102,7 +102,13 @@ index. A change in this area updates this file, not AGENTS.md.
   the first time (`personNode`, one at a time per actor), named by
   `people.db`'s name, else the actor; a name still the bare actor takes
   the person's name once one is known, and one the graph gave them since
-  is kept. A graph whose `Person` is not strut's (a box's own, keyed by
+  is kept. A version of a workflow, a step or an app gets `PUBLISHED`
+  from its job and from its person when it is published, by the workspace
+  store and not the projector (`linkPublishers`; `createStrut()` hands it
+  the job index and the names, `setPublishers`), best effort: a link that
+  fails is logged and the publish stands. A failed run's `Error`, and what
+  caused and fixed it, are written there too, once per run
+  (`src/graph/errors.ts`, docs/graph.md). A graph whose `Person` is not strut's (a box's own, keyed by
   its name, with no `actor`) gets none. `people.db` stays the record of who
   someone is (docs/security.md "People"). What the graph held before
   these links gets them ONCE PER GRAPH at boot (`backfillPeople`,

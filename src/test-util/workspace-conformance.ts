@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import type { Automation } from "../automations.js";
-import type { WorkspaceStore } from "../workspace.js";
+import { noteRun } from "../graph/errors.js";
+import type { PublishOptions, WorkspaceStore } from "../workspace.js";
 import { contentHash } from "../version.js";
 import { manifestSchema } from "../apps/manifest.js";
 
@@ -288,7 +289,7 @@ export function workspaceConformance(impl: WorkspaceImpl): void {
       assert.equal(v["v4"]?.source, undefined, "a publish that names no door records none");
     });
 
-    it("a publish of known content fills in a door its version never recorded, and never changes one", async () => {
+    it("a seed's publish of known content fills in a door its version never recorded; no publish of it changes one, or says who made it", async () => {
       // A version written before its door was recorded (a workflow before
       // 2026-10-06, a step before 2026-10-26) reads like one published with
       // none named: a seeder whose template never changed since must still
@@ -305,13 +306,17 @@ export function workspaceConformance(impl: WorkspaceImpl): void {
       let wf = (await ws.getWorkflowMetadata("old"))!;
       assert.equal(wf.active, "v2", "the edit stays active");
       assert.equal(wf.versions["v1"]?.source, "seed");
-      assert.equal(wf.versions["v1"]?.actor, "boot");
+      assert.equal(wf.versions["v1"]?.actor, undefined, "who sent it again did not make it");
       assert.equal(wf.versions["v2"]?.source, undefined, "only the version whose content was published");
       await ws.publishWorkflowByContent("old", seed, undefined, undefined, undefined, { source: "ui", actor: "alice" });
       wf = (await ws.getWorkflowMetadata("old"))!;
       assert.equal(wf.active, "v1", "known content re-activates as before");
       assert.equal(wf.versions["v1"]?.source, "seed", "a recorded door never changes");
-      assert.equal(wf.versions["v1"]?.actor, "boot");
+      assert.equal(wf.versions["v1"]?.actor, undefined);
+      // An agent that sends a version's exact content back is not its author, whatever it lacks.
+      await ws.publishWorkflowByContent("old", seed.replace("seeded", "forked"), undefined, undefined, undefined, { source: "agent", actor: "alice", job: "j1", runId: "r1" });
+      const { source, actor, job, runId } = (await ws.getWorkflowMetadata("old"))!.versions["v2"]!;
+      assert.deepEqual([source, actor, job, runId], [undefined, undefined, undefined, undefined]);
 
       await ws.publishStep("old/step", STEP_SRC("old/step", "one"));
       await ws.publishStep("old/step", STEP_SRC("old/step", "two"));
@@ -330,6 +335,9 @@ export function workspaceConformance(impl: WorkspaceImpl): void {
       assert.equal(step.active, "v1");
       assert.equal(step.versions["v1"]?.source, "seed", "a recorded door never changes");
       assert.equal(step.versions["v1"]?.actor, undefined, "nor gains an actor beside it");
+      await ws.publishStep("old/step", STEP_SRC("old/step", "two"), undefined, undefined, { source: "agent", actor: "alice", job: "j1", runId: "r1" });
+      const two = (await ws.getStepMetadata("old/step"))!.versions["v2"]!;
+      assert.deepEqual([two.source, two.actor, two.job, two.runId], [undefined, undefined, undefined, undefined]);
     });
 
     it("createWorkflow allocates a fresh name/version and returns it", async () => {
@@ -646,7 +654,7 @@ export function workspaceConformance(impl: WorkspaceImpl): void {
       assert.equal(await ws.getStepMetadata("nope"), null);
     });
 
-    it("a stamp publish of known content records its door, actor and upstream on that version (app-repos.md §3.3)", async () => {
+    it("a stamp publish of known content records its door and upstream on that version, never who made it (app-repos.md §3.3)", async () => {
       const at = (commit: string) => ({ package: "acme/moon", version: "0.1.0", digest: `d-${commit}`, source: { ref: "git+file:///tmp/moon@main" }, secrets: [] });
       const yamlOf = (msg: string) => `name: acme/moon/score\nsteps:\n  - { id: a, type: log, config: { message: ${msg} } }\n`;
       // Installed at commit c1, then forked by the builder.
@@ -658,7 +666,7 @@ export function workspaceConformance(impl: WorkspaceImpl): void {
       let meta = (await ws.getWorkflowMetadata("acme/moon/score"))!;
       assert.equal(Object.keys(meta.versions).length, 2);
       assert.equal(meta.versions[fork.version]?.source, "repo");
-      assert.equal(meta.versions[fork.version]?.actor, "alice");
+      assert.equal(meta.versions[fork.version]?.actor, "ai", "alice committed what another made");
       assert.deepEqual(meta.versions[fork.version]?.upstream, at("c2"));
       assert.deepEqual(meta.versions["v1"]?.upstream, at("c1"), "an older version keeps its own");
       // Without `stamp`, known content keeps what it recorded.
@@ -686,6 +694,156 @@ export function workspaceConformance(impl: WorkspaceImpl): void {
       assert.equal(app.version, a2.version);
       assert.deepEqual(app.upstream, at("c2"));
       assert.equal(app.versions[a2.version]?.source, "repo");
+    });
+
+    it("a version records who made it, the person, the job and the run of one publish: the first of its content, until that is deleted", async () => {
+      const by = { source: "agent" as const, actor: "alice", job: "j1", runId: "r1" };
+      const later = { source: "repo" as const, actor: "cat", job: "j2", runId: "r2" };
+      const flow = (msg: string) => `name: made\nsteps:\n  - { id: a, type: log, config: { message: ${msg} } }\n`;
+      const kinds = {
+        workflow: {
+          publish: (n: string, opts?: PublishOptions) => ws.publishWorkflowByContent("made", flow(n), undefined, undefined, undefined, opts),
+          versions: async () => (await ws.getWorkflowMetadata("made"))!.versions,
+          remove: () => ws.deleteWorkflow("made"),
+        },
+        step: {
+          publish: (n: string, opts?: PublishOptions) => ws.publishStep("made/step", STEP_SRC("made/step", n), undefined, undefined, opts),
+          versions: async () => (await ws.getStepMetadata("made/step"))!.versions,
+          remove: () => ws.deleteStep("made/step"),
+        },
+        app: {
+          publish: (n: string, opts?: PublishOptions) => ws.publishApp("made-app", `hash-${n}`, APP(n), opts),
+          versions: async () => (await ws.getApp("made-app"))!.versions,
+          remove: () => ws.deleteApp("made-app"),
+        },
+      };
+      for (const [kind, { publish, versions, remove }] of Object.entries(kinds)) {
+        const madeBy = async (v: string) => {
+          const { source, actor, job, runId } = (await versions())[v]!;
+          return { source, actor, job, runId };
+        };
+        await publish("one", by);
+        assert.deepEqual(await madeBy("v1"), by, kind);
+        // No run: neither, and nothing carried over from the active version.
+        await publish("two", { source: "ui", actor: "bob" });
+        assert.deepEqual(await madeBy("v2"), { source: "ui", actor: "bob", job: undefined, runId: undefined }, kind);
+        // Known content is not a new version, stamped or not: its job made it.
+        assert.equal((await publish("one", later)).version, "v1", kind);
+        assert.deepEqual(await madeBy("v1"), by, kind);
+        await publish("one", { ...later, stamp: true });
+        assert.deepEqual(await madeBy("v1"), { ...by, source: "repo" }, kind);
+        await publish("two", { ...later, stamp: true });
+        assert.deepEqual(await madeBy("v2"), { source: "repo", actor: "bob", job: undefined, runId: undefined }, kind);
+
+        // Deleted, then published again: new, and made by whoever did that.
+        const upstream = { package: "acme/made", version: "1.0.0", digest: "d1", source: { ref: "file:/tmp/made" }, secrets: [] };
+        await remove();
+        await publish("one", { ...by, upstream });
+        await remove();
+        const at = Date.now();
+        await publish("one", { source: "ui", actor: "dee" });
+        assert.deepEqual(await madeBy("v1"), { source: "ui", actor: "dee", job: undefined, runId: undefined }, kind);
+        const again = (await versions())["v1"]!;
+        assert.equal(again.upstream, undefined, `${kind}: nor is it the package's`);
+        assert.ok(Date.parse(again.createdAt) >= at - 1000, `${kind}: published now, not then`);
+        await remove();
+        await publish("one");
+        assert.deepEqual(await madeBy("v1"), { source: undefined, actor: undefined, job: undefined, runId: undefined }, kind);
+        await remove();
+        await publish("one", later);
+        assert.deepEqual(await madeBy("v1"), later, kind);
+      }
+    });
+
+    it("known content published under another label is still its first publish's, in every store", async () => {
+      const by = { source: "agent" as const, actor: "alice", job: "j1", runId: "r1" };
+      const flow = (msg: string) => ({ steps: [{ id: "a", type: "log", config: { message: msg } }] });
+      const madeBy = async (v: string) => {
+        const { source, actor, job, runId } = (await ws.getWorkflowMetadata("named"))!.versions[v]!;
+        return { source, actor, job, runId };
+      };
+      await ws.publishWorkflow("named", "v1", flow("one"), undefined, undefined, undefined, by);
+      await ws.publishWorkflow("named", "v2", flow("two"), undefined, undefined, undefined, { source: "ui", actor: "bob" });
+      await ws.publishWorkflow("named", "v3", flow("one"), undefined, undefined, undefined, { source: "ui", actor: "bob" });
+      assert.deepEqual(await madeBy("v3"), by, "no job, and another person: neither is on it");
+      await ws.publishWorkflow("named", "v4", flow("two"), undefined, undefined, undefined, by);
+      assert.deepEqual(await madeBy("v4"), { source: "ui", actor: "bob", job: undefined, runId: undefined }, "nor a job beside the person who made it");
+      await ws.publishWorkflow("named", "v5", flow("one"), undefined, undefined, undefined, { source: "repo", actor: "cat", job: "j2", runId: "r2", stamp: true });
+      assert.deepEqual(await madeBy("v5"), { ...by, source: "repo" });
+    });
+
+    it("a version published as of an earlier time says so (an import's)", async () => {
+      const publishedAt = "2026-03-04T05:06:07.000Z";
+      await ws.publishWorkflow("dated", "v1", { steps }, undefined, undefined, undefined, { publishedAt });
+      await ws.publishStep("dated/step", STEP_SRC("dated/step", "one"), undefined, undefined, { publishedAt });
+      await ws.publishApp("dated-app", "h1", APP("One"), { publishedAt });
+      const dates = [(await ws.getWorkflowMetadata("dated"))!, (await ws.getStepMetadata("dated/step"))!, (await ws.getApp("dated-app"))!].map((m) => Date.parse(m.versions["v1"]!.createdAt));
+      assert.deepEqual(dates, Array(3).fill(Date.parse(publishedAt)));
+    });
+
+    it("a version's first use, and the days it was used on, are its own: no publish, new version or move of the active one changes them", async (t) => {
+      const b = ws.graph;
+      if (!b) return t.skip("kept in a graph alone");
+      const flow = (msg: string) => `name: used\nsteps:\n  - { id: a, type: log, config: { message: ${msg} } }\n`;
+      const kinds = {
+        StrutWorkflowVersion: {
+          publish: (n: string, opts?: PublishOptions) => ws.publishWorkflowByContent("used", flow(n), undefined, undefined, undefined, opts),
+          activate: (v: string) => ws.setActiveVersion("used", v),
+        },
+        StrutAppVersion: {
+          publish: (n: string, opts?: PublishOptions) => ws.publishApp("used", `hash-${n}`, APP(n), opts),
+          activate: (v: string) => ws.setActiveAppVersion("used", v),
+        },
+      };
+      for (const [type, { publish, activate }] of Object.entries(kinds)) {
+        const versions = async (): Promise<Array<{ ref: string; kept: unknown[] }>> => (await b.query(`MATCH ${b.dialect.node("v", type, { name: "$name" })} RETURN v.ref_id AS ref, v.version_label AS label, v.first_used_at AS at, v.used_days AS days ORDER BY label`, { name: "used" })).map((r) => ({ ref: r["ref"] as string, kept: [r["label"], r["at"] ?? null, r["days"] ?? null] }));
+        await publish("one");
+        await b.nodes.update((await versions())[0]!.ref, { set: { first_used_at: 1_796_000_000, used_days: ["2026-11-30", "2026-12-01"] } });
+        await publish("two");
+        await publish("one", { stamp: true, source: "ui" });
+        await activate("v2");
+        await activate("v1");
+        assert.deepEqual((await versions()).map((v) => v.kept), [["v1", 1_796_000_000, ["2026-11-30", "2026-12-01"]], ["v2", null, null]], type);
+      }
+    });
+
+    it("an error of a workflow is a node of its own, with all it says, about the workflow, whatever is published after", async (t) => {
+      const b = ws.graph;
+      if (!b) return t.skip("kept in a graph alone");
+      const flow = (msg: string) => `name: breaks\nsteps:\n  - { id: a, type: log, config: { message: ${msg} } }\n`;
+      const hash = async (v: string) => (await ws.getWorkflowMetadata("breaks"))!.versions[v]!.hash;
+      const { ref_id: job } = await b.nodes.write({ type: "StrutJob", data: { job_id: "breaks-job", title: "The job", started_at: 1 } });
+      const publish = (n: string, at: number) => ws.publishWorkflowByContent("breaks", flow(n), undefined, undefined, undefined, { job: "breaks-job", publishedAt: new Date(at * 1000).toISOString() });
+      await publish("one", 1_796_000_000);
+      const run = async (runId: string, startedAt: number) => noteRun(b, { workflow: "breaks", runId, version: await hash("v1"), success: false, startedAt, failure: { stepType: "http", path: "breaks/a", message: `HTTP 502 from order ${runId}`, at: startedAt + 5 } }, async () => job);
+      await run("1", 1_796_000_000);
+      await run("2", 1_796_000_100);
+      await publish("two", 1_796_000_200);
+      for (let day = 0; day < 8; day++) await noteRun(b, { workflow: "breaks", runId: `ok-${day}`, version: await hash("v2"), success: true, startedAt: 1_796_000_200 + day * 86_400 }, async () => job);
+      const fields = Object.keys((await b.schemas.schema("Error"))!.attributes).filter((k) => /^(error_|first_|last_|newest_|open_|longest_|caused_|fixed_)|^(title|step_type|log_ref|seen_count)$/.test(k));
+      const rows = await b.query(`MATCH ${b.dialect.node("e", "Error")}-[:ABOUT]->${b.dialect.node("w", "StrutWorkflow", { name: "$name" })} RETURN ${b.dialect.project("e", fields)} AS e`, { name: "breaks" });
+      assert.equal(rows.length, 1);
+      const { error_key, ...e } = rows[0]!["e"] as Record<string, unknown>;
+      assert.match(String(error_key), /^[0-9a-f]{32}$/);
+      assert.deepEqual(e, {
+        title: "HTTP 502 from order <n>",
+        error_kind: "run",
+        error_place: "workflow:breaks",
+        step_type: "http",
+        error_message: "HTTP 502 from order <n>",
+        error_sample: "breaks/a: HTTP 502 from order 1",
+        log_ref: "breaks/1",
+        first_seen_at: 1_796_000_005,
+        last_seen_at: 1_796_000_105,
+        seen_count: 2,
+        first_version: "v1",
+        last_version: "v1",
+        newest_version: "v1",
+        open_seen_at: 1_796_000_100,
+        longest_gap: 100,
+        caused_at: 1_796_000_005,
+        fixed_at: 1_796_000_200 + 7 * 86_400,
+      });
     });
 
     it("a new name under an installed package's prefix is refused; the package's own install and an edit of its items are not", async () => {

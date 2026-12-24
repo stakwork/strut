@@ -6,7 +6,7 @@ import { basename, dirname, join, relative, sep } from "node:path";
 import yaml from "js-yaml";
 import { z } from "zod";
 import type { Automation } from "./automations.js";
-import type { Flow, PeerOpen } from "./core.js";
+import type { Flow, PeerOpen, StepContext } from "./core.js";
 // Type-only: the graph backend stays a lazy, opt-in dependency.
 import type { GraphBackend } from "./graph/backend.js";
 import type { SubflowResolver } from "./runner.js";
@@ -224,6 +224,10 @@ export interface WorkflowVersionInfo {
   source?: VersionSource;
   /** Who published it, when the door knew (an opaque actor string). */
   actor?: string;
+  /** The run that made this version, and the job that run was part of
+   *  (`PublishOptions.job`). Absent when no run did. */
+  job?: string;
+  runId?: string;
   /** The package this version came from, or derives from (see `Upstream`). */
   upstream?: Upstream;
 }
@@ -315,26 +319,43 @@ export interface Upstream {
 export interface PublishOptions {
   source?: VersionSource;
   actor?: string;
+  /** The run that publishes, and the job it was launched under
+   *  (`publishedFrom`). With `actor`, who made the version: recorded together
+   *  on the version this publish MAKES, and never changed. Content a version
+   *  holds already is its first publish's, whoever sends it again, under
+   *  another label or as a `stamp`; content that was deleted is new. */
+  job?: string;
+  runId?: string;
+  /** `actor` is no known person of this strut's (`StepContext.unknownActor`):
+   *  recorded as it was given, with no `Person` made or linked for it. */
+  unknownActor?: true;
+  /** An import's (graph/fs-import.ts): when the version was published, not now. */
+  publishedAt?: string;
   /** This version's upstream; `null` clears what would be carried forward. */
   upstream?: Upstream | null;
-  /** KNOWN content: record this publish's `source`, `actor` and `upstream`
-   *  on the version that holds it, in place of what it recorded — how a
-   *  package's door makes a version the release's: a repo's apply (app-repos.md
-   *  §3.3: a fork committed to the repo is no longer one), and a release
-   *  whose content is an older version's (a branch or channel moved back),
-   *  whose `upstream.at` then says when. New content records them as any
-   *  publish does. */
+  /** KNOWN content: record this publish's `source` and `upstream` on the
+   *  version that holds it, in place of what it recorded (never who made it)
+   *  — how a package's door makes a version the release's: a repo's apply
+   *  (app-repos.md §3.3: a fork committed to the repo is no longer one), and
+   *  a release whose content is an older version's (a branch or channel moved
+   *  back), whose `upstream.at` then says when. New content records them as
+   *  any publish does. */
   stamp?: boolean;
 }
 
-/** What a `stamp` publish writes on the known version (`PublishOptions.stamp`),
- *  or nothing when it is not one or would change nothing. */
-export function stampFor(
-  recorded: { source?: unknown; actor?: unknown; upstream?: unknown },
+/** What a publish of KNOWN content writes on the version that holds it, or
+ *  nothing: a `stamp`'s door and upstream, or a seed's door where none is
+ *  recorded. Workflow versions written before 2026-10-06 and step versions
+ *  before 2026-10-26 carry no `source`, and a seeder whose template has not
+ *  changed since only ever publishes known content, so its `seed` would
+ *  never reach the record, which `buildPackage` reads to leave a seed's item
+ *  out of a package. Never who made the version. */
+export function knownContent(
+  recorded: Pick<WorkflowVersionInfo, "source" | "actor" | "upstream">,
   opts?: PublishOptions,
-): Pick<WorkflowVersionInfo, "source" | "actor" | "upstream"> | undefined {
-  if (!opts?.stamp) return undefined;
-  const next = { ...(opts.source ? { source: opts.source } : {}), ...(opts.actor ? { actor: opts.actor } : {}), ...(opts.upstream ? { upstream: opts.upstream } : {}) };
+): Pick<WorkflowVersionInfo, "source" | "upstream"> | undefined {
+  if (!opts?.stamp) return opts?.source === "seed" && !recorded.source && !recorded.actor ? { source: "seed" } : undefined;
+  const next = { ...(opts.source ? { source: opts.source } : {}), ...(opts.upstream ? { upstream: opts.upstream } : {}) };
   const same = (Object.keys(next) as Array<keyof typeof next>).every((k) => JSON.stringify(recorded[k]) === JSON.stringify(next[k]));
   return same ? undefined : next;
 }
@@ -345,27 +366,27 @@ export function upstreamFor(opts: PublishOptions | undefined, active: Upstream |
   return opts?.upstream === null ? undefined : (opts?.upstream ?? active);
 }
 
-/** The set fields of `opts`, to spread onto a version record. */
-export function provenance(opts?: PublishOptions): Pick<WorkflowVersionInfo, "source" | "actor"> {
-  return {
-    ...(opts?.source ? { source: opts.source } : {}),
-    ...(opts?.actor ? { actor: opts.actor } : {}),
-  };
+/** The set fields of `opts`, to spread onto a NEW version's record. */
+export function provenance(opts?: PublishOptions): Pick<WorkflowVersionInfo, "source" | "actor" | "job" | "runId"> {
+  const { unknownActor: _, ...by } = publishedBy(opts ?? {});
+  return { ...(opts?.source ? { source: opts.source } : {}), ...by };
 }
 
-/** The door a publish of KNOWN content fills in on that version, when the
- *  version records none. Workflow versions written before 2026-10-06 and
- *  step versions before 2026-10-26 carry no `source`, and a seeder whose
- *  template has not changed since only ever publishes known content — so
- *  its `seed` would never reach the record, which `buildPackage` reads to
- *  leave a seed's item out of a package. Only an absent door is filled; a
- *  recorded one never changes, and neither does a recorded actor. */
-export function missingProvenance(
-  recorded: { source?: unknown; actor?: unknown },
-  opts?: PublishOptions,
-): Pick<WorkflowVersionInfo, "source" | "actor"> | undefined {
-  if (recorded.source || !opts?.source) return undefined;
-  return { source: opts.source, ...(opts.actor && !recorded.actor ? { actor: opts.actor } : {}) };
+/** Who publishes, and the run and job they publish from. */
+export type PublishedBy = Pick<PublishOptions, "actor" | "job" | "runId" | "unknownActor">;
+
+/** The set fields of a `PublishedBy`, picked out of anything that carries them. */
+export function publishedBy(o: PublishedBy): PublishedBy {
+  return { ...(o.actor ? { actor: o.actor } : {}), ...(o.job ? { job: o.job } : {}), ...(o.runId ? { runId: o.runId } : {}), ...(o.unknownActor ? { unknownActor: true } : {}) };
+}
+
+/** What a STEP that publishes passes on: its run's person, its run, and the
+ *  job that run is part of. A publish a person approved applies outside any
+ *  run (src/proposals.ts), so it names the run that proposed it. A TEST's
+ *  names no job: the one it runs under is the test's own, gone after it, or
+ *  the one it checks, and neither made this. */
+export function publishedFrom(ctx: Pick<StepContext, "actor" | "job" | "runId" | "proposal" | "unknownActor" | "test">): PublishedBy {
+  return publishedBy({ ...ctx, job: ctx.test ? undefined : ctx.job, runId: ctx.proposal?.by.runId ?? ctx.runId });
 }
 
 export interface WorkflowMetadata {
@@ -413,6 +434,9 @@ export interface StepVersionInfo {
    *  install, marketplace.md §3), and who asked. */
   source?: VersionSource;
   actor?: string;
+  /** The run that made this version, and its job (see `WorkflowVersionInfo`). */
+  job?: string;
+  runId?: string;
   /** The package this version came from, or derives from (see `Upstream`). */
   upstream?: Upstream;
 }
@@ -451,7 +475,7 @@ export interface FileWorkspaceSnapshot {
 /** One app version: its tree hash (`treeHash`, src/version.ts) and the
  *  manifest as published — the pointer; the files are the directory
  *  `materializeAppVersion` names. */
-export interface AppVersionInfo extends Pick<WorkflowVersionInfo, "source" | "actor"> {
+export interface AppVersionInfo extends Pick<WorkflowVersionInfo, "source" | "actor" | "job" | "runId"> {
   createdAt: string;
   hash: string;
   manifest: AppManifest;
@@ -1036,12 +1060,15 @@ export class FileWorkspaceStore implements WorkspaceStore {
 
     const meta = prior ?? { active: version, versions: {} };
     const upstream = upstreamFor(opts, prior?.versions[prior.active]?.upstream);
+    const hash = contentHash(yamlStr);
+    // Content under another label is still its first publish's.
+    const known = Object.values(meta.versions).find((v) => v.hash === hash);
 
     meta.versions[version] = {
-      createdAt: new Date().toISOString(),
+      createdAt: opts?.publishedAt ?? new Date().toISOString(),
       description,
-      hash: contentHash(yamlStr),
-      ...provenance(opts),
+      hash,
+      ...(known ? { ...provenance(known), ...knownContent(known, opts) } : provenance(opts)),
       ...(upstream ? { upstream } : {}),
     };
     if (!prior || opts?.activate !== false) meta.active = version;
@@ -1228,7 +1255,7 @@ export class FileWorkspaceStore implements WorkspaceStore {
       );
       if (match) {
         const [vid, info] = match;
-        const door = stampFor(info, opts) ?? missingProvenance(info, opts);
+        const door = knownContent(info, opts);
         if (door) await this.patchWorkflowMetadata(name, (m) => Object.assign(m.versions[vid]!, door));
         if (meta.active === vid || opts?.reactivateKnown === false || opts?.activate === false) {
           return { version: vid, changed: false };
@@ -1342,7 +1369,7 @@ export class FileWorkspaceStore implements WorkspaceStore {
           existing.publisher = publisher;
           dirty = true;
         }
-        const door = stampFor(info, opts) ?? missingProvenance(info, opts);
+        const door = knownContent(info, opts);
         if (door) {
           Object.assign(info, door);
           dirty = true;
@@ -1371,7 +1398,7 @@ export class FileWorkspaceStore implements WorkspaceStore {
       versions: {
         ...(existing?.versions ?? {}),
         [vid]: {
-          createdAt: new Date().toISOString(),
+          createdAt: opts?.publishedAt ?? new Date().toISOString(),
           hash,
           ...(description !== undefined ? { description } : {}),
           ...provenance(opts),
@@ -1487,7 +1514,7 @@ export class FileWorkspaceStore implements WorkspaceStore {
           meta.owner = owner;
           dirty = true;
         }
-        const stamp = stampFor(meta.versions[vid]!, opts);
+        const stamp = knownContent(meta.versions[vid]!, opts);
         if (stamp) {
           Object.assign(meta.versions[vid]!, stamp);
           dirty = true;
@@ -1506,7 +1533,7 @@ export class FileWorkspaceStore implements WorkspaceStore {
       versions: {
         ...(meta?.versions ?? {}),
         [vid]: {
-          createdAt: new Date().toISOString(),
+          createdAt: opts?.publishedAt ?? new Date().toISOString(),
           hash,
           manifest,
           ...(publisher !== undefined ? { publisher } : {}),

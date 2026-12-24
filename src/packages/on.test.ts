@@ -332,6 +332,16 @@ describe("the reporter tells onWrites", () => {
   });
 });
 
+/** Another strut's key runs `workflow` here, naming `eve`. */
+const fromPeer = async (strut: Strut, workflow: string, input: unknown = {}) => {
+  const res = await strut.app.request(`/workflows/${workflow}/run`, {
+    method: "POST",
+    headers: { authorization: "Bearer on-peer-key", "content-type": "application/json", "x-strut-actor": "eve" },
+    body: JSON.stringify({ input }),
+  });
+  assert.equal(res.status, 202, await res.clone().text());
+};
+
 const lb = testBackends().find((b) => b.kind === "ladybug")!;
 
 describe("on: on a strut with a graph (ladybug)", { skip: lb.skip }, () => {
@@ -341,7 +351,9 @@ describe("on: on a strut with a graph (ladybug)", { skip: lb.skip }, () => {
   let ws: WorkspaceManager;
   const saved: Record<string, string | undefined> = {};
   before(async () => {
-    for (const k of ["STRUT_SECRET_KEY", "STRUT_PACKAGE_INDEXES", "ANTHROPIC_API_KEY"]) saved[k] = process.env[k];
+    for (const k of ["STRUT_SECRET_KEY", "STRUT_PACKAGE_INDEXES", "ANTHROPIC_API_KEY", "STRUT_API_KEY", "STRUT_PEER_KEY"]) saved[k] = process.env[k];
+    process.env["STRUT_API_KEY"] = "on-key";
+    process.env["STRUT_PEER_KEY"] = "on-peer-key";
     process.env["STRUT_SECRET_KEY"] = "on-secret";
     process.env["STRUT_PACKAGE_INDEXES"] = "[]";
     // A prepared turn resolves the model it scripts its answer under, and calls none.
@@ -453,9 +465,17 @@ describe("on: on a strut with a graph (ladybug)", { skip: lb.skip }, () => {
     assert.deepEqual(second.input, { ref_id: ref, type: "Workspace", op: "updated", by: edit.runId, job: "carol-job" });
     assert.equal(second.actor, "carol");
 
+    // One another strut made, under a name of its own: nobody this strut knows, in the run it starts too.
+    assert.deepEqual([start.unknownActor, second.unknownActor], [undefined, undefined]);
+    await ws.publishWorkflow("make-for-peer", "v1", { peer: true, steps: [{ id: "create", type: "graph/create-node", config: { node_type: "Workspace", node_data: { name: "theirs" } } }] });
+    await fromPeer(strut, "make-for-peer");
+    for (let i = 0; i < 800 && (await store.listRuns(SETUP)).length < 3; i++) await new Promise((r) => setTimeout(r, 25));
+    const third = await startOf(SETUP, (await settled(SETUP)).find((id) => !after.includes(id))!);
+    assert.deepEqual([third.actor, third.unknownActor], ["eve", true]);
+
     await strut.packages.uninstall(PKG);
     await strut.run(make, { name: "two" }, { actor: "bob" });
-    assert.equal((await settled(SETUP)).length, 2, "uninstalled: its entries are gone");
+    assert.equal((await settled(SETUP)).length, 3, "uninstalled: its entries are gone");
   });
 
   it("a workflow on deleted is handed the node as it was, read before the delete: it need not read a node that may be gone", async () => {
@@ -625,9 +645,11 @@ describe("on: job.ended on a strut", () => {
   let ws: WorkspaceManager;
   const saved: Record<string, string | undefined> = {};
   before(() => {
-    for (const k of ["STRUT_SECRET_KEY", "STRUT_PACKAGE_INDEXES"]) saved[k] = process.env[k];
+    for (const k of ["STRUT_SECRET_KEY", "STRUT_PACKAGE_INDEXES", "STRUT_API_KEY", "STRUT_PEER_KEY"]) saved[k] = process.env[k];
     process.env["STRUT_SECRET_KEY"] = "on-secret";
     process.env["STRUT_PACKAGE_INDEXES"] = "[]";
+    process.env["STRUT_API_KEY"] = "on-key";
+    process.env["STRUT_PEER_KEY"] = "on-peer-key";
   });
   after(() => {
     for (const [k, v] of Object.entries(saved)) {
@@ -730,5 +752,30 @@ describe("on: job.ended on a strut", () => {
     assert.deepEqual([jobs.length, links.length], [2, 1], "the follow-up job's end started no second link");
     const marks = await Promise.all(jobs.map(async (id) => (await startOf("job", id)).onWrite));
     assert.deepEqual(marks.filter(Boolean).map((m) => m!.package), [CANVAS]);
+  });
+
+  it("a name another strut gave is nobody this strut knows, down the whole chain: its job, the package's run at that job's end, and the job that starts", async () => {
+    await install(`  - { id: follow, type: job/start, config: { prompt: "Follow up", title: "Follow up" } }\n`);
+    await ws.publishWorkflow("kick-for-peer", "v1", { peer: true, steps: [{ id: "start", type: "job/start", config: { prompt: "Ship it", title: "Ship it" } }] });
+    await fromPeer(strut, "kick-for-peer");
+    for (let i = 0; i < 800 && (await store.listRuns("job")).length < 2; i++) await new Promise((r) => setTimeout(r, 25));
+    const ids = [...(await settled("job")).map((id) => ["job", id] as const), ...(await settled(LINK)).map((id) => [LINK, id] as const)];
+    assert.deepEqual(await Promise.all(ids.map(async ([w, id]) => [w, (await startOf(w, id)).actor, (await startOf(w, id)).unknownActor])), [["job", "eve", true], ["job", "eve", true], [LINK, "eve", true]]);
+  });
+
+  it("and when the process died at the job's end: boot tells the package, and says so", async () => {
+    await install();
+    const end = async (id: string, start: object) => {
+      const ts = new Date().toISOString();
+      await store.append("job", id, { ts, runId: id, path: "job", type: "run.start", input: {}, job: id, ...start } as RunEvent);
+      await store.append("job", id, { ts, runId: id, path: "job", type: "run.end", output: {} } as RunEvent);
+    };
+    await end("1", { actor: "eve", unknownActor: true });
+    await end("2", { actor: "eve", origin: "peer" });
+    await end("3", { actor: "bob" });
+    await strut.autoResumeStaleRuns({ since: Date.now() - 60_000 });
+    for (let i = 0; i < 800 && (await store.listRuns(LINK)).length < 3; i++) await new Promise((r) => setTimeout(r, 25));
+    const starts = await Promise.all((await settled(LINK)).map((id) => startOf(LINK, id)));
+    assert.deepEqual(starts.map((s) => [(s.input as { job: string }).job, s.actor, s.unknownActor]).sort(), [["1", "eve", true], ["2", "eve", true], ["3", "bob", undefined]]);
   });
 });
