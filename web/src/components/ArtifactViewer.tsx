@@ -4,7 +4,7 @@ import { artifactUrl, downloadArtifact, fetchArtifactBlob, fetchArtifactText, fi
 import { artifactKind, artifactRel, directoryEntries, isPeerPath, isServedFilePath, parseWalkthrough, resolveArtifactLink, viewerKind, walkthroughManifest } from "@strut/kit/folds";
 import { artifactSoloAddress, type ArtifactGalleryItem } from "../app-links";
 import { artifactTitle, pdfFilename, pdfModeOf } from "../artifact-pdf";
-import { ArrowLeftIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, PauseIcon, PlayIcon, ReloadIcon } from "../icons";
+import { ArrowLeftIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, DownloadIcon, ExternalIcon, FileDownIcon, PauseIcon, PlayIcon, ReloadIcon } from "../icons";
 import { useFileBlob, useFileScope } from "../use-artifact-url";
 import { Markdown, type MarkdownLink } from "./Markdown";
 import { AppHost, type HostedApp } from "./AppHost";
@@ -258,19 +258,39 @@ export function ArtifactViewer(props: {
           <span class="artifact-gallery-count" data-testid="artifact-gallery-count">{galleryIndex + 1} / {gallery.length}</span>
         )}
         {!peer && url && kind !== "directory" && (
-          <a class="artifact-dialog-open" href={url} target="_blank" rel="noopener">Open in new tab ↗</a>
+          <a
+            class="copy-btn"
+            href={url}
+            target="_blank"
+            rel="noopener"
+            aria-label="Open in new tab"
+            title="Open in new tab"
+          >
+            <ExternalIcon />
+          </a>
         )}
         {scope && pdfMode && (
           <button
-            class="artifact-dialog-open"
+            type="button"
+            class="copy-btn"
             disabled={pdfBusy || (wantsText && text == null)}
             onClick={() => void downloadPdf()}
+            aria-label={pdfBusy ? "Making PDF…" : "Download PDF"}
+            title={pdfBusy ? "Making PDF…" : "Download PDF"}
           >
-            {pdfBusy ? "Making PDF…" : "Download PDF ↓"}
+            <FileDownIcon />
           </button>
         )}
         {scope && kind !== "directory" && (
-          <button class="artifact-dialog-open" onClick={() => void downloadArtifact(file).catch(() => {})}>Download ↓</button>
+          <button
+            type="button"
+            class="copy-btn"
+            onClick={() => void downloadArtifact(file).catch(() => {})}
+            aria-label="Download"
+            title="Download"
+          >
+            <DownloadIcon />
+          </button>
         )}
         <button
           type="button"
