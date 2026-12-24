@@ -207,11 +207,15 @@ export function createBranches(deps: BranchesDeps): BranchesCapability {
     return { pages: pages.length, links: links.length };
   };
 
-  /** Whether the graph holds a branch: set before a create writes a page,
-   *  read again from the records once a drop or a failed create is done. */
-  const mark = async (held?: boolean) => {
-    if (graph.branches) graph.branches.held = held ?? (await cap.list()).length > 0;
-  };
+  /** Creates in progress: a branch's pages are there before its record is. */
+  let making = 0;
+  /** Whether the graph holds a branch: read again before a create writes a
+   *  page, and once a create or a drop is done. One at a time: an older read
+   *  never lands over a newer one. */
+  const mark = () =>
+    withLock("branches-held", async () => {
+      if (graph.branches) graph.branches.held = making > 0 || (await cap.list()).length > 0;
+    });
 
   /** Drop, inside the branch's lock. */
   const dropLocked = async (name: string): Promise<BranchDrop> => {
@@ -260,35 +264,37 @@ export function createBranches(deps: BranchesDeps): BranchesCapability {
         await graph.reader.registerNamespace(namespace);
         // What a create cut off before its record left behind.
         await purge(namespace);
-        await mark(true);
-        let made: { pages: number; links: number };
+        making++;
         try {
-          made = from === "main" ? await copy(namespace) : { pages: 0, links: 0 };
+          await mark();
+          const made = from === "main" ? await copy(namespace) : { pages: 0, links: 0 };
+          // Its git branch, from main's commit now (item c): before the record,
+          // so no run is on the branch until its git branch is there, and the
+          // fork holds the pages as copied, whatever main did since.
+          const fork = await deps.history?.branched(name, { cause: `branch ${name} from ${from}`, ...(by ? { actor: by } : {}) }).catch((err: unknown) => {
+            console.warn(`[branches] ${name}: the history did not record it: ${err instanceof Error ? err.message : String(err)}`);
+            return undefined;
+          });
+          const branch: ConceptBranch = {
+            name,
+            namespace,
+            createdAt: (deps.now?.() ?? new Date()).toISOString(),
+            ...(by ? { createdBy: by } : {}),
+            from,
+            ...made,
+            fork: fork ?? null,
+          };
+          await mkdir(dir, { recursive: true });
+          await writeFile(`${fileOf(name)}.tmp`, JSON.stringify(branch, null, 2) + "\n", "utf-8");
+          await rename(`${fileOf(name)}.tmp`, fileOf(name));
+          return branch;
         } catch (err) {
           await purge(namespace).catch(() => {});
-          await mark().catch(() => {});
           throw err;
+        } finally {
+          making--;
+          await mark();
         }
-        // Its git branch, from main's commit now (item c): before the record,
-        // so no run is on the branch until its git branch is there, and the
-        // fork holds the pages as copied, whatever main did since.
-        const fork = await deps.history?.branched(name, { cause: `branch ${name} from ${from}`, ...(by ? { actor: by } : {}) }).catch((err: unknown) => {
-          console.warn(`[branches] ${name}: the history did not record it: ${err instanceof Error ? err.message : String(err)}`);
-          return undefined;
-        });
-        const branch: ConceptBranch = {
-          name,
-          namespace,
-          createdAt: (deps.now?.() ?? new Date()).toISOString(),
-          ...(by ? { createdBy: by } : {}),
-          from,
-          ...made,
-          fork: fork ?? null,
-        };
-        await mkdir(dir, { recursive: true });
-        await writeFile(`${fileOf(name)}.tmp`, JSON.stringify(branch, null, 2) + "\n", "utf-8");
-        await rename(`${fileOf(name)}.tmp`, fileOf(name));
-        return branch;
       });
     },
 
