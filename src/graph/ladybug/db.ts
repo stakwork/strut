@@ -26,6 +26,10 @@
  * ontology seed (`registry.ts`), add-only, once per version of the seed
  * (its `Migration` stamp).
  *
+ * `close()` lets the queued writes and the reads in hand end, refuses what
+ * is asked after, then folds the WAL in: a read running beside a CHECKPOINT,
+ * or on a connection as it closes, crashes the addon and the process with it.
+ *
  * A failed statement inside a transaction ENDS it (the engine rolls back
  * and the next statement would run auto-commit), so a transaction that saw
  * one error refuses every later statement with that error.
@@ -87,6 +91,9 @@ export interface LadybugHandle {
    *  refuses writes and catalog changes in it, and each statement sees
    *  what was committed before it began. Cheap: open one per call. */
   readOnly(opts?: ReadOnlyOptions): Promise<ReadOnlyHandle>;
+  /** Ends the writes already queued and the reads in hand, then folds the
+   *  WAL into the file and closes it. A write asked from here on, and a read
+   *  asked once the queue is done, is refused ("the graph is closing"). */
   close(): Promise<void>;
 }
 
@@ -699,7 +706,21 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
   const db = new lbug.Database(path, 0, true, false, ladybugMaxDbSize());
   const readConn = new lbug.Connection(db);
   const writeConn = new lbug.Connection(db);
-  const plain = queryOn(readConn);
+  // Every read, on any connection, is counted while it runs, so `close` can
+  // let the last one end: a read beside a CHECKPOINT, or on a connection as it
+  // closes, is a segfault in the addon that ends the whole process.
+  const reading = new Set<Promise<unknown>>();
+  let readsRefused = false;
+  const counted = <T>(fn: () => Promise<T>): Promise<T> => {
+    if (readsRefused) return Promise.reject(new Error("the graph is closing"));
+    const p = fn();
+    const done = () => void reading.delete(p);
+    reading.add(p);
+    p.then(done, done);
+    return p;
+  };
+  const onRead = queryOn(readConn);
+  const plain: Query = (cypher, params) => counted(() => onRead(cypher, params));
   const read = timed(plain, plain);
   const write = timed(queryOn(writeConn), plain);
   const closeAll = async () => {
@@ -754,6 +775,7 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
 
     let queue: Promise<unknown> = Promise.resolve();
     let closed = false;
+    let ended: Promise<void> | undefined;
     const exclusive = <T>(fn: (w: Query) => Promise<T>): Promise<T> => {
       if (closed) return Promise.reject(new Error("the graph is closing"));
       const queued = performance.now();
@@ -803,18 +825,19 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
         const conn = new lbug.Connection(db);
         if (ro_opts.queryTimeoutMs) conn.setQueryTimeout(ro_opts.queryTimeoutMs);
         const raw = timed(queryOn(conn), plain);
-        const readOnlyTx = async <T>(fn: () => Promise<T>): Promise<T> => {
-          await raw("BEGIN TRANSACTION READ ONLY");
-          try {
-            const out = await fn();
-            await raw("COMMIT");
-            return out;
-          } catch (err) {
-            // A refused statement may already have ended the transaction.
-            await raw("ROLLBACK").catch(() => undefined);
-            throw err;
-          }
-        };
+        const readOnlyTx = <T>(fn: () => Promise<T>): Promise<T> =>
+          counted(async () => {
+            await raw("BEGIN TRANSACTION READ ONLY");
+            try {
+              const out = await fn();
+              await raw("COMMIT");
+              return out;
+            } catch (err) {
+              // A refused statement may already have ended the transaction.
+              await raw("ROLLBACK").catch(() => undefined);
+              throw err;
+            }
+          });
         return {
           query: (cypher, params) => readOnlyTx(() => raw(cypher, params)),
           run: (cypher, params = {}, { maxRows = Infinity, graphMetadata = false } = {}) =>
@@ -846,14 +869,19 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
         };
       },
       close: () => {
+        if (ended) return ended;
         closed = true;
         const done = (async () => {
           registry().delete(path);
           await queue.catch(() => undefined);
+          // The queued writes may read; nothing does from here.
+          readsRefused = true;
+          await Promise.allSettled([...reading]);
           // Folds the WAL into the file, so the next open replays nothing.
           await write("CHECKPOINT").catch((err) => console.warn(`[graph] checkpoint failed: ${String(err).split("\n")[0]}`));
           await closeAll();
         })();
+        ended = done;
         closing.add(done);
         void done.finally(() => closing.delete(done));
         return done;
