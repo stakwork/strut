@@ -24,7 +24,9 @@ import { createStrut, type StrutServer } from "../createStrut.js";
 import { ORCHESTRATOR_WORKFLOW } from "../orchestrator-seed.js";
 import { appSessionId, appSessionPrefix } from "../session-store.js";
 import { FileRunStore } from "../store.js";
+import { FileWorkspaceStore } from "../workspace.js";
 import { createRegistry } from "../steps/registry.js";
+import { kitForTests } from "../test-util/app-kit.js";
 import { defaultJamieTransport, isConversationNotFoundError, newAppSessionId } from "./jamie/src/lib/chat.js";
 import { JAMIE_APP } from "./jamie-seed.js";
 import { STEP_RUN_TOOL, buildAppTools } from "./tools.js";
@@ -149,13 +151,23 @@ describe("strut/jamie kit — App-as-Kit build & app-scoped live thread transpor
     store = new FileRunStore(join(dataDir, "runs"));
     registry = await createRegistry([]);
     strut = await createStrut({
-      workspaceDir: join(root, "workspace"),
+      workspace: new FileWorkspaceStore(join(root, "ws")),
       dataDir,
       store,
       registry,
-      workspaceBackend: "fs",
+      kit: await kitForTests(),
       apiKey: "secret",
-      seed: { orchestrator: true, views: true, jamie: true, knowledge: false, earnings: false, browser: false, journeys: false, privacy: false, media: false, system: false },
+      serveUi: false,
+      enableChat: false,
+      scheduler: false,
+      job: false,
+      builder: false,
+      autoResume: false,
+      knowledge: false,
+      earnings: false,
+      browserWorkflows: false,
+      privacyWorkflows: false,
+      mediaWorkflows: false,
     });
 
     // Publish two non-first-party host apps: `acme/host` (imports strut/jamie kit)
