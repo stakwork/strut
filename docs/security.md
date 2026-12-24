@@ -1441,7 +1441,7 @@ so the check and the open are two calls.
 - The artifacts capability (`fileArtifactsCapability`, src/capabilities.ts):
   `read`, `write`, and `list`, which never enters a link. So the artifact
   route, run attachments, `run/files` and every step that reads a run's files.
-- `jobFilePath` (src/jobs.ts): the job file route, `job/read`, `docx/*`,
+- `jobFilePath` (src/jobs.ts): the job file route, `job/read`, `job/file`, `docx/*`,
   `run/files` on a job, a task's files. Job uploads, written and removed.
 - The `agent` step's editor, `textEdit` (and the builder chat's).
 - `exec`: a relative `cwd`, and the script it writes.

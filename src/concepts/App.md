@@ -398,6 +398,7 @@ tool (`step_run`) the host relays to the strut server:
 | `useRunFile(workflow, runId, path)`, `useRunFileUrl(workflow, runId, path)` → `{ url, file, pending, error }` | `run/files`: one file a run made (its job's folder when it ran under a job), as text or base64 — or, with `useRunFileUrl`, as a `blob:` URL for `<img>`, `<video>`, a model loader (`useGLTF(url)`) or `fetch(url)`, let go of when the component goes. One call's answer is capped at 5 MB of text: a binary file up to about 3.7 MB. `runFileBlob(file)` is the same outside a component |
 | `useLaunch(workflow, { job? })` → `{ launch(input, params?, key?, files?), pending }` | `run/launch`: a MUTATION — a function to call on a click, never a query; `job` launches under one of the app's jobs, `files` go with the run |
 | `useUpload(job)` → `{ upload(file), remove(path) }` | `job/upload` / `job/delete-upload`: a file into the app's job, its `path` back (see "Files a person brings") |
+| `useJobFileUrl(job, path)` → `{ url, progress, file, pending, error }` | `job/file`: any file of one of the app's jobs, whatever its size, as a `blob:` URL — a recording a person uploaded in a `<video>`. Read in parts: `progress` is 0 to 1 while it comes, `url` null until all of it is here. `jobFileBlob(client, job, path)` is the same outside a component |
 | `useCancel()` → `{ cancel(workflow, runId) }` | `run/cancel` |
 | `useWorkflow(workflow)` | `run/workflow`: description, the `input:` block, params defaults — what a launch form renders |
 | `useStep(type)` → `{ run(config, input) }` | any granted step, as a function |
@@ -989,8 +990,13 @@ and never read them yourself.
 - A workflow that only READS the uploads takes `job/dir { hold: false }`,
   so several people asking at once all run. One that writes into the folder
   holds it, one run at a time (`job_busy:`).
-- Grant `job/upload`, `job/delete-upload` and `job/get` (its `files` is
-  what the job holds) in `grants.steps`.
+- To show an upload again — a video, a sound, a picture — use
+  `useJobFileUrl("library", path)`, with `progress` as a bar while it
+  loads. It holds the whole file, so load the recording someone opened, not
+  every one in a list. `job/read` is for text and pictures an agent reads,
+  and refuses a video.
+- Grant `job/upload`, `job/delete-upload`, `job/file` and `job/get` (its
+  `files` is what the job holds) in `grants.steps`.
 
 **A PDF as its pages** (a document scanned on someone else's machine, sent
 on like photos): `import { openPdf, isPdf } from "@strut/kit/pdf"`. Let the

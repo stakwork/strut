@@ -2822,7 +2822,7 @@ the call against that app's manifest, in every host:
 | `llm`, `agent`, `exec`, `acp/prompt` | refused whatever the manifest says — the workflow is the unit of spend (§5.1): a paid or shell-shaped step runs inside a workflow the app launches |
 | a sealed step | refused |
 | a graph write (`graph/create-node`, `edit-node`, `create-triplet`, `create-batch-triplet`, `delete-edge`, `edit-edge`, `delete-node`, `move-node`) | refused on a type the manifest's `data.graph.types` does not declare, and on a type strut keeps whatever it declares — the type from the config for a create, the node read first for an edit or delete by `ref_id` (case-blind); every value checked must be a literal, an edge is located by its endpoints |
-| `job/upload`, `job/delete-upload`, `job/get`, `job/read`, `job/list` | only when `grants.steps` names them |
+| `job/upload`, `job/delete-upload`, `job/file`, `job/get`, `job/read`, `job/list` | only when `grants.steps` names them |
 | `sqlite/query`, `sqlite/exec`, `sqlite/batch` | only when the manifest says `grants: { sqlite: true }` (`sqlite/*` in `grants.steps` grants nothing), on the app's own database alone (§14.17) |
 | `automation/*` | "not available in this strut yet" (work item 7) |
 | `graph/create-schema`, `graph/register-namespace`, `graph/project`, `app/init`, `app/checkout`, `app/build`, `app/publish`, `app/pin`, `app/grant`, `job/dir`, `job/start`, `job/continue` | not a thing a page does (a page runs a workflow in its own job with `run/launch { job }`) |
@@ -2865,7 +2865,7 @@ as `agentTools: ["run/*"]`, and the §3 … §7 routes' layers one more way
 | `run/launch` | `{ workflow, input?, params?, job?, title?, key?, attachments?, conversation?, wake? }` | `{ runId }` at once (detached, like `POST …/run`; `params` may narrow a grant, never widen it, and may add to an `approve` list, never take from it); with `key`, the run of this workflow still in flight under the same key: `{ runId, existing: true }`. `attachments`: `POST …/run`'s (§3: `[{ name, mediaType?, data }]`, at most 10, 200 MB each and together, 5 MB an image; one over 10 MB is `{ name, mediaType?, upload }`, sent in parts first with `app/upload`; 15 MB together on a stranger's launch), saved under the run's artifacts as `attachments/<name>` and on each agent's prompt, never in `input`. `conversation`: `POST …/run`'s (§3), the conversation a JOB turn (`job`, `builder`) belongs to, so strut wakes it when the turn ends — in strut's own app one its viewer may continue (their own `<actor>/…`, one they took a turn in, a shared one: §9.1), in a package's one of that app's own chats with them (else `conversation_not_yours:`). `wake: true`: on a package page's chat turn, strut runs one more turn of the chat when a job it started ends (`POST …/run`'s `wake`, §3); strut's own app always gets it |
 | `run/cancel` | `{ workflow, runId, force? }` | `{ ok: true, runId, state }`; a run that is not live is an error. `force: true` is `POST …/cancel { force: true }` (§6.1): it abandons a step that never returns. A paired device's run is cancelled only by that device, an admin or a caller with no actor (§13.7) |
 | `run/workflow` | `{ workflow }` | `{ name, description?, category?, activeVersion?, input? (the \`input:\` block), params?, peer? }` |
-| `run/files` | `{ workflow, runId, path }` | `{ path, mediaType, bytes, text }` or `{ …, base64 }`, cut at 2 MB (`truncated: true`) — the job's directory for a job run, else the run's artifacts |
+| `run/files` | `{ workflow, runId, path }` | `{ path, mediaType, bytes, text }` or `{ …, base64 }`, cut at 10 MB (`truncated: true`); a page's answer is 5 MB of text at most, so a binary file up to about 3.7 MB — the job's directory for a job run, else the run's artifacts |
 
 **Files from a page** (plans/apps.md §12). A page can open no connection,
 so its files ride `step_run` as base64, a third larger. A file for one run
@@ -2877,6 +2877,7 @@ for an agent's thread, goes into one of the app's jobs (above: the page's
 | ---- | ------ | ------ |
 | `job/upload` | `{ job, name, mediaType?, data \| upload }` — `data` base64 or a data URL, or `upload` a file sent in parts (`app/upload`), at most 200 MB | `{ job, path, name, mediaType, size }`: saved at `<job's directory>/uploads/<name>`, a taken name numbered (`notes-2.txt`), never overwritten; the job is made when there is none. Takes no hold and is never kept as a run (its input is the bytes) |
 | `job/delete-upload` | `{ job, path }` | `{ job, path, removed }` — only a file under `uploads/`; `removed: false` when there was none |
+| `job/file` | `{ job, path, at? }` — `at` where the part starts, in bytes (default 0) | `{ path, mediaType, size, version, at, data }`: up to 3 MB of the file from `at` as base64, `size` the whole file's, `version` another once the file is written again. Any kind of file under the job's directory. Read on from `at` plus the part's bytes until `size`. Only from an app's page; kit: `useJobFileUrl(job, path)` |
 
 A run launched under the same job (`run/launch { job: "library", input:
 { file: "uploads/notes.txt" } }`) finds the file at that path in the folder
@@ -3022,9 +3023,10 @@ monitor does not count them.
 
 **The side panel** (`plans/jamie-app.md` §4; `web/src/components/AppWithPanel.tsx`,
 `panelTarget` in `web/src/app-links.ts`). An app's document frames
-nothing (`frame-src 'none'`) and `run/files` returns 2 MB at most, so an
-HTML page an agent wrote, another app, a PDF or a video cannot show inside
-it. The page hands such a thing to its host with `ui/open-link`, and
+nothing (`frame-src 'none'`), so an HTML page an agent wrote, another app
+or a PDF cannot show inside it, and a run's video over about 3.7 MB does
+not fit one `run/files` answer. The page hands such a thing to its host
+with `ui/open-link`, and
 strut's UI — in the canvas area and alone (`&solo=1`, which is how Hive
 and Peel frame an app, so the panel is inside that one page) — opens two
 deep links in a panel BESIDE the page, which stays on screen with its
