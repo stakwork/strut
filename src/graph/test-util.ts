@@ -18,6 +18,7 @@
  * picture of a node or edge on both engines: a type and the properties
  * stored, as Neo4j's `properties()` reports them.
  */
+import { rmSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,6 +61,11 @@ export interface TestBackend {
   close(b: GraphBackend): Promise<void>;
 }
 
+/** The folder of the file the probe below made, until the first `open` takes
+ *  it: a new file is seconds of a test file's start-up, and most open one. */
+let probed: string | undefined;
+process.on("exit", () => probed && rmSync(probed, { recursive: true, force: true }));
+
 /** Why Ladybug cannot run here, or null: switched off
  *  (`STRUT_TEST_LADYBUG=off`: CI's graph job, whose Ladybug half the unit
  *  job runs), else the addon, then an open with the extensions, tried once
@@ -71,15 +77,15 @@ const LADYBUG_SKIP: string | null = await (async () => {
   } catch (e) {
     return (e as Error).message.split("\n")[0]!;
   }
-  const dir = await mkdtemp(join(tmpdir(), "strut-lbug-probe-"));
+  const dir = await mkdtemp(join(tmpdir(), "strut-lbug-test-"));
   try {
     const h = await openLadybug(join(dir, "graph.lbug"));
     await h.close();
+    probed = dir;
     return null;
   } catch (e) {
-    return (e as Error).message.split("\n")[0]!;
-  } finally {
     await rm(dir, { recursive: true, force: true });
+    return (e as Error).message.split("\n")[0]!;
   }
 })();
 
@@ -92,7 +98,8 @@ export function testBackends(): TestBackend[] {
       kind: "ladybug",
       skip: LADYBUG_SKIP ?? false,
       async open(opts = {}) {
-        const dir = await mkdtemp(join(tmpdir(), "strut-lbug-test-"));
+        const dir = probed ?? (await mkdtemp(join(tmpdir(), "strut-lbug-test-")));
+        probed = undefined;
         const b = await openGraphBackend({ kind: "ladybug", path: join(dir, "graph.lbug"), namespace: PRIVATE_NAMESPACE }, { embeddings: opts.embedder ?? false, skipBoot: true });
         dirs.set(b, dir);
         return b;
