@@ -5,7 +5,7 @@
  */
 import { after, before, describe, it, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,8 +13,10 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
+import { gunzipSync } from "node:zlib";
 import { EDGE_COLUMNS, LADYBUG_EDGE_TYPES, nodeColumns, ontologySeed } from "./registry.js";
 import { CORE_RENAME_MIGRATION, FTS_REBUILT_MIGRATION, MIGRATIONS, NAMESPACES_MIGRATION, ONE_WAY_MIGRATIONS, SCHEMA_RULES_MIGRATION, SEARCH_TEXT_ONE_LINE_MIGRATION, appliedLogPath, backupPath, ddlStatements, indexCalls, loadLadybug, openLadybug, type LadybugHandle } from "./db.js";
+import { EXTENSION_NAMES, pinnedExtensions } from "./extensions.js";
 import { openGraphBackend } from "../backend.js";
 import { testBackends } from "../test-util.js";
 
@@ -188,6 +190,56 @@ describe("ladybug handle", { skip }, () => {
       await again.close();
     }
   });
+  // Made by strut on ladybug 0.21.2: 30 nodes, closed, opened, one of them
+  // edited and one added, then killed. Its log names that engine's extensions
+  // under /tmp/strut-ladybug-storage-v47, which this engine cannot load.
+  it("a file an older engine wrote and was killed on opens with every write, copied aside first", async () => {
+    const fixture = (ext: string) => gunzipSync(readFileSync(new URL(`../fixtures/ladybug-storage-v47.lbug${ext}.gz`, import.meta.url)));
+    const file = join(dir, "older", "graph.lbug");
+    mkdirSync(join(dir, "older"), { mode: 0o700 });
+    writeFileSync(file, fixture(""));
+    writeFileSync(`${file}.wal`, fixture(".wal"));
+    const named = "/tmp/strut-ladybug-storage-v47";
+    rmSync(named, { recursive: true, force: true });
+    mkdirSync(named);
+    writeFileSync(join(named, "libfts.lbug_extension"), "the older engine's");
+    try {
+      const c = await openLadybug(file);
+      try {
+        assert.equal((await c.query("MATCH (n:Node {node_type: 'T'}) RETURN count(n) AS c"))[0]!["c"], 31);
+        assert.equal((await c.query("MATCH (n:Node {ref_id: 'n7'}) RETURN n.search_text AS t"))[0]!["t"], "apple");
+        const found = async (word: string) => (await c.query("CALL QUERY_FTS_INDEX('Node', 'node_fts', $word, top := 100) RETURN node.ref_id AS id", { word })).length;
+        assert.deepEqual([await found("quince"), await found("apple"), await found("pear")], [1, 1, 29]);
+      } finally {
+        await c.close();
+      }
+      assert.deepEqual(readdirSync(named), ["libfts.lbug_extension"], "nothing is left beside it");
+      assert.equal(readFileSync(join(named, "libfts.lbug_extension"), "utf-8"), "the older engine's", "the older engine's extension is back");
+      const copy = backupPath(file, "storage_v47");
+      assert.ok(readFileSync(copy).equals(fixture("")) && readFileSync(`${copy}.wal`).equals(fixture(".wal")), "the older strut's file, as it left it");
+      assert.equal(statSync(copy).mode & 0o777, 0o600);
+      const beside = readdirSync(join(dir, "older")).sort();
+      await (await openLadybug(file)).close();
+      assert.deepEqual(readdirSync(join(dir, "older")).sort(), beside, "once");
+
+      // As a new Docker image does: this engine's extensions, where the older one had its own.
+      const image = join(dir, "image", "graph.lbug");
+      mkdirSync(join(dir, "image"), { mode: 0o700 });
+      writeFileSync(image, fixture(""));
+      writeFileSync(`${image}.wal`, fixture(".wal"));
+      const given = process.env["STRUT_LADYBUG_EXTENSION_DIR"];
+      const pinned = given ? undefined : await pinnedExtensions(h.version);
+      for (const name of EXTENSION_NAMES) {
+        const lib = `lib${name}.lbug_extension`;
+        copyFileSync(pinned && "files" in pinned ? pinned.files[name] : join(given!, lib), join(named, lib));
+      }
+      const i = await openLadybug(image, { extensionDir: named });
+      assert.equal((await i.query("MATCH (n:Node {node_type: 'T'}) RETURN count(n) AS c"))[0]!["c"], 31);
+      await i.close();
+    } finally {
+      rmSync(named, { recursive: true, force: true });
+    }
+  });
   // The full-text index after a hard kill. Ladybug does not replay a change to
   // a node it had already indexed, so the file is closed once with the nodes in it.
   const inChild = (body: string) =>
@@ -262,7 +314,6 @@ describe("ladybug handle", { skip }, () => {
     linkSync(`${file}.wal`, join(dir, "applied.wal"));
     await c.close();
     renameSync(join(dir, "applied.wal"), `${file}.wal.checkpoint`);
-    const log = readFileSync(`${file}.wal.checkpoint`);
 
     const again = await openLadybug(file);
     try {
@@ -272,8 +323,25 @@ describe("ladybug handle", { skip }, () => {
     } finally {
       await again.close();
     }
-    assert.deepEqual(readFileSync(appliedLogPath(file)), log, "moved aside, not deleted");
-    assert.deepEqual(readdirSync(join(file, "..")).sort(), ["graph.lbug", "graph.lbug.wal.checkpoint.applied"]);
+    assert.deepEqual(readdirSync(join(file, "..")), ["graph.lbug"]);
+  });
+
+  it("the same kill of an older engine, whose file this one refuses: its finished log is moved aside", async () => {
+    // Made as the fixture above, on ladybug 0.21.2.
+    const fixture = (ext: string) => gunzipSync(readFileSync(new URL(`../fixtures/ladybug-storage-v47-applied.lbug${ext}.gz`, import.meta.url)));
+    const file = join(dir, "older-applied", "graph.lbug");
+    mkdirSync(join(dir, "older-applied"), { mode: 0o700 });
+    writeFileSync(file, fixture(""));
+    writeFileSync(`${file}.wal.checkpoint`, fixture(".wal.checkpoint"));
+    const c = await openLadybug(file);
+    try {
+      assert.equal((await c.query("MATCH (n:Node {node_type: 'T'}) RETURN count(n) AS c"))[0]!["c"], 31);
+      assert.deepEqual(await found(c, "apple"), ["n7"]);
+      assert.deepEqual(await found(c, "quince"), ["late"]);
+    } finally {
+      await c.close();
+    }
+    assert.deepEqual(readFileSync(appliedLogPath(file)), fixture(".wal.checkpoint"), "moved aside, not deleted");
   });
 
   it("a file an older build left broken and closed is rebuilt once; a healthy one is not", async () => {

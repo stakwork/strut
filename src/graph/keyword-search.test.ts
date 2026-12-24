@@ -117,3 +117,19 @@ describe("keyword search on a ladybug file", { skip: lb.skip }, () => {
     assert.deepEqual(titles(out), []);
   });
 });
+
+describe("a word on more than a thousand nodes, on a ladybug file", { skip: lb.skip }, () => {
+  it("still finds a node that was edited (ladybug 0.21 skipped it)", async () => {
+    const b = (await lb.open()) as LadybugBackend;
+    try {
+      await b.nodes.writeMany(Array.from({ length: 1100 }, (_, i) => ({ type: "Person", data: { name: `Person ${i}`, description: `grows kiwi fruit on farm number ${i}` } })));
+      const { ref_id } = await b.nodes.write({ type: "Person", data: { name: "Kiwi", description: "kiwi" } });
+      const first = async () => ((await run({ q: "kiwi" }, b)) as any[])[0].name;
+      assert.equal(await first(), "Kiwi");
+      await b.nodes.update(ref_id, { description: "kiwi kiwi" });
+      assert.equal(await first(), "Kiwi");
+    } finally {
+      await lb.close(b);
+    }
+  });
+});
