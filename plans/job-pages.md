@@ -1,20 +1,21 @@
 # A job is handed the pages that apply to its work
 
-Status (2026-12-24): built in stakwork/strut#1480: the step
+Status (2026-12-24): built (branch `feature/job-pages`): the step
 `context/pages`, its place in the job workflow, the two lists, the docs
 and the labelled set with one real run of it (the numbers are under "How
-we know it works"). Not done: a comparison on past jobs, and a check
-through a box's gateway. Where building showed something the first draft
-had wrong, the text below is what was built, and "What building changed"
-lists it.
+we know it works"), and one job of two turns through the Mothership. Not
+done: a comparison on past jobs, and a run on a box. Where building
+showed something the first draft had wrong, the text below is what was
+built, and "What building changed" lists it.
 
-It follows a discussion with the owner that day about the memory's pick (`plans/organization-memory.md`
-§2, built in stakwork/strut#1456). He asked: *"and what if we added the
-same thing to Orchestrator concept itself? or Job?"*, then *"write a plan
-for the Job one"*. On the first draft he asked *"what if the job tree
-gets huge tho? How do you know it'll stay small?"*, and agreed to what
-"Every page, at any size" now says: batches, a ceiling and a count.
-Everything else below is mine; each open question has a default.
+It follows a discussion with the owner that day about the memory's pick
+(`plans/organization-memory.md` §2, built in stakwork/strut#1456). He
+asked: *"and what if we added the same thing to Orchestrator concept
+itself? or Job?"*, then *"write a plan for the Job one"*. On the first
+draft he asked *"what if the job tree gets huge tho? How do you know
+it'll stay small?"*, and agreed to what "Every page, at any size" now
+says: batches, a ceiling and a count. Everything else below is mine;
+each open question has a default.
 
 Companions: `plans/organization-memory.md` (the pick this borrows from),
 `plans/graph-walk.md` (the walk and its decision model),
@@ -87,8 +88,9 @@ message, in full.** It names no `Job`; the job workflow is its first use.
 | `maxMs` | The most it may take | 5000 |
 | `model` | The decision model | Gemini Decision or jev, as the memory's |
 
-It answers `{ text, ids, carry }`, as `context/memory` does, and
-`judged`: how many pages it put to the model.
+It answers `{ text, ids, carry }`, as `context/memory` does, with
+`judged`, how many pages it put to the model, `kept`, those that apply,
+and `sent`, those whose text is in `text`.
 
 1. **Read the tree.** Every page under `under`, one read per level, with
    each page's name, description and text. Through the graph's reader, so a
@@ -118,7 +120,8 @@ It answers `{ text, ids, carry }`, as `context/memory` does, and
 In `src/workflows/job.yaml`: one step beside `kindPage`, its text after
 the kind's page and before the message, under a lead sentence of its own
 (a param, as `kindLead` is) that says these pages apply to this work, are
-given whole unless one says it was cut, and need not be opened again. `Job.md` does not change.
+given whole unless one says it was cut, and need not be opened again.
+`Job.md` does not change.
 
 ### Every page, at any size
 
@@ -129,10 +132,10 @@ because the page above it looked beside the point. No rule for stopping
 early is needed.
 
 Nothing says the tree stays small. strut ships eleven pages under `Job`
-(nine of them directly) and a server that has run for months has tens, but people and the
-assistant add pages when asked, packages add kinds, and a dream set to
-tend `Job` would add them every hour. So the step does not rest on the
-size:
+(nine of them directly) and a server that has run for months has tens,
+but people and the assistant add pages when asked, packages add kinds,
+and a dream set to tend `Job` would add them every hour. So the step
+does not rest on the size:
 
 - **Batches.** About a hundred pages to a decision call, the calls sent
   together, so a larger tree takes more calls and no more time. A batch
@@ -208,10 +211,11 @@ Measured on 2026-12-24, on a Mac against Gemini Decision.
    writes for a real job is longer. A run costs half a cent.
 2. **Past jobs, with and without** (stakwork/strut#1427): whether the job
    still opens pages by hand, and whether claims on the handed pages hold
-   more often.
+   more often. Not done yet.
 3. **Through a box's gateway.** The decision call takes the same path as
-   the memory's pick, which has not been confirmed on a real box yet. One
-   check covers both.
+   the memory's pick. Both answered through the Mothership's current image
+   run locally, with a key that allows Google's models, once strut's own
+   fault below was fixed. Neither has been seen on a real box.
 
 ## What building changed
 
@@ -232,6 +236,13 @@ Measured on 2026-12-24, on a Mac against Gemini Decision.
 - **A cut page says so.** Of strut's own, `App` (82 KB), `Game`,
   `Packages` and `Plan` are longer than 6,000 characters, so "given whole"
   would have been untrue of them.
+- **No decision came back through the Mothership.** The first job run
+  through it was handed nothing, and neither was the memory's pick:
+  `resolveMediaModel` wrapped the decision model as an image model, so
+  every call failed before it was sent. Fixed here (`explainingDecision`,
+  src/llm.ts). Then the job was handed `Testing a Page Change` in 1.1 s,
+  and its second turn, which it applied to as well, was not handed it
+  again.
 - **`lead` is the step's**, since the section carried over a compaction
   needs it too.
 - **A server with no graph is handed nothing**, though strut's own pages
@@ -254,7 +265,6 @@ when it takes strut's.
 - **The orchestrator.** The same step under `Orchestrator`, inside the
   turn's time limit. Its seven pages are short, so it is a smaller gain.
 - **The builder and the dream**, each with a root of its own.
-
 - **What a package or a public app needs.** Both read the pages a workflow
   uses off `context/concept` alone (`src/packages/suggest.ts`,
   `src/public-view.ts`), so a workflow of a person's own that uses

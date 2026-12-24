@@ -430,7 +430,11 @@ grant's spend is outside the run's own cap. Tests: `src/mothership.test.ts`
   priced the call as strut did, but the Mothership's own budget hook counted
   it as $0 (`callUsageOf` in its `internal/hooks/llm_posthook.go` reads
   only chat, responses and image results), so a decision call is not yet
-  held to a person's cap. A virtual key needs `key_ids: ["*"]` on its
+  held to a person's cap. A refusal is explained as any model's is
+  (`explainingDecision`, llm.ts): the SDK has no wrapper for a decision
+  model, so it is the model itself with its call replaced; wrapped as an
+  image model, as it was until 2026-12-24, no decision went through the
+  Mothership at all. A virtual key needs `key_ids: ["*"]` on its
   gemini entry, as Stadeum writes it, or the gateway answers
   `no_key_supports_model`.
 
