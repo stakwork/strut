@@ -588,6 +588,22 @@ for (const tb of testBackends().filter((b) => !readers || b.kind === "ladybug"))
     assert.ok(tendSystem.includes('the \\"Assistant Conversations\\" Concept') && !tendPrompt.includes("Rename the price field"), "changed this minute: it waits for the next dream");
   });
 
+  it("a dream with more than it can take reads the newest, and asks to run again at once while the day's dreams are under the budget", async () => {
+    lesson = false;
+    for (const text of ["the first thing", "the second thing", "the third thing"]) await say(text);
+    const first = (await dream({ limit: 1 }))["output"] as Record<string, any>;
+    assert.deepEqual([first["turns"], first["more"], first["again"]], [1, true, true]);
+    assert.ok(tendPrompt.includes("PERSON: the third thing") && !tendPrompt.includes("PERSON: the first thing"), "how things stand now, first");
+    // Nothing a day's dreams may cost: what is left waits for the schedule.
+    const held = (await dream({ limit: 1, budget: 0 }))["output"] as Record<string, any>;
+    assert.deepEqual([held["turns"], held["more"], !!held["again"]], [1, true, false]);
+    assert.ok(tendPrompt.includes("PERSON: the second thing"), "then the newest of what was left");
+    const last = (await dream({ limit: 1 }))["output"] as Record<string, any>;
+    assert.deepEqual([last["turns"], last["more"], !!last["again"]], [1, false, false]);
+    assert.ok(tendPrompt.includes("PERSON: the first thing"));
+    assert.deepEqual([(await dream())["output"]["turns"], calls], [0, []], "each once");
+  });
+
   it("the dream's rules are pages: the shipped ones a fixed base, the pages a workspace adds around them read and measured, another source swapped in by name", async () => {
     lesson = false;
     const knowledge = (strut!.services as unknown as { knowledge: KnowledgeCapability }).knowledge;

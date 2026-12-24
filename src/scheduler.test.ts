@@ -29,6 +29,8 @@ interface Launch {
   callback?: { url: string };
   principal?: string;
   runId: string;
+  /** What the scheduler asked to be told when the run ends. */
+  onEnd?: (run: { status: string; output?: unknown }) => void;
 }
 
 describe("automations: policy layer + scheduler", () => {
@@ -58,6 +60,7 @@ describe("automations: policy layer + scheduler", () => {
       automation: l.automation,
       ...(l.principal ? { principal: l.principal } : {}),
     });
+    l.onEnd?.({ status, ...(output !== undefined ? { output } : {}) });
   };
 
   const make = () =>
@@ -68,10 +71,10 @@ describe("automations: policy layer + scheduler", () => {
       now: () => now,
       isInFlight: (_wf, runId) => inFlight.has(runId),
       holders: async (secret) => held[secret] ?? [],
-      launch: (flow: Flow, input, automation, callback, principal) => {
+      launch: (flow: Flow, input, automation, callback, principal, onEnd) => {
         // Run ids sort by start time, like generateRunId's.
         const runId = `${now.getTime()}-${launches.length}`;
-        launches.push({ workflow: flow.name, input, automation, runId, ...(callback ? { callback } : {}), ...(principal ? { principal } : {}) });
+        launches.push({ workflow: flow.name, input, automation, runId, ...(callback ? { callback } : {}), ...(principal ? { principal } : {}), ...(onEnd ? { onEnd } : {}) });
         inFlight.add(runId);
         void store.append(flow.name, runId, { ts: now.toISOString(), runId, path: flow.name, type: "run.start", input, origin: "schedule", automation, ...(principal ? { principal } : {}) });
         return runId;
@@ -216,6 +219,44 @@ describe("automations: policy layer + scheduler", () => {
     autos = make();
     await autos.tick();
     assert.equal(launches.length, 0);
+  });
+
+  it("a run that ends well with `again: true` is due at the next tick, each time it says so; any other end waits for the schedule", async () => {
+    const hourly = { every: "interval", minutes: 60, anchor: "2026-09-20T09:00:00Z", tz: "UTC" };
+    const r = await created({ name: "Catch up", trigger: hourly });
+    const next = async () => (await autos.list(WF))[0]!.nextRunAt;
+    const tickAt = async (iso: string) => {
+      now = new Date(iso);
+      await autos.tick();
+      return launches.length;
+    };
+    assert.equal(await tickAt("2026-09-20T09:00:01Z"), 1);
+    assert.equal(await next(), "2026-09-20T10:00:00.000Z");
+    // It has more to do: fifteen seconds on, not at ten.
+    await settle(launches[0]!, "success", { again: true });
+    assert.equal(await tickAt("2026-09-20T09:00:16Z"), 2);
+    assert.equal(await next(), "2026-09-20T10:00:00.000Z", "and its own times are as they were");
+    await settle(launches[1]!, "success", { again: true });
+    assert.equal(await tickAt("2026-09-20T09:00:31Z"), 3);
+    // Told a moment before the run is out of flight: that fire waits a tick, it is not lost.
+    launches[2]!.onEnd!({ status: "success", output: { again: true } });
+    assert.equal(await tickAt("2026-09-20T09:00:46Z"), 3);
+    launches[2]!.onEnd = undefined;
+    await settle(launches[2]!, "success", { again: true });
+    assert.equal(await tickAt("2026-09-20T09:01:01Z"), 4);
+    launches.splice(2, 1);
+    // Done, or failed, or only something that looks like it: the schedule's next time.
+    await settle(launches[2]!, "success", { again: false, more: true });
+    assert.equal(await tickAt("2026-09-20T09:01:16Z"), 3);
+    assert.equal(await tickAt("2026-09-20T10:00:01Z"), 4);
+    await settle(launches[3]!, "error", { again: true });
+    assert.equal(await tickAt("2026-09-20T10:00:16Z"), 4);
+    assert.equal(await tickAt("2026-09-20T11:00:01Z"), 5);
+    // Paused meanwhile: it stays paused.
+    await autos.update(WF, r.automation.id, { enabled: false });
+    await settle(launches[4]!, "success", { again: true });
+    assert.equal(await tickAt("2026-09-20T11:00:16Z"), 5);
+    assert.equal(await next(), null);
   });
 
   it("a fire due between boot and the first tick is late, not lost", async () => {

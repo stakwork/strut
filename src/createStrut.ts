@@ -12173,8 +12173,8 @@ export async function createStrut<TServices = unknown>(
     // `principal`: whom the fire runs as (`runsAs`, workspace.ts): its
     // workflow's owner; absent only for a person's automation on an ownerless
     // workflow where nobody need be billed, which `principalFor` leaves so.
-    launch: (flow, input, automation, callback, principal) =>
-      launchDetached(flow, { input }, { origin: "schedule", automation, ...(callback ? { callback } : {}), ...(principal ? { principal } : {}) }),
+    launch: (flow, input, automation, callback, principal, onEnd) =>
+      launchDetached(flow, { input }, { origin: "schedule", automation, ...(callback ? { callback } : {}), ...(principal ? { principal } : {}), ...(onEnd ? { onEnd } : {}) }),
     isInFlight: (workflow, runId) => controllers.has(`${workflow}/${runId}`),
     draining: () => drain.refusal(),
     // A schedule for each person (`each`) runs once for each holder, as them.

@@ -94,14 +94,18 @@ it happened in. Work that only finished is not an event. What an event
 teaches about a kind of work goes where a lesson goes; the event says that
 it happened, and goes once it changes nothing any more.
 
-A goal is why pieces of work belong together. Where the tree has a `Goals`
-Concept, a goal is a Concept under it. Write one when a person says what the
-work is for, or when several pieces of work serve one end that no goal
-names; link them, apps first, and keep where it stands true as they move.
-Of two that turn out to be the same, one says what both did and the other
-goes. A goal with no live work under it says so on its own Concept, or is
-folded into the goal it served the same way. There are a handful, never a
-list of everything under way.
+A goal is what the people here say the work is for.
+Where the tree has a `Goals` Concept, a goal is a Concept under it. Write
+one only when a person says what the work is for: work alone never makes
+one, however much of it serves one end. What one piece of work could finish
+is work under a goal, not a goal. Link work to the goal it serves, apps
+first, and never retell it: how it stands is on its own record, and wrong
+here by the next day.
+
+Of two that turn out to be the same, one says what both are for and the
+other goes; so does one that is one piece of work, its links moved to that
+work's goal. A goal with no live work under it says so
+on its own Concept, or is folded into the goal it served.
 
 ## How the tree is used
 

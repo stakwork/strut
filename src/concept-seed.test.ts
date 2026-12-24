@@ -397,6 +397,15 @@ describe("concept files (pure)", () => {
     assert.match(docs, /Where the tree has a `Recent Events` Concept/);
     assert.match(docs, /Where the tree has a `Goals`\s+Concept/);
     assert.match(docs, /A goal with no live work under it says so\s+on its own Concept, or is\s+folded into the goal it served/);
+    // A goal is a person's to say, never one piece of work, and it links its work without retelling it (2026-12-24:
+    // the first dreams of a server wrote a goal per feature, each with the state of a pull request that had moved on).
+    assert.match(docs, /Write\s+one only when a person says what the work is for: work alone never makes\s+one/);
+    assert.match(docs, /What one piece of work could finish\s+is work under a goal, not a goal/);
+    assert.match(docs, /never retell it: how it stands is on its own record/);
+    const goals = parseConceptFile("Goals.md", await readFile(join(MEMORY_CONCEPTS.dir, "Goals.md"), "utf-8"), MEMORY_CONCEPTS.prefix).docs!;
+    assert.match(goals, /A goal is what the people here say the work is for\. It outlasts any one\s+piece of work/);
+    assert.match(goals, /A goal links to the work under it and does not retell it/);
+    assert.doesNotMatch(`${docs}\n${goals}`, /a handful|where it stands/, "no number of goals, and no state kept on one");
     assert.match(docs, /used on almost every turn belongs\s+directly under the\s+root/);
     // When a Concept goes, and when it does not.
     assert.match(docs, /what is still true in it moves there first\. What a person asked for\s+stays until a person says otherwise/);

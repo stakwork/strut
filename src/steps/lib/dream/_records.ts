@@ -7,13 +7,14 @@ import { nodeTitle, titleFields } from "../../../graph/title.js";
 import { isTrialJob } from "../../../jobs.js";
 import { isSystemWorkflow } from "../../../system-workflows.js";
 import { cut, flat, kindWords, LOG_TYPES, VERSION_TYPES } from "../context/_picked.js";
-import type { ChangePoint, SeenRecord } from "./_state.js";
+import type { ChangePoint, SeenRecord, Stretch } from "./_state.js";
 
 /**
  * One type's records as `dream/changes` reads them: each with its own values
- * and what it links to, in the order they last changed, oldest first, from
- * the point the last dream read to. A record is new, or it WAITS, and then
- * the point stays before it so that it comes again (`changedOf`):
+ * and what it links to, the one that changed last first, down to the point
+ * the last dream read to, and then down what earlier dreams left before it
+ * (`Stretch`). A record is new, or it WAITS, and then the point stays before
+ * it so that it comes again (`changedOf`):
  *
  *  - one still changing, for one dream: the next takes it as it stands;
  *  - one that is a day's (its type's key names the day), until the day is over;
@@ -158,51 +159,91 @@ export const renderRecord = (r: ChangedRecord): string =>
     ...(r.more ? ["and more links"] : []),
   ].join("\n");
 
+/** How far one type is read. */
+export interface TypeMarks {
+  /** Everything up to here is dealt with, but for what `left` holds. */
+  point: ChangePoint;
+  /** What no dream has read before the point, the newest stretch first. */
+  left: Stretch[];
+}
+
 /** A record that is new to the dream, and what is remembered once it is read. */
 export interface NewRecord {
   record: ChangedRecord;
   text: string;
   seen: SeenRecord;
-  /** Where to read from again when it is not taken: just before it. */
-  before: ChangePoint;
+  /** The marks when it, and the ones after it, are not taken. */
+  before: TypeMarks;
 }
 
 /** What changed of one type. */
 export interface Changed {
-  /** Oldest first, at most `limit`. */
+  /** The one that changed last first, at most `limit`. */
   fresh: NewRecord[];
   /** Those found still changing, for the next dream to take. */
   changing: Record<string, SeenRecord>;
-  /** How far this read is done with, when every one of `fresh` is taken. */
-  point: ChangePoint;
-  /** More changed than this read looked at. */
+  /** The marks when every one of `fresh` is taken. */
+  marks: TypeMarks;
+  /** Records were left for a later read. */
   more: boolean;
 }
 
 const pointOf = (n: FoundNode): ChangePoint => ({ at: new Date(stampOf(n)).toISOString(), ref: n.ref_id });
 const stampOf = (n: FoundNode) => Number(n.properties["updated_at"]);
 
-/** The records of a type past a point, in the order they last changed. */
-async function* past(b: GraphBackend, type: string, from: ChangePoint, until: number): AsyncGenerator<FoundNode> {
-  for (let at = from; ; ) {
+/** Of two places a stretch may end, the one that leaves less to read. */
+function lower(a: ChangePoint, b: ChangePoint): ChangePoint {
+  const [x, y] = [Date.parse(a.at), Date.parse(b.at)];
+  if (x !== y) return x < y ? a : b;
+  if (a.ref === undefined || b.ref === undefined) return a.ref === undefined ? b : a;
+  return a.ref > b.ref ? a : b;
+}
+
+/** Whether a stretch can hold a record. */
+const holds = (s: Stretch) => Date.parse(s.to.at) > Date.parse(s.from.at) || (s.to.at === s.from.at && s.from.ref !== undefined);
+
+/** Stretches, the newest first: none that is empty, and one that begins where the next ends made one with it. */
+function joined(stretches: readonly Stretch[]): Stretch[] {
+  const out: Stretch[] = [];
+  for (const s of stretches.filter(holds)) {
+    const last = out.at(-1);
+    if (last && last.from.at === s.to.at && last.from.ref === s.to.ref) out[out.length - 1] = { from: s.from, to: last.to };
+    else out.push(s);
+  }
+  return out;
+}
+
+/** The records of a type in a stretch, the one that changed last first; those
+ *  one write stamped alike come in the order of their refs. */
+async function* down(b: GraphBackend, type: string, s: Stretch): AsyncGenerator<FoundNode> {
+  const lo = Date.parse(s.from.at);
+  const inside = (n: FoundNode) => stampOf(n) > lo || (s.from.ref !== undefined && stampOf(n) === lo && n.ref_id > s.from.ref);
+  for (let at = s.to; ; ) {
     const ms = Date.parse(at.at);
-    // One write stamps all its records alike: first the rest of those.
-    const tied = at.ref ? (await findNodes(b, { node_type: type, where: { updated_at: ms, ref_id: { gt: at.ref } }, orderBy: "updated_at", limit: FIND_LIMIT_MAX })).nodes : [];
-    const nodes = tied.length ? tied : (await findNodes(b, { node_type: type, where: { updated_at: { gt: ms, lte: until } }, orderBy: "updated_at", limit: FIND_LIMIT_MAX })).nodes;
+    if (ms < lo) return;
+    // One write stamps all its records alike: first the rest of those, then what changed before them.
+    const tied = at.ref !== undefined ? (await findNodes(b, { node_type: type, where: { updated_at: ms, ref_id: { gt: at.ref } }, orderBy: "updated_at", limit: FIND_LIMIT_MAX })).nodes : [];
+    const nodes = tied.length
+      ? tied
+      : (await findNodes(b, { node_type: type, where: { updated_at: { gte: lo, ...(at.ref !== undefined ? { lt: ms } : { lte: ms }) } }, orderBy: "updated_at", desc: true, limit: FIND_LIMIT_MAX })).nodes;
     if (!nodes.length) return;
-    yield* nodes;
+    for (const n of nodes) if (inside(n)) yield n;
     if (!tied.length && nodes.length < FIND_LIMIT_MAX) return;
     at = pointOf(nodes[nodes.length - 1]!);
   }
 }
 
-/** What changed of `type` since `from`. Throws a `FindError` for a type this
- *  reader does not see. */
+/**
+ * What changed of `type` that no dream has read, the newest first: since
+ * `from`, and then in what earlier reads `left` before it. Nothing that last
+ * changed before `floor` is read: a stretch all of which is older is let go.
+ * Throws a `FindError` for a type this reader does not see.
+ */
 export async function changedOf(
   b: GraphBackend,
   type: string,
   schema: NodeSchema,
-  q: { from: ChangePoint; seen: Record<string, SeenRecord>; now: number; limit: number; /** The dream's workflow. */ own: string },
+  q: { from: ChangePoint; left?: readonly Stretch[]; /** Epoch ms. */ floor?: number; seen: Record<string, SeenRecord>; now: number; limit: number; /** The dream's workflow. */ own: string },
 ): Promise<Changed> {
   const at = new Date(q.now).toISOString();
   const changing: Changed["changing"] = {};
@@ -227,25 +268,49 @@ export async function changedOf(
     return { record, text: renderRecord(record), seen: { at, read: { stamp, ...prints } } };
   };
 
-  // One stamped before the settling time may be stored after this read, so no point passes it.
+  const floor: ChangePoint = { at: new Date(q.floor ?? 0).toISOString() };
+  const clamp = (p: ChangePoint) => (Date.parse(p.at) < Date.parse(floor.at) ? floor : p);
+  // One stamped before the settling time may be stored after this read, so the point never passes it.
   const settled = q.now - SETTLE_MS;
-  const start = Date.parse(q.from.at) > settled ? q.from : { at: new Date(settled).toISOString() };
-  const settle = (p: ChangePoint) => (Date.parse(p.at) > settled ? start : p);
+  let point: ChangePoint = Date.parse(q.from.at) > settled ? q.from : { at: new Date(settled).toISOString() };
+  // What is new since the point, then what was left before it: each read down from its end.
+  const stretches: Stretch[] = [{ from: clamp(q.from), to: { at } }, ...(q.left ?? []).filter((s) => Date.parse(s.to.at) >= Date.parse(floor.at)).map((s) => ({ from: clamp(s.from), to: s.to }))];
 
   const fresh: NewRecord[] = [];
-  let point = q.from;
-  let held = false; // one waits: the point stays before it
-  let more = false;
+  /** What stays unread of the stretches gone through. */
+  const kept: Stretch[] = [];
   let looked = 0;
-  for await (const n of past(b, type, q.from, q.now)) {
-    if (fresh.length === q.limit || looked++ === SCAN_MAX) {
-      held = more = true;
+  let full = false;
+  for (const [i, s] of stretches.entries()) {
+    const top = i === 0;
+    /** How far down this stretch is dealt with, and whether one that waits holds that. */
+    let to = s.to;
+    let held = false;
+    /** What is unread of this stretch: what is new past the point is read again from there. */
+    const rest = (): Stretch => ({ from: s.from, to: top ? lower(to, point) : to });
+    /** The marks when the read stops here, with the rest of this stretch and the ones after it unread. */
+    const stopped = (): TypeMarks => ({ point, left: joined([...kept, rest(), ...stretches.slice(i + 1)]) });
+    for await (const n of down(b, type, s)) {
+      if (fresh.length === q.limit || looked++ === SCAN_MAX) {
+        full = true;
+        break;
+      }
+      const r = await read(n);
+      if (typeof r === "object") fresh.push({ ...r, before: stopped() });
+      if (r === "waits") {
+        // It comes again: what is new is read from just before it next time, and a
+        // stretch left earlier stays as long as it is.
+        if (top) point = lower(point, { at: new Date(stampOf(n) - 1).toISOString() });
+        else held = true;
+      }
+      if (!held) to = pointOf(n);
+    }
+    if (full || held) kept.push(rest());
+    if (full) {
+      kept.push(...stretches.slice(i + 1));
       break;
     }
-    const r = await read(n);
-    if (typeof r === "object") fresh.push({ ...r, before: settle(point) });
-    if (r === "waits") held = true;
-    if (!held) point = pointOf(n);
   }
-  return { fresh, changing, point: held ? settle(point) : start, more };
+  const left = joined(kept);
+  return { fresh, changing, marks: { point, left }, more: left.length > 0 };
 }
