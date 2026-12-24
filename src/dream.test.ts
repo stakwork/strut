@@ -15,7 +15,7 @@ import type { RunEvent, RunSummary } from "./core.js";
 import type { ConversationEntry, ConversationTurn, ConversationView } from "./conversations.js";
 import { conceptsUsedIn, cycleOf } from "./knowledge.js";
 import contextRun from "./steps/lib/context/run.js";
-import { readState } from "./steps/lib/dream/_state.js";
+import { readState, type LeftTurns } from "./steps/lib/dream/_state.js";
 import done from "./steps/lib/dream/done.js";
 import dreamRoot from "./steps/lib/dream/root.js";
 import turns, { renderTurns, type DreamTurn } from "./steps/lib/dream/turns.js";
@@ -41,8 +41,9 @@ describe("dream/turns", () => {
   let convs: Record<string, ConversationTurn[]>;
   /** When each conversation's record was last written, past its last turn's launch (a turn's end). */
   let touched: Record<string, string>;
-  /** The `since` each read asked the conversations for. */
+  /** The `since` each read asked the conversations for, and each conversation it opened. */
   let asked: Array<string | undefined>;
+  let opened: string[];
   let root: boolean;
   const updatedAt = (id: string) => [convs[id]!.at(-1)!.at, touched[id] ?? ""].sort().at(-1)!;
   const services = () => ({
@@ -54,8 +55,15 @@ describe("dream/turns", () => {
           .map(([id, ts]) => ({ id, title: id, createdAt: ts[0]!.at, updatedAt: updatedAt(id), turns: ts.length }))
           .filter((c) => !since || c.updatedAt >= since);
       },
-      get: async (q: { session: string }): Promise<ConversationView | null> =>
-        convs[q.session] ? ({ turns: [...convs[q.session]!].reverse() } as ConversationView) : null,
+      // Newest first, a page at a time, as the index gives them.
+      get: async (q: { session: string; limit?: number; before?: number }): Promise<ConversationView | null> => {
+        const all = convs[q.session];
+        if (!all) return null;
+        opened.push(q.session);
+        const end = Math.min(all.length, q.before ?? all.length);
+        const start = Math.max(0, end - (q.limit ?? 100));
+        return { turns: all.slice(start, end).reverse(), ...(start > 0 ? { next: start } : {}) } as ConversationView;
+      },
     },
     knowledge: {
       page: async () => (root ? { name: "Personal" } : null),
@@ -66,16 +74,19 @@ describe("dream/turns", () => {
   /** A step's context: on main, or on a Concept branch made at `made`. */
   const ctxOn = (branch?: string, made = "2026-11-14T00:00:00.000Z") =>
     ({ services: { ...services(), branches: { get: async (n: string) => (n === branch ? { createdAt: made } : null) } }, ...(branch ? { branch } : {}) }) as never;
-  type Read = { count: number; turns: DreamTurn[]; cursor: Record<string, number>; since: string; more?: true; text: string };
+  type Read = { count: number; turns: DreamTurn[]; cursor: Record<string, number>; since: string; left: Record<string, LeftTurns>; more?: true; text: string };
   const read = async (cfg: Record<string, unknown> = {}, ctx: never = ctxOn()) => (await turns.run(turns.input.parse(cfg), ctx)) as Read;
   /** dream/done with what dream/turns gave (a cursor alone: the mark of an older dream, or a hand-made one). */
-  const mark = (r: Pick<Read, "cursor"> & Partial<Pick<Read, "since">>, ctx: never = ctxOn()) => done.run(done.input.parse({ cursor: r.cursor, ...(r.since ? { since: r.since } : {}) }), ctx);
+  const mark = (r: Pick<Read, "cursor"> & Partial<Pick<Read, "since" | "left">>, ctx: never = ctxOn()) =>
+    done.run(done.input.parse({ cursor: r.cursor, ...(r.since ? { since: r.since } : {}), ...(r.left ? { left: r.left } : {}) }), ctx);
+  const said = (r: Read) => r.turns.map((t) => [t.session, t.turn]);
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "strut-dream-turns-"));
     root = true;
     touched = {};
     asked = [];
+    opened = [];
     convs = {
       "c-1": [
         turn(0, { prompt: "write me a plan for the launch", by: "evan" }),
@@ -88,7 +99,7 @@ describe("dream/turns", () => {
   });
   afterEach(() => rm(dir, { recursive: true, force: true }));
 
-  it("hands over the turns no dream has read, oldest first: each with its run and the pages it opened, a job's report kept as context, a turn in flight left for later", async () => {
+  it("hands over the turns no dream has read, in the order they were said: each with its run and the pages it opened, a job's report kept as context, a turn in flight left for later", async () => {
     const r = await read();
     assert.equal(r.count, 3);
     assert.deepEqual(
@@ -143,22 +154,83 @@ describe("dream/turns", () => {
     convs["c-1"]![3]!.status = "success";
     touched["c-1"] = new Date().toISOString();
     assert.deepEqual((await read()).turns.map((t) => t.turn), [3]);
-    // A dream cut by its limit starts the next where a conversation it left turns in was written.
+    // A dream cut by its limit takes the newest and moves every mark past the rest, which it
+    // keeps as left: the next one asks for what was written since this one, and reads those.
     const later = (ms: number) => new Date(Date.parse(first.since) + ms).toISOString();
     convs["c-2"] = [turn(0, { at: later(1) }), turn(1, { at: later(2) }), turn(2, { at: later(3) })];
     touched["c-2"] = later(4);
     await new Promise((r) => setTimeout(r, 10));
     const capped = await read({ limit: 2 });
-    assert.deepEqual([capped.more, capped.cursor, capped.since], [true, { "c-1": 3, "c-2": 0 }, touched["c-2"]]);
+    assert.deepEqual([capped.more, capped.cursor, said(capped)], [true, { "c-1": 3, "c-2": 2 }, [["c-2", 1], ["c-2", 2]]]);
+    assert.deepEqual(capped.left, { "c-1": { before: convs["c-1"]![3]!.at, turns: [[3, 3]] }, "c-2": { before: later(1), turns: [[0, 0]] } });
+    assert.ok(capped.since > first.since, "from when this one began, not from the oldest turn left");
     await mark(capped);
     asked = [];
-    assert.deepEqual((await read()).turns.map((t) => [t.session, t.turn]), [["c-2", 1], ["c-2", 2]]);
-    assert.deepEqual(asked, [touched["c-2"]]);
-    // dream/done without one (an older dream's) keeps the last.
+    assert.deepEqual(said(await read()), [["c-1", 3], ["c-2", 0]]);
+    assert.deepEqual(asked, [capped.since]);
+    // dream/done without one (an older dream's) keeps the last, and what was left.
     await mark({ cursor: {} });
     asked = [];
-    await read();
-    assert.deepEqual(asked, [touched["c-2"]]);
+    assert.deepEqual(said(await read()), [["c-1", 3], ["c-2", 0]]);
+    assert.deepEqual(asked, [capped.since]);
+  });
+
+  it("over its limit a dream reads the NEWEST turns, and the next ones what it left, newest first, after what is new: each turn once", async () => {
+    // Two weeks of talk no dream has read: an old conversation, and one from today.
+    const days = (n: number, minute = 0) => new Date(NOW - n * 86_400_000 + minute * 60_000).toISOString();
+    convs = {
+      old: Array.from({ length: 5 }, (_, n) => turn(n, { at: days(10, n) })),
+      today: Array.from({ length: 4 }, (_, n) => turn(n, { at: days(0, n - 30) })),
+    };
+    const first = await read({ limit: 3 });
+    assert.deepEqual(said(first), [["today", 1], ["today", 2], ["today", 3]], "how things stand now, in the order it was said");
+    assert.deepEqual([first.cursor, first.more], [{ old: 4, today: 3 }, true], "every mark is past all of it");
+    assert.deepEqual(first.left, { old: { before: days(10, 4), turns: [[0, 4]] }, today: { before: days(0, -30), turns: [[0, 0]] } });
+    await mark(first);
+
+    // Something is said before the next dream: that first, then the newest of what was left.
+    convs["today"]!.push(turn(4, { at: new Date().toISOString() }));
+    touched["today"] = new Date().toISOString();
+    const second = await read({ limit: 3 });
+    assert.deepEqual(said(second), [["old", 4], ["today", 0], ["today", 4]]);
+    assert.deepEqual(second.left, { old: { before: days(10, 3), turns: [[0, 3]] } });
+    await mark(second);
+
+    // With its fill of newer turns a dream opens no conversation for what was left in it.
+    convs["today"]!.push(turn(5, { at: new Date().toISOString() }), turn(6, { at: new Date().toISOString() }));
+    touched["today"] = new Date().toISOString();
+    opened = [];
+    const third = await read({ limit: 2 });
+    assert.deepEqual([said(third), opened, third.left], [[["today", 5], ["today", 6]], ["today"], second.left]);
+    await mark(third);
+
+    const rest = [await read({ limit: 3 })];
+    await mark(rest[0]!);
+    rest.push(await read({ limit: 3 }));
+    await mark(rest[1]!);
+    assert.deepEqual(rest.map(said), [[["old", 1], ["old", 2], ["old", 3]], [["old", 0]]]);
+    assert.deepEqual([rest[1]!.left, rest[1]!.more, (await read()).count], [{}, undefined, 0], "nothing is left, and nothing was read twice");
+  });
+
+  it("what was left is let go once it is older than a dream reads; marks from before a dream kept what it left are read the same way", async () => {
+    const days = (n: number, minute = 0) => new Date(NOW - n * 86_400_000 + minute * 60_000).toISOString();
+    convs = { long: [turn(0, { at: days(13, 0) }), turn(1, { at: days(13, 1) }), turn(2, { at: days(2) }), turn(3, { at: days(1) })] };
+    const first = await read({ limit: 1, days: 14 });
+    assert.deepEqual([said(first), first.left], [[["long", 3]], { long: { before: days(2), turns: [[0, 2]] } }]);
+    await mark(first);
+    // A dream that reads a week back takes the turn of two days ago, and the two of thirteen days ago are gone.
+    const week = await read({ limit: 1, days: 7 });
+    assert.deepEqual([said(week), week.left, week.more], [[["long", 2]], {}, undefined]);
+    await mark(week);
+    assert.equal((await read({ days: 14 })).count, 0);
+
+    // An older dream's marks: it read oldest first, and is two turns into a conversation of six.
+    await rm(dir, { recursive: true, force: true });
+    dir = await mkdtemp(join(tmpdir(), "strut-dream-turns-"));
+    convs = { c: Array.from({ length: 6 }, (_, n) => turn(n, { at: days(5, n) })) };
+    await mark({ cursor: { c: 1 }, since: days(6) });
+    const behind = await read({ limit: 2 });
+    assert.deepEqual([said(behind), behind.cursor, behind.left], [[["c", 4], ["c", 5]], { c: 5 }, { c: { before: days(5, 3), turns: [[2, 3]] } }]);
   });
 
   it("a dream on a Concept branch keeps marks of its own: it starts where main's dream is, never moves main's, and a branch made again under the name starts so too", async () => {
@@ -172,11 +244,11 @@ describe("dream/turns", () => {
     assert.deepEqual((await read({}, ctxOn("try", "2026-11-15T00:00:00.000Z"))).turns.map((t) => t.turn), [1, 2], "dropped and made again: from main's");
   });
 
-  it("a limit leaves the rest for the next dream; the first dream reads only the last days; no tree, no dream", async () => {
+  it("a limit leaves the older turns for the next dream; no dream reads further back than its days; no tree, no dream", async () => {
     const capped = await read({ limit: 2 });
-    assert.deepEqual([capped.count, capped.more, capped.cursor], [2, true, { "c-1": 1 }]);
+    assert.deepEqual([capped.count, capped.more, capped.cursor, capped.turns.map((t) => t.turn)], [2, true, { "c-1": 2 }, [1, 2]]);
     await mark(capped);
-    assert.deepEqual((await read({ limit: 2 })).turns.map((t) => t.turn), [2]);
+    assert.deepEqual((await read({ limit: 2 })).turns.map((t) => t.turn), [0]);
 
     // The text has a cap of its own: what does not fit waits, and one too long for all of it goes alone.
     await rm(dir, { recursive: true, force: true });
@@ -258,6 +330,28 @@ describe("dream/done keeps how far the graph was read, beside the turns", () => 
     assert.deepEqual((await state())!.seen, { a: seen(sunday, 1) });
     await mark({ changes: changes(monday, { seen: { a: seen(monday, 2), b: { at: monday } } }) });
     assert.deepEqual((await state())!.seen, { a: seen(monday, 2), b: { at: monday } });
+  });
+
+  it("what a dream left unread is kept as that dream found it, of the turns and of each type on its own; one that says nothing of it leaves it", async () => {
+    const stretch = (from: string, to: string) => ({ from: { at: from }, to: { at: to, ref: "r" } });
+    await mark({ left: { "c-1": { before: monday, turns: [[0, 4]] }, "c-2": { before: sunday, turns: [[2, 2]] } }, changes: changes(tuesday, { left: { StrutJob: [stretch(sunday, monday)], Error: [stretch(sunday, monday)] } }) });
+    assert.deepEqual([(await state())!.left, (await state())!.behind], [{ "c-1": { before: monday, turns: [[0, 4]] }, "c-2": { before: sunday, turns: [[2, 2]] } }, { StrutJob: [stretch(sunday, monday)], Error: [stretch(sunday, monday)] }]);
+    // A dream that read no turns, and one type: the turns left and the other type's stretch stay.
+    await mark({ changes: changes(tuesday, { left: { StrutJob: [] } }) });
+    assert.deepEqual([Object.keys((await state())!.left!), (await state())!.behind], [["c-1", "c-2"], { Error: [stretch(sunday, monday)] }]);
+    // The next took one conversation's and the last stretch: what it gives is all there is.
+    await mark({ left: { "c-1": { before: sunday, turns: [[0, 1]] } }, changes: changes(tuesday, { left: { Error: [] } }) });
+    assert.deepEqual([(await state())!.left, (await state())!.behind], [{ "c-1": { before: sunday, turns: [[0, 1]] } }, undefined]);
+    await mark({ left: {} });
+    assert.equal((await state())!.left, undefined);
+  });
+
+  it("what a tree's dreams cost is added up by the day, and dream/done says the day's so far", async () => {
+    const spent = async (cfg: Record<string, unknown>, ctx = ctxOn()) => ((await mark(cfg, ctx)) as { spent: number }).spent;
+    assert.deepEqual([await spent({ cost: 0.4 }), await spent({}), await spent({ cost: 0.25 })], [0.4, 0.4, 0.65]);
+    assert.deepEqual((await state())!.spent, { day: new Date().toISOString().slice(0, 10), cost: 0.65 });
+    assert.equal(await spent({ cost: 1 }, ctxOn("try")), 1.65, "a branch starts from main's day, and keeps its own");
+    assert.equal((await state())!.spent!.cost, 0.65);
   });
 
   it("a dream on a Concept branch starts from main's marks and never moves them", async () => {

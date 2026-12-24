@@ -55,8 +55,14 @@ description: Reads the new turns of the conversations with the assistant and wha
 # ordinary work (the builder, a job, the orchestrator) is granted them.
 #
 # dream/turns hands the agent the transcript, and dream/changes the records
-# that changed: it does not go looking for either. Both are oldest first and
-# capped, in how many and in how much text; what is left comes next time. A
+# that changed: it does not go looking for either. Both are capped, in how
+# many and in how much text, and over the cap hand over the NEWEST of what no
+# dream has read: the tree says how things stand today before how they stood
+# a fortnight ago. What is left comes in the next runs, after what is new
+# then, and nothing older than `input.days` is ever read. While some is left
+# the dream asks to run again at once (`again` in its answer, src/scheduler.ts)
+# instead of in an hour, until its dreams have cost `input.budget` that day:
+# past it the rest waits for the schedule. A
 # kind of source made of records names their types on its own page (`types`),
 # so a package takes part by shipping a page under `Dream`, and no type is
 # named here; a page made here may name none. dream/done marks both read only
@@ -76,7 +82,8 @@ input:
   source: { type: string, default: Assistant Conversations, description: "the kind of source the conversations are: the name of that source's Concept under the Dream Concept" }
   review: { type: boolean, default: false, description: "true: each change to the tree waits for a person's yes, a proposal decided in the Knowledge app; false: changes land as the dream makes them, and the history keeps each one" }
   limit: { type: number, default: 60, description: "most turns to read in one dream" }
-  days: { type: number, default: 14, description: "how far back the first dream reads, in days" }
+  days: { type: number, default: 14, description: "how far back a dream reads, in days: older turns and records that no dream has read are never read" }
+  budget: { type: number, default: 5, description: "what this tree's dreams may cost in a day, in dollars, before one stops running again early to catch up: past it, what is left waits for the schedule" }
 params:
   # The dream's own Concept, whose docs and the sources under it close the
   # agent's system prompt (src/concepts/Dream.md): not the tree it tends.
@@ -252,7 +259,9 @@ steps:
       tree: "{{ tree.name }}"
       cursor: "{{ turns.cursor }}"
       since: "{{ turns.since }}"
+      left: "{{ turns.left }}"
       changes: "{{ changes.mark }}"
+      cost: "{{ tend?.cost || 0 }}"
   - id: result
     type: pack
     depends: done
@@ -262,6 +271,8 @@ steps:
       turns: "{{ turns.count }}"
       changes: "{{ changes.count }}"
       more: "{{ turns.more || changes.more || false }}"
+      # Run again at once: this one read something, some is left, and the day's dreams are under the budget.
+      again: "{{ turns.count + changes.count > 0 && (turns.more || changes.more || false) && done.spent < input.budget }}"
       lessons: "{{ tend?.object?.lessons || params.none }}"
       stuck: "{{ tend?.object?.stuck || params.none }}"
       cost: "{{ tend?.cost || 0 }}"

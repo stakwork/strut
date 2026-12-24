@@ -108,7 +108,7 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
 
   const job = (id: string, title: string, more: Record<string, unknown> = {}) => add(id, "StrutJob", { job_id: id, title, started_at: T0 / 1000, ...more });
 
-  it("reads the types the sources name, oldest change first, each with its own values and what it links to one hop out", async () => {
+  it("reads the types the sources name, in the order they changed, each with its own values and what it links to one hop out", async () => {
     await add("ada", "Person", { name: "Ada Park", actor: "ada-c1" });
     await job("j1", "Invoices by month", { summary: "Sorted, and one page each", log_ref: "/jobs/j1", run_count: 3 });
     await link("ada", "STARTED", "j1");
@@ -150,7 +150,7 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     assert.deepEqual((accessedNodesOf(r) ?? []).map((n) => [n.name, !!n.version]), [["Finished Work", true]]);
   });
 
-  it("a package takes part with a page of its own; over the cap the oldest are read and the rest come next time, none lost", async () => {
+  it("a package takes part with a page of its own; over the cap the newest are read and the older ones come next time, none lost", async () => {
     await sourceFor("Hearings", "Hearing", { outcome: "?string", docket_id: "?string" });
     for (let i = 1; i <= 5; i++) {
       at(i * MIN);
@@ -158,9 +158,9 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     }
     at(30 * MIN);
     const r = await read({ limit: 2 });
-    assert.deepEqual(shape(r), [["Hearings", "Hearing", ["Hearing 1", "Hearing 2"]]]);
+    assert.deepEqual(shape(r), [["Hearings", "Hearing", ["Hearing 4", "Hearing 5"]]]);
     assert.deepEqual([r.more, r.read[0]!.more], [true, true]);
-    assert.ok(r.text.endsWith("(more hearing records changed since: they come next time)"), r.text.slice(-200));
+    assert.ok(r.text.startsWith('FROM "Hearings":\n\n(these are the newest hearing records no dream has read: older ones come next time)\n\n[hearing "Hearing 4"'), r.text.slice(0, 200));
     const { values } = r.read[0]!.records[0]!;
     assert.deepEqual(Object.keys(values), ["outcome"]);
     assert.ok(values["outcome"]!.length <= 301, "a long value is cut");
@@ -169,7 +169,8 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     assert.deepEqual(shape(await read({ sources: "Nowhere" })), [], "no such Concept: no source");
 
     await done(r.mark);
-    assert.deepEqual([await dream({ limit: 2 }), await dream({ limit: 2 }), await dream({ limit: 2 })], [["Hearing 3", "Hearing 4"], ["Hearing 5"], []]);
+    assert.deepEqual([await dream({ limit: 2 }), await dream({ limit: 2 }), await dream({ limit: 2 })], [["Hearing 2", "Hearing 3"], ["Hearing 1"], []]);
+    assert.equal((await readState(dir, "Organization"))!.behind, undefined, "nothing is left");
 
     // Many written at once carry one stamp: they are walked one by one all the same.
     at(2 * HOUR);
@@ -177,6 +178,59 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     at(3 * HOUR);
     const batches = [await dream({ limit: 2 }), await dream({ limit: 2 }), await dream({ limit: 2 }), await dream({ limit: 2 })];
     assert.deepEqual([batches.map((x) => x.length), batches.flat().sort()], [[2, 2, 1, 0], [1, 2, 3, 4, 5].map((n) => `Batch ${n}`)]);
+  });
+
+  it("over the cap a dream is handed the NEWEST records, and the next ones what it left, newest first, after what is new: each once", async () => {
+    await sourceFor("Hearings", "Hearing", { outcome: "?string" });
+    for (let i = 1; i <= 6; i++) {
+      at(i * HOUR);
+      await add(`h${i}`, "Hearing", { name: `Hearing ${i}`, outcome: "heard" });
+    }
+    at(7 * HOUR);
+    const first = await read({ limit: 2 });
+    assert.deepEqual(shape(first), [["Hearings", "Hearing", ["Hearing 5", "Hearing 6"]]], "how things stand now, in the order they changed");
+    // The point is past all of it, and the four before are one stretch left.
+    assert.deepEqual(first.mark.points["Hearing"], { at: new Date(T0 + 7 * HOUR - 10 * MIN).toISOString() });
+    assert.deepEqual(first.mark.left!["Hearing"], [{ from: { at: new Date(T0 - 14 * DAY + 7 * HOUR).toISOString() }, to: { at: new Date(T0 + 5 * HOUR).toISOString(), ref: refs["h5"] } }]);
+    await done(first.mark);
+
+    // Something happens before the next dream, and one that was left changes: those first, as they are now.
+    at(8 * HOUR);
+    await add("h7", "Hearing", { name: "Hearing 7", outcome: "heard" });
+    at(8 * HOUR + MIN);
+    await b.nodes.update(refs["h2"]!, { set: { outcome: "appealed" } });
+    at(9 * HOUR);
+    assert.deepEqual(await dream({ limit: 2 }), ["Hearing 7", "Hearing 2"]);
+    // Then the newest of what was left, until none is.
+    assert.deepEqual([await dream({ limit: 2 }), await dream({ limit: 2 }), await dream({ limit: 2 })], [["Hearing 3", "Hearing 4"], ["Hearing 1"], []]);
+    assert.equal((await readState(dir, "Organization"))!.behind, undefined);
+  });
+
+  it("one still changing above the cap comes when it is due, and what the cap left is read meanwhile; what was left too long ago is let go", async () => {
+    await sourceFor("Faults", "Fault", { message: "?string" });
+    for (let i = 1; i <= 3; i++) {
+      at(i * HOUR);
+      await add(`f${i}`, "Fault", { name: `F${i}`, message: "down" });
+    }
+    at(4 * HOUR - 2 * MIN);
+    await add("hot", "Fault", { name: "Hot", message: "down" });
+    at(4 * HOUR);
+    assert.deepEqual([await dream({ limit: 2 }), await dream({ limit: 2 }), await dream({ limit: 2 })], [["F2", "F3"], ["F1", "Hot"], []]);
+
+    // Three from ten days ago and one from today: a dream that reads a week back never takes the old ones.
+    await sourceFor("Hearings", "Hearing", { outcome: "?string" });
+    mock.timers.setTime(T0 - 10 * DAY);
+    for (const n of [1, 2, 3]) await add(`old${n}`, "Hearing", { name: `Old ${n}`, outcome: "heard" });
+    at(5 * HOUR);
+    await add("new", "Hearing", { name: "New", outcome: "heard" });
+    at(6 * HOUR);
+    const first = await read({ limit: 1, days: 14 });
+    assert.deepEqual([shape(first), first.mark.left!["Hearing"]!.length], [[["Hearings", "Hearing", ["New"]]], 1]);
+    await done(first.mark);
+    const week = await read({ limit: 1, days: 7 });
+    assert.deepEqual([week.count, week.more, week.mark.left!["Hearing"]], [0, undefined, []]);
+    await done(week.mark);
+    assert.equal((await readState(dir, "Organization"))!.behind, undefined);
   });
 
   it("the whole hand-over has a cap on its text: each type has its turn, and what does not fit comes next time", async () => {
@@ -188,10 +242,10 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     }
     at(HOUR);
     const r = await read({ chars: 1600 });
-    assert.deepEqual(shape(r), [["Finished Work", "StrutJob", ["Job 1", "Job 2"]], ["Hearings", "Hearing", ["Hearing 1", "Hearing 2"]]]);
-    assert.ok(r.more && r.text.length < 1900, String(r.text.length));
+    assert.deepEqual(shape(r), [["Finished Work", "StrutJob", ["Job 3", "Job 4"]], ["Hearings", "Hearing", ["Hearing 3", "Hearing 4"]]]);
+    assert.ok(r.more && r.text.length < 2100, String(r.text.length));
     await done(r.mark);
-    assert.deepEqual([await dream({ chars: 1600 }), await dream({ chars: 1600 })], [["Job 3", "Job 4", "Hearing 3", "Hearing 4"], []]);
+    assert.deepEqual([await dream({ chars: 1600 }), await dream({ chars: 1600 })], [["Job 1", "Job 2", "Hearing 1", "Hearing 2"], []]);
     // One longer than all the room there is goes alone, so nothing is stuck behind it.
     at(2 * HOUR);
     await job("j5", "Job 5", { summary: "s".repeat(280) });

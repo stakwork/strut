@@ -286,7 +286,7 @@ index. A change in this area updates this file, not AGENTS.md.
   known by its stamp, never a Concept somebody made here under that name;
   with neither, the dream fails and says so. It is
   the one workflow that holds the Knowledge door, and Concepts are the only
-  thing it evolves: it writes no record. `dream/turns` (code) hands it the turns no dream has
+  thing it evolves: it writes no record. `dream/turns` (code) hands it the newest turns no dream has
   read, as a transcript in which every turn names its run and the Concept
   pages that run opened; `dream/changes` (code, "What happened" below) hands
   it what changed in the graph; `knowledge/page` renders the root as a tender
@@ -393,7 +393,8 @@ index. A change in this area updates this file, not AGENTS.md.
   **What happened** (2026-12-23; plans/organization-memory.md §5). A page
   under `Dream` names the node types it covers in its `types` attribute, and
   `dream/changes` reads those types by when their nodes last changed
-  (`updated_at`), oldest first, from where this dream last read to: each with
+  (`updated_at`), the newest first ("Newest first" below), and hands them
+  over in the order they changed: each with
   its own values, short, and what it links to one hop out as it is now (never
   a log of what ran, nor a version). The step names no type: **a package
   takes part by shipping a page under `Dream` that names its own types**
@@ -415,11 +416,43 @@ index. A change in this area updates this file, not AGENTS.md.
   so there the dream reads no finished work.
 
   How far each type is read is a point of its own (`changes` in the dream's
-  state), which moves only past what was handed over or needs nothing: at
-  most `limit` (12) records of a type and `chars` (40,000) of text in all,
-  each type in turn, and what is left comes next time (`more`; dream/turns
-  has a cap of its own, 60,000). A record that is new but not yet to be read
-  WAITS, and holds the point before it (_records.ts), while those after it
+  state): at most `limit` (12) records of a type and `chars` (40,000) of
+  text in all, each type in turn, and what is left comes next time (`more`;
+  dream/turns has a cap of its own, 60,000).
+
+  **Newest first** (2026-12-24). Over its cap a dream is handed the NEWEST
+  of what no dream has read, turns and records alike, so the tree says how
+  things stand today before it says how they stood a fortnight ago: the
+  first dreams of a server already in use began at the oldest turn of its
+  last 14 days, 60 an hour, and for two days its goals described the 10th
+  (one read "strut#1195 is open"). Every mark moves past all of it, and what
+  was not taken is kept in the dream's state as LEFT: per conversation the
+  numbers of the turns before its mark (`left`: `[first, last]` runs, and
+  the time none of them is newer than, by which a dream picks the
+  conversation to open first and opens none once it has its fill of newer
+  turns), and per type the STRETCHES before its point (`behind`: `{ from, to
+  }`, two places in the order of `updated_at` then `ref_id`, read down from
+  `to`; _records.ts `down`, `changedOf`). The next dream reads what is new
+  first, then the newest of what was left, and the marks it would have had
+  it stopped before a record are on that record (`NewRecord.before`), so the
+  text cap leaves exactly the older ones. A record left that changes since
+  is news: it is read where it now is, and its old place holds nothing.
+  Nothing older than `days` (14) is read by any dream, so what is left runs
+  out: a stretch or a turn that has aged past it is let go. A state from
+  before this (marks alone, part way up an old backlog) is read the same
+  way, with no migration: its unread turns are past its marks, and the
+  newest of them are taken first.
+
+  While something is left a dream asks to run AGAIN at once: its answer
+  says `again: true` (it read something, more is left, and the day's dreams
+  of this tree have cost less than `input.budget`, $5; `dream/done` adds up
+  `cost` by the UTC day in the state's `spent`), and an automation whose
+  run ends so is due at the next tick (docs/automations.md). Past the
+  budget the rest waits for the schedule, an hour at a time. A model with
+  no price costs nothing here, so nothing holds it but the backlog's end.
+
+  A record that is new but not yet to be read
+  WAITS, and holds the point before it (_records.ts), while the others
   are read and remembered (`seen`, for a week) so that none comes twice:
   - one changed in the last ten minutes, for ONE dream: the next takes it as
     it stands, so an error that never stops firing is read;
@@ -512,8 +545,9 @@ index. A change in this area updates this file, not AGENTS.md.
   claim it writes also has a judge, one small call per version of the page for
   work that opened it: $0.01–0.03 each on Gemini and under $0.01 on Sonnet,
   three to five in the 8 turns after a dream that learned something. The first dreams of a server
-  already in use read its last 14 days, 60 turns an hour until they have
-  caught up. A day an app was used is read once, when it is over.
+  already in use read its last 14 days, the newest 60 turns first and then
+  back, one after another until the day's budget ($5) is spent and an hour
+  apart after that. A day an app was used is read once, when it is over.
 
   **Whom it runs as.** Its workflow's owner, like any schedule
   (docs/automations.md). Where every model call needs someone to bill
@@ -1503,7 +1537,7 @@ the Knowledge door as steps (src/knowledge.ts), thin over `ctx.services.knowledg
 
 ### `src/steps/lib/dream/`
 
-dream/turns { tree, limit, chars, days } (`sealed`: it reads EVERY person's conversations — the ones written since its mark, `conversations.changed(since)`, never every record): the turns no dream has read, oldest first, each with its run (`workflow` + `run`, as knowledge/add-evidence takes them) and the Concept pages that run opened; a WAKE (strut's turn after a job ended) is kept as context with no `said`, with the job run(s) it reports on and the pages each opened, so the reply a person then corrects is in the transcript; a turn in flight and what follows it wait (its end writes the record again); `text` is the transcript, `cursor` and `since` what dream/done takes — `since` ten minutes before it began reading (a record stamped just before the read may reach its day log just after), or, when the limit left turns, the oldest write of a conversation that holds one. dream/root { root? } (`sealed`) → { name }: the tree to tend, the one given, else the root this server seeded (`ctx.services.conceptFiles` over `MEMORY_ROOTS`) where the page of that name is the seeded one by its stamp (`isStrutsRoot`, context/_root.ts, which `context/memory` asks too), else an error. dream/changes { tree, sources, turns, limit, chars, days } (`sealed`): what changed in the graph since the mark, for the pages under `sources` that come from git and name `types` (_records.ts: one type's records, which are new and which wait), and once a day how the tree was used ("What happened" above) → { count, read: [{ source, node_type, records, more? }], more?, text, sources, use?, mark, skipped? }; `turns` is how many dream/turns handed over, and with none and no record it hands over nothing at all, use included. The first dream reads its `days` (14). dream/done { tree, cursor, since?, changes? } (`sealed`): moves the marks, forward only, and keeps `since` (none given: the last); `changes` is dream/changes' `mark`. The next dream/turns asks only for the conversations written since then; the first, its `days` window; a state from before `since` was kept, every conversation, once. Marks are bookkeeping, a file per tree (`<dataDir>/dream/<tree>.json`, _state.ts), never the graph; a dream on a Concept branch reads and moves its own (`<dataDir>/dream/branch-<name>/<tree>.json`, `branchOfDream`), starting from main's, and a branch made again under the name (another `createdAt`) starts from main's again
+dream/turns { tree, limit, chars, days } (`sealed`: it reads EVERY person's conversations — the ones written since its mark, `conversations.changed(since)`, never every record): the NEWEST turns no dream has read, in the order they were said, each with its run (`workflow` + `run`, as knowledge/add-evidence takes them) and the Concept pages that run opened; a WAKE (strut's turn after a job ended) is kept as context with no `said`, with the job run(s) it reports on and the pages each opened, so the reply a person then corrects is in the transcript; a turn in flight and what follows it wait (its end writes the record again); `text` is the transcript, `cursor`, `since` and `left` what dream/done takes — `since` ten minutes before it began reading (a record stamped just before the read may reach its day log just after), `cursor` every conversation's last finished turn, and `left` the older turns the limit left, which later dreams read newest first ("Newest first" above; `runsOf`). No turn older than `days` is read. dream/root { root? } (`sealed`) → { name }: the tree to tend, the one given, else the root this server seeded (`ctx.services.conceptFiles` over `MEMORY_ROOTS`) where the page of that name is the seeded one by its stamp (`isStrutsRoot`, context/_root.ts, which `context/memory` asks too), else an error. dream/changes { tree, sources, turns, limit, chars, days } (`sealed`): what changed in the graph that no dream has read, newest first, for the pages under `sources` that come from git and name `types` (_records.ts: one type's records, which are new and which wait), and once a day how the tree was used ("What happened" above) → { count, read: [{ source, node_type, records, more? }], more?, text, sources, use?, mark, skipped? }; `turns` is how many dream/turns handed over, and with none and no record it hands over nothing at all, use included. No dream reads past its `days` (14). dream/done { tree, cursor, since?, left?, changes?, cost? } → { conversations, at, spent } (`sealed`): moves the marks, forward only, and keeps `since` (none given: the last); `changes` is dream/changes' `mark`. The next dream/turns asks only for the conversations written since then; the first, its `days` window; a state from before `since` was kept, every conversation, once. Marks are bookkeeping, a file per tree (`<dataDir>/dream/<tree>.json`, _state.ts), never the graph; a dream on a Concept branch reads and moves its own (`<dataDir>/dream/branch-<name>/<tree>.json`, `branchOfDream`), starting from main's, and a branch made again under the name (another `createdAt`) starts from main's again
 
 ### `src/steps/lib/history/`
 

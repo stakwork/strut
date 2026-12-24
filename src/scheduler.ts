@@ -19,6 +19,13 @@
  * nobody launched. A package's schedule may instead run for EACH person
  * who holds a secret it provides (`each`): one run each, as them, each
  * from where their own last successful run stopped.
+ *
+ * AGAIN: a run that ends well with `again: true` in its output has more of
+ * the same to do than one run takes (the dream with a backlog), so its
+ * automation is due at the next tick instead of at its next time. How long
+ * that goes on is the workflow's to bound: it stops saying so. Kept in
+ * memory like every `nextRunAt`: after a restart the schedule's own next
+ * time takes it up.
  */
 import { randomUUID } from "node:crypto";
 import type { z } from "zod";
@@ -56,7 +63,15 @@ export interface AutomationsDeps {
    *  `callback` is the automation's, when it has one: `run.end` goes there.
    *  `principal` is whom the run acts as and bills (`runsAs`); absent, the
    *  launch's own default (the workflow's owner, createStrut `principalFor`). */
-  launch: (flow: Flow, input: Record<string, unknown>, automation: { id: string }, callback?: { url: string }, principal?: string) => string;
+  launch: (
+    flow: Flow,
+    input: Record<string, unknown>,
+    automation: { id: string },
+    callback?: { url: string },
+    principal?: string,
+    /** Told how the run ended, once: its status and what it returned. */
+    onEnd?: (run: { status: string; output?: unknown }) => void,
+  ) => string;
   /** Where an automation's callback URL is kept — a credential, never in
    *  the workflow metadata, and a store of its own (`AUTOMATION_CALLBACKS_FILE`),
    *  never the deployment's secrets, which every step can read. Without it,
@@ -342,7 +357,13 @@ export function createAutomations(deps: AutomationsDeps): Automations {
       const flow = await workspace.getWorkflow(workflow);
       const input = resolveAutomationInput(automation, at, facts.last);
       const callback = await callbackOf(automation);
-      const runId = deps.launch(flow, input, { id: automation.id }, callback, person.principal);
+      const runId = deps.launch(flow, input, { id: automation.id }, callback, person.principal, (run) => {
+        // It has more to do than one run takes: due at the next tick, when it is still on.
+        const entry = entries.get(k);
+        if (run.status !== "success" || (run.output as { again?: unknown } | null | undefined)?.again !== true || !entry?.nextRunAt) return;
+        entry.nextRunAt = clock();
+        early.add(k);
+      });
       launched.set(`${workflow}/${runId}`, { workflow, runId, id: automation.id, startedAt: clock().toISOString() });
       fireErrors.delete(k);
       return { ok: true, runId };
@@ -403,6 +424,8 @@ export function createAutomations(deps: AutomationsDeps): Automations {
   /** Who holds a secret as their own: whom a schedule for each person runs as. */
   const holdersOf = async (secret: string): Promise<string[]> => (deps.holders ? deps.holders(secret) : []);
 
+  /** Automations due before their time because their last run asked for it (`again`). */
+  const early = new Set<string>();
   let ticking = false;
   async function tick(): Promise<void> {
     if (ticking) return;
@@ -413,11 +436,17 @@ export function createAutomations(deps: AutomationsDeps): Automations {
       for (const entry of [...entries.values()]) {
         if (!entry.nextRunAt || entry.nextRunAt > now) continue;
         const due = entry.nextRunAt;
+        const again = early.delete(key(entry.workflow, entry.automation.id));
         // Advance FIRST: a crash between the two loses one run, never doubles one.
         entry.nextRunAt = nextFire(entry.automation.trigger, now);
         const result = await fireOne(entry.workflow, entry.automation, due);
         if ("error" in result && result.error.startsWith("skipped:")) {
-          console.warn(`[automations] "${entry.automation.name}" (${entry.workflow}) ${result.error}`);
+          // A run that asked to go again is told so as it ends, a moment before it is
+          // out of flight: that fire waits a tick, not for the schedule's next time.
+          if (again && entry.nextRunAt) {
+            entry.nextRunAt = now;
+            early.add(key(entry.workflow, entry.automation.id));
+          } else console.warn(`[automations] "${entry.automation.name}" (${entry.workflow}) ${result.error}`);
         }
       }
     } catch (err) {
