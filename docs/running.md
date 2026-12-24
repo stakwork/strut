@@ -18,7 +18,7 @@ index. A change in this area updates this file, not AGENTS.md.
 cd strut
 npm install
 npm test                    # ~7,500 tests, the longest files first; a test still running after 2 minutes fails with its name, and a file that left something open still ends
-STRUT_TEST_SHARD=1/6 npm test   # one shard of the files, as CI's unit job runs six ("The unit tests' shards" below)
+STRUT_TEST_SHARD=1/6 npm test   # one shard of the files, as CI's unit job runs six ("The tests' shards" below)
 npm run render:concepts     # after changing the builder's rules (src/ai/prompts.ts): rewrites src/concepts/Workflow Language.md, which a test holds to them
 npm run dev                 # starts Hono server on :3000 (workspace in Neo4j — see Environment)
 STRUT_WORKSPACE_BACKEND=ladybug npm run dev   # the workspace on one LadybugDB file instead, <workspace>/graph/graph.lbug (the desktop's default; a filesystem workspace there is imported at this boot)
@@ -31,7 +31,7 @@ STRUT_WORKSPACE_BACKEND=ladybug npm run dev   # the workspace on one LadybugDB f
 # (scripts/test-graph.mjs) — a bare `tsx --test` on a graph file skips that lock.
 # One file: `npm run test:graph -- src/graph/claims.test.ts`. CI's graph job
 # runs the Neo4j half only (STRUT_TEST_LADYBUG=off: the unit job runs Ladybug)
-# in six shards (STRUT_TEST_SHARD=1/6 …, node's --test-shard), a Neo4j each.
+# in six shards (STRUT_TEST_SHARD=1/6 …, "The tests' shards" below), a Neo4j each.
 # 5.19.0 is what the swarms run: a newer 5.x parses Cypher 5.19 refuses
 # (`coalesce(all(…))`, 2026-10-22 — every node write failed on a swarm).
 docker run -d --name strut-neo4j-test -p 7688:7687 -e NEO4J_AUTH=neo4j/struttest neo4j:5.19.0
@@ -218,7 +218,7 @@ GATEWAY_IMAGE=stakgraph-gateway:v1.6.2 docker compose -f docker-compose.yml \
 #    native tool's block in history — the request-path round trip)
 ```
 
-### The unit tests' shards (`scripts/test.mjs`, `scripts/test-shards.mjs`)
+### The tests' shards (`scripts/test.mjs`, `scripts/test-graph.mjs`, `scripts/test-shards.mjs`)
 
 `npm test` is `scripts/test.mjs`: it finds the test files, takes the shard
 `STRUT_TEST_SHARD` names (every file without it) and hands them to node's
@@ -231,13 +231,22 @@ Node's own `--test-shard` deals files by turns. The graph suites are 1 file in
 5 and about 70% of the time (each of their tests boots a whole strut on a
 Ladybug file), so by turns the long ones met by chance: on 2026-12-23 one
 shard of six ran out of its 15 minutes while another took 6, and adding a file
-moved the heavy shard elsewhere. CI's `graph` job still uses `--test-shard`.
+moved the heavy shard elsewhere.
 
-Each shard prints its longest files, in seconds, at its end. When a file of a
-minute or more is missing from `SECONDS`, or a time there is far off, change
-it: only the balance rests on it. A file near the even share (8 minutes on
-2026-12-23) is to be split, since a shard lasts as long as its longest file:
-`dream-readers.test.ts` runs `dream.test.ts`'s suite in its second setting.
+`npm run test:graph` (`scripts/test-graph.mjs`) deals its files the same way,
+by a table of its own, `GRAPH_SECONDS`, where a file that is not there counts
+as 13: CI's graph job runs each file's Neo4j half only, one file at a time, so
+its times are not the unit job's (`node-writer.test.ts` is its longest, 6
+minutes, and is not in `SECONDS`). By turns its six shards took from 6 to 18 of
+their 20 minutes (2026-12-24).
+
+Each shard prints its longest files, in seconds, at its end
+(`scripts/longest-files.mjs`). When a file of a minute or more is missing from
+its job's table, or a time there is far off, change it: only the balance rests
+on it. A file near the even share (8 minutes in the unit job on 2026-12-23, 9
+in the graph job) is to be split, since a shard lasts as long as its longest
+file: `dream-readers.test.ts` runs `dream.test.ts`'s suite in its second
+setting.
 
 ### Previewing an app against a live strut (`scripts/preview-app.mjs`)
 

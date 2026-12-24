@@ -20,10 +20,11 @@ name: tests
 # neo4j:5.19.0, what the swarms run — a newer 5.x accepts Cypher 5.19 refuses.
 # It runs the Neo4j half only (`STRUT_TEST_LADYBUG=off`): every graph file's
 # Ladybug half is the unit job's already, and run twice it was 8 of the job's
-# 21 minutes. The rest is split over six jobs (`STRUT_TEST_SHARD`, node's
-# --test-shard: files round-robin), each with a Neo4j of its own since every
-# suite wipes it, keeping every shard well under the 15 min ceiling as new
-# graph suites land. Same install. The STT
+# 21 minutes. The rest is split over six jobs (`STRUT_TEST_SHARD`, read by
+# scripts/test-graph.mjs), each with a Neo4j of its own since every suite wipes
+# it. The files are dealt by the time each takes, as the unit job's are: by
+# turns, the long ones met in one shard, which took 18 of its 20 minutes while
+# another took 6 (12-24). The even share was 11. Same install. The STT
 # suite needs a model download and stays opt-in (see docs/running.md).
 #
 # Pull requests that only touch seeded Concepts (`src/concepts/**` and
@@ -160,7 +161,7 @@ jobs:
 
   # Six shards (`STRUT_TEST_SHARD`, read by scripts/test.mjs), their files
   # dealt by the time each takes and the longest started first. By turns, as
-  # node's --test-shard deals `graph`'s, chance decided it: the graph suites
+  # node's --test-shard deals them, chance decided it: the graph suites
   # are 1 file in 5 and most of the time, each test booting a whole strut on
   # a Ladybug file, and a shard that drew several ran out of its 15 min while
   # another took 6 (12-23). The even share was 8 min, and a runner can be

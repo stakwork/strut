@@ -1,5 +1,6 @@
 /**
- * Which test files a shard of `npm test` runs, and in what order.
+ * Which test files a shard of `npm test` or `npm run test:graph` runs, and in
+ * what order.
  *
  * Files are dealt by how long each takes, not by turns as node's
  * `--test-shard` does. Most files take a second and a few take minutes, so by
@@ -43,11 +44,36 @@ export const SECONDS = {
 /** Any other file, its start-up included. */
 const OTHER = 8;
 
+/** The same for `npm run test:graph` as CI's graph job runs it: each file's
+ *  Neo4j half only, one file at a time (the mean of three runs on main,
+ *  2026-12-24). */
+export const GRAPH_SECONDS = {
+  "src/graph/node-writer.test.ts": 373,
+  "src/graph/projector.test.ts": 287,
+  "src/graph/dream-changes.test.ts": 199,
+  "src/graph/verify.test.ts": 196,
+  "src/graph/trials.test.ts": 191,
+  "src/concept-seed.test.ts": 157,
+  "src/graph/branches.test.ts": 123,
+  "src/graph/branch-merge.test.ts": 116,
+  "src/graph/errors.test.ts": 104,
+  "src/graph/dream.test.ts": 101,
+  "src/history.test.ts": 101,
+  "src/usage.test.ts": 80,
+  "src/packages/graph-types.test.ts": 78,
+  "src/packages/install.test.ts": 72,
+  "src/graph/search.test.ts": 69,
+  "src/graph/verify-parallel-budget-artifacts.test.ts": 67,
+  "src/packages/build.test.ts": 62,
+};
+/** The mean of its other files. */
+export const GRAPH_OTHER = 13;
+
 /** `files` in `total` shards: the longest first, each to the shard with the
  *  least so far. A shard keeps that order: a long file started last would
  *  run on alone after the rest. */
-export function deal(files, total, seconds = SECONDS) {
-  const time = (f) => seconds[f] ?? OTHER;
+export function deal(files, total, seconds = SECONDS, other = OTHER) {
+  const time = (f) => seconds[f] ?? other;
   const shards = Array.from({ length: total }, () => ({ time: 0, files: [] }));
   for (const f of [...files].sort((a, b) => time(b) - time(a) || (a < b ? -1 : 1))) {
     const least = shards.reduce((x, y) => (y.time < x.time ? y : x));
