@@ -443,8 +443,9 @@ container in the compose (strut and any service that registers steps).
   only then (one someone only saw cannot be burned), links `sphinx:<key>`
   to the challenge's actor (`409 linked_elsewhere:` when the key is another
   person's; a challenge naming nobody is refused), keeps optional HTTPS
-  `photoUrl` (max 2048 chars, also updating the `Person` node's `image_url`)
-  and answers `{ actor, name?, token, exp }`. `PUT /people/photo` (with a
+  `photoUrl` (max 2048 chars, host allowlisted to `memes.sphinx.chat`,
+  `*.stadeum.ai`, and `STRUT_PHOTO_HOSTS`; also updating the `Person` node's
+  `image_url`) and answers `{ actor, name?, token, exp }`. `PUT /people/photo` (with a
   linked `strut-person.` bearer token) updates or clears (`null` or `""`)
   `photoUrl` on both `people.db` and the `Person` node's `image_url` (`200
   { ok: true, photoUrl }`, `400` invalid URL, `401` invalid/expired token,

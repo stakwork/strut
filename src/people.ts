@@ -39,12 +39,15 @@ import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { hostKeys, linkChallenge } from "./auth.js";
 import { callbackOrigin } from "./callback.js";
+import { bootEnv } from "./env.js";
 import { qrSvg } from "./move/link.js";
 
 /** A name's most characters (code points), after trimming. */
 export const NAME_MAX = 80;
 /** A synced profile picture URL's most characters. */
 export const PHOTO_URL_MAX = 2048;
+/** Default hostname allowlist for synced profile picture URLs (`cleanPhotoUrl`). */
+export const DEFAULT_PHOTO_HOSTS: readonly string[] = ["memes.sphinx.chat", "*.stadeum.ai"];
 /** The most actors one read asks for. */
 export const PEOPLE_READ_MAX = 200;
 /** The store in memory, gone with the process. */
@@ -328,9 +331,31 @@ export function cleanName(raw: unknown): string | undefined {
   return [...line].slice(0, NAME_MAX).join("").trim() || undefined;
 }
 
-/** A synced profile picture URL, as kept: an `https://` URL of at most
+/** Whether `hostname` matches `DEFAULT_PHOTO_HOSTS` or any comma-separated
+ *  exact host or `*.domain` entry in `STRUT_PHOTO_HOSTS`. */
+function photoHostAllowed(hostname: string, extraHosts?: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  if (!host || host.startsWith(".")) return false;
+  const extra = (extraHosts ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase().replace(/\.$/, ""))
+    .filter(Boolean);
+  for (const pattern of [...DEFAULT_PHOTO_HOSTS, ...extra]) {
+    if (pattern.startsWith("*.")) {
+      const domain = pattern.slice(2);
+      if (!domain || domain.includes("*")) continue;
+      if (host === domain || host.endsWith(`.${domain}`)) return true;
+    } else if (!pattern.includes("*") && host === pattern) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** A synced profile picture URL, as kept: an `https://` URL on an allowlisted
+ *  host (`DEFAULT_PHOTO_HOSTS` + `STRUT_PHOTO_HOSTS`) of at most
  *  `PHOTO_URL_MAX` characters on one line, or undefined when invalid. */
-export function cleanPhotoUrl(raw: unknown): string | undefined {
+export function cleanPhotoUrl(raw: unknown, extraHosts: string | undefined = bootEnv()["STRUT_PHOTO_HOSTS"]): string | undefined {
   if (typeof raw !== "string") return undefined;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > PHOTO_URL_MAX || /[\u0000-\u001f\u007f\s]/.test(trimmed)) return undefined;
@@ -340,7 +365,8 @@ export function cleanPhotoUrl(raw: unknown): string | undefined {
   } catch {
     return undefined;
   }
-  if (parsed.protocol !== "https:" || !parsed.hostname) return undefined;
+  if (parsed.protocol !== "https:" || !parsed.hostname || parsed.username || parsed.password) return undefined;
+  if (!photoHostAllowed(parsed.hostname, extraHosts)) return undefined;
   return trimmed;
 }
 

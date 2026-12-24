@@ -6796,7 +6796,7 @@ export async function createStrut<TServices = unknown>(
     }
     const photoUrl = body["photoUrl"] != null ? cleanPhotoUrl(body["photoUrl"]) : undefined;
     if (body["photoUrl"] != null && !photoUrl) {
-      return c.json({ error: `photoUrl must be an https:// URL of at most ${PHOTO_URL_MAX} characters` }, 400);
+      return c.json({ error: `photoUrl must be an allowed https:// URL of at most ${PHOTO_URL_MAX} characters` }, 400);
     }
     const signed = await peelSigned(c, body);
     if (signed instanceof Response) return signed;
@@ -6832,7 +6832,7 @@ export async function createStrut<TServices = unknown>(
     } else {
       const cleaned = cleanPhotoUrl(value);
       if (!cleaned) {
-        return c.json({ error: `photoUrl must be an https:// URL of at most ${PHOTO_URL_MAX} characters, or null` }, 400);
+        return c.json({ error: `photoUrl must be an allowed https:// URL of at most ${PHOTO_URL_MAX} characters, or null` }, 400);
       }
       photoUrl = cleaned;
     }

@@ -580,7 +580,7 @@ describe("Synced Peel profile pictures (POST /people/link photoUrl & PUT /people
 
   it("POST /people/link stores optional HTTPS photoUrl on people.db, Person.image_url, and account reads", async () => {
     const ada = peel();
-    const photoUrl = "https://memes.example/public/ada-avatar.jpg";
+    const photoUrl = "https://memes.sphinx.chat/public/ada-avatar.jpg";
     const res = await post("/people/link", ada.signed(offer("ada-photo", "Ada"), { name: "Ada", photoUrl }));
     assert.equal(res.status, 200, await res.clone().text());
 
@@ -610,11 +610,24 @@ describe("Synced Peel profile pictures (POST /people/link photoUrl & PUT /people
     assert.equal(((await roleUpdate.json()) as { link: { photoUrl?: string } }).link.photoUrl, photoUrl);
   });
 
-  it("POST /people/link rejects invalid photoUrl with 400 without burning the challenge", async () => {
+  it("POST /people/link rejects invalid or non-allowlisted photoUrl with 400 without burning the challenge", async () => {
     const bob = peel();
     const challenge = offer("bob-photo");
-    const tooLong = `https://memes.example/${"a".repeat(PHOTO_URL_MAX)}`;
-    for (const bad of ["http://memes.example/a.jpg", "javascript:alert(1)", "data:image/png;base64,AA==", "not-a-url", "", 123, tooLong]) {
+    const tooLong = `https://memes.sphinx.chat/${"a".repeat(PHOTO_URL_MAX)}`;
+    for (const bad of [
+      "http://memes.sphinx.chat/a.jpg",
+      "https://evil.example/a.jpg",
+      "https://evilstadeum.ai/a.jpg",
+      "https://stadeum.ai.evil.com/a.jpg",
+      "https://evilmemes.sphinx.chat/a.jpg",
+      "https://memes.sphinx.chat@evil.example/a.jpg",
+      "javascript:alert(1)",
+      "data:image/png;base64,AA==",
+      "not-a-url",
+      "",
+      123,
+      tooLong,
+    ]) {
       const res = await post("/people/link", bob.signed(challenge, { photoUrl: bad }));
       assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(bad)}`);
     }
@@ -630,12 +643,19 @@ describe("Synced Peel profile pictures (POST /people/link photoUrl & PUT /people
     assert.equal(linked.status, 200);
     const { token } = (await linked.json()) as { token: string };
 
-    const firstUrl = "https://memes.example/public/cat-1.jpg";
+    const firstUrl = "https://memes.sphinx.chat/public/cat-1.jpg";
     const set1 = await putPhoto({ photoUrl: firstUrl }, bearer(token));
     assert.equal(set1.status, 200, await set1.clone().text());
     assert.deepEqual(await set1.json(), { ok: true, photoUrl: firstUrl });
     assert.equal((await strut.people.linkOf({ kind: "sphinx", key: cat.key }))?.photoUrl, firstUrl);
     assert.equal(await personImageUrl("cat-photo"), firstUrl);
+
+    // Subdomains of stadeum.ai and apex stadeum.ai are allowed.
+    for (const stadeumUrl of ["https://cdn.stadeum.ai/avatars/cat.jpg", "https://media.box.stadeum.ai/cat.jpg", "https://stadeum.ai/cat.jpg"]) {
+      const res = await putPhoto({ photoUrl: stadeumUrl }, bearer(token));
+      assert.equal(res.status, 200, `expected 200 for ${stadeumUrl}`);
+      assert.deepEqual(await res.json(), { ok: true, photoUrl: stadeumUrl });
+    }
 
     // Clear with null.
     const clearedNull = await putPhoto({ photoUrl: null }, bearer(token));
@@ -653,7 +673,7 @@ describe("Synced Peel profile pictures (POST /people/link photoUrl & PUT /people
     assert.equal("photoUrl" in looked, false);
 
     // Set again, then clear with "".
-    const secondUrl = "https://memes.example/public/cat-2.jpg";
+    const secondUrl = "https://memes.sphinx.chat/public/cat-2.jpg";
     assert.equal((await putPhoto({ photoUrl: secondUrl }, bearer(token))).status, 200);
     assert.equal(await personImageUrl("cat-photo"), secondUrl);
 
@@ -664,16 +684,20 @@ describe("Synced Peel profile pictures (POST /people/link photoUrl & PUT /people
     assert.equal(await personImageUrl("cat-photo"), null);
   });
 
-  it("PUT /people/photo rejects invalid URLs with 400, invalid/expired tokens with 401, and unlinked with 403", async () => {
+  it("PUT /people/photo rejects invalid/disallowed URLs with 400, invalid/expired tokens with 401, and unlinked with 403", async () => {
     const dan = peel();
     const linked = await post("/people/link", dan.signed(offer("dan-photo"), { name: "Dan" }));
     assert.equal(linked.status, 200);
     const { token } = (await linked.json()) as { token: string };
 
-    // 400 on invalid URLs and bad bodies.
-    const tooLong = `https://memes.example/${"a".repeat(PHOTO_URL_MAX)}`;
+    // 400 on invalid URLs, disallowed HTTPS hosts, suffix spoofing, and bad bodies.
+    const tooLong = `https://memes.sphinx.chat/${"a".repeat(PHOTO_URL_MAX)}`;
     for (const body of [
-      { photoUrl: "http://memes.example/insecure.jpg" },
+      { photoUrl: "http://memes.sphinx.chat/insecure.jpg" },
+      { photoUrl: "https://evil.example/avatar.jpg" },
+      { photoUrl: "https://evilstadeum.ai/avatar.jpg" },
+      { photoUrl: "https://stadeum.ai.evil.com/avatar.jpg" },
+      { photoUrl: "https://memes.sphinx.chat@evil.example/avatar.jpg" },
       { photoUrl: "javascript:alert(1)" },
       { photoUrl: "not-a-url" },
       { photoUrl: tooLong },
@@ -686,7 +710,7 @@ describe("Synced Peel profile pictures (POST /people/link photoUrl & PUT /people
     }
 
     // 401 on missing, invalid, or expired token.
-    const valid = { photoUrl: "https://memes.example/public/dan.jpg" };
+    const valid = { photoUrl: "https://memes.sphinx.chat/public/dan.jpg" };
     assert.equal((await putPhoto(valid)).status, 401);
     assert.equal((await putPhoto(valid, bearer("strut-person.invalid"))).status, 401);
     const expired = personToken("dan-photo", -1, { account: `sphinx:${dan.key}` })!.token;
@@ -702,5 +726,33 @@ describe("Synced Peel profile pictures (POST /people/link photoUrl & PUT /people
     const unlinked = await putPhoto(valid, bearer(token));
     assert.equal(unlinked.status, 403);
     assert.match(((await unlinked.json()) as { error: string }).error, /^not_linked: /);
+  });
+
+  it("STRUT_PHOTO_HOSTS adds comma-separated exact hosts and *.domain patterns to the allowlist", async () => {
+    const eve = peel();
+    const linked = await post("/people/link", eve.signed(offer("eve-photo"), { name: "Eve" }));
+    assert.equal(linked.status, 200);
+    const { token } = (await linked.json()) as { token: string };
+
+    // Rejected before STRUT_PHOTO_HOSTS is set.
+    assert.equal((await putPhoto({ photoUrl: "https://photos.acme.test/eve.jpg" }, bearer(token))).status, 400);
+    assert.equal((await putPhoto({ photoUrl: "https://a.cdn.acme.test/eve.jpg" }, bearer(token))).status, 400);
+
+    const restoreHosts = setEnv({ STRUT_PHOTO_HOSTS: "photos.acme.test, *.cdn.acme.test" });
+    try {
+      const exact = await putPhoto({ photoUrl: "https://photos.acme.test/eve.jpg" }, bearer(token));
+      assert.equal(exact.status, 200);
+      assert.deepEqual(await exact.json(), { ok: true, photoUrl: "https://photos.acme.test/eve.jpg" });
+
+      const sub = await putPhoto({ photoUrl: "https://a.cdn.acme.test/eve.jpg" }, bearer(token));
+      assert.equal(sub.status, 200);
+      assert.deepEqual(await sub.json(), { ok: true, photoUrl: "https://a.cdn.acme.test/eve.jpg" });
+
+      // Suffix spoofing and unrelated hosts are still rejected.
+      assert.equal((await putPhoto({ photoUrl: "https://evilcdn.acme.test/eve.jpg" }, bearer(token))).status, 400);
+      assert.equal((await putPhoto({ photoUrl: "https://other.example/eve.jpg" }, bearer(token))).status, 400);
+    } finally {
+      restoreHosts();
+    }
   });
 });
