@@ -79,7 +79,7 @@ import type { Payer } from "./payments/payer.js";
 import { ledgerPath, openLedger, priceOf, type LedgerStore } from "./payments/ledger.js";
 import { MemoryLedgerStore } from "./payments/ledger-memory.js";
 import { createDevices, deviceAccount, deviceActor } from "./devices.js";
-import { ACCOUNT_HEADER, ACCOUNT_NAME_HEADER, accountAddress, accountKey, accountText, createPeople, ownName, parseAccount, placeInput, PEOPLE_IN_MEMORY, PEOPLE_READ_MAX, peoplePath, peopleReader, accountsCapability, placesCapability, type Account, type AccountActor, type People } from "./people.js";
+import { ACCOUNT_HEADER, ACCOUNT_NAME_HEADER, accountAddress, accountKey, accountText, cleanPhotoUrl, createPeople, ownName, parseAccount, PHOTO_URL_MAX, placeInput, PEOPLE_IN_MEMORY, PEOPLE_READ_MAX, peoplePath, peopleReader, accountsCapability, placesCapability, type Account, type AccountActor, type People } from "./people.js";
 import { isPriced, listRunnable, recentCosts, runnableCan, runnableProblems, runnableSubject, salesOf, type RunnableDeps } from "./public-runnable.js";
 import { createCredit } from "./public-credit.js";
 import { createPublicTools, guardedHttp, publicToolServices } from "./public-tools.js";
@@ -215,7 +215,7 @@ import { graphFor, graphView, mayQueryRaw, sealedHeldBy, readerFor, listFor, typ
 import { isStrutType } from "./graph/strut-schemas.js";
 import { createUsagePass } from "./usage.js";
 import { CRASH_KEY, noteChecks, noteCrash, noteUse, type ChecksRead } from "./graph/errors.js";
-import { backfillPeople, jobNodeRef, projectChatOnce, projectProposalOnce, projectRunOnce, type ConversationReader } from "./graph/projector.js";
+import { backfillPeople, jobNodeRef, projectChatOnce, projectProposalOnce, projectRunOnce, setPersonPhoto, type ConversationReader } from "./graph/projector.js";
 import { createGraphChangeFeed, GRAPH_FEED_READ_MAX, type NodeValues, type OnWrites, type WriteBy } from "./graph-writes.js";
 import { bindNodeFiles, nodeFilesCapability, nodeFileStore } from "./node-files.js";
 // No runtime graph dependency in here either (type-only imports inside).
@@ -3753,6 +3753,9 @@ export async function createStrut<TServices = unknown>(
       const account = parseAccount(person.account);
       const link = account ? await people.linkOf(account) : undefined;
       if (link?.actor !== person.actor) {
+        if (c.req.method === "PUT" && path === "/people/photo") {
+          return c.json({ error: `not_linked: ${person.account} is no longer linked to ${person.actor} here — link Peel again` }, 403);
+        }
         return c.json({ error: `unauthorized: ${person.account} is no longer linked to ${person.actor} here — link Peel again` }, 401);
       }
       if (link.role === "admin") linkedAdmins.add(c.req.raw);
@@ -3860,9 +3863,10 @@ export async function createStrut<TServices = unknown>(
       const scope = await scopeOf(c);
       const post = c.req.method === "POST";
       const personPost = scope === "peer:person" && (path === "/mcp" || path === "/packages/releases" || VOICE_POSTS.has(path) || (homeRole === "box" && HOME_POSTS.has(path)) || PROPOSAL_DECIDE.test(path) || CONVERSATION_POSTS.has(path) || path === "/people/places" || CHANNEL_TICKET_POST.test(path) || path === "/tests");
+      const personPut = scope === "peer:person" && c.req.method === "PUT" && path === "/people/photo";
       const personDelete = scope === "peer:person" && c.req.method === "DELETE" && (PERSON_PLACE.test(path) || TEST_ONE.test(path));
-      if (isPeerScope(scope) && !personDelete && !(post && (PEER_POST.test(path) || path === "/packages/subscriptions/sync" || personPost))) {
-        return c.json({ error: "forbidden: a peer may read, launch a run, control a run a peer launched, and ask this strut server to sync its subscriptions; a person's token may also call an app's step_run on /mcp, mint an app's channel ticket, start or join a voice call, decide the proposals it made, change or fork its conversations, link or remove its places, and push a package release (POST /packages/releases) where the box takes its members' pushes, and an admin's link starts and deletes a load test (/tests)" }, 403);
+      if (isPeerScope(scope) && !personPut && !personDelete && !(post && (PEER_POST.test(path) || path === "/packages/subscriptions/sync" || personPost))) {
+        return c.json({ error: "forbidden: a peer may read, launch a run, control a run a peer launched, and ask this strut server to sync its subscriptions; a person's token may also call an app's step_run on /mcp, mint an app's channel ticket, start or join a voice call, decide the proposals it made, change or fork its conversations, link or remove its places, update its synced profile photo (PUT /people/photo), and push a package release (POST /packages/releases) where the box takes its members' pushes, and an admin's link starts and deletes a load test (/tests)" }, 403);
       }
     }
     return next();
@@ -3997,6 +4001,7 @@ export async function createStrut<TServices = unknown>(
       ...(link.role ? { role: link.role } : {}),
       ...(link.name ? { name: link.name } : {}),
       ...(link.address ? { address: link.address } : {}),
+      ...(link.photoUrl ? { photoUrl: link.photoUrl } : {}),
       at: link.at,
     });
   });
@@ -4035,6 +4040,7 @@ export async function createStrut<TServices = unknown>(
     const link = await people.link(account, actor, {
       name: body["name"] !== undefined ? body["name"] : was?.name,
       address: body["address"] !== undefined ? body["address"] : was?.address,
+      ...(was?.photoUrl ? { photoUrl: was.photoUrl } : {}),
       ...(was?.host ? { host: was.host } : {}),
       ...(role === "admin" ? { role: "admin" } : {}),
     });
@@ -6773,6 +6779,11 @@ export async function createStrut<TServices = unknown>(
     return body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : c.json({ error: "the body is JSON: { challenge, key, sig, … }" }, 400);
   };
 
+  const syncPersonPhoto = async (actor: string, photoUrl: string | null): Promise<void> => {
+    if (!graph) return;
+    await setPersonPhoto(graph, actor, photoUrl, people).catch((err) => console.error(`[people] ${actor}'s Person image_url was not updated:`, err));
+  };
+
   app.post("/people/link", peelBody, async (c) => {
     const over = overVisitorBudget(c);
     if (over) return over;
@@ -6782,6 +6793,10 @@ export async function createStrut<TServices = unknown>(
     const key = accountKey("sphinx", body["key"]);
     if (body["address"] != null && (!key || !accountAddress({ kind: "sphinx", key }, body["address"]))) {
       return c.json({ error: "address must be where this account is reached: <its key>_<the LSP's key>_<scid>" }, 400);
+    }
+    const photoUrl = body["photoUrl"] != null ? cleanPhotoUrl(body["photoUrl"]) : undefined;
+    if (body["photoUrl"] != null && !photoUrl) {
+      return c.json({ error: `photoUrl must be an https:// URL of at most ${PHOTO_URL_MAX} characters` }, 400);
     }
     const signed = await peelSigned(c, body);
     if (signed instanceof Response) return signed;
@@ -6795,8 +6810,38 @@ export async function createStrut<TServices = unknown>(
       console.log(`[people/link] 409 reason=linked_elsewhere host=${boxHost(c)} key=${account.key.slice(0, 8)}`);
       return c.json({ error: `linked_elsewhere: ${accountText(account)} is linked to another person here — they remove it from their settings first (Jamie's Connect on a strut with no host settings)` }, 409);
     }
-    await people.link(account, claims.actor, { name: body["name"], address: body["address"], ...(claims.role ? { role: claims.role } : {}) });
+    await people.link(account, claims.actor, { name: body["name"], address: body["address"], ...(photoUrl ? { photoUrl } : {}), ...(claims.role ? { role: claims.role } : {}) });
+    if (photoUrl) await syncPersonPhoto(claims.actor, photoUrl);
     return peelToken(c, claims.actor, account);
+  });
+
+  app.put("/people/photo", peelBody, async (c) => {
+    const person = personOf(c);
+    const account = person?.account ? parseAccount(person.account) : undefined;
+    if (!person || !account) {
+      return c.json({ error: "forbidden: a profile photo is updated with the token Peel holds for this box, which names your account — link Peel from your settings (Jamie's Connect on a strut with no host settings)" }, 403);
+    }
+    const raw = (await c.req.json().catch(() => null)) as unknown;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw) || !("photoUrl" in raw)) {
+      return c.json({ error: 'the body is JSON: { "photoUrl": "https://…" | null }' }, 400);
+    }
+    const value = (raw as Record<string, unknown>)["photoUrl"];
+    let photoUrl: string | null;
+    if (value === null || value === "") {
+      photoUrl = null;
+    } else {
+      const cleaned = cleanPhotoUrl(value);
+      if (!cleaned) {
+        return c.json({ error: `photoUrl must be an https:// URL of at most ${PHOTO_URL_MAX} characters, or null` }, 400);
+      }
+      photoUrl = cleaned;
+    }
+    const updated = await people.setAccountPhoto(account, person.actor, photoUrl);
+    if (!updated) {
+      return c.json({ error: `not_linked: ${person.account} is no longer linked to ${person.actor} here — link Peel again` }, 403);
+    }
+    await syncPersonPhoto(person.actor, photoUrl);
+    return c.json({ ok: true, photoUrl });
   });
 
   app.get(PEEL_CHALLENGE_PATH, (c) => {
