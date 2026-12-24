@@ -468,6 +468,21 @@ describe("a graph written on one host opens on another", { skip: testBackends().
     await assert.rejects(openLadybug(join(root, "raw-copy", "graph.lbug"), { extensionDir: b }), new RegExp(`Failed to load library: ${a}/`));
   });
 
+  it("a graph whose strut was killed during a checkpoint is folded in too: it opens with the next host's extensions", async () => {
+    const a = await extensions("ck-a");
+    const from = { data: join(root, "ck", "workspace") };
+    writeIn(graphOf(from), a, "ck0", false);
+    writeIn(graphOf(from), a, "ck1", true);
+    // A checkpoint renames the WAL first; a kill right after leaves this.
+    await rename(`${graphOf(from)}.wal`, `${graphOf(from)}.wal.checkpoint`);
+    process.env["STRUT_LADYBUG_EXTENSION_DIR"] = a;
+    const to = join(root, "ck-unpacked");
+    await unpack((await packFolders(from)).plain, to);
+    assert.deepEqual(await readdir(join(to, "data", "graph")), ["graph.lbug"], "no WAL travels");
+    await rm(a, { recursive: true });
+    await searchable(graphOf({ data: join(to, "data") }), await extensions("ck-b"), ["ck0", "ck1"]);
+  });
+
   it("moves both ways: each sender folds the WAL in, so the graph opens with the next host's extensions", async () => {
     // The Mac: extensions in A, a graph written, then left with its WAL.
     const a = await extensions("A");
