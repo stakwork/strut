@@ -599,7 +599,7 @@ export function createPushSender(deps: PushSenderDeps): PushSender {
           if (pulled.status === "error" || pulled.status === "waiting" || held) {
             const why =
               pulled.error ??
-              (pulled.waiting ? `it waits for ${pulled.waiting.secrets.join(", ")} to be set` : held?.for ? `it needs a different ${held.package} than the one here, which came from somewhere else` : "the one here came from somewhere else");
+              (pulled.waiting ? `it waits for ${pulled.waiting.secrets.join(", ")} to be set` : `${held!.package} is already here from somewhere else`);
             throw new PushRefusal("release_unreachable", `taking ${home ? "this strut server's" : `${input.peer}'s`} latest of ${pkg} first failed: ${why}`, undefined, 502);
           }
           const report = pulled.result?.packages.find((p) => p.package === pkg);
