@@ -342,7 +342,7 @@ describe("a bundle", () => {
     assert.deepEqual(await subscriptions(), []);
   });
 
-  it("one package, one subscription: a package another follows is left to it; one installed by another door is taken", async () => {
+  it("one package, one subscription: a package another follows is left to it; one a person installed from that same repository is taken", async () => {
     await commit("one", PKG("one", "0.1.0"));
     await commit("two", PKG("two", "0.1.0"));
     await commit("suite", BUNDLE("0.1.0", [refOf("one"), refOf("two")]));
@@ -378,6 +378,160 @@ describe("a bundle", () => {
     const late = await follow("late", refOf("one"));
     assert.deepEqual([late.status, late.held], ["held", [{ package: "acme/one", by: by("one") }]]);
     assert.equal((await at("acme/one"))?.by, by("one"));
+  });
+
+  it("a part may update another part's package that it requires; one from somewhere else holds that part alone", async () => {
+    /** `files` at a directory of its own, and what a release pins it at. */
+    const tree = async (files: Record<string, string>) => {
+      const dir = await mkdtemp(join(root, "tree-"));
+      for (const [rel, text] of Object.entries(files)) {
+        await mkdir(dirname(join(dir, rel)), { recursive: true });
+        await writeFile(join(dir, rel), text);
+      }
+      return { dir, digest: (await readPackage(dir)).digest };
+    };
+    const needs = (name: string, digest: string) => `requires:\n  packages:\n    - { package: acme/${name}, digest: "${digest}", source: "${refOf(name)}" }\n`;
+    await commit("one", PKG("one", "1.0.0"));
+    await commit("shared", PKG("shared", "1.0.0"));
+    await commit("suite", BUNDLE("1.0.0", [refOf("one"), refOf("shared")]));
+    await follow("suite", SUITE);
+
+    const shared = PKG("shared", "1.1.0");
+    await commit("shared", shared);
+    await commit("one", PKG("one", "1.1.0", needs("shared", (await tree(shared)).digest)));
+    let out = await sync();
+    assert.deepEqual([out.status, out.held, (await at("acme/one"))?.version, (await at("acme/shared"))?.version], ["applied", undefined, "1.1.0", "1.1.0"]);
+
+    // acme/hand is here by hand, and acme/one's next release needs another build of it.
+    const mine = await tree(PKG("hand", "1.0.0"));
+    assert.equal((await call("POST", "/packages/install", { ref: `file:${mine.dir}` })).status, 201);
+    const hand = PKG("hand", "2.0.0");
+    await commit("hand", hand);
+    const { digest } = await tree(hand);
+    await commit("one", PKG("one", "1.2.0", needs("hand", digest)));
+    await commit("shared", PKG("shared", "1.2.0"));
+    out = await sync();
+    const held = [{ package: "acme/hand", by: `file:${mine.dir}`, for: "acme/one" }];
+    assert.deepEqual([out.status, out.held, out.parts?.map((p) => p.status)], ["held", held, ["held", "applied"]]);
+    assert.deepEqual([(await at("acme/one"))?.version, (await at("acme/shared"))?.version, (await at("acme/hand"))?.version], ["1.1.0", "1.2.0", "1.0.0"]);
+    assert.deepEqual((await subscription()).parts?.[0]?.held, held);
+    out = await sync();
+    assert.deepEqual([out.status, out.parts?.[0]?.result], ["held", undefined], "nothing moved: nothing tried again");
+
+    assert.equal((await call("DELETE", "/packages/acme/hand")).status, 200);
+    out = await sync();
+    assert.deepEqual([out.status, out.held], ["applied", undefined]);
+    assert.deepEqual([(await at("acme/one"))?.version, (await at("acme/hand"))?.version], ["1.2.0", "2.0.0"]);
+  });
+
+  /** acme/<name> 1.0.0, put in by a person from a file: its ref. */
+  const byHand = async (name: string) => {
+    const dir = await mkdtemp(join(root, "hand-"));
+    for (const [rel, text] of Object.entries(PKG(name, "1.0.0"))) {
+      await mkdir(dirname(join(dir, rel)), { recursive: true });
+      await writeFile(join(dir, rel), text);
+    }
+    assert.equal((await call("POST", "/packages/install", { ref: `file:${dir}` })).status, 201);
+    return `file:${dir}`;
+  };
+
+  it("a bundle stopped, its packages kept, then one of its repositories followed alone: the package is updated", async () => {
+    await commit("one", PKG("one", "1.0.0"));
+    await commit("suite", BUNDLE("1.0.0", [refOf("one")]));
+    await follow("suite", SUITE);
+    assert.equal((await call("DELETE", "/packages/subscriptions/suite")).status, 200);
+    await commit("one", PKG("one", "1.1.0"));
+    assert.equal((await follow("one", refOf("one"))).held, undefined);
+    assert.deepEqual(await at("acme/one"), { by: "subscription:one", version: "1.1.0" });
+  });
+
+  it("a package a followed release required, then followed from its own repository, is updated", async () => {
+    await commit("util", PKG("util", "1.0.0"));
+    const { digest } = await readPackage(repos["util"]!);
+    await commit("film", PKG("film", "1.0.0", `requires:\n  packages:\n    - { package: acme/util, digest: "${digest}", source: "${refOf("util")}" }\n`));
+    await follow("film", refOf("film"));
+    assert.equal((await at("acme/util"))?.version, "1.0.0");
+    await commit("util", PKG("util", "1.1.0"));
+    assert.equal((await follow("util", refOf("util"))).held, undefined);
+    assert.deepEqual(await at("acme/util"), { by: "subscription:util", version: "1.1.0" });
+  });
+
+  it("a branch that takes another package's name, or a bundle that adds one, leaves alone the one here from somewhere else", async () => {
+    // A followed branch becomes the package acme/hand: both stay, the branch's own too.
+    await commit("one", PKG("one", "1.0.0"));
+    await follow("one", refOf("one"));
+    const hand = await byHand("hand");
+    await commit("one", PKG("hand", "9.0.0"));
+    for (const nth of ["first", "again"]) {
+      const out = await sync("one");
+      assert.deepEqual([out.status, out.held, out.result], ["held", [{ package: "acme/hand", by: hand }], undefined], nth);
+      assert.deepEqual([(await at("acme/one"))?.version, (await at("acme/hand"))?.version, (await subscription("one")).applied?.packages.map((p) => p.package)], ["1.0.0", "1.0.0", ["acme/one"]], nth);
+    }
+    assert.equal((await call("DELETE", "/packages/acme/hand")).status, 200);
+    assert.equal((await sync("one")).status, "applied");
+    assert.deepEqual([await at("acme/one"), await at("acme/hand")], [undefined, { by: "subscription:one", version: "9.0.0" }]);
+
+    // A bundle's release lists a repository whose package is here from a file: at its first read, and at a later one.
+    const extra = await byHand("extra");
+    await commit("extra", PKG("extra", "9.0.0"));
+    await commit("two", PKG("two", "1.0.0"));
+    await commit("suite", BUNDLE("1.0.0", [refOf("two"), refOf("extra")]));
+    await follow("suite", SUITE);
+    assert.deepEqual([(await at("acme/two"))?.version, (await at("acme/extra"))?.version], ["1.0.0", "1.0.0"]);
+    await commit("suite", BUNDLE("1.1.0", [refOf("two"), refOf("extra")]));
+    for (const nth of ["first", "again"]) {
+      const out = await sync();
+      assert.deepEqual([out.status, out.held, out.parts?.map((p) => p.status)], ["held", [{ package: "acme/extra", by: extra }], ["current", "held"]], nth);
+      assert.equal((await at("acme/extra"))?.version, "1.0.0", nth);
+    }
+
+    // And a followed branch that turns into a bundle.
+    await commit("three", PKG("three", "1.0.0"));
+    await follow("three", refOf("three"));
+    await commit("three", { "strut.yaml": `package: acme/three\nversion: 2.0.0\nbundle:\n  - ${refOf("extra")}\n` });
+    await rm(join(repos["three"]!, "workflows"), { recursive: true });
+    await commit("three", {});
+    const out = await sync("three");
+    assert.deepEqual([out.status, out.held], ["held", [{ package: "acme/extra", by: extra }]]);
+    assert.deepEqual(await at("acme/extra"), { by: extra, version: "1.0.0" });
+  });
+
+  it("a branch that takes another package's name, and needs another build of one that is here, is held once", async () => {
+    await commit("one", PKG("one", "1.0.0"));
+    await follow("one", refOf("one"));
+    const util = await byHand("util");
+    const dir = await mkdtemp(join(root, "util-"));
+    await mkdir(join(dir, "workflows"));
+    for (const [rel, text] of Object.entries(PKG("util", "9.0.0"))) await writeFile(join(dir, rel), text);
+    await commit("one", PKG("film", "1.0.0", `requires:\n  packages:\n    - { package: acme/util, digest: "${(await readPackage(dir)).digest}", source: "file:${dir}" }\n`));
+    const first = await sync("one");
+    assert.deepEqual(first.held?.map((h) => [h.package, h.by, h.for]), [["acme/util", util, "acme/film"]], first.error);
+    const { applied } = await subscription("one");
+    assert.equal((await sync("one")).status, "held");
+    assert.deepEqual([(await subscription("one")).applied, (await at("acme/one"))?.version], [applied, "1.0.0"], "not tried again");
+  });
+
+  it("a part that moves to another repository goes in beside what was edited of it", async () => {
+    await commit("two", PKG("two", "1.0.0"));
+    await commit("suite", BUNDLE("1.0.0", [refOf("two")]));
+    await follow("suite", SUITE);
+    await ws.publishWorkflow("acme/two/sync", "mine", PKG("two", "1.0.0")["workflows/sync.yaml"]!.replace(/description: .*/, "description: mine"));
+    await commit("moved", PKG("two", "2.0.0"));
+    await commit("suite", BUNDLE("1.1.0", [refOf("moved")]));
+    const out = await sync();
+    assert.deepEqual([out.status, out.held, (await at("acme/two"))?.version], ["applied", undefined, "2.0.0"], out.error);
+    assert.equal((await sync()).status, "current");
+  });
+
+  it("a branch whose package another subscription took over puts it back once that one is gone", async () => {
+    await commit("one", PKG("one", "1.0.0"));
+    await follow("one", refOf("one"));
+    await ws.deleteWorkflow("acme/one/sync");
+    await follow("other", refOf("one"));
+    assert.equal((await sync("one")).status, "held");
+    assert.equal((await call("DELETE", "/packages/subscriptions/other?uninstall=1")).status, 200);
+    assert.equal((await sync("one")).status, "applied");
+    assert.deepEqual(await at("acme/one"), { by: "subscription:one", version: "1.0.0" });
   });
 
   it("never lists a bundle: such a part fails and says so, and the others go in", async () => {

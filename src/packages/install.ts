@@ -74,6 +74,7 @@ import { assertValidWorkflowYaml, ensureEsmScope, publishedBy, readClaimsBlock, 
 import { loadYaml } from "../yaml.js";
 import { fileRefPath, resolvePackage, type CachedPackage } from "./cache.js";
 import { gitHostOfRef } from "./git-source.js";
+import { elsewhere, notePlaces, placeOf, readPlaces, type Followed } from "./places.js";
 import { FORGE_STEPS, gitHostProblems, STRUT_GIT_HOSTS, type GitSecretOf } from "../git-hosts.js";
 import { humanProviderProblems } from "../human-provider.js";
 import { MANIFEST_FILE, readableSecrets, strutGrants, type DeclaredImage, type PackageItem } from "./format.js";
@@ -234,6 +235,10 @@ export interface InstallOptions extends PublishedBy {
    *     stays as it is: the next push carries it.
    *  `locked` names items as `kind:name`. */
   team?: TeamInstall;
+  /** A subscription's: where its packages come from. One that would replace
+   *  a package from somewhere else is refused before a write, `package_held`
+   *  (./places.ts). Absent: the ref asked for is noted as the place. */
+  from?: Followed;
   /** A workflow with a run in flight: one the release drops refuses the update. */
   busy?(workflow: string): boolean;
   /** Drops a retired workflow's schedules. */
@@ -307,12 +312,22 @@ export async function installPackages(deps: PackageDeps, refs: PackageRef[], opt
   opts.progress?.({ phase: "resolving" });
   const before = new Map((await listInstalledPackages(deps)).map((p) => [p.package, p]));
   const members = await resolveSet(deps, refs, before, door, opts.actor);
+  if (opts.from) {
+    const places = await readPlaces(deps.cache.root);
+    for (const m of members) {
+      const here = before.get(m.info.manifest.package);
+      const by = here && elsewhere(here, m.info.digest, places, opts.from);
+      if (by) throw new Error(`package_held: this release needs a different ${here.package} than the one here, which came from ${by}`);
+    }
+  }
   const registry = await deps.getRegistry();
   // The apps are copied out of the cache to build (a build writes `dist/`),
   // and the steps to a trial directory to load.
   const scratch = join(deps.cache.root, ".install", randomBytes(8).toString("hex"));
   try {
-    return await installSet(deps, members, registry, before, scratch, { ...opts, door });
+    const result = await installSet(deps, members, registry, before, scratch, { ...opts, door });
+    await notePlaces(deps.cache.root, members.map((m) => m.info.manifest.package), opts.from ?? { place: placeOf(refs[0]!.ref), by: refs[0]!.ref });
+    return result;
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
@@ -1414,7 +1429,8 @@ export interface UninstallResult {
  * while a forked step of the package stays (it may import them) are kept and
  * listed. `busy` names a workflow with a run in flight, which refuses the
  * whole uninstall; `forget` drops a deleted workflow's schedules. A package
- * the distro installed is removed only through the distro's `door`.
+ * the distro installed is removed only through the distro's `door`, which a
+ * person has once the subscription that brought it is gone.
  */
 export async function uninstallPackage(
   deps: PackageDeps,

@@ -7170,7 +7170,8 @@ export async function createStrut<TServices = unknown>(
           async () => {
             // An open repo's package goes with its repo: close it first.
             if (await packages.repos.isOpen(pkg)) throw repoOwned(pkg);
-            const out = await uninstallPackage(packageDeps, pkg, { ...opts, busy: busyWorkflow, forget: forgetWorkflow });
+            const door = opts.door ?? ((await subscriptions.left(pkg)) ? "distro" : undefined);
+            const out = await uninstallPackage(packageDeps, pkg, { ...opts, ...(door ? { door } : {}), busy: busyWorkflow, forget: forgetWorkflow });
             await rebuildRegistry();
             // What its images registered goes with it.
             await packageImages.release(pkg).catch(() => {});

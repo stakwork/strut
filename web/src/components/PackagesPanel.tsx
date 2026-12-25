@@ -128,6 +128,22 @@ export function CatalogPackage(props: { name: string; catalog: api.Catalog; publ
   );
 }
 
+/** What an update left out, for a package that is here already. */
+function Held(props: { held: api.SubscriptionInfo["held"] }) {
+  return (
+    <>
+      {props.held?.map((h) => {
+        const [, sub] = /^subscription:(.*)$/.exec(h.by) ?? [];
+        return (
+          <div class="auto-hint" key={h.for ?? h.package} title={`${h.package} came from ${sub ?? h.by}`}>
+            {h.for ? `${h.for} needs a different ${h.package} than the one here` : `${h.package} is already here from ${sub ?? "somewhere else"}`}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
 /** A channel's badge: a public one says so. */
 function ChannelBadge(props: { name: string; public: boolean }) {
   return (
@@ -1066,10 +1082,11 @@ export function PackagesPanel(props: { part: "share" | "get"; install?: InstallL
                     </div>
                     {p.error && <div class="auto-error">{p.error}</div>}
                     {p.waiting && <div class="auto-hint">Waits for {p.waiting.secrets.join(", ")}</div>}
-                    {p.held?.map((h) => <div class="auto-hint" key={h.package}>{h.package} is followed by {h.by.replace(/^subscription:/, "")}</div>)}
+                    <Held held={p.held} />
                   </div>
                 ))}
                 {!s.parts && s.waiting && <div class="auto-hint">Waits for {s.waiting.secrets.join(", ")}</div>}
+                {!s.parts?.some((p) => p.held) && <Held held={s.held} />}
                 {s.packages.length === 0 && <div class="auto-hint">Nothing installed from it yet.</div>}
                 {s.packages.map((p) => (
                   <div class="package-release-head" key={p.package}>
