@@ -72,7 +72,7 @@ export default defineStep({
     if (out?.status === "waiting") return `Following ${what}: it waits for ${out.waiting?.secrets.join(", ") ?? "a secret"} to be set.`;
     const other = out?.held?.find((h) => h.for);
     if (out?.status === "held" && other) return `Following ${what}, but ${other.for} needs a different ${other.package} than the one here, so this version isn't in yet.`;
-    if (out?.status === "held") return `Following ${what}, but ${out.held?.map((h) => `${h.package} is held by ${h.by}`).join(", ") ?? "another subscription holds it"}.`;
+    if (out?.status === "held") return `Following ${what}, but ${out.held?.map((h) => `${h.package} is already here from somewhere else`).join(", ") ?? "another subscription holds it"}.`;
     return `Following ${what}${out?.version ? `: ${out.version} runs here` : ""}.`;
   },
   async run(cfg, ctx: StepContext<StrutCapabilities>) {

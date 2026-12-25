@@ -132,11 +132,14 @@ export function CatalogPackage(props: { name: string; catalog: api.Catalog; publ
 function Held(props: { held: api.SubscriptionInfo["held"] }) {
   return (
     <>
-      {props.held?.map((h) => (
-        <div class="auto-hint" key={h.for ?? h.package} title={h.for && `${h.package} came from ${h.by.replace(/^subscription:/, "")}`}>
-          {h.for ? `${h.for} needs a different ${h.package} than the one here` : `${h.package} is followed by ${h.by.replace(/^subscription:/, "")}`}
-        </div>
-      ))}
+      {props.held?.map((h) => {
+        const [, sub] = /^subscription:(.*)$/.exec(h.by) ?? [];
+        return (
+          <div class="auto-hint" key={h.for ?? h.package} title={`${h.package} came from ${sub ?? h.by}`}>
+            {h.for ? `${h.for} needs a different ${h.package} than the one here` : `${h.package} is already here from ${sub ?? "somewhere else"}`}
+          </div>
+        );
+      })}
     </>
   );
 }
@@ -1083,7 +1086,7 @@ export function PackagesPanel(props: { part: "share" | "get"; install?: InstallL
                   </div>
                 ))}
                 {!s.parts && s.waiting && <div class="auto-hint">Waits for {s.waiting.secrets.join(", ")}</div>}
-                {!s.parts && <Held held={s.held} />}
+                {!s.parts?.some((p) => p.held) && <Held held={s.held} />}
                 {s.packages.length === 0 && <div class="auto-hint">Nothing installed from it yet.</div>}
                 {s.packages.map((p) => (
                   <div class="package-release-head" key={p.package}>

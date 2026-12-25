@@ -667,6 +667,108 @@ describe("an update that needs a package that is here from somewhere else", () =
     assert.equal(await utilSays(), "other's");
   });
 
+  it("a name a channel adds later waits for the one that is here; the first read of what a person follows takes it", async () => {
+    await acme.app("acme/notes", "1.0.0");
+    await follow("acme", { peer: "acme" });
+    const from = await byHand();
+    await acme.util("9.0.0", "acme's");
+    await acme.app("acme/notes", "1.1.0");
+    const out = await desktop.subscriptions.sync("acme");
+    const held = [{ package: UTIL, by: from }];
+    assert.deepEqual([out.status, out.held, (await state("acme")).held], ["held", held, held]);
+    assert.deepEqual([await installed(), await utilSays()], [{ "acme/notes": "1.1.0", [UTIL]: "1.0.0" }, "bob's own"]);
+    const again = await desktop.subscriptions.sync("acme");
+    assert.deepEqual([again.status, again.held, again.result], ["held", held, undefined]);
+
+    // Followed now by the person who put it here: the first read takes it, as following a package always has.
+    await follow("util", { peer: "acme", package: UTIL });
+    assert.deepEqual([await installed(), await utilSays()], [{ "acme/notes": "1.1.0", [UTIL]: "9.0.0" }, "acme's"]);
+  });
+
+  it("a name it adds goes in when the one here is removed, and stays its own; dropped and put in by hand, it is the person's", async () => {
+    await acme.app("acme/notes", "1.0.0");
+    await follow("acme", { peer: "acme" });
+    await byHand();
+    await acme.util("2.0.0", "acme's two");
+    assert.equal((await desktop.subscriptions.sync("acme")).status, "held");
+    assert.equal((await desktop.app.request(`/packages/${UTIL}`, { method: "DELETE", headers: auth })).status, 200);
+    assert.equal((await desktop.subscriptions.sync("acme")).status, "applied");
+    await acme.util("3.0.0", "acme's three");
+    assert.equal((await desktop.subscriptions.sync("acme")).status, "applied");
+    assert.equal(await utilSays(), "acme's three");
+
+    const onMain = (digest: string | null) => acme.strut.app.request("/packages/channels/main", json({ package: UTIL, digest }, "PUT"));
+    assert.equal((await onMain(null)).status, 200);
+    await desktop.subscriptions.sync("acme");
+    assert.deepEqual(await installed(), { "acme/notes": "1.0.0" });
+    await byHand();
+    await acme.util("4.0.0", "acme's four");
+    assert.equal((await desktop.subscriptions.sync("acme")).status, "held");
+    assert.equal(await utilSays(), "bob's own");
+  });
+
+  it("two channels that add one name at once: the first in keeps it", async () => {
+    await acme.app("acme/notes", "1.0.0");
+    await other.app("other/notes", "1.0.0");
+    await follow("acme", { peer: "acme" });
+    await follow("other", { peer: "other" });
+    await acme.util("1.0.0", "acme's");
+    await other.util("9.0.0", "other's");
+    assert.deepEqual((await desktop.subscriptions.syncAll()).map((o) => o.status).sort(), ["applied", "held"]);
+    const says = await utilSays();
+    assert.deepEqual((await desktop.subscriptions.syncAll()).map((o) => o.status).sort(), ["current", "held"]);
+    assert.equal(await utilSays(), says);
+  });
+
+  it("a subscription a person widens to the whole channel takes what is there, as a first follow does", async () => {
+    await acme.app("acme/film", "1.0.0");
+    await follow("acme", { peer: "acme", package: "acme/film" });
+    await byHand();
+    await acme.util("9.0.0", "acme's");
+    await desktop.subscriptions.sync("acme");
+    assert.equal(await utilSays(), "bob's own", "not followed");
+    const s = await follow("acme", { peer: "acme" });
+    assert.deepEqual([s.held, await utilSays()], [undefined, "acme's"]);
+  });
+
+  it("an edit an uninstall kept is still in the way, until it is deleted too", async () => {
+    await acme.app("acme/notes", "1.0.0");
+    await follow("acme", { peer: "acme" });
+    await byHand();
+    await desktopWs.publishStep("bob/util/fmt", utilStep("bob's edit"));
+    await acme.util("9.0.0", "acme's");
+    assert.equal((await desktop.subscriptions.sync("acme")).status, "held");
+    assert.equal((await desktop.app.request(`/packages/${UTIL}`, { method: "DELETE", headers: auth })).status, 200);
+    assert.equal((await desktop.subscriptions.sync("acme")).status, "held");
+    assert.equal(await utilSays(), "bob's edit");
+    assert.equal((await desktop.app.request("/steps/bob/util/fmt", { method: "DELETE", headers: auth })).status, 200);
+    assert.equal((await desktop.subscriptions.sync("acme")).status, "applied");
+    assert.equal(await utilSays(), "acme's");
+  });
+
+  it("a package followed by its name is taken whenever the channel first has it", async () => {
+    await acme.util("8.0.0", "acme's eight", "canary");
+    await byHand();
+    await follow("util", { peer: "acme", package: UTIL });
+    assert.equal(await utilSays(), "bob's own", "not on the channel yet");
+    await acme.util("9.0.0", "acme's nine");
+    assert.equal((await desktop.subscriptions.sync("util")).status, "applied");
+    assert.equal(await utilSays(), "acme's nine");
+  });
+
+  it("a note tells of the install it was made for: one put over it by another door of the distro's is left alone", async () => {
+    await acme.app("acme/film", "1.0.0", await acme.util("1.0.0", "acme's"));
+    await follow("film", { peer: "acme", package: "acme/film" });
+    const dir = join(root, "served");
+    await mkdir(join(dir, "steps"), { recursive: true });
+    await writeFile(join(dir, "strut.yaml"), `package: ${UTIL}\nversion: 5.0.0\n`);
+    await writeFile(join(dir, "steps", "fmt.ts"), utilStep("the operator's"));
+    await desktop.packages.install(`file:${dir}`, { door: "distro" });
+    await acme.app("acme/film", "2.0.0", await acme.util("9.0.0", "acme's nine"));
+    assert.equal((await desktop.subscriptions.sync("film")).status, "held");
+    assert.equal(await utilSays(), "the operator's");
+  });
+
   it("holds what needs it at any depth, and the rest of the channel goes in", async () => {
     await byHand();
     // acme/set needs acme/film, which needs bob/util; acme/notes needs nothing.
