@@ -135,14 +135,15 @@ describe("a run started from inside another keeps its caller's bounds", () => {
     for (const where of ["own", "nested", "child"] as const) {
       assert.deepEqual(by[where].app, app, `${where}: the caller's app`);
       // A page's own call reads as `ui` and passes as an admin's page; a
-      // run started from inside the turn — `__run_step__` included — does not.
-      assert.equal(by[where].reader, "apps", `${where}: never the page's reader`);
+      // run started from inside the turn — `__run_step__` included — reads
+      // as it would in a turn no page launched.
+      assert.equal(by[where].reader, "jobs", `${where}: never the page's reader`);
       assert.equal(by[where].adminPage, false, `${where}: never the admin's page`);
       assert.equal(by[where].opened, "ann", `${where}: the viewer's own thread, as the caller's own call opens it`);
     }
   });
 
-  it("a page's own call is still one: meta/run-step from the page reads as the app's, not the page's", async () => {
+  it("a page's own call is still one: what meta/run-step starts from the page is not", async () => {
     const app: AppRef = { name: "strut/jamie", version: "v1", firstParty: true, admin: true };
     // As the app door runs a page's call (`step_run`).
     const res = await runSingleStep("dev/probe", registry, services, { app, config: { where: "page", id: "ann" } });
@@ -150,7 +151,7 @@ describe("a run started from inside another keeps its caller's bounds", () => {
     assert.deepEqual([seen[0]!.reader, seen[0]!.adminPage], ["ui", true], "the page's own call");
     const res2 = await runSingleStep("meta/run-step", registry, services, { app, config: { type: "dev/probe", config: { where: "nested", id: "ann" } } });
     assert.equal(res2.status, "success", JSON.stringify(res2.error));
-    assert.deepEqual([seen[1]!.where, seen[1]!.reader, seen[1]!.adminPage], ["nested", "apps", false], "what the page's call starts is not the page");
+    assert.deepEqual([seen[1]!.where, seen[1]!.reader, seen[1]!.adminPage], ["nested", "jobs", false], "what the page's call starts is not the page");
   });
 
   it("a run with no origin or app: what a step sends never makes the nested run an app's or a peer's", async () => {

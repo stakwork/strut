@@ -53,3 +53,10 @@ export function appLinkUrl(url: string): string {
     return "";
   }
 }
+
+/** A link's address in Jamie's own words: one that opens Peel
+ *  (`peel://…`) is kept, for the host to hand over (`ui/open-link`);
+ *  any other as `known` reads it. */
+export function peelLinkOr(url: string, known: (url: string) => string): string {
+  return /^peel:\/\//i.test(url) ? url : known(url);
+}
