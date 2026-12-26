@@ -493,6 +493,7 @@ export {
 
 // Default filesystem-backed server (a thin wrapper over createStrut).
 export { getApp, startServer } from "./server.js";
+export { installLogTimestamps, formatLogArgs, type ConsoleLike } from "./log-timestamps.js";
 
 // Graph backend — Neo4j writes/reads over bolt, or one LadybugDB file
 // (plans/jarvis-graph-compat.md, plans/ladybug-backend.md). Opt-in: nothing

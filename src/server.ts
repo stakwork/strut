@@ -30,6 +30,7 @@ import { FileSecretStore } from "./secret-store.js";
 import { workspaceBackendFromEnv } from "./graph/wiring.js";
 import { parseGraphReaders } from "./graph/scope.js";
 import { bootEnv, scrubProcessEnv, scrubRequested } from "./env.js";
+import { installLogTimestamps } from "./log-timestamps.js";
 import { startModelCatalog } from "./llm.js";
 import { applyMove } from "./moved.js";
 import type { BuilderReach } from "./reach.js";
@@ -287,6 +288,9 @@ export async function getApp() {
  * ```
  */
 export async function startServer(port?: number, host?: string): Promise<number> {
+  // Prefix every server console log with an ISO 8601 UTC timestamp (and add
+  // `timestamp` to structured JSON lines like `{"event":"ready",...}`).
+  installLogTimestamps();
   // The default server holds the deployment's keys in its env (src/env.ts):
   // take the boot snapshot and empty process.env before anything else runs,
   // so a step — or a child it spawns with process.env — finds nothing there.
