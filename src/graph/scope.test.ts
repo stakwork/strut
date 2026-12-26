@@ -225,16 +225,30 @@ describe("reader lists on a ladybug file (plans/graph-memory-plan.md step 6)", {
     assert.equal(readerKindOf({ ...base, app: { name: "notes" } } as never, READERS), "apps");
   });
 
-  it("the own call of a page strut ships reads as its viewer; any other app call, and a run that page launched, as an app", async () => {
+  it("the own call of a page strut ships reads as its viewer; any other app call as an app", async () => {
     assert.equal(PAGE_CALL, RUN_STEP_FLOW);
     const page = { name: "strut/knowledge", version: "v1", firstParty: true };
     const own = appCtx(services, { app: page, workflow: RUN_STEP_FLOW, path: RUN_STEP_FLOW });
     assert.equal(readerKindOf(own as never, READERS), "ui");
     assert.equal(readerKindOf(appCtx(services, { workflow: RUN_STEP_FLOW, path: RUN_STEP_FLOW }) as never, READERS), "apps", "an app strut did not ship");
-    assert.equal(readerKindOf(appCtx(services, { app: page, workflow: "orchestrator", path: "orchestrator/agent" }) as never, READERS), "apps", "a run the page launched");
     // What that is in a read: the page finds the person's private node, an ordinary app's page does not.
     assert.ok((ids(await run(graphSearch, { q: "lighthouse" }, own)) as string[]).includes(mine.ref_id));
     assert.ok(!(ids(await run(graphSearch, { q: "lighthouse" }, appCtx(services, { workflow: RUN_STEP_FLOW }))) as string[]).includes(mine.ref_id));
+  });
+
+  it("a run a page strut ships launched reads as it does from anywhere else: a turn typed in Jamie's app finds the private pages a woken one does", async () => {
+    const jamie = { name: "strut/jamie", version: "v1", firstParty: true };
+    const notes = { name: "notes", version: "1" };
+    // The step that lists the pages for the prompt, then the agent's own tool call.
+    for (const [ctx, kind] of [[jobCtx(services, { workflow: "orchestrator", path: "orchestrator/builds" }), "jobs"], [assistantCtx(services), "assistant"]] as const) {
+      assert.equal(readerKindOf(ctx as never, READERS), kind, "woken");
+      assert.equal(readerKindOf({ ...ctx, app: jamie } as never, READERS), kind, "typed in Jamie's app");
+      assert.equal(readerKindOf({ ...ctx, app: notes } as never, READERS), "apps", "launched by an app strut did not ship");
+      assert.ok((ids(await run(graphSearch, { q: "lighthouse" }, { ...ctx, app: jamie })) as string[]).includes(mine.ref_id));
+      assert.ok(!(ids(await run(graphSearch, { q: "lighthouse" }, { ...ctx, app: notes })) as string[]).includes(mine.ref_id));
+    }
+    // A step such a run runs on its own is never the page's own call.
+    assert.equal(readerKindOf(jobCtx(services, { app: jamie, workflow: PAGE_CALL, path: PAGE_CALL, nested: true }) as never, READERS), "jobs");
   });
 
   it("a reader the host hasn't given a list reads nothing", async () => {
