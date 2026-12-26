@@ -674,7 +674,7 @@ export function sessionTtlMs(): number {
  *  read token, a channel ticket, a device token, a sign-in ticket, a visitor's challenge,
  *  a worker invite, a link challenge. The kind is in the HMAC input, so one
  *  is never accepted as another. */
-type ClaimsKind = "session" | "person" | "catalog" | "channel" | "device" | "ticket" | "challenge" | "invite" | "link" | "paired" | "pair";
+type ClaimsKind = "session" | "person" | "catalog" | "channel" | "device" | "ticket" | "challenge" | "invite" | "upgrade" | "link" | "paired" | "pair";
 
 function sign(kind: ClaimsKind, payload: string, secret: string): string {
   return createHmac("sha256", secret).update(`${kind}:${payload}`).digest("base64url");
@@ -799,6 +799,28 @@ export function inviteOf(token: string, now = Date.now()): { code: string; app: 
   const t = claims["t"];
   if (t !== undefined && !(Array.isArray(t) && t.every((x) => typeof x === "string"))) return undefined;
   return { code: claims["c"], app: claims["a"], ...(t ? { types: t as string[] } : {}) };
+}
+
+// ── web-to-Peel upgrade tokens ───────────────────────────────────────────
+
+const UPGRADE_PREFIX = "strut-upgrade.";
+
+/** Signed token carried in a Peel upgrade invite's `a=` URL (`?upgrade_token=…`),
+ *  proving which `p256:…` browser actor created invite `code` so `POST /visitors/session`
+ *  can link the arriving Peel account to `fromActor`. */
+export function upgradeToken(fromActor: string, code: string, exp: number): string | undefined {
+  const signed = signClaims("upgrade", { fromActor, code, exp });
+  return signed ? `${UPGRADE_PREFIX}${signed}` : undefined;
+}
+
+/** Verify an `upgrade_token` and return its `{ fromActor, code, exp }`, or undefined. */
+export function upgradeOf(token: string, now = Date.now()): { fromActor: string; code: string; exp: number } | undefined {
+  if (typeof token !== "string" || !token.startsWith(UPGRADE_PREFIX)) return undefined;
+  const claims = readClaims("upgrade", token.slice(UPGRADE_PREFIX.length), now);
+  const fromActor = claims?.["fromActor"];
+  const code = claims?.["code"];
+  if (!claims || typeof fromActor !== "string" || !fromActor || typeof code !== "string" || !code) return undefined;
+  return { fromActor, code, exp: claims.exp };
 }
 
 /** A sign-in ticket for `actor` as `role` (a member unless said),

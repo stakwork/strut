@@ -589,6 +589,7 @@ export class SqliteLedgerStore implements LedgerStore {
       insertPayout: p("insert into payouts (key, worker, address, msat, max_fee_msat, state, at, day) values (?, ?, ?, ?, ?, 'out', ?, ?)"),
       payoutPaid: p("update payouts set state = 'paid', fee_msat = ?, payment_hash = ?, ended = ?, resolved_by = ? where key = ? and state = 'out'"),
       payoutFailed: p("update payouts set state = 'failed', why = ?, ended = ?, resolved_by = ? where key = ? and state = 'out'"),
+      setPayoutAddress: p("update payouts set address = ? where key = ? and state = 'out'"),
       payeeOut: p("update payees set out = out + ? where worker = ?"),
       payeePaidOut: p("update payees set out = out - ?, withdrawn = withdrawn + ? where worker = ?"),
       account: p("select * from accounts where owner = ?"),
@@ -1230,6 +1231,12 @@ export class SqliteLedgerStore implements LedgerStore {
       this.s.payeeOut.run(-(p.msat + p.maxFeeMsat), p.worker);
       return payoutRow(this.s.payoutOf.get(p.key) as Row);
     }, true);
+  }
+
+  async setPayoutAddress(key: string, address: string): Promise<void> {
+    need("key", key);
+    need("address", address);
+    this.live().s.setPayoutAddress.run(address, key);
   }
 
   async payoutOf(key: string): Promise<Payout | undefined> {

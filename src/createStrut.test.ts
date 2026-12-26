@@ -1414,7 +1414,7 @@ describe("listen()", () => {
 /** The visitor's sign-in routes (plans/app-repos.md §5.2): open to anyone.
  *  And a signed-in visitor's withdrawal (plans/browser-workers.md), which
  *  checks the visitor's session and their key's signature itself. */
-const VISITOR_SIGN_IN_ROUTES = ["GET /visitors", "GET /visitors/challenge", "GET /visitors/lnurl", "POST /visitors/session", "DELETE /visitors/session", "POST /visitors/withdraw"];
+const VISITOR_SIGN_IN_ROUTES = ["GET /visitors", "GET /visitors/challenge", "GET /visitors/lnurl", "POST /visitors/session", "DELETE /visitors/session", "POST /visitors/withdraw", "GET /visitors/upgrade-to-peel", "POST /visitors/upgrade-to-peel", "DELETE /visitors/upgrade-to-peel"];
 /** And Peel's link (plans/people-and-hosts.md §2.1): the challenge and the
  *  key's signature are the credential (src/people-link.test.ts). And a
  *  device's pairing (src/devices.ts): the code an admin types and the poll

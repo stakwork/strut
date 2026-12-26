@@ -6810,6 +6810,125 @@ html.solo-light .app-rail-tile { color: hsl(var(--hue) 55% 36%); }
   font-size: 13.5px;
   font-weight: 700;
 }
+.account-peel {
+  border-top: 1px solid var(--border);
+  padding-top: var(--sp-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.account-peel-btn {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: var(--r-md);
+  font-size: 13px;
+  font-weight: 700;
+}
+.account-peel-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.account-peel-progress-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.account-peel-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: var(--r-sm);
+  transition: width 0.2s ease;
+}
+.account-peel-progress-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+/* Move-to-Peel confirmation & handoff sheet (components/PeelUpgradeSheet.tsx):
+   styled exclusively with strut's /brand-mapped CSS variables. */
+.peel-upgrade-sheet {
+  width: min(368px, 100%);
+}
+.peel-upgrade-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.peel-upgrade-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+.peel-upgrade-row.is-primary {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.peel-upgrade-num {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.peel-upgrade-open {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: var(--r-md);
+  font-size: 13.5px;
+  font-weight: 700;
+  text-decoration: none;
+  text-align: center;
+}
+.peel-upgrade-qr-wrap {
+  margin-top: 2px;
+}
+.peel-upgrade-hint {
+  color: var(--text-muted);
+}
+.peel-upgrade-warning {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
+}
+.peel-upgrade-handoff-actions {
+  display: flex;
+  gap: var(--sp-2);
+}
+.peel-upgrade-link-btn {
+  text-decoration: none;
+}
+.peel-upgrade-footer {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.peel-upgrade-cancel-btn {
+  color: var(--text-muted);
+}
+.peel-upgrade-cancel-btn:hover {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
 .account-recovery {
   border-top: 1px solid var(--border);
   padding-top: var(--sp-3);

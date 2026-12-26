@@ -70,7 +70,8 @@ import { EARNINGS_ROUTES, inProcessDoor, SELLING_ROUTES, STAFF_ROUTES, type Admi
 import { createWithdrawals, TEST_PERSON_REFUSAL, WithdrawError, WITHDRAWALS_FILE } from "./payments/withdrawals.js";
 import { browserKeyOf, createPayouts, PayoutError, payoutMessage, walletBalanceMsat, WORKER_ADDRESS, type Payouts, type PayoutTo } from "./payments/payouts.js";
 import { invoiceFromLightningAddress, LightningAddressError, LIGHTNING_ADDRESS_TIMEOUT_MS, parseLightningAddress } from "./payments/lightning-address.js";
-import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX } from "./payments/invites.js";
+import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX, memoryInviteNotes } from "./payments/invites.js";
+import { createPeelUpgrade, peelUpgradeCancelMessage, PeelUpgradeError, peelUpgradeMessage } from "./payments/peel-upgrade.js";
 import { invitesDoor } from "./payments/package-invites.js";
 import { commitBranch, followRef, PUSH_REPLACES } from "./steps/lib/package/_shared.js";
 import { createDeposits, DEPOSITS_FILE } from "./payments/deposits.js";
@@ -2375,6 +2376,7 @@ export async function createStrut<TServices = unknown>(
     rate: () => payments.rate.read(),
     ...(opts.payments?.now ? { now: opts.payments.now } : {}),
     testPerson,
+    addressLinked: async (actor, pubkey) => (await people.linkOf({ kind: "sphinx", key: pubkey }))?.actor === actor,
   });
   // Add sats (§8, §9; src/payments/deposits.ts): an invoice INTO the wallet,
   // made by its receive side, for an admin to pay from their own, so this
@@ -3725,12 +3727,14 @@ export async function createStrut<TServices = unknown>(
     });
   /** The sign-in routes: open to anyone, since signing in is how a visitor
    *  gets a credential (src/visitors.ts). */
-  const VISITOR_OPEN_READ = /^\/visitors(?:\/challenge|\/lnurl)?$/;
+  const VISITOR_OPEN_READ = /^\/visitors(?:\/challenge|\/lnurl|\/upgrade-to-peel)?$/;
   const VISITOR_SESSION_PATH = "/visitors/session";
   /** A worker with no Sphinx address withdraws (plans/browser-workers.md):
    *  open as the sign-in is, since the visitor's session and their key's
    *  signature are what it checks. */
   const VISITOR_WITHDRAW_PATH = "/visitors/withdraw";
+  /** Self-serve web-to-Peel upgrade: visitor-authenticated and browser-key signed. */
+  const VISITOR_UPGRADE_PATH = "/visitors/upgrade-to-peel";
   /** Peel's link (plans/people-and-hosts.md §2.1): open to anyone, since a
    *  link challenge and the key's signature over it are the credential. */
   const PEEL_POSTS = new Set(["/people/link", "/people/token"]);
@@ -3749,7 +3753,7 @@ export async function createStrut<TServices = unknown>(
     // preflight for them.
     const open = read
       ? path === "/health" || path === "/llms.txt" || (serveUi && UI_FILE.test(path)) || (!!serveRef && path === SERVE_IMAGE_PATH) || carriesFileToken(c) || !!catalogTokenOf(c) || publicPackageRead(c) || (!!indexConfig && INDEX_READ.test(path)) || PUBLIC_PATH.test(path) || !!channelTicketOf(c) || !!deviceTokenOf(c) || VISITOR_OPEN_READ.test(path) || path === PEEL_CHALLENGE_PATH
-      : (path === "/auth/session" && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_SESSION_PATH && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_WITHDRAW_PATH && c.req.method === "POST") || (!!indexConfig && (((path === INDEX_MCP || INDEX_POSTS.has(path)) && c.req.method === "POST") || indexKeptSend(c.req.method, path))) || (c.req.method === "OPTIONS" && (PUBLIC_PATH.test(path) || VISITOR_OPEN_READ.test(path) || path === VISITOR_SESSION_PATH || path === VISITOR_WITHDRAW_PATH)) || (c.req.method === "POST" && (PUBLIC_POST.test(path) || PEEL_POSTS.has(path) || PAIR_POSTS.has(path))) || (!!serveRef && c.req.method === "POST" && path === "/serve/sync");
+      : (path === "/auth/session" && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_SESSION_PATH && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_WITHDRAW_PATH && c.req.method === "POST") || (path === VISITOR_UPGRADE_PATH && (c.req.method === "POST" || c.req.method === "DELETE")) || (!!indexConfig && (((path === INDEX_MCP || INDEX_POSTS.has(path)) && c.req.method === "POST") || indexKeptSend(c.req.method, path))) || (c.req.method === "OPTIONS" && (PUBLIC_PATH.test(path) || VISITOR_OPEN_READ.test(path) || path === VISITOR_SESSION_PATH || path === VISITOR_WITHDRAW_PATH || path === VISITOR_UPGRADE_PATH)) || (c.req.method === "POST" && (PUBLIC_POST.test(path) || PEEL_POSTS.has(path) || PAIR_POSTS.has(path))) || (!!serveRef && c.req.method === "POST" && path === "/serve/sync");
     // A load test's person whose test was deleted (src/tests.ts): a session
     // they started before it was cleared opens nothing; signing in again
     // starts a new one.
@@ -5678,6 +5682,7 @@ export async function createStrut<TServices = unknown>(
     });
   // The invites service (made below), for a short link's redirect.
   let inviteService: ReturnType<typeof createInvites> | undefined;
+  let peelUpgrade: ReturnType<typeof createPeelUpgrade> | undefined;
   const publicDoors = publicRoutes(app, {
     ...(opts.publicRequestsPerMinute !== undefined ? { ratePerMinute: opts.publicRequestsPerMinute } : {}),
     inviteLink: async (short, base) => inviteService?.resolveShort(short, base),
@@ -6480,6 +6485,10 @@ export async function createStrut<TServices = unknown>(
     if (inviteCode !== undefined && method !== "key") {
       return c.json({ error: "inviteCode is only accepted with method: key" }, 400);
     }
+    const upgradeTokenRaw = typeof body["upgradeToken"] === "string" && body["upgradeToken"] ? body["upgradeToken"] : undefined;
+    if (upgradeTokenRaw !== undefined && method !== "sphinx") {
+      return c.json({ error: "upgradeToken is only accepted with method: sphinx" }, 400);
+    }
     if (!claims) return refuse("this challenge has expired or is not this server's — ask GET /visitors/challenge for another");
     if (claims.host !== host) return refuse(`this challenge was for ${claims.host}`);
     if (!(method === "key" && inviteCode) && !offeredMethods(signInOf(await publicSurface.get()), claims.visitorKey).includes(method)) {
@@ -6487,6 +6496,7 @@ export async function createStrut<TServices = unknown>(
     }
     let actor: string | null = null;
     let sphinxAddress: string | undefined;
+    let sphinxKeyHex: string | undefined;
     if (method === "key") {
       const key = fromHex(body["key"]);
       const sig = fromHex(body["sig"]);
@@ -6501,6 +6511,7 @@ export async function createStrut<TServices = unknown>(
       if (!key || !sig) return c.json({ error: "key and sig are hex: the compressed secp256k1 key (33 bytes) and the Lightning signed message (65 bytes)" }, 400);
       actor = await VERIFIERS["ln-message"]!(new TextEncoder().encode(challenge), key, sig);
       if (!actor) return refuse("the signature does not hold for this challenge and key");
+      sphinxKeyHex = Buffer.from(key).toString("hex").toLowerCase();
       // The account's own address, for a payout (plans/human-steps.md §8.2):
       // kept in the session only when its pubkey is the key that signed;
       // else dropped, and the sign-in holds (an older Peel sends none).
@@ -6526,6 +6537,28 @@ export async function createStrut<TServices = unknown>(
       const claimed = await inviteService?.claimKey(inviteCode, actor!);
       if (!claimed?.ok) return refuse(claimed?.reason ?? "this invite link is no longer valid");
       actor = claimed.person;
+    }
+    if (method === "sphinx" && sphinxKeyHex) {
+      if (upgradeTokenRaw) {
+        try {
+          const linked = await peelUpgrade!.linkSession({
+            upgradeToken: upgradeTokenRaw,
+            sphinxKey: sphinxKeyHex,
+            ...(sphinxAddress ? { sphinxAddress } : {}),
+            ...(typeof body["name"] === "string" ? { name: body["name"] } : {}),
+          });
+          actor = linked.actor;
+        } catch (err) {
+          if (err instanceof PeelUpgradeError) {
+            return c.json({ error: err.message, code: err.code, ...err.detail }, err.status);
+          }
+          throw err;
+        }
+      } else {
+        // Resolve a linked sphinx:<pubkey> back to the worker's canonical actor (e.g. p256:<hex>).
+        const link = await people.linkOf({ kind: "sphinx", key: sphinxKeyHex });
+        if (link) actor = link.actor;
+      }
     }
     if (method === "lnurl") {
       const { k1, exp } = lnurlLogins.register(challenge, host);
@@ -6614,6 +6647,111 @@ export async function createStrut<TServices = unknown>(
     } catch (err) {
       if (err instanceof PayoutError) return refused(err);
       if (err instanceof LightningAddressError) return c.json({ error: `bad_address: ${err.message}`, code: "bad_address" }, 400);
+      throw err;
+    }
+  });
+
+  // Self-serve web-to-Peel upgrade (src/payments/peel-upgrade.ts):
+  // GET reports availability, minimum balance, link status, and any active invite;
+  // POST (P-256 signed) reserves the worker's balance and mints a Sphinx invite;
+  // DELETE (P-256 signed) cancels an unredeemed invite and refunds the reserve.
+  const upgradeRefused = (c: Context, err: PeelUpgradeError) =>
+    c.json({ error: err.message, code: err.code, ...err.detail }, err.status);
+
+  app.get(VISITOR_UPGRADE_PATH, async (c) => {
+    const over = overVisitorBudget(c);
+    if (over) return over;
+    c.header("cache-control", "no-store");
+    const session = visitorOf(c);
+    if (!session?.actor) return c.json({ error: "unauthorized: sign in first (POST /visitors/session)" }, 401);
+    try {
+      return c.json(await peelUpgrade!.status(session.actor, { base: publicUrlOf(c) }));
+    } catch (err) {
+      if (err instanceof PeelUpgradeError) return upgradeRefused(c, err);
+      throw err;
+    }
+  });
+
+  app.post(VISITOR_UPGRADE_PATH, async (c) => {
+    const over = overVisitorBudget(c);
+    if (over) return over;
+    c.header("cache-control", "no-store");
+    const session = visitorOf(c);
+    if (!session?.actor) return c.json({ error: "unauthorized: sign in first (POST /visitors/session)" }, 401);
+    const actor = session.actor;
+    let body: Record<string, unknown>;
+    try {
+      body = JSON.parse((await c.req.text()) || "{}") as Record<string, unknown>;
+    } catch {
+      return c.json({ error: "the body is JSON: { challenge, key, sig, app, msat }" }, 400);
+    }
+    const refuse = (error: string) => c.json({ error: `unauthorized: ${error}` }, 401);
+    const challenge = typeof body["challenge"] === "string" ? body["challenge"] : "";
+    const key = fromHex(body["key"]);
+    const sig = fromHex(body["sig"]);
+    if (!key || !sig) return c.json({ error: "key and sig are hex: this browser's public key (SEC1) and its signature (r ‖ s)" }, 400);
+    const appName = typeof body["app"] === "string" ? body["app"].trim() : "";
+    const msat = body["msat"];
+    if (!appName) return c.json({ error: "bad_request: app is required", code: "bad_request" }, 400);
+    if (typeof msat !== "number" || !Number.isSafeInteger(msat) || msat <= 0 || msat % 1000 !== 0) {
+      return c.json({ error: "bad_request: msat must be a positive whole number of sats (multiple of 1000)", code: "bad_request" }, 400);
+    }
+    if (!browserKeyOf(actor)) {
+      return c.json({ error: "not_browser_key: only a browser-key account can upgrade to Peel", code: "not_browser_key" }, 409);
+    }
+    const claims = readVisitorChallenge(challenge);
+    if (!claims) return refuse("this challenge has expired or is not this server's — ask GET /visitors/challenge for another");
+    if (claims.host !== requestHost(c)) return refuse(`this challenge was for ${claims.host}`);
+    const message = peelUpgradeMessage(challenge, appName, msat);
+    const signer = await VERIFIERS["ecdsa-p256"]!(new TextEncoder().encode(message), key, sig);
+    if (!signer || (signer !== actor && !(await inviteService?.holdsKey(actor, signer)))) {
+      return refuse("the signature is not your sign-in key's over this challenge, app and amount");
+    }
+    if (!redeemVisitorChallenge(challenge)) return refuse("this challenge was already used");
+    try {
+      return c.json(await peelUpgrade!.create(actor, { app: appName, msat, base: publicUrlOf(c) }));
+    } catch (err) {
+      if (err instanceof PeelUpgradeError) return upgradeRefused(c, err);
+      throw err;
+    }
+  });
+
+  app.delete(VISITOR_UPGRADE_PATH, async (c) => {
+    const over = overVisitorBudget(c);
+    if (over) return over;
+    c.header("cache-control", "no-store");
+    const session = visitorOf(c);
+    if (!session?.actor) return c.json({ error: "unauthorized: sign in first (POST /visitors/session)" }, 401);
+    const actor = session.actor;
+    let body: Record<string, unknown>;
+    try {
+      body = JSON.parse((await c.req.text()) || "{}") as Record<string, unknown>;
+    } catch {
+      return c.json({ error: "the body is JSON: { challenge, key, sig, code }" }, 400);
+    }
+    const refuse = (error: string) => c.json({ error: `unauthorized: ${error}` }, 401);
+    const challenge = typeof body["challenge"] === "string" ? body["challenge"] : "";
+    const key = fromHex(body["key"]);
+    const sig = fromHex(body["sig"]);
+    if (!key || !sig) return c.json({ error: "key and sig are hex: this browser's public key (SEC1) and its signature (r ‖ s)" }, 400);
+    const code = typeof body["code"] === "string" ? body["code"].trim() : "";
+    if (!code) return c.json({ error: "bad_request: code is required", code: "bad_request" }, 400);
+    if (!browserKeyOf(actor)) {
+      return c.json({ error: "not_browser_key: only a browser-key account can cancel a Peel upgrade", code: "not_browser_key" }, 409);
+    }
+    const claims = readVisitorChallenge(challenge);
+    if (!claims) return refuse("this challenge has expired or is not this server's — ask GET /visitors/challenge for another");
+    if (claims.host !== requestHost(c)) return refuse(`this challenge was for ${claims.host}`);
+    const message = peelUpgradeCancelMessage(challenge, code);
+    const signer = await VERIFIERS["ecdsa-p256"]!(new TextEncoder().encode(message), key, sig);
+    if (!signer || (signer !== actor && !(await inviteService?.holdsKey(actor, signer)))) {
+      return refuse("the signature is not your sign-in key's over this challenge and invite code");
+    }
+    if (!redeemVisitorChallenge(challenge)) return refuse("this challenge was already used");
+    try {
+      return c.json(await peelUpgrade!.cancel(actor, { code }));
+    } catch (err) {
+      if (err instanceof PeelUpgradeError) return upgradeRefused(c, err);
       throw err;
     }
   });
@@ -9761,18 +9899,31 @@ export async function createStrut<TServices = unknown>(
   // its invite door (`invitesDoor`, above). What strut keeps of each (who
   // made it, who took it, a web invite's sign-in) is noted in
   // `<dataDir>/tasks/invites.json`, where those notes have always been.
+  const inviteNotes = store instanceof MemoryRunStore ? memoryInviteNotes() : fileInviteNotes(join(dataDir, "tasks", "invites.json"));
+  const invitePublicApps = async () => {
+    const names = (await publicSurface.get()).apps.map((a) => a.name);
+    // An old invite opens Tasks, whose links open the box's worker page (src/apps/tasks-link.ts).
+    return !names.includes(TASKS_APP) && (await tasksPage(names).catch(() => null)) ? [...names, TASKS_APP] : names;
+  };
   inviteService = createInvites({
     payer: () => payments.payer(),
     inviteSats: async () => (await payouts.settings()).inviteSats,
-    publicApps: async () => {
-      const names = (await publicSurface.get()).apps.map((a) => a.name);
-      // An old invite opens Tasks, whose links open the box's worker page (src/apps/tasks-link.ts).
-      return !names.includes(TASKS_APP) && (await tasksPage(names).catch(() => null)) ? [...names, TASKS_APP] : names;
-    },
+    publicApps: invitePublicApps,
     setName: (actor, name) => people.setName(actor, name, "host").then(() => undefined),
     // A customer's Peel invite is paid from their account.
     ledger,
-    ...(store instanceof MemoryRunStore ? {} : { notes: fileInviteNotes(join(dataDir, "tasks", "invites.json")) }),
+    notes: inviteNotes,
+  });
+  peelUpgrade = createPeelUpgrade({
+    ledger,
+    ledgerIfAny,
+    payer: () => payments.payer(),
+    lightning: () => payments.lightning(),
+    publicApps: invitePublicApps,
+    notes: inviteNotes,
+    people,
+    ...(opts.payments?.now ? { now: opts.payments.now } : {}),
+    testPerson,
   });
 
   // The ADMIN DOORS (src/steps/lib/_admin-door.ts): the routes above as an
