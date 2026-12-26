@@ -41,6 +41,7 @@ export default defineConfig({
       "@strut/kit/location": fileURLToPath(new URL("../kit/src/location/index.ts", import.meta.url)),
       "@strut/kit/image": fileURLToPath(new URL("../kit/src/image/index.ts", import.meta.url)),
       "@strut/kit/live-video": fileURLToPath(new URL("../kit/src/live-video/index.ts", import.meta.url)),
+      "@strut/kit/upload-queue": fileURLToPath(new URL("../kit/src/upload-queue/index.ts", import.meta.url)),
       react: "preact/compat",
       "react-dom": "preact/compat",
       "react/jsx-runtime": "preact/jsx-runtime",

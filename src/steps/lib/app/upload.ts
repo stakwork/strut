@@ -13,8 +13,9 @@ import { MAX_ATTACHMENT_BYTES, UPLOAD_KEEP_MS, appendUploadPart, formatBytes } f
 export default defineStep({
   type: "app/upload",
   description:
-    "One PART of a file an APP page sends (the kit's fileData sends a file over 10 MB this way): `data` (base64) is written at `at`, the size sent so far, " +
-    "into the upload `upload` names — a new one when left out, `at` 0. Returns { upload, size }. The page then names the file as { name, mediaType?, upload } " +
+    "One PART of a file an APP page sends (the kit's fileData or the host's upload queue sends a file in parts this way): `data` (base64) is written at `at`, the size sent so far, " +
+    "into the upload `upload` names — a new one when left out, `at` 0. Retries of already-written or overlapping bytes are idempotent when the bytes match; a missing or expired upload throws `upload_expired:`. " +
+    "Returns { upload, size }. The page then names the file as { name, mediaType?, upload } " +
     `where it would send { name, mediaType?, data }: run/launch's attachments, job/upload, a worker step that takes files. At most ${formatBytes(MAX_ATTACHMENT_BYTES)} a file; ` +
     `the call that names it takes it, and one no call names within ${UPLOAD_KEEP_MS / 60_000} minutes is removed. Only from an app's page.`,
   redact: ["data"],

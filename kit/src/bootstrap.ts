@@ -28,6 +28,7 @@ import { createBridgeHaptics, type HapticsBridgeApp, type HapticsClient } from "
 import { createBridgeLocation, type LocationBridgeApp, type LocationClient } from "./location/client.js";
 import { createBridgeImages, type ImageBridgeApp, type ImageClient } from "./image/client.js";
 import { createBridgeLiveVideo, type LiveVideoBridgeApp, type LiveVideoClient } from "./live-video/client.js";
+import { createBridgeUploadQueue, type UploadQueueBridgeApp, type UploadQueueClient } from "./upload-queue/client.js";
 import { installWebLN } from "./wallet/webln.js";
 
 // The app's `public/` by path: the build's table module calls this before the
@@ -136,6 +137,8 @@ export interface Mounted {
   images: ImageClient;
   /** The host's live video publisher (`experimental["strut/live-video"]`). */
   liveVideo: LiveVideoClient;
+  /** The host's persistent upload queue (`experimental["strut/upload-queue"]`). */
+  uploadQueue: UploadQueueClient;
   reactRoot: Root;
   /** Whether the host answered `ui/initialize`; a page opened with no host
    *  mounts anyway, and its calls fail. */
@@ -161,6 +164,7 @@ export async function bootstrap(AppComponent: ComponentType, options: BootstrapO
   const location = createBridgeLocation(app as unknown as LocationBridgeApp);
   const images = createBridgeImages(app as unknown as ImageBridgeApp);
   const liveVideo = createBridgeLiveVideo(app as unknown as LiveVideoBridgeApp);
+  const uploadQueue = createBridgeUploadQueue(app as unknown as UploadQueueBridgeApp);
   const report = createErrorReporter(client);
   const reporter: ErrorReporter = (error, componentStack) => {
     report(error, componentStack);
@@ -188,13 +192,13 @@ export async function bootstrap(AppComponent: ComponentType, options: BootstrapO
   reactRoot.render(
     createElement(
       StrutProvider,
-      { client, host, wallet, channels, visitor, account, camera, haptics, location, images, liveVideo, queryClient: options.queryClient },
+      { client, host, wallet, channels, visitor, account, camera, haptics, location, images, liveVideo, uploadQueue, queryClient: options.queryClient },
       createElement(ErrorBoundary, { onError: reporter }, createElement(WorkerGate, null, createElement(AppComponent))),
     ),
   );
 
   return {
-    app, client, host, wallet, channels, visitor, account, camera, haptics, location, images, liveVideo, reactRoot, connected,
+    app, client, host, wallet, channels, visitor, account, camera, haptics, location, images, liveVideo, uploadQueue, reactRoot, connected,
     async unmount() {
       stopSizeReports();
       uninstall();

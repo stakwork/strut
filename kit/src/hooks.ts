@@ -2456,4 +2456,5 @@ export function useHost(): UseHost {
   );
 }
 
+export { useUploadQueue, type UseUploadQueue, type UseUploadQueueOptions } from "./upload-queue-hooks.js";
 export type { StrutClient };

@@ -286,11 +286,13 @@ export function AppHost(props: {
         const resolvedBrand = await brand;
         if (cancelled) return;
         setScheme(resolvedBrand?.scheme);
+        const identity = appIdentityOf(html);
         conn = await connectAppHost({
           frame,
-          // The identity whether or not a widget is drawn: the host's own
-          // `<package>/me` (or the page's package's `me`) behind its withdraw sheet calls as the app's viewer.
-          ...(visitor ? { identity: appIdentityOf(html) } : {}),
+          // The identity for host-side calls (upload queue, and for visitors
+          // the account widget / withdraw sheet's `<package>/me`).
+          ...(identity ? { identity } : {}),
+          appName: app.peer ? `@${app.peer}/${app.name}` : app.name,
           // Whose worker steps the widget and the withdraw sheet call: the page's package's, when it names one.
           ...(workerPackageOf(html) ? { worker: workerPackageOf(html)! } : {}),
           ...(placement ? { account: placement } : {}),
