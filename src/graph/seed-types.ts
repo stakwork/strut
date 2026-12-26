@@ -171,6 +171,7 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     description: "?string",
     email: "?string",
     actor: "?string",
+    image_url: "?string",
     is_owner: "?boolean",
     alt_names: "?list",
   }, { role: "entity", identifiers: ["email", "actor"] }),

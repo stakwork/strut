@@ -1232,6 +1232,19 @@ async function ensurePerson(backend: GraphBackend, actor: string, people?: Peopl
   }
 }
 
+/**
+ * Sets or clears `image_url` on `actor`'s `Person` node (creating the node if
+ * needed). No-op when the graph's `Person` schema has no `image_url` or no
+ * `actor` identifier.
+ */
+export async function setPersonPhoto(backend: GraphBackend, actor: string, photoUrl: string | null, people?: PeopleReader): Promise<void> {
+  const schema = await backend.schemas.schema(PERSON_TYPE);
+  if (!schema || !schema.attributes["image_url"]) return;
+  const ref = await personNode(backend, actor, people);
+  if (!ref) return;
+  await backend.nodes.update(ref, photoUrl ? { set: { image_url: photoUrl } } : { remove: ["image_url"] });
+}
+
 /** The ledger stamp of the one-time people backfill (`backfillPeople`). */
 export const PEOPLE_BACKFILL_MIGRATION_ID = "strut_people_backfill_v1";
 /** Nodes read per page by the backfill. */

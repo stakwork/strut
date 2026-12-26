@@ -437,13 +437,19 @@ container in the compose (strut and any service that registers steps).
   and `peel://strut/link?url=<strut's base>&challenge=<…>`. Peel signs the
   challenge's bytes with its Sphinx key as a Lightning signed message (the
   `ln-message` verifier `POST /visitors/session` uses) and posts it: `POST
-  /people/link { challenge, key, sig, name?, address? }` checks the HMAC,
+  /people/link { challenge, key, sig, name?, address?, photoUrl? }` checks the HMAC,
   `host` (the host name in strut's address as the request reached it,
   `STRUT_PUBLIC_URL` first), expiry and the signature, spends the challenge
   only then (one someone only saw cannot be burned), links `sphinx:<key>`
   to the challenge's actor (`409 linked_elsewhere:` when the key is another
-  person's; a challenge naming nobody is refused) and answers `{ actor,
-  name?, token, exp }`. The TOKEN is a person token (scope `peer:person`) whose claims also
+  person's; a challenge naming nobody is refused), keeps optional HTTPS
+  `photoUrl` (max 2048 chars, host allowlisted to `memes.sphinx.chat`,
+  `*.stadeum.ai`, and `STRUT_PHOTO_HOSTS`; also updating the `Person` node's
+  `image_url`) and answers `{ actor, name?, token, exp }`. `PUT /people/photo` (with a
+  linked `strut-person.` bearer token) updates or clears (`null` or `""`)
+  `photoUrl` on both `people.db` and the `Person` node's `image_url` (`200
+  { ok: true, photoUrl }`, `400` invalid URL, `401` invalid/expired token,
+  `403` unlinked). The TOKEN is a person token (scope `peer:person`) whose claims also
   name the account (`PersonToken.account`), for `LINKED_TOKEN_DAYS` (7). It
   sends what any person token may, and reads less ("What a link reads",
   below). **The gate checks

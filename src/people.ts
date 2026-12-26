@@ -39,10 +39,15 @@ import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { hostKeys, linkChallenge } from "./auth.js";
 import { callbackOrigin } from "./callback.js";
+import { bootEnv } from "./env.js";
 import { qrSvg } from "./move/link.js";
 
 /** A name's most characters (code points), after trimming. */
 export const NAME_MAX = 80;
+/** A synced profile picture URL's most characters. */
+export const PHOTO_URL_MAX = 2048;
+/** Default hostname allowlist for synced profile picture URLs (`cleanPhotoUrl`). */
+export const DEFAULT_PHOTO_HOSTS: readonly string[] = ["memes.sphinx.chat", "*.stadeum.ai"];
 /** The most actors one read asks for. */
 export const PEOPLE_READ_MAX = 200;
 /** The store in memory, gone with the process. */
@@ -91,7 +96,11 @@ export interface People extends PeopleReader {
   /** Links `account` to `actor`, replacing any link it had: whoever holds
    *  the key says whose it is. `role`: the link's (`AccountLink.role`); none
    *  makes it a member's, whatever it was. */
-  link(account: Account, actor: string, extra?: { host?: string; name?: unknown; address?: unknown; role?: "admin" }): Promise<AccountLink>;
+  link(account: Account, actor: string, extra?: { host?: string; name?: unknown; address?: unknown; role?: "admin"; photoUrl?: unknown }): Promise<AccountLink>;
+  /** Sets or clears the synced profile picture URL on `actor`'s linked
+   *  `account`. False when `account` is not linked to `actor` or the URL is
+   *  invalid. */
+  setAccountPhoto(account: Account, actor: string, photoUrl: string | null): Promise<boolean>;
   /** Removes `actor`'s link of `account`, and the places it linked. False
    *  when they had none. */
   unlink(account: Account, actor: string): Promise<boolean>;
@@ -225,6 +234,8 @@ export interface AccountLink {
    *  admin accepts (plans/member-rights.md, "An admin in Peel"). It holds until the link
    *  is made again or removed. */
   role?: "admin";
+  /** Synced profile picture URL (HTTPS, at most `PHOTO_URL_MAX` characters). */
+  photoUrl?: string;
   at: number;
 }
 
@@ -287,6 +298,7 @@ interface AccountRow {
   name: string | null;
   host: string | null;
   role: string | null;
+  photo_url: string | null;
   at: number;
 }
 
@@ -300,6 +312,7 @@ function linkOfRow(r: AccountRow): AccountLink {
     ...(r.name ? { name: r.name } : {}),
     ...(r.host ? { host: r.host } : {}),
     ...(r.role === "admin" ? { role: "admin" as const } : {}),
+    ...(r.photo_url ? { photoUrl: r.photo_url } : {}),
     at: r.at,
   };
 }
@@ -316,6 +329,45 @@ export function cleanName(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
   const line = raw.replace(/[\s\u0000-\u001f\u007f]+/g, " ").trim();
   return [...line].slice(0, NAME_MAX).join("").trim() || undefined;
+}
+
+/** Whether `hostname` matches `DEFAULT_PHOTO_HOSTS` or any comma-separated
+ *  exact host or `*.domain` entry in `STRUT_PHOTO_HOSTS`. */
+function photoHostAllowed(hostname: string, extraHosts?: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  if (!host || host.startsWith(".")) return false;
+  const extra = (extraHosts ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase().replace(/\.$/, ""))
+    .filter(Boolean);
+  for (const pattern of [...DEFAULT_PHOTO_HOSTS, ...extra]) {
+    if (pattern.startsWith("*.")) {
+      const domain = pattern.slice(2);
+      if (!domain || domain.includes("*")) continue;
+      if (host === domain || host.endsWith(`.${domain}`)) return true;
+    } else if (!pattern.includes("*") && host === pattern) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** A synced profile picture URL, as kept: an `https://` URL on an allowlisted
+ *  host (`DEFAULT_PHOTO_HOSTS` + `STRUT_PHOTO_HOSTS`) of at most
+ *  `PHOTO_URL_MAX` characters on one line, or undefined when invalid. */
+export function cleanPhotoUrl(raw: unknown, extraHosts: string | undefined = bootEnv()["STRUT_PHOTO_HOSTS"]): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > PHOTO_URL_MAX || /[\u0000-\u001f\u007f\s]/.test(trimmed)) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "https:" || !parsed.hostname || parsed.username || parsed.password) return undefined;
+  if (!photoHostAllowed(parsed.hostname, extraHosts)) return undefined;
+  return trimmed;
 }
 
 /** Every actor asked, none named yet. */
@@ -351,13 +403,16 @@ async function openDb(file: string): Promise<DatabaseSync> {
        name TEXT,
        host TEXT,
        role TEXT,
+       photo_url TEXT,
        at INTEGER NOT NULL,
        PRIMARY KEY (kind, key)
      )`,
   );
   db.exec("CREATE INDEX IF NOT EXISTS accounts_actor ON accounts (actor)");
-  // The role a link was made with, on an accounts table from before it (none: a member).
-  if (!(db.prepare("PRAGMA table_info(accounts)").all() as Array<{ name: string }>).some((c) => c.name === "role")) db.exec("ALTER TABLE accounts ADD COLUMN role TEXT");
+  // Columns added to an accounts table from before them.
+  const accountCols = db.prepare("PRAGMA table_info(accounts)").all() as Array<{ name: string }>;
+  if (!accountCols.some((c) => c.name === "role")) db.exec("ALTER TABLE accounts ADD COLUMN role TEXT");
+  if (!accountCols.some((c) => c.name === "photo_url")) db.exec("ALTER TABLE accounts ADD COLUMN photo_url TEXT");
   // One linker per place; `account` is theirs, `<kind>:<key>`.
   db.exec(
     `CREATE TABLE IF NOT EXISTS places (
@@ -508,15 +563,25 @@ export function createPeople(file: string, opts: PeopleOptions = {}): People {
     async link(account, actor, extra = {}) {
       const name = cleanName(extra.name);
       const address = accountAddress(account, extra.address);
+      const photoUrl = cleanPhotoUrl(extra.photoUrl);
       const role = extra.role === "admin" ? "admin" : null;
       const at = Date.now();
       (await open())
         .prepare(
-          `INSERT INTO accounts (kind, key, actor, address, name, host, role, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT (kind, key) DO UPDATE SET actor = excluded.actor, address = excluded.address, name = excluded.name, host = excluded.host, role = excluded.role, at = excluded.at`,
+          `INSERT INTO accounts (kind, key, actor, address, name, host, role, photo_url, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (kind, key) DO UPDATE SET actor = excluded.actor, address = excluded.address, name = excluded.name, host = excluded.host, role = excluded.role, photo_url = excluded.photo_url, at = excluded.at`,
         )
-        .run(account.kind, account.key, actor, address ?? null, name ?? null, extra.host ?? null, role, at);
-      return linkOfRow({ kind: account.kind, key: account.key, actor, address: address ?? null, name: name ?? null, host: extra.host ?? null, role, at });
+        .run(account.kind, account.key, actor, address ?? null, name ?? null, extra.host ?? null, role, photoUrl ?? null, at);
+      return linkOfRow({ kind: account.kind, key: account.key, actor, address: address ?? null, name: name ?? null, host: extra.host ?? null, role, photo_url: photoUrl ?? null, at });
+    },
+    async setAccountPhoto(account, actor, photoUrl) {
+      if (!kept()) return false;
+      const cleaned = photoUrl === null ? null : cleanPhotoUrl(photoUrl);
+      if (photoUrl !== null && !cleaned) return false;
+      const r = (await open())
+        .prepare("UPDATE accounts SET photo_url = ? WHERE kind = ? AND key = ? AND actor = ?")
+        .run(cleaned ?? null, account.kind, account.key, actor);
+      return Number(r.changes) > 0;
     },
     async unlink(account, actor) {
       if (!kept()) return false;
