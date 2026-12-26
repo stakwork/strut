@@ -5364,6 +5364,80 @@ html.solo-light .app-solo {
   transition: border-color 0.12s, box-shadow 0.12s;
 }
 .hold-address-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(110, 168, 255, 0.15); }
+.web-panel-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: var(--sp-5);
+  overflow-y: auto;
+}
+.web-panel-card {
+  width: 100%;
+  max-width: 420px;
+  padding: var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-1);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.web-panel-host-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.web-panel-favicon {
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+.web-panel-host {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.web-panel-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.35;
+}
+.web-panel-desc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-dim);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.web-panel-url {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.web-panel-note {
+  margin: var(--sp-1) 0 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.web-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+.web-panel-actions a {
+  text-decoration: none;
+}
 @container (max-width: 760px) {
   .app-panel {
     position: absolute;
