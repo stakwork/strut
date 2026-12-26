@@ -90,8 +90,11 @@ export function useUpdateConversation() {
  * in before the newest `PAGE` (settled, read once). `everyone`: an admin
  * reading it as a reader (plans/jamie-app.md §2.3). `embedded`: inside
  * another app, whose page reads its own chats alone (`scope: "app"`).
+ * `starting`: a chat this page just launched. strut answers the launch
+ * before it writes the conversation down, so a read in between finds none:
+ * until a view comes, that is no error, and it is read again soon.
  */
-export function useConversation(session: string | null, everyone = false, embedded = false) {
+export function useConversation(session: string | null, everyone = false, embedded = false, starting = false) {
   const client = useStrutClient();
   const [view, setView] = useState<ConversationView | null>(null);
   const [error, setError] = useState<Error | null>(null);
@@ -102,6 +105,8 @@ export function useConversation(session: string | null, everyone = false, embedd
   const activeKey = useRef("");
   activeKey.current = `${session ?? ""}:${everyone ? 1 : 0}`;
   const loadingOlderRef = useRef(false);
+  const startingRef = useRef(starting);
+  startingRef.current = starting;
 
   useEffect(() => {
     setView(null);
@@ -135,6 +140,10 @@ export function useConversation(session: string | null, everyone = false, embedd
           }
         } catch (err) {
           if (stop) return;
+          if (startingRef.current && rev.current === undefined && isConversationNotFoundError(err)) {
+            await sleep(500);
+            continue;
+          }
           setError(err instanceof Error ? err : new Error(String(err)));
           await sleep(5_000);
         }
