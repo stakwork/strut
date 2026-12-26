@@ -6,7 +6,7 @@ import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markd
 import remarkGfm from "remark-gfm";
 import { useHost } from "@strut/kit";
 import { cn } from "@/lib/utils";
-import { appLinkUrl } from "../lib/embed";
+import { appLinkUrl, peelLinkOr } from "../lib/embed";
 import { useJamieSlots } from "./embed-slots";
 
 const PROSE =
@@ -27,6 +27,8 @@ function extractFencedCode(children: unknown): { language: string; code: string 
   return { language: match?.[1] ?? "", code: code.replace(/\n$/, "") };
 }
 
+const linkUrl = (url: string) => peelLinkOr(url, defaultUrlTransform);
+
 export function Markdown({ text, className }: { text: string; className?: string }) {
   const host = useHost();
   const { renderCodeBlock, renderLink } = useJamieSlots();
@@ -34,8 +36,8 @@ export function Markdown({ text, className }: { text: string; className?: string
     (): Components => ({
       a: ({ node: _n, children, href: raw, ...rest }) => {
         // An app reads its own kind of link (`canvas://…`); drawn here, one
-        // that is no web or mail address goes nowhere, as ever.
-        const href = raw === undefined ? undefined : defaultUrlTransform(raw);
+        // that is no web, mail or Peel address goes nowhere, as ever.
+        const href = raw === undefined ? undefined : linkUrl(raw);
         const defaultOpen = () => {
           if (href) void host.openLink(href);
         };
@@ -74,7 +76,7 @@ export function Markdown({ text, className }: { text: string; className?: string
   );
   return (
     <div className={cn(PROSE, "text-sm", className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} urlTransform={renderLink ? appLinkUrl : defaultUrlTransform}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} urlTransform={renderLink ? appLinkUrl : linkUrl}>
         {text}
       </ReactMarkdown>
     </div>
