@@ -678,8 +678,8 @@ describe("strut/jamie — the pure parts", () => {
       command: "claude auth login",
     });
     assert.deepEqual(
-      signInOf("sign_in: Claude Code is not signed in. Run `npx -y @agentclientprotocol/claude-agent-acp@0.93.0 --cli auth login --claudeai` in a terminal, then try again."),
-      { agent: "Claude Code", command: "npx -y @agentclientprotocol/claude-agent-acp@0.93.0 --cli auth login --claudeai" },
+      signInOf("sign_in: Claude Code is not signed in. Run `npx -y @agentclientprotocol/claude-agent-acp@0.119.2 --cli auth login --claudeai` in a terminal, then try again."),
+      { agent: "Claude Code", command: "npx -y @agentclientprotocol/claude-agent-acp@0.119.2 --cli auth login --claudeai" },
     );
     assert.deepEqual(signInOf("sign_in: Codex is not signed in. Sign in to it (API Key or ChatGPT), then try again."), { agent: "Codex" }, "no command to run");
     assert.equal(signInOf("acp: Authentication required"), null);
