@@ -41,4 +41,5 @@ grants:
     - sheets/get-values
     - git/pull-request-status
     - git/merge-pull-request
+    - http/link-preview
     - secret/add

@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { appKey, appMessage, appPageAddress, appToolInput, artifactDownload, artifactSoloAddress, frameableHold, holdAddress, holdNavigation, isPreviewVersion, isWithdrawal, namesApp, pageOpen, panelAppTabAddress, panelTarget, parseAppKey, parseArtifactGallery, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink, tabOpen, uiBaseAddress } from "./app-links";
+import { appKey, appMessage, appPageAddress, appToolInput, artifactDownload, artifactSoloAddress, frameableHold, frameableWebUrl, holdAddress, holdNavigation, isPreviewVersion, isWithdrawal, namesApp, pageOpen, panelAppTabAddress, panelTarget, parseAppKey, parseArtifactGallery, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink, tabOpen, uiBaseAddress, webNavigation } from "./app-links";
 import { workerSteps } from "../../kit/src/folds/worker-steps";
 import { appLink } from "../../kit/src/links";
 
@@ -322,5 +322,19 @@ describe("the app host", () => {
 
   it("a page's message names the app it is about", () => {
     assert.equal(appMessage({ name: "bench", version: "v2" }, " add a tab for the latest run's output "), 'About the app "bench" (v2, open in front of me): add a tab for the latest run\'s output');
+  });
+
+  it("opens external http(s) ?url= links in the side panel and rejects unsafe schemes", () => {
+    const here = { origin: "https://strut.test", pathname: "/" };
+    const params = strutLink("?url=https%3A%2F%2Fgithub.com%2Fstakwork%2Fstrut", here);
+    assert.deepEqual(params, { url: "https://github.com/stakwork/strut" });
+    assert.deepEqual(panelTarget(params!, [{ name: "strut/jamie", version: "v1" }]), { url: "https://github.com/stakwork/strut" });
+    assert.equal(panelTarget({ url: "javascript:alert(1)" }, []), null);
+    assert.equal(frameableWebUrl("https://example.com/a", "https://strut.test"), "https://example.com/a");
+    assert.equal(frameableWebUrl("https://strut.test/secret", "https://strut.test"), null);
+    assert.equal(frameableWebUrl("data:text/html,hi"), null);
+    assert.equal(webNavigation("github.com/stakwork/strut"), "https://github.com/stakwork/strut");
+    assert.equal(webNavigation("javascript:alert(1)"), null);
+    assert.deepEqual(peerAppLink({ url: "https://example.com/page" }, "acme"), { url: "https://example.com/page" });
   });
 });

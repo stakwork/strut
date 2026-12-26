@@ -1,13 +1,22 @@
 // A reply's markdown, drawn in the bubble (Hive's `MarkdownRenderer`): no
 // box of its own — a deliverable's file is DocumentView's — and every link
 // opened through the host (`ui/open-link`): the page has no navigation.
-import { isValidElement, useMemo, type ReactElement } from "react";
+import { isValidElement, useMemo, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useHost } from "@strut/kit";
 import { cn } from "@/lib/utils";
 import { appLinkUrl } from "../lib/embed";
+import { isRawUrlLabel, webUrlOf } from "../lib/link-metadata";
 import { useJamieSlots } from "./embed-slots";
+import { LinkObjectBlock } from "./LinkObjectBlock";
+
+function plainText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(plainText).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) return plainText(node.props?.children);
+  return "";
+}
 
 const PROSE =
   "leading-relaxed break-words [&_a]:underline [&_a]:underline-offset-2 [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_blockquote]:text-muted-foreground " +
@@ -42,6 +51,12 @@ export function Markdown({ text, className }: { text: string; className?: string
         if (renderLink && raw) {
           const custom = renderLink({ href: raw, children, defaultOpen });
           if (custom !== null && custom !== undefined) return <>{custom}</>;
+        }
+        const webUrl = webUrlOf(href);
+        if (webUrl) {
+          const text = plainText(children).trim();
+          const customLabel = text && !isRawUrlLabel(text, webUrl.href) && !isRawUrlLabel(text, raw ?? "") ? text : null;
+          return <LinkObjectBlock url={webUrl} customLabel={customLabel} />;
         }
         return (
           <a

@@ -251,7 +251,7 @@ describe("list_steps stays under steps/lib", () => {
 
   it("lists a real namespace", async () => {
     const result = await lsSteps("steps/lib/http", deps);
-    assert.deepEqual(result, { entries: ["verify"] });
+    assert.deepEqual(result, { entries: ["link-preview", "verify"] });
   });
 
   it("refuses a path that leaves LIB_DIR by ..", async () => {

@@ -31,6 +31,7 @@ import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, 
 import { CLEAR_P, SHIFT_WORDS, fisherP, headlineOf, shareText, shiftOf, testTotals } from "./jamie/src/lib/test-result.js";
 import { keepPages, keptLine, rulePage } from "./jamie/src/lib/keep.js";
 import { amountOf, isPageCard, testChangesPrompt } from "./jamie/src/lib/test-changes.js";
+import { displayHost, fallbackPath, isRawUrlLabel, shortenedTitle, sidebarLinkHref, webUrlOf } from "./jamie/src/lib/link-metadata.js";
 import { makeSentPrdRecord, newerSentPrdRecord, parseSentPrdRecord, prdHasNewAsk, prdSentStateKey, PRD_SENT_TTL_MS, readSentPrd, sentPrdCovers, staleSentPrds, writeSentPrd, type MinimalStorage } from "./jamie/src/lib/prd-sent.js";
 import type { Prd } from "../../kit/src/folds/prd.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
@@ -2946,5 +2947,28 @@ describe("test these changes: a chat's page cards, and what Jamie is asked", () 
   it("names the chat and the amount the person gave", () => {
     assert.equal(testChangesPrompt("ann/chat-1", 5), "Test the page changes from the chat ann/chat-1 on past work: the pages without them against the pages with them. Spend up to $5.");
     assert.deepEqual(["5", "$7.5", " 12 ", "0", "-3", "abc", ""].map(amountOf), [5, 7.5, 12, null, null, null, null]);
+  });
+});
+
+describe("link-metadata: web URL cards in chat messages", () => {
+  it("parses http(s) URLs and rejects non-web schemes", () => {
+    assert.equal(webUrlOf("https://github.com/stakwork/strut/blob/main/src/concepts/Job.md")?.hostname, "github.com");
+    assert.equal(webUrlOf("http://example.com/a")?.hostname, "example.com");
+    assert.equal(webUrlOf("mailto:ada@example.com"), null);
+    assert.equal(webUrlOf("canvas://node/123"), null);
+    assert.equal(webUrlOf("javascript:alert(1)"), null);
+    assert.equal(webUrlOf("#section"), null);
+  });
+
+  it("formats hostname, decoded fallback path, shortened title, raw-label detection, and sidebar link", () => {
+    const u = webUrlOf("https://github.com/stakwork/strut/blob/main/src/concepts/Workflow%20Builder.md")!;
+    assert.equal(displayHost(u), "github.com");
+    assert.equal(fallbackPath(u, 36), "/stakwork/strut/blob/main/src/conce…");
+    assert.equal(fallbackPath(webUrlOf("https://example.com/")!), null);
+    assert.equal(shortenedTitle("  A   very   long   title   here ", 15), "A very long ti…");
+    assert.equal(isRawUrlLabel("https://github.com/stakwork/strut", "https://github.com/stakwork/strut"), true);
+    assert.equal(isRawUrlLabel("github.com/stakwork/strut", "https://github.com/stakwork/strut"), true);
+    assert.equal(isRawUrlLabel("Job Concept", "https://github.com/stakwork/strut/blob/main/src/concepts/Job.md"), false);
+    assert.equal(sidebarLinkHref("https://example.com/a?b=1"), "?url=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1");
   });
 });
