@@ -33,8 +33,14 @@ export interface LauncherSettings {
    *  its socket folder `<dataDir>/sandboxes/<run>`, a job's
    *  `<dataDir>/jobs/<encoded job>`. */
   dataDir: string;
-  /** The custom steps folder (`<workspace>/steps/custom`), mounted read-only. */
+  /** The custom steps folder, mounted read-only: `<dataDir>/steps`, which
+   *  holds the active steps and the pinned versions on every workspace. */
   stepsDir: string;
+  /** Where strut answers a sandbox, by its name on `network` (`strut`,
+   *  3000). Set: every sandbox gets the network walls (./walls.ts), so it
+   *  reaches this, the internet and nothing else. Absent (a laptop): what
+   *  Docker's network lets through. */
+  strut?: { host: string; port: number };
   /** The agent programs volumes' prefix (`strut-agents`): a set of pins is
    *  the volume `<prefix>-<set>` (`agentsVolumeName`), mounted read-only at
    *  `/opt/agents`. */
@@ -60,6 +66,10 @@ export interface SandboxRequest {
   /** Other jobs whose folders it mounts read-only, by name as `job`: the
    *  jobs the run's conversation started. */
   reads?: string[];
+  /** A journey's throwaway strut (src/journeys/copy.ts), by its folder's name:
+   *  its data folder is `<dataDir>/journeys/<copy>/data`, and the run's and
+   *  the jobs' folders are under that one. */
+  copy?: string;
 }
 
 /** The sandbox's user (§2.1): the image's `node` user. */
@@ -72,7 +82,8 @@ export const LABEL = "strut.sandbox";
 
 /** Docker names a run's sandbox after the run, so a run id must be a name
  *  Docker takes: a letter or digit, then letters, digits, `_ . -`. */
-const RUN_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+export const RUN_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const COPY_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const PERSON_HOME_RE = /^strut-home-[0-9a-f]{16}$/;
 
 export const sandboxName = (run: string) => `strut-sandbox-${run}`;
@@ -89,6 +100,17 @@ export function homeVolume(person: string): string {
  *  volume, not Docker's anonymous one, because an anonymous volume at a path
  *  the image lacks is root's, and the sandbox's user can't write to it. */
 export const throwawayHome = (run: string) => `${sandboxName(run)}-home`;
+
+/** Where the journeys' throwaway struts keep their data, one folder each. */
+export const journeysDir = (dataDir: string) => `${dataDir}/journeys`;
+
+/** The settings a request's folders are under: a journey's copy has a data
+ *  folder of its own, and the custom steps folder of the strut it copies. */
+export function settingsFor(req: Pick<SandboxRequest, "copy">, s: LauncherSettings): LauncherSettings {
+  if (req.copy === undefined) return s;
+  if (!COPY_RE.test(req.copy)) throw new Error(`sandbox refused: "${req.copy}" is not a journey's copy`);
+  return { ...s, dataDir: `${journeysDir(s.dataDir)}/${req.copy}/data` };
+}
 
 /** The folders of strut's a sandbox mounts, at the paths strut has. Built
  *  with plain joins on purpose: a `..` stays in the path for the check to

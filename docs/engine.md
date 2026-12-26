@@ -151,7 +151,7 @@ step's `bash` and search tools and `acp/prompt` read `ctx.startProgram`
 themselves. A subflow and an agent's tool calls share the run's. In `local`
 mode (the default) no run has one, and every program is `startLocal`'s.
 
-**Container mode: a sandbox for each run.** With `STRUT_AGENT_LAUNCHER=docker`
+**Container mode: a sandbox for each run.** With `STRUT_AGENT_LAUNCHER` set
 the services bag holds the deployment's rule, `sandboxFor` (`shell.ts`
 `SandboxFor`; built in `agent-launcher/runs.ts`, docs/agent-launcher.md). The
 runner asks it for each run (`{ run, job, person }`, the person being the
@@ -177,8 +177,13 @@ a follow-up's look, a hold's release) gets a sandbox of its own the same way
 `start-program.test.ts` (a stand-in that spawns nothing),
 `agent-launcher/runs.test.ts` (a fake launcher), `runs.live.test.ts`.
 
+A step that starts a program with no run's start to use asks `stepStart`
+(`agent-launcher/runs.ts`): `startLocal` in `local` mode, refused in container
+mode (`no_sandbox:`).
+
 What still runs in strut's own container in container mode, because none of
-it runs in a folder a sandbox can write (§4): the history's git
+it runs in a folder a sandbox can write (§4; the whole list:
+docs/agent-launcher.md "Nothing starts in strut's container"): the history's git
 (`history.ts`), a package's and the index's git (`packages/`), Concept
 sources' `git ls-files` (dev mode, strut's own folders), the job sweep and
 `DELETE /jobs/:id` (strut's own shell, and no git on a cache in a job's

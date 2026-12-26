@@ -1,9 +1,9 @@
 /**
  * Container mode in strut's own process (plans/agent-containers.md §1, §2):
- * the setting, the launcher's settings, the owner hand-off, and the rule
- * that gives each run a sandbox of its own (`SandboxFor`, Decided 20). Light
- * on purpose: steps import `handToSandbox` from here, and nothing here loads
- * the launcher. docs/agent-launcher.md.
+ * the setting, the launcher's settings, the owner hand-off, the rule that
+ * gives each run a sandbox of its own (`SandboxFor`, Decided 20), and a
+ * step's one way to start a program (`stepStart`). Light on purpose: steps
+ * import it, and nothing here loads the launcher. docs/agent-launcher.md.
  */
 
 import { existsSync } from "node:fs";
@@ -12,28 +12,50 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { bootEnv } from "../env.js";
 import { encodeId } from "../session-store.js";
-import { runProcess, type Program, type ProgramRequest, type SandboxFor, type StartProgram } from "../shell.js";
+import { runProcess, startLocal, type Program, type ProgramRequest, type SandboxFor, type StartProgram } from "../shell.js";
 import type { Launcher, Sandbox } from "./launcher.js";
-import { AGENTS, HOME, SANDBOX_USER, cwdProblem, sandboxFolders, type LauncherSettings } from "./shape.js";
+import { AGENTS, HOME, SANDBOX_USER, cwdProblem, sandboxFolders, settingsFor, type LauncherSettings } from "./shape.js";
 
-/** `local`: today's spawn. `docker`: container mode, the launcher in this process. */
-export type LauncherMode = "local" | "docker";
+/** `local`: a child of this process. The other two are container mode:
+ *  `docker`, the launcher in this process, or the path of the socket a
+ *  launcher in a container of its own listens on (./socket.ts). */
+export type LauncherMode = "local" | "docker" | `/${string}`;
 
-/** `STRUT_AGENT_LAUNCHER`: unset is `local`, `docker` is container mode.
- *  The deployment's choice, never a step's. A launcher's socket path (work
- *  item 5) is refused for now, as is anything else. */
+/** `STRUT_AGENT_LAUNCHER`: unset is `local`; `docker` or a socket's absolute
+ *  path is container mode; anything else is refused. The deployment's
+ *  choice, never a step's. */
 export function launcherMode(env: NodeJS.ProcessEnv = bootEnv()): LauncherMode {
   const v = env["STRUT_AGENT_LAUNCHER"]?.trim();
   if (!v) return "local";
   if (v === "docker") return "docker";
-  throw new Error(`STRUT_AGENT_LAUNCHER="${v}" is not a mode: leave it unset for local mode, or set it to docker. A launcher's socket is not supported yet.`);
+  if (v.startsWith("/")) return v as `/${string}`;
+  throw new Error(`STRUT_AGENT_LAUNCHER="${v}" is not a mode: leave it unset for local mode, or set it to docker or to the launcher's socket (an absolute path)`);
+}
+
+/** The mode at boot. A sandbox reaches strut's port, so container mode needs
+ *  the key that closes it (§2.1). */
+export function launcherModeAtBoot(env: NodeJS.ProcessEnv = bootEnv()): LauncherMode {
+  const mode = launcherMode(env);
+  if (mode !== "local" && !env["STRUT_API_KEY"]?.trim()) {
+    throw new Error("container mode (STRUT_AGENT_LAUNCHER) needs STRUT_API_KEY: a sandbox can reach this server, and without a key every endpoint is open to it");
+  }
+  return mode;
+}
+
+/** A step's way to start a program: its run's own (`ctx.startProgram`), or
+ *  in `local` mode a child of this process. In container mode a step with no
+ *  sandbox starts nothing (Decided 19). */
+export function stepStart(ctx: { startProgram?: StartProgram } | undefined): StartProgram {
+  if (ctx?.startProgram) return ctx.startProgram;
+  if (launcherMode() !== "local") throw new Error("no_sandbox: a step's programs start in its run's sandbox, and this one has none");
+  return startLocal;
 }
 
 /** The launcher's settings for container mode in this process: Docker's own
  *  socket (`DOCKER_HOST` when it is `unix://…`), strut's image
  *  (`STRUT_SANDBOX_IMAGE`), the default network, and limits that are the
  *  same for every sandbox. strut's folders are real folders on Docker's host
- *  (a laptop): a data volume is the launcher container's (work item 5). */
+ *  (a laptop). The launcher container's are ./container.ts's. */
 export function launcherSettings(dataDir: string, env: NodeJS.ProcessEnv = bootEnv()): LauncherSettings {
   const host = env["DOCKER_HOST"]?.trim();
   if (host && !host.startsWith("unix://")) throw new Error(`DOCKER_HOST="${host}": container mode needs Docker's Unix socket (unix://…)`);
@@ -43,7 +65,7 @@ export function launcherSettings(dataDir: string, env: NodeJS.ProcessEnv = bootE
     network: "bridge",
     limits: { pids: 1024, memory: 4 * 1024 ** 3, cpus: 2 },
     dataDir,
-    stepsDir: join(dataDir, "steps", "custom"),
+    stepsDir: join(dataDir, "steps"),
     agentsVolume: "strut-agents",
   };
 }
@@ -78,12 +100,16 @@ export const READS_MAX = 20;
  * newest `READS_MAX` whose folder is there, never the run's own job, and
  * never handed over. A sandbox that can't be made fails every program of
  * the run with `no_sandbox: …`, and `onFailure` hears it once. `ready` holds every sandbox back until it
- * settles (the boot sweep of what a dead process left).
+ * settles (the boot sweep of what a dead process left). `copy`: the rule of a
+ * journey's throwaway strut, whose data folder is under this one's
+ * (`SandboxRequest.copy`).
  */
-export function sandboxRule(launcher: Launcher, s: LauncherSettings, opts: { ready?: Promise<unknown> } = {}): SandboxFor {
+export function sandboxRule(launcher: Launcher, settings: LauncherSettings, opts: { ready?: Promise<unknown>; copy?: string } = {}): SandboxFor {
+  const copy = opts.copy !== undefined ? { copy: opts.copy } : {};
+  const s = settingsFor(copy, settings);
   return ({ run, job, person, reads, onFailure }) => {
     const others = [...new Set(reads ?? [])].filter((j) => j !== job && existsSync(`${s.dataDir}/jobs/${encodeId(j)}`)).slice(-READS_MAX);
-    const req = { run, ...(job !== undefined ? { job } : {}), ...(person !== undefined ? { person } : {}), ...(others.length ? { reads: others } : {}) };
+    const req = { run, ...copy, ...(job !== undefined ? { job } : {}), ...(person !== undefined ? { person } : {}), ...(others.length ? { reads: others } : {}) };
     const f = sandboxFolders(req, s);
     const folders = [f.run, f.sockets, ...(f.job ? [f.job] : []), ...f.reads, f.steps, HOME, AGENTS];
     let made: Promise<Sandbox> | undefined;

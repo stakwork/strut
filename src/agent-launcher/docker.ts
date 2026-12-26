@@ -5,7 +5,7 @@
  */
 
 import { request } from "node:http";
-import type { Duplex } from "node:stream";
+import type { Duplex, PassThrough, Writable } from "node:stream";
 
 /** The API version every path is under. 1.45 (Engine 26) is the first with
  *  `volume-subpath` mounts (§2.3); Engine 29 takes 1.44 and newer. */
@@ -109,4 +109,43 @@ export function demux(onFrame: (stream: number, data: Buffer) => void): (chunk: 
       pending = pending.subarray(8 + size);
     }
   };
+}
+
+/** One such frame. The launcher's socket (./socket.ts) speaks them too. */
+export function frame(stream: number, data: Buffer | string): Buffer {
+  const body = typeof data === "string" ? Buffer.from(data) : data;
+  const head = Buffer.alloc(8);
+  head[0] = stream;
+  head.writeUInt32BE(body.length, 4);
+  return Buffer.concat([head, body]);
+}
+
+/** Writes what a connection brings into a program's streams, and stops
+ *  reading the connection while one of them is full: a program nobody reads
+ *  waits, as on a pipe, instead of filling this process's memory. */
+export function pour(from: Duplex): (to: PassThrough, data: Buffer) => void {
+  const full = new Set<PassThrough>();
+  return (to, data) => {
+    if (to.write(data) || full.has(to)) return;
+    full.add(to);
+    from.pause();
+    void drained(to).then(() => {
+      full.delete(to);
+      if (!full.size) from.resume();
+    });
+  };
+}
+
+/** Settles when a full stream takes more, or has closed. */
+export function drained(to: Writable): Promise<void> {
+  return new Promise((resolve) => {
+    if (to.destroyed) return resolve();
+    const done = () => {
+      to.off("drain", done);
+      to.off("close", done);
+      resolve();
+    };
+    to.on("drain", done);
+    to.on("close", done);
+  });
 }

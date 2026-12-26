@@ -55,17 +55,21 @@ STRUT_TEST_S3_ENDPOINT=http://localhost:9100 STRUT_TEST_S3_BUCKET=strut-test STR
 # strut's image when one is local (ghcr.io/stakwork/strut:*), otherwise
 # node:22-bookworm-slim (pulled when missing), says which, logs its timings,
 # and removes every sandbox and volume it made. Also container mode's runs
-# (runs.live.test.ts): exec, bash, a child run, the walls, the boot sweep, an
-# ACP agent's turn (a stand-in) reaching its door from its sandbox.
+# (runs.live.test.ts), through the launcher's socket: exec, bash, a child run,
+# the boot sweep, an ACP agent's turn (a stand-in) reaching its door from its
+# sandbox.
 npm run test:docker
 # + strut's real agent programs: fills a volume from npm (about 1 GB, about
 # 35 s) and has each pinned agent answer ACP's initialize in a sandbox.
 STRUT_TEST_AGENTS=1 npm run test:docker
-# The same runs with strut in a container of its own image, as root, its data
-# in a volume, as on a box: the owner hand-off and the SSH agent's socket,
-# which Docker Desktop can't carry from a Mac. This checkout's src/ over the
-# image's (STRUT_SANDBOX_IMAGE, default ghcr.io/stakwork/strut:stable).
+# The same runs as on a box: strut in a container of its own image, as root,
+# its data in a volume, and the launcher in a second one, with the sandboxes'
+# network walls. The owner hand-off and the SSH agent's socket too, which
+# Docker Desktop can't carry from a Mac. This checkout's src/ over the image's
+# (STRUT_SANDBOX_IMAGE, default ghcr.io/stakwork/strut:stable; one without
+# nftables gets it, in an image removed after).
 npm run test:docker:linux
+sh scripts/test-docker-linux.sh "the walls"   # the tests whose name matches
 
 # Speech-to-text live test — needs the sherpa addon (optionalDependency,
 # installed by `npm install` on supported platforms) and downloads the 57 MB
@@ -159,6 +163,10 @@ docker compose up -d           # http://localhost:3000 (STRUT_HOST_PORT=3100 whe
 docker compose -f docker-compose.yml -f docker-compose.build.yml up --build   # this checkout's code instead
 # Same image on the fs backend, no Neo4j (`docker compose up -d browser` first for the browser steps):
 docker compose run --rm --no-deps --service-ports -e STRUT_WORKSPACE_BACKEND=fs strut
+# Container mode: each run's programs in a sandbox of its own, through a
+# launcher in a second container, the one that has Docker's socket
+# (docs/agent-launcher.md "The launcher container"). Docker Engine 26 or newer.
+STRUT_API_KEY=<a secret> docker compose -f docker-compose.yml -f docker-compose.launcher.yml up -d
 
 # A package INDEX (deploy/index/): the index strut + a Pkarr relay
 # behind Caddy, on a box of its own. Two hostnames pointed at it, ports 80 + 443
@@ -408,6 +416,10 @@ the standalone compose: the PUBLISHED image (ghcr.io/stakwork/strut:${STRUT_IMAG
 ### `docker-compose.build.yml`
 
 overlay: strut built from this checkout (`build: .`, `strut:local`) — for working on strut itself; docker-compose.gateway.yml builds it too
+
+### `docker-compose.launcher.yml`
+
+overlay: container mode (docs/agent-launcher.md "The launcher container"). `launcher`, a second container of strut's image and tag with Docker's socket, no network and `build/agent-launcher.js` as its command; the `agents` network, named `<project>-agents`, which the sandboxes and strut are on; the `launcher` volume both mount for the socket; `STRUT_API_KEY` required
 
 ### `deploy/index/`
 

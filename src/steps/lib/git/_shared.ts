@@ -24,6 +24,7 @@ import { existsSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { stepStart } from "../../../agent-launcher/runs.js";
 import type { StepContext } from "../../../core.js";
 import { SANDBOX_CACHE_DIR, withLock } from "../../../jobs.js";
 import { gitLocalOf, gitTokens, gitVia, machineLoginOf, shellCapability, type HttpCapability, type SecretsCapability, type ShellCapability, type ShellResult, type StrutCapabilities } from "../../../capabilities.js";
@@ -161,7 +162,8 @@ export function worktreeRoot(dataDir: string, runId: string): string {
 // ── the services a git step needs ─────────────────────────────────────────
 
 export function shellOf(ctx: GitCtx): ShellCapability {
-  return (ctx.services as Partial<StrutCapabilities> | undefined)?.shell ?? shellCapability();
+  const start = stepStart(ctx); // refuses in container mode without a sandbox
+  return (ctx.services as Partial<StrutCapabilities> | undefined)?.shell ?? shellCapability(start);
 }
 
 /** The deployment's data dir (`services.dataDir`, set by the standard

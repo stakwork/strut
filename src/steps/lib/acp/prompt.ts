@@ -8,7 +8,7 @@ import type { ArtifactsCapability } from "../../../capabilities.js";
 import { defineStep, type StepContext } from "../../../core.js";
 import { isImageType, listedFileSchema, loadListedFiles, loadRunAttachments, type ListedFile } from "../../../ai/attachments.js";
 import { encodeId, idProblem, threadAttachments, type SessionsCapability } from "../../../session-store.js";
-import { startLocal } from "../../../shell.js";
+import { stepStart } from "../../../agent-launcher/runs.js";
 import { grantTools, schemaAnswerTool, wrapToolsWithEmit } from "../../../agent-tools.js";
 import type { LlmGrant, LlmGrants } from "../../../llm.js";
 import type { TurnDoor, TurnDoorsCapability } from "../../../turn-doors.js";
@@ -495,10 +495,9 @@ export default defineStep({
     // Started the run's way (`ctx.startProgram`, src/shell.ts), with the
     // shell basics plus the step's own env: never the server's (STRUT_* keys,
     // provider keys).
-    const start = ctx.startProgram ?? startLocal;
     let agent;
     try {
-      agent = start({ cmd, args, cwd: cfg.cwd, ...(env ? { env } : {}), stdin: true });
+      agent = stepStart(ctx)({ cmd, args, cwd: cfg.cwd, ...(env ? { env } : {}), stdin: true });
     } catch (e) {
       await release();
       throw e;
