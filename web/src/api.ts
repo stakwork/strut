@@ -1376,6 +1376,20 @@ export const getJob = (id: string, opts: { nodes?: boolean; limit?: number } = {
 export const getJobUrls = (id: string) =>
   fetchJSON<{ job: string; urls: Record<string, string> }>(`/jobs/${encodeURIComponent(id)}/urls`);
 
+/** `GET /link-preview`: safe metadata and frameability for a web URL opened in
+ *  the app side panel. */
+export interface LinkPreviewResponse {
+  url: string;
+  host: string;
+  title: string | null;
+  description: string | null;
+  favicon: string | null;
+  frameable: boolean;
+}
+
+export const getLinkPreview = (url: string) =>
+  fetchJSON<LinkPreviewResponse>(`/link-preview?url=${encodeURIComponent(url)}`);
+
 /** A stored model message, as a transcript endpoint serves it. */
 export interface StoredMessage {
   role: string;

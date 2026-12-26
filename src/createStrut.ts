@@ -1,4 +1,5 @@
 import { exportBundle, importBundle, parseBundle } from "./workflow-bundle.js";
+import { fetchLinkPreview } from "./link-preview.js";
 import { Hono, type Context } from "hono";
 import { logger } from "hono/logger";
 import type { DatabaseSync } from "node:sqlite";
@@ -3601,6 +3602,7 @@ export async function createStrut<TServices = unknown>(
     ["GET", /^\/artifacts\/[^/]+(?:\/.+)?$/],
     ["GET", /^\/jobs\/[^/]+\/files(?:\/.+)?$/],
     ["GET", /^\/jobs\/[^/]+\/urls$/],
+    ["GET", /^\/link-preview$/],
   ];
   const memberMay = (method: string, path: string) =>
     MEMBER_ROUTES.some(([m, re]) => (m === method || (m === "GET" && method === "HEAD")) && re.test(path));
@@ -9207,6 +9209,24 @@ export async function createStrut<TServices = unknown>(
     if (at instanceof Response) return at;
     const rec = await readJobRecord(at.root);
     return c.json({ job: at.id, urls: holdUrls(rec?.holds ?? []) });
+  });
+
+  // Safe link preview (host, title, description, favicon, frameability) for
+  // web URLs opened in the app side panel. SSRF-guarded and cached in memory.
+  app.get("/link-preview", async (c) => {
+    const raw = c.req.query("url");
+    if (!raw) return c.json({ error: "Missing url" }, 400);
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      return c.json({ error: "Invalid url" }, 400);
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return c.json({ error: "Only http(s) URLs are supported" }, 400);
+    }
+    const pageOrigin = c.req.header("origin") || undefined;
+    return c.json(await fetchLinkPreview(parsed.href, pageOrigin ? { pageOrigin } : {}));
   });
 
   app.get("/jobs/:id/files", async (c) => {
