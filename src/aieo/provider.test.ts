@@ -95,7 +95,7 @@ const tests: TestCase[] = [
     }),
   ),
   {
-    label: 'thinkingSpeed:"fast" + "opus" → no thinking param, effort:"low" (the alias is Opus 5.5)',
+    label: 'thinkingSpeed:"fast" + "opus" → no thinking param, effort:"low" (the alias is Opus 5.6)',
     provider: "anthropic",
     thinkingSpeed: "fast",
     modelName: "opus",
