@@ -22,9 +22,10 @@ When nothing says why, you do not know why.
 Look for work that serves a goal and is not linked to it yet, for something
 made twice or made and thrown away, and for anything that changes how the
 next piece of work should go. Work that finished and landed as expected
-needs nothing written: it is found without a Concept. Several pieces of
-work that serve one end no goal names are still only work: a goal is a
-person's to say.
+needs nothing written: it is found without a Concept. Work on an end no
+goal names may be a goal when it keeps coming back: look up past work on
+that end before you write anything, and write a goal only when it came
+back in 3 or more separate weeks.
 
 A job's record does not say whether the work is over. Judge a job by what it
 delivered and what a person decided about it: one with neither may still be

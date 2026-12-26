@@ -69,6 +69,7 @@ import type { RunEvent, RunStatus, RunSummary } from "./core.js";
 import { JOB_WORKFLOW } from "./job-seed.js";
 import { ORCHESTRATOR_WORKFLOW } from "./orchestrator-seed.js";
 import type { RunStore } from "./store.js";
+import { typeValue } from "./graph/strut-schemas.js";
 import { conceptsOpenedIn, type Verifier } from "./verify.js";
 
 /** The workflow every claim written here is checked by. */
@@ -94,6 +95,7 @@ export const COMPARE_WORKS = 10;
 
 const CONCEPT = "Concept";
 const PARENT_OF = "PARENT_OF";
+const ABOUT = "ABOUT";
 
 /** The door's author: an AI, at a door that keeps the Concept tree. */
 const TENDER: ClaimActor = { publisher: "ai", scoped: false, concepts: true };
@@ -123,8 +125,91 @@ export interface KnowledgePage {
   parents: string[];
   /** The pages under it: what an agent that read this page is shown to
    *  choose from, before it opens one. */
-  children: Array<{ name: string; description?: string; has_claims?: true }>;
+  children: Array<{ name: string; description?: string; has_claims?: true; work?: KnowledgeWork }>;
   claims: KnowledgeClaim[];
+  /** What it links to over time (`workOf`); absent when it links nothing. */
+  work?: KnowledgeWork;
+}
+
+/**
+ * What a Concept links to with `ABOUT` (the jobs, deliverables and apps it is
+ * about), over time: how many records, of which types, and the days and
+ * separate calendar weeks they fall in. Each record is dated by its own time
+ * (a job's start, an artifact's creation), never by when it was linked: links
+ * are made in bursts. What a tender reads to see how long a topic has been
+ * worked on, without opening every link.
+ */
+export interface KnowledgeWork {
+  records: number;
+  /** Records by node type, e.g. { StrutJob: 32, StrutArtifact: 6 }. */
+  kinds: Record<string, number>;
+  /** The first and the last record's day (UTC, YYYY-MM-DD); absent when none is dated. */
+  first?: string;
+  last?: string;
+  /** How many separate calendar weeks (Monday to Sunday, UTC) the dates fall in. */
+  weeks: number;
+}
+
+/** The fields a record's own time is read from, first that holds: a job's or
+ *  a run's start, a version's publish, else when the node was made. */
+const WORK_TIMES = ["started_at", "published_at", "created_at"] as const;
+
+const DAY_MS = 86_400_000;
+
+/** A stored time as epoch ms: a number (seconds below 10^11, as strut's own
+ *  times; ms above, as its stamps) or a date string; undefined when it is neither. */
+function epochMs(v: unknown): number | undefined {
+  const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? (Number.isFinite(Number(v)) ? Number(v) : Date.parse(v)) : Number.NaN;
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return n < 1e11 ? n * 1000 : n;
+}
+
+/** Pure: the work of a Concept from the records it links to, each with its
+ *  type and the times `WORK_TIMES` names; undefined when there are none. */
+export function workOf(records: ReadonlyArray<{ type?: string; at?: Record<string, unknown> }>): KnowledgeWork | undefined {
+  if (!records.length) return undefined;
+  const kinds: Record<string, number> = {};
+  const days: number[] = [];
+  for (const r of records) {
+    const type = r.type ?? "Thing";
+    kinds[type] = (kinds[type] ?? 0) + 1;
+    const ms = WORK_TIMES.map((f) => epochMs(r.at?.[f])).find((t) => t !== undefined);
+    if (ms !== undefined) days.push(Math.floor(ms / DAY_MS));
+  }
+  // 1970-01-01 was a Thursday: day + 3 counts weeks from a Monday.
+  const weeks = new Set(days.map((d) => Math.floor((d + 3) / 7))).size;
+  const iso = (day: number) => new Date(day * DAY_MS).toISOString().slice(0, 10);
+  return {
+    records: records.length,
+    kinds,
+    ...(days.length ? { first: iso(Math.min(...days)), last: iso(Math.max(...days)) } : {}),
+    weeks,
+  };
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** A node type as a reader says it, counted: StrutJob → "job(s)", PullRequest → "pull request(s)". */
+function kindWords(type: string, n: number): string {
+  const words = type.replace(/^Strut(?=[A-Z])/, "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
+  return `${n} ${words}${n === 1 ? "" : "s"}`;
+}
+
+/** Pure: `work` as one line, e.g. "Linked to 41 records (32 jobs, 6 artifacts,
+ *  3 apps) in 11 separate weeks, 2 Oct – 24 Dec." */
+export function renderWork(w: KnowledgeWork): string {
+  const kinds = Object.entries(w.kinds)
+    .sort(([a, x], [b, y]) => y - x || a.localeCompare(b))
+    .map(([t, n]) => kindWords(t, n))
+    .join(", ");
+  const head = `Linked to ${w.records} record${w.records === 1 ? "" : "s"} (${kinds})`;
+  if (!w.first || !w.last) return `${head}.`;
+  const [fy, fm, fd] = w.first.split("-").map(Number) as [number, number, number];
+  const [ly, lm, ld] = w.last.split("-").map(Number) as [number, number, number];
+  const day = (y: number, m: number, d: number, year: boolean) => `${d} ${MONTHS[m - 1]}${year ? ` ${y}` : ""}`;
+  const years = fy !== ly;
+  const span = w.first === w.last ? day(ly, lm, ld, false) : `${day(fy, fm, fd, years)} – ${day(ly, lm, ld, years)}`;
+  return `${head} in ${w.weeks === 1 ? "1 week" : `${w.weeks} separate weeks`}, ${span}.`;
 }
 
 /** A Concept that carries claims, with them (`claims`). */
@@ -619,8 +704,9 @@ export function renderKnowledgePage(p: KnowledgePage): string {
     "docs:",
     ...(p.docs || "(empty)").split("\n").map((l) => `  | ${l}`),
     ...(p.docs_truncated ? ["  | […cut]"] : []),
+    ...(p.work ? [`work: ${renderWork(p.work)}`] : []),
     p.children.length ? "Concepts under it:" : "Concepts under it: none",
-    ...p.children.map((c) => `  - ${c.name}${c.description ? ` — ${c.description}` : ""}${c.has_claims ? " [has claims]" : ""}`),
+    ...p.children.map((c) => `  - ${c.name}${c.description ? ` — ${c.description}` : ""}${c.has_claims ? " [has claims]" : ""}${c.work ? ` · ${renderWork(c.work)}` : ""}`),
     p.claims.length ? "claims on it:" : "claims on it: none",
     ...p.claims.map((c) => `  - ${c.id} [${c.status}] "${c.text}"${c.latest?.content ? ` — latest: ${c.latest.content}` : ""}`),
   ].join("\n");
@@ -690,7 +776,7 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
       const [children, parents, claimed, held] = await Promise.all([
         graph.query(
           `MATCH ${d.node("p", CONCEPT, { ref_id: "$ref" })}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT)}
-           WHERE ${d.edgeLive("r")} AND ${d.live("c")}${cut.node("c")}${cut.edge("r")} RETURN c.name AS name, c.description AS description`,
+           WHERE ${d.edgeLive("r")} AND ${d.live("c")}${cut.node("c")}${cut.edge("r")} RETURN c.ref_id AS ref, c.name AS name, c.description AS description`,
           { ref, ...cut.params },
         ),
         graph.query(
@@ -704,6 +790,22 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
           : claims.listClaims(subject, where).then((listed) => ("ok" in listed ? listed.claims.map(claimOf) : [])),
       ]);
       const has = new Set(claimed);
+      // What the page and each page under it link to, each record with its own times.
+      const linked = new Map<string, Map<string, { type?: string; at?: Record<string, unknown> }>>();
+      for (const r of await graph.query(
+        `MATCH ${d.node("c", CONCEPT)}-[r:\`${ABOUT}\`]->(t)
+         WHERE c.ref_id IN $refs AND ${d.edgeLive("r")} AND ${d.live("t")}${cut.node("t")}${cut.edge("r")}
+         RETURN c.ref_id AS concept, t.ref_id AS ref, ${d.typeOf("t")} AS type, ${d.project("t", WORK_TIMES)} AS at`,
+        { refs: [ref, ...children.map((r) => String(r["ref"]))], ...cut.params },
+      )) {
+        const of = linked.get(String(r["concept"])) ?? new Map();
+        of.set(String(r["ref"]), { type: typeValue(r["type"]), at: isRecord(r["at"]) ? r["at"] : undefined });
+        linked.set(String(r["concept"]), of);
+      }
+      const work = (concept: string) => {
+        const w = workOf([...(linked.get(concept)?.values() ?? [])]);
+        return w ? { work: w } : {};
+      };
       const docs = text(node["docs"]) ?? "";
       const description = text(node["description"]);
       return {
@@ -717,10 +819,11 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
           .map((r) => {
             const child = String(r["name"]);
             const line = text(r["description"]);
-            return { name: child, ...(line ? { description: line } : {}), ...(has.has(child) ? { has_claims: true as const } : {}) };
+            return { name: child, ...(line ? { description: line } : {}), ...(has.has(child) ? { has_claims: true as const } : {}), ...work(String(r["ref"])) };
           })
           .sort((a, b) => a.name.localeCompare(b.name)),
         claims: held,
+        ...work(ref),
       };
     },
 

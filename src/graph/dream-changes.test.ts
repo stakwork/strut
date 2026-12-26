@@ -17,7 +17,7 @@ import { registerTypes } from "../apps/graph-types.js";
 import { conceptFiles, hostConcepts, MEMORY_CONCEPTS, ORGANIZATION_CONCEPTS, SHIPPED_CONCEPTS, STRUT_CONCEPTS, seedConcepts } from "../concept-seed.js";
 import type { PackageHome } from "../packages/installed.js";
 import { createConceptSources } from "../concept-sources.js";
-import { createKnowledge, USED_TURNS_SCAN, type KnowledgeCapability, type KnowledgeDeps } from "../knowledge.js";
+import { createKnowledge, renderKnowledgePage, USED_TURNS_SCAN, type KnowledgeCapability, type KnowledgeDeps } from "../knowledge.js";
 import type { JobView } from "../job-index.js";
 import type { PrChecksCapability, PrState } from "../pr-checks.js";
 import { runWorkflow } from "../runner.js";
@@ -65,7 +65,9 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     b.schemas.invalidate();
     dir = await mkdtemp(join(tmpdir(), "strut-dream-changes-"));
     store = new MemoryRunStore();
-    knowledge = createKnowledge({ graph: b, store, claims: {}, verifier: {} } as unknown as KnowledgeDeps);
+    // No claims layer: a page reads with none on it.
+    const claims = { reader: { claimedSubjects: async () => [] }, listClaims: async () => ({ ok: true, claims: [] }) };
+    knowledge = createKnowledge({ graph: b, store, claims, verifier: {} } as unknown as KnowledgeDeps);
     mock.timers.enable({ apis: ["Date"], now: T0 - 2 * DAY });
     refs = {};
     for (const o of await seedConcepts(b, [STRUT_CONCEPTS, ORGANIZATION_CONCEPTS, MEMORY_CONCEPTS])) refs[o.name] = o.ref_id!;
@@ -678,6 +680,103 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     const again = (await b.reader.getNode(refs["Checkout"]!))!.properties;
     assert.deepEqual([again["docs"], again["description"], await aboutOf("Checkout")], ["Checkout.", "about Checkout", [refs["j1"]]]);
     assert.deepEqual((await knowledge.tree("Sell online"))!.map((c) => c.name), ["Sell online", "Checkout"]);
+  });
+
+  it("a page shows the work it links to over time, by each record's own date: how many, of which kinds, and in how many separate weeks", async () => {
+    const day = (d: number, h = 12) => Date.UTC(2026, 11, d, h) / 1000;
+    // Tuesday 1 Dec and the Sunday after are one week; Monday 7 Dec starts the next; Monday 21 Dec a third.
+    await job("j1", "First", { started_at: day(1) });
+    await job("j2", "Second", { started_at: day(6, 23) });
+    await job("j3", "Third", { started_at: day(7, 1) });
+    await job("j4", "Fourth", { started_at: day(21) });
+    at(8 * DAY); // an artifact is dated by when it was made: Wednesday 9 Dec, the second week
+    await add("a1", "StrutArtifact", { job_id: "j3", artifact_id: "pr", kind: "pull_request", title: "The pull request" });
+    await page("Sell online", "Goals", 23 * DAY);
+    await page("Checkout", "Sell online", 23 * DAY);
+    // Linked all at once, on the 24th: a burst of links says nothing of when the work was done.
+    for (const r of ["j1", "j2", "j3", "j4", "a1"]) await link("Sell online", "ABOUT", r);
+    await link("Checkout", "ABOUT", "j4");
+
+    const sell = (await knowledge.page("Sell online"))!;
+    assert.deepEqual(sell.work, { records: 5, kinds: { StrutJob: 4, StrutArtifact: 1 }, first: "2026-12-01", last: "2026-12-21", weeks: 3 });
+    assert.deepEqual(sell.children.map((c) => [c.name, c.work]), [["Checkout", { records: 1, kinds: { StrutJob: 1 }, first: "2026-12-21", last: "2026-12-21", weeks: 1 }]]);
+    const goals = (await knowledge.page("Goals"))!;
+    assert.equal(goals.work, undefined, "a page that links nothing has none");
+    assert.equal(goals.children.find((c) => c.name === "Sell online")!.work!.weeks, 3, "and each page it lists shows its own");
+    const text = renderKnowledgePage(sell);
+    assert.match(text, /\nwork: Linked to 5 records \(4 jobs, 1 artifact\) in 3 separate weeks, 1 Dec – 21 Dec\.\n/);
+    assert.match(text, /\n {2}- Checkout — about Checkout · Linked to 1 record \(1 job\) in 1 week, 21 Dec\.\n/);
+    assert.doesNotMatch(renderKnowledgePage(goals), /\nwork:/);
+
+    // A record deleted since is no work of the page's.
+    await b.nodes.deleteNode(refs["j4"]!);
+    assert.deepEqual((await knowledge.page("Sell online"))!.work, { records: 4, kinds: { StrutJob: 3, StrutArtifact: 1 }, first: "2026-12-01", last: "2026-12-09", weeks: 2 });
+  });
+
+  it("the dream MOVES a page of its own tree, with what is under it, its links kept: never a page from git, a root, under itself, or out of its tree", async () => {
+    await job("j1", "First");
+    await page("Sell online", "Goals");
+    await page("Payments", "Goals");
+    await page("Checkout", "Sell online");
+    await page("Card fees", "Checkout");
+    await page("Refunds", "Sell online");
+    await link("Payments", "PARENT_OF", "Refunds");
+    await link("Checkout", "ABOUT", "j1");
+    await elsewhere();
+    handed(await read());
+    const move = async (target: string, from: string, to: string, ctx = ctxOf()) => {
+      const cfg = addPage.input.parse({ source_ref_id: refs[to] ?? to, edge_type: "PARENT_OF", target_ref_id: refs[target] ?? target, from: refs[from] ?? from });
+      const gated = (await addPage.answerGated!(cfg, ctx)) as Record<string, any> | undefined;
+      const out = (await addPage.run(cfg, ctx)) as Record<string, any>;
+      if (out["status"] === "refused") assert.deepEqual(gated, out, "a reviewed tree refuses it before anyone is asked");
+      else assert.equal(gated, undefined, "and proposes one it may make");
+      return out;
+    };
+    const under = async (name: string) => (await knowledge.tree(name))!.map((c) => c.name).sort();
+    const parents = async (name: string) => (await knowledge.page(name))!.parents;
+
+    // A page made here moves, and everything under it moves with it; what it is about stays with it.
+    const card = await addPage.describe!(addPage.input.parse({ source_ref_id: refs["Payments"], edge_type: "PARENT_OF", target_ref_id: refs["Checkout"], from: refs["Sell online"] }) as never, ctxOf());
+    assert.equal(card!.title, "Move Checkout under Payments");
+    const moved = await move("Checkout", "Sell online", "Payments");
+    assert.deepEqual([moved["status"], moved["from_ref_id"], moved["to_ref_id"]], ["Success", refs["Sell online"], refs["Payments"]], JSON.stringify(moved));
+    assert.deepEqual([await under("Sell online"), await under("Payments"), await parents("Checkout")], [["Refunds", "Sell online"], ["Card fees", "Checkout", "Payments", "Refunds"], ["Payments"]]);
+    assert.deepEqual(await aboutOf("Checkout"), [refs["j1"]]);
+
+    // Where the new parent lists it already, only the old listing goes: also a parent outside the tree, the one place a dream's move leaves it.
+    assert.equal((await move("Refunds", "Sell online", "Payments"))["status"], "Success");
+    assert.deepEqual(await parents("Refunds"), ["Payments"]);
+    assert.equal((await move("Shared", "Goals", "Cooking"))["status"], "Success");
+    assert.deepEqual(await parents("Shared"), ["Cooking"]);
+
+    const before = await under("Organization");
+    for (const [target, from, to, why] of [
+      ["Goals", "Organization", "Payments", /the text of Goals comes from git/],
+      ["Organization", "Goals", "Payments", /comes from git/],
+      ["Checkout", "Payments", "Card fees", /Card fees is under Checkout: a Concept is never moved under itself/],
+      ["Checkout", "Payments", "Checkout", /Checkout is never moved under itself/],
+      ["Checkout", "Sell online", "Goals", /Checkout is not listed under Sell online/],
+      ["Bread", "Cooking", "Goals", /Bread is not in the tree you tend, the Concepts under Organization/],
+      ["Checkout", "Payments", "Cooking", /Cooking is not in the tree you tend, the Concepts under Organization/],
+      ["Cooking", "Goals", "Payments", /Cooking is a root: it is listed under no Concept/],
+    ] as const) {
+      const out = await move(target, from, to);
+      assert.deepEqual([out["status"], /^Nothing (moved|written): /.test(out["note"])], ["refused", true], JSON.stringify([target, out]));
+      assert.match(out["note"], why);
+    }
+    const shape = (await addPage.run(addPage.input.parse({ source_ref_id: refs["Payments"], edge_type: "PARENT_OF", target_type: "Concept", target_data: { name: "New" }, from: refs["Goals"] }), ctxOf())) as Record<string, any>;
+    assert.match(shape["note"], /^Nothing moved: `from` moves an existing Concept/);
+    // A dream given another root tends that tree alone.
+    handed(await read(), "Cooking");
+    assert.match((await move("Checkout", "Payments", "Sell online"))["note"], /Checkout is not in the tree you tend, the Concepts under Cooking/);
+    assert.deepEqual(await under("Organization"), before, "nothing moved");
+
+    // Anyone else's move (an accepted card) is not held to a tree; the rest holds.
+    const orchestrator = ctxOf({ runId: "c", workflow: "orchestrator" });
+    assert.match((await move("Cooking", "Goals", "Payments", orchestrator))["note"], /Cooking is a root/);
+    assert.match((await move("Goals", "Organization", "Payments", orchestrator))["note"], /comes from git/);
+    assert.equal((await move("Bread", "Cooking", "Payments", orchestrator))["status"], "Success");
+    assert.deepEqual(await parents("Bread"), ["Payments"]);
   });
 
   it("on a branch, a page whose name on main comes from git is not the dream's to delete either", async () => {

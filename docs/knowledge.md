@@ -343,10 +343,11 @@ index. A change in this area updates this file, not AGENTS.md.
   (the pages under the tree's root, never the root itself — a root is a
   short page that stays as it is, ruled 2026-11-13: the page it belongs
   on; reworded and put first when the work opened the page and still went
-  wrong; the description when the page was never opened; a page directly
-  under the root, its description saying when it applies, when it applies
-  on almost every turn; `stuck`, for a person, when the page already says
-  it plainly) — and one page
+  wrong; the description when the page was never opened; `stuck`, for a
+  person, when the page already says it plainly; and, ruled 2026-12-24, a
+  rule under the goal whose work it came from, nothing for a rule no goal
+  owns, and nothing added or listed directly under the root, however often
+  it is used) — and one page
   under it per KIND of source holds what that source is, what to look for
   in it and which run a person's words there are about; the first,
   `Assistant Conversations`, is the material `dream/turns` hands over, and
@@ -483,14 +484,22 @@ index. A change in this area updates this file, not AGENTS.md.
   call naming another is refused before anyone is asked; else the page is
   written and `about_failed` says which was not linked. `Dream` says what an
   event and a goal are, and each goes on a page under `Recent Events` or
-  `Goals` where the tree has one. **A goal is a person's to say** (ruled
-  2026-12-24): the dream writes one only when a person says what the work is
-  for, never from pieces of work that seem to serve one end, since an hour's
-  material shows it a feature and the first dreams of a server wrote a goal
-  per feature. What one piece of work could finish is work under a goal; a
-  goal links its work and never retells how it stands, which is on the
-  record and goes stale anywhere else; one that is a single piece of work
-  goes. No count is fixed, in the pages or in a step: a small team names a
+  `Goals` where the tree has one. **A goal never retells how its work
+  stands** (said first on the page, since the first dreams of a server
+  broke it): it links its work, whose record says how it stands and goes
+  stale anywhere else. **A goal is an end a person named, or one that work
+  came back to in 3 or more separate weeks** (ruled 2026-12-24, after a
+  first rule that only a person names one left weeks of package work with
+  no goal). An hour's material shows a feature, so before writing anything
+  on a topic no goal covers the dream searches past work on it
+  (`graph/graph-search`, `job/list`) and counts the weeks its Concepts'
+  links fall in (`work` on `knowledge/page`); what barely comes back gets
+  nothing, and is looked up again next time. A goal found from the work
+  says "Found from the work, not yet named by a person" until someone names
+  it. What one piece of work could finish is work under a goal; one that is
+  a single piece of work goes. An event is a breakage, a decision, a change
+  of direction or a mistake caught, and comes out 30 days after it
+  happened, once its lesson is kept where it belongs. No count is fixed, in the pages or in a step: a small team names a
   few and a large one dozens. What should stay private is not sent to the
   graph: the dream has no rule of its own about it.
 
@@ -518,6 +527,30 @@ index. A change in this area updates this file, not AGENTS.md.
   its text when none is given. On a LadybugDB file `graph/restore-node` does
   it too. The text is also in the history, where there is one.
 
+  **The dream looks back, and moves a page** (2026-12-24, the plan "The
+  dream sorts what it learns into the right place", item `tools`). It reads
+  an hour at a time, so it may also call `graph/graph-search` and `job/list`
+  (`params.tools`): past jobs, what they delivered (pull requests among it)
+  and apps on a topic, at any age. `knowledge/page` gives the page, and each
+  page it lists, its `work`: what it links to with `ABOUT`, as `{ records,
+  kinds: { <node type>: n }, first, last, weeks }`, each record dated by its
+  own time (a job's start, a version's publish, else when the node was made;
+  never when it was linked, since links come in bursts), `weeks` the
+  separate calendar weeks (Monday to Sunday, UTC) those dates fall in;
+  absent when it links nothing. The text form renders it as one line
+  ("Linked to 5 records (4 jobs, 1 artifact) in 3 separate weeks, 1 Dec –
+  21 Dec."; `workOf`, `renderWork`). `knowledge/add-page` takes `from`:
+  with `target_ref_id` (the page) and `source_ref_id` (the new parent) it
+  MOVES the page from the parent it is listed under now, through
+  `graph/move-node`, everything under it with it, its claims and links kept,
+  and the history records it under the run as any `PARENT_OF` write. Where
+  the new parent lists it already, only the listing under `from` goes.
+  Refused (`moveRefused`, knowledge/_tree.ts), before any card: a page from
+  git (as any call naming one), a root, a move under itself, and, for a
+  dream, a page, its old parent or its new one outside the tree it tends —
+  but for a new parent that lists the page already (a page a person put
+  elsewhere and the dream listed at its root too loses only that listing).
+
   `Dream` says when a page goes: what it says no longer holds, or another
   says all of it. What a person asked for stays until a person says
   otherwise, and that no turn used a page is no reason.
@@ -532,8 +565,12 @@ index. A change in this area updates this file, not AGENTS.md.
   `orchestrator` and of `job`; `cut` when there were more). It never says a
   page went unused: a root's own children are read without being opened,
   other workflows open pages too, and a busy server has more turns than are
-  read. `Dream` says what to do with it: a page used on almost every turn
-  goes directly under the root.
+  read. `Dream` says what to do with it: look over what sits directly under
+  the root and under `Goals`, and move (`from` on `knowledge/add-page`) or
+  take out what its rules say is misplaced. Use only says which goals are
+  still worked on: it never puts a page directly under the root (until
+  2026-12-24 one used on almost every turn went there, which is how two
+  pages a person made under other Concepts reached the top).
 
   **What it costs** (measured 2026-12-23 on a LadybugDB file with real models,
   two runs each). An hour in which nothing happened calls no model: nothing,
@@ -1177,8 +1214,9 @@ index. A change in this area updates this file, not AGENTS.md.
   at the head of the TURN's prompt, and
   only when it changed (`tags: { memory }`), never in the
   system prompt: a conversation lasts for days, and until 2026-12-22 it kept
-  the `Personal` its first turn read. So a lesson for almost every turn is a
-  Concept directly under the root, whose line is always there. The run
+  the `Personal` its first turn read. So what sits directly under the root
+  is seen on every turn, and only `Goals` and `Recent Events` sit there: a
+  rule goes under the goal it serves (`Organization`, 2026-12-24). The run
   opened the root at a version, sent again or not, so a claim on it judges
   every turn, a continued conversation's too. A server's memory is its own:
   neither what going public brings along (`src/public-view.ts`) nor what a
@@ -1533,7 +1571,7 @@ trials and tests (plans/claim-trials.md; "Trials and tests" above): `createTrial
 
 ### `src/knowledge.ts`
 
-the KNOWLEDGE door: what a workflow that tends the Concept tree works through (the `dream`), and no workflow of ordinary work holds. `createKnowledge({ graph, claims, verifier, store })` → `ctx.services.knowledge`, set by createStrut wherever the claims layer is on: `page(name)` (one Concept as a TENDER reads it — docs cut at 6,000, parents, the pages under it with whether each carries claims, its claims with their computed status; no version is recorded, so tending is never an observation), `claims()` (every Concept carrying claims, with them, by name: what the Knowledge app scans for the refuted ones), `opened(workflow, runId)` (the pages a run opened, off its log: `conceptsOpenedIn`, verify.ts; null when the log cannot say), `used({ since, until })` (which Concepts the assistant's and its jobs' turns used, picked for the turn or opened in it, and in how many: `conceptsUsedIn` over the logs) and `tree(root)` (every Concept of a tree with its parents, how many it lists and when it last changed), what the dream promotes and prunes by, `addClaim({ concept, text })` (written at once through a door that sets `ClaimActor.concepts`, stamped `ai`, with the STANDARD check — `conceptCheckSpec`: a `subflow` to the `concept-check` system workflow handed the root run of each work that opened the page (the work itself on its bag, src/work.ts); the same sentence already on the page is that claim; at most `KNOWLEDGE_CLAIMS_PER_RUN`, 10, a run; a sentence holding `{{` refused, since it goes into the check's config) and `addEvidence` (what a PERSON said about a run's work, asserted, through `verifier.addEvidence`: only about a run that opened the claim's page, on that run's branch). `compare({ branch, concept?, tree?, works? })`: main against a Concept branch over the same claims (plans/concept-evals.md item d) — each claim's status, verdicts on the current page and works on each side (`reader.compareFor`), `changed`, an `outcome` per claim (`outcomeOf`) and totals; refuses a branch `deps.branches` does not have. `onBranch(ns)`: the door a run on a branch has — the branch's pages, each claim's status on the branch, a claim added on main's page of the name (refused for a page the branch alone has), sharing main's per-run claim count. A tender never writes a check's config: what it reads is untrusted text, and a check is something strut runs. `cycles({ limit, tree })`: the dream's recent runs that read something, newest first, from the run store (`cycleOf` folds a summary — run, status, times, tree, source, `review`, turns, `changes` (the records it read), `more`, lessons with `said` or, when nobody said it, `happened`, a `claim` unless nothing is asked of later work, and `change` (`proposed` on runs from before review was a switch), `stuck`, error — and leaves out a quiet or parked run; at most 200 runs looked through). Changing a Concept is not here: the workflow's own graph steps change it, and where the tree is reviewed its `approve:` makes each change a proposal
+the KNOWLEDGE door: what a workflow that tends the Concept tree works through (the `dream`), and no workflow of ordinary work holds. `createKnowledge({ graph, claims, verifier, store })` → `ctx.services.knowledge`, set by createStrut wherever the claims layer is on: `page(name)` (one Concept as a TENDER reads it — docs cut at 6,000, parents, the pages under it with whether each carries claims, its claims with their computed status; no version is recorded, so tending is never an observation), `claims()` (every Concept carrying claims, with them, by name: what the Knowledge app scans for the refuted ones), `opened(workflow, runId)` (the pages a run opened, off its log: `conceptsOpenedIn`, verify.ts; null when the log cannot say), `used({ since, until })` (which Concepts the assistant's and its jobs' turns used, picked for the turn or opened in it, and in how many: `conceptsUsedIn` over the logs) and `tree(root)` (every Concept of a tree with its parents, how many it lists and when it last changed), what the dream's daily look over the tree reads, `addClaim({ concept, text })` (written at once through a door that sets `ClaimActor.concepts`, stamped `ai`, with the STANDARD check — `conceptCheckSpec`: a `subflow` to the `concept-check` system workflow handed the root run of each work that opened the page (the work itself on its bag, src/work.ts); the same sentence already on the page is that claim; at most `KNOWLEDGE_CLAIMS_PER_RUN`, 10, a run; a sentence holding `{{` refused, since it goes into the check's config) and `addEvidence` (what a PERSON said about a run's work, asserted, through `verifier.addEvidence`: only about a run that opened the claim's page, on that run's branch). `compare({ branch, concept?, tree?, works? })`: main against a Concept branch over the same claims (plans/concept-evals.md item d) — each claim's status, verdicts on the current page and works on each side (`reader.compareFor`), `changed`, an `outcome` per claim (`outcomeOf`) and totals; refuses a branch `deps.branches` does not have. `onBranch(ns)`: the door a run on a branch has — the branch's pages, each claim's status on the branch, a claim added on main's page of the name (refused for a page the branch alone has), sharing main's per-run claim count. A tender never writes a check's config: what it reads is untrusted text, and a check is something strut runs. `cycles({ limit, tree })`: the dream's recent runs that read something, newest first, from the run store (`cycleOf` folds a summary — run, status, times, tree, source, `review`, turns, `changes` (the records it read), `more`, lessons with `said` or, when nobody said it, `happened`, a `claim` unless nothing is asked of later work, and `change` (`proposed` on runs from before review was a switch), `stuck`, error — and leaves out a quiet or parked run; at most 200 runs looked through). Changing a Concept is not here: the workflow's own graph steps change it, and where the tree is reviewed its `approve:` makes each change a proposal
 
 ### `src/branches.ts`
 

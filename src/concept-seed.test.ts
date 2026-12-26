@@ -367,9 +367,14 @@ describe("concept files (pure)", () => {
     assert.ok(dream.description && dream.docs?.includes("PARENT_OF"), "says its children are the sources");
     // What holds for any source: the posture, what a lesson is, the three things, where a lesson goes.
     for (const must of ["You tend a tree of Concepts", "## What is a lesson", "THE CLAIM.", "WHAT WAS SAID.", "THE CHANGE.", "## Where a lesson goes", "stuck", "Never\nrewrite a Concept"]) assert.ok(dream.docs!.includes(must), must);
-    // A root is never edited, only the pages under it (ruled 2026-11-13): a lesson for almost every turn is a page
-    // directly under the root, whose description the assistant always sees in the root's list.
-    assert.ok(dream.docs!.includes("never the root itself") && dream.docs!.includes("a Concept directly under the\n  root"), dream.docs);
+    // A root is never edited, only the pages under it (ruled 2026-11-13), and nothing is added or listed directly
+    // under it, however often it is used (2026-12-24: the first dreams of a server put a dozen small rules at the
+    // top, which every conversation and job is shown): a rule goes under the goal whose work it came from.
+    assert.ok(dream.docs!.includes("never the root itself"), dream.docs);
+    assert.match(dream.docs!, /Nothing is added or listed directly under the root, however often it is\s+used/);
+    assert.match(dream.docs!, /A rule goes under the goal whose work it came from/);
+    assert.match(dream.docs!, /A rule no goal owns gets nothing: no Concept, no claim\./);
+    assert.doesNotMatch(dream.docs!, /a Concept directly under the\s+root/);
     assert.doesNotMatch(dream.docs!, /docs of the tree's\s+root/);
     // The dream changes the tree itself; review is the tree's switch, said by the tool's answer (ruled 2026-11-13).
     assert.match(dream.docs!, /Make the smallest change[^]*make it now/);
@@ -397,20 +402,45 @@ describe("concept files (pure)", () => {
     assert.match(docs, /Where the tree has a `Recent Events` Concept/);
     assert.match(docs, /Where the tree has a `Goals`\s+Concept/);
     assert.match(docs, /A goal with no live work under it says so\s+on its own Concept, or is\s+folded into the goal it served/);
-    // A goal is a person's to say, never one piece of work, and it links its work without retelling it (2026-12-24:
-    // the first dreams of a server wrote a goal per feature, each with the state of a pull request that had moved on).
-    assert.match(docs, /Write\s+one only when a person says what the work is for: work alone never makes\s+one/);
-    assert.match(docs, /What one piece of work could finish\s+is work under a goal, not a goal/);
-    assert.match(docs, /never retell it: how it stands is on its own record/);
+    // A goal never retells how its work stands, said first since the first dreams of a server broke it (2026-12-24:
+    // each goal carried the state of a pull request that had moved on). It is an end a person named, or one work
+    // came back to in 3 or more separate weeks (ruled 2026-12-24: weeks of package work never made one), looked up
+    // in past work before anything is written, and never one piece of work.
+    const goalsAt = docs.indexOf("## Events and goals");
+    assert.ok(docs.slice(goalsAt).match(/^## Events and goals\s+A goal never says how a piece of work stands/), "the broken line first");
+    assert.match(docs, /Write one\s+only for an end a person named, or one that work came back to in 3 or more\s+separate weeks/);
+    assert.match(docs, /"Found from the work, not yet named by a person"/);
+    assert.match(docs, /What one piece of work could finish is work under a goal, not a\s+goal/);
+    assert.match(docs, /When\s+what you read fits no goal, search past work on its topic, months back,\s+before you write anything/);
+    assert.doesNotMatch(docs, /work alone never makes|a person's to say/);
     const goals = parseConceptFile("Goals.md", await readFile(join(MEMORY_CONCEPTS.dir, "Goals.md"), "utf-8"), MEMORY_CONCEPTS.prefix).docs!;
-    assert.match(goals, /A goal is what the people here say the work is for\. It outlasts any one\s+piece of work/);
+    assert.match(goals, /A goal is an end a person names, or one that work here came back to in 3 or\s+more separate weeks\. It outlasts any one piece of work/);
     assert.match(goals, /A goal links to the work under it and does not retell it/);
+    assert.match(goals, /"Found from the work, not yet\s+named by a person"/);
     assert.doesNotMatch(`${docs}\n${goals}`, /a handful|where it stands/, "no number of goals, and no state kept on one");
-    assert.match(docs, /used on almost every turn belongs\s+directly under the\s+root/);
+    // An event is a breakage, a decision, a change of direction or a mistake caught, and comes out after 30 days.
+    const events = parseConceptFile("Recent Events.md", await readFile(join(MEMORY_CONCEPTS.dir, "Recent Events.md"), "utf-8"), MEMORY_CONCEPTS.prefix).docs!;
+    for (const d of [docs, events]) assert.match(d, /30\s+days\s+after it\s+happened/);
+    assert.match(events, /An event is a breakage, a decision, a change of direction, or a mistake\s+caught/);
+    // Work that keeps coming back is a goal to look up, no longer "a person's to say"; the top of Organization holds
+    // Goals and Recent Events alone, and a rule goes under the goal it serves.
+    const finished = parseConceptFile("Finished Work.md", await readFile(join(STRUT_CONCEPTS.dir, "Finished Work.md"), "utf-8"), STRUT_CONCEPTS.prefix).docs!;
+    assert.match(finished, /look up past work on\s+that end before you write anything/);
+    assert.doesNotMatch(finished, /a person's to say/);
+    const org = parseConceptFile("Organization.md", await readFile(join(ORGANIZATION_CONCEPTS.dir, "Organization.md"), "utf-8"), ORGANIZATION_CONCEPTS.prefix).docs!;
+    assert.match(org, /It holds two Concepts and nothing else: `Goals`/);
+    assert.match(org, /A rule goes under the goal it\s+serves\. How a kind of work is done goes under `Job`/);
+    assert.doesNotMatch(org, /bears on almost\s+every request/);
+    // Use never puts a Concept at the top: once a day it only starts a look over the top and the goals.
+    assert.doesNotMatch(docs, /belongs\s+directly under the\s+root/);
+    assert.match(docs, /look over what sits directly under the root and\s+under `Goals`/);
+    assert.match(docs, /use never puts a Concept\s+directly under the root/);
     // When a Concept goes, and when it does not.
     assert.match(docs, /what is still true in it moves there first\. What a person asked for\s+stays until a person says otherwise/);
-    assert.match(docs, /its use says nothing of whether it is right, and is no reason for\s+it to go/);
-    assert.ok(docs.length < 6000, "a page read whole on every dream");
+    assert.match(docs, /its use says nothing of whether it is\s+right, and is no reason for\s+it to go/);
+    // Read whole on every dream (the workflow reads up to 12,000): it grew with placement, the goal test and the
+    // daily look (2026-12-24).
+    assert.ok(docs.length < 7000, "a page read whole on every dream");
   });
 
   it("ships a source page under Dream for each kind of record strut keeps: the types it is made of, and what to look for in them", async () => {
