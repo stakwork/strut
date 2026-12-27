@@ -41,7 +41,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { branchNamespace, type BranchesCapability } from "./branches.js";
 import { fileArtifactsCapability, type ArtifactsCapability } from "./capabilities.js";
 import type { CheckSpecInput, ClaimsAuthoring } from "./claims-authoring.js";
-import { caseSchema, type Case, type PageClaim } from "./claims-schemas.js";
+import { caseSchema, type Case, type CaseStart, type PageClaim } from "./claims-schemas.js";
 import { parseConceptFile, renderConceptPage, type ConceptFiles } from "./concept-seed.js";
 import { applyTextEdits, type TextEdit } from "./graph/text-edits.js";
 import type { ConceptSources, ProposedCheckout } from "./concept-sources.js";
@@ -341,7 +341,7 @@ export interface TrialsDeps {
   graph: GraphBackend;
   claims: ClaimsAuthoring;
   /** The pass over a sample's run: `subjects`, what it observed that carries claims, says whether it opened the page. */
-  verifier: { verifyRun(key: string, runId: string, opts?: { root?: string }): Promise<{ skipped?: string; subjects?: readonly SubjectRef[] }> };
+  verifier: { verifyRun(key: string, runId: string, opts?: { root?: string; services?: unknown }): Promise<{ skipped?: string; subjects?: readonly SubjectRef[] }> };
   /** `getRunEvents`: what a past job's first turn was launched with, to make a case of it,
    *  and the pages each trial run read, which its case learns. */
   store: Pick<RunStore, "getRunSummary"> & Partial<Pick<RunStore, "getRunEvents">>;
@@ -365,6 +365,13 @@ export interface TrialsDeps {
   /** Run a workflow to its end, as a trial; `job`: as that job's turn;
    *  `budgetJob`: spending that job's budget; `params`: param overrides. */
   run(workflow: string, input: unknown, o: { actor?: string; branch?: string; trial: RunTrial; job?: string; budgetJob?: string; params?: Record<string, unknown> }): Promise<RunResult>;
+  /** A case with `start` runs FRESH (specs/EVAL_SPEC.md §3): each sample in
+   *  a throwaway strut holding what it starts from and the case's workflow
+   *  as this server runs it (and those it reaches), made for it alone. Its
+   *  `run` keeps the run here (its work's runs, their causes and its job's
+   *  directory), its checks run there with its `services`, and `close`
+   *  drops it once the sample is judged. Without it such a case is not run. */
+  fresh?(c: { workflow: string; start: CaseStart }, o: { actor?: string }): Promise<{ run: TrialsDeps["run"]; services: unknown; close(): Promise<void> }>;
   /** A case whose workflow is one of `workflows` IS a job: each sample runs as a job of its own, and
    *  `close` lets the job go once the sample is judged (what it held, its directory, its record). */
   jobs?: { workflows: readonly string[]; close(id: string): Promise<void> };
@@ -384,7 +391,7 @@ const CHAT_PAGE_STEPS = ["knowledge/edit-page", "knowledge/add-page"] as const;
  *  into: the job's, to report what they showed (`spentOut`). */
 const REPORT_SHARE = 0.1;
 /** A case's `TestCase` id. */
-const caseIdOf = (c: Case): string => testCaseId(c.workflow, c.input, c.params, c.cut);
+const caseIdOf = (c: Case): string => testCaseId(c.workflow, c.input, c.params, c.cut, c.start);
 /** A case in a line, for the node's name: its `prompt` (a past job's case
  *  carries its kind and repositories beside it), else its one string, else
  *  its input as JSON. */
@@ -664,7 +671,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   /** The cases a claim is tested by, first written first, with their `TESTS` edges. */
   const linkedTo = (claim: string) => reader.testCasesFor(claim, { includeSealed: true });
   const casesOf = async (claim: string): Promise<TestCase[]> =>
-    (await linkedTo(claim)).map(({ id, workflow, input, params, cut, pages, read }) => ({ id, workflow, input, ...(params ? { params } : {}), ...(cut ? { cut } : {}), ...(pages ? { pages } : {}), ...(read ? { read } : {}) }));
+    (await linkedTo(claim)).map(({ id, workflow, input, params, cut, pages, read, start }) => ({ id, workflow, input, ...(params ? { params } : {}), ...(cut ? { cut } : {}), ...(pages ? { pages } : {}), ...(read ? { read } : {}), ...(start ? { start } : {}) }));
   const caseNode = (c: Case) => {
     const p = canonicalParams(c.params);
     return {
@@ -678,6 +685,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         ...(c.cut ? { case_cut: c.cut } : {}),
         ...(c.pages?.length ? { case_pages: JSON.stringify(c.pages) } : {}),
         ...(c.read ? { case_read: JSON.stringify(c.read) } : {}),
+        ...(c.start ? { case_start: JSON.stringify(c.start) } : {}),
       },
     };
   };
@@ -1272,6 +1280,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     };
     const spent = budgetJob ? await spentOut(budgetJob, batch.id) : undefined;
     if (spent) return notRun(spent);
+    if (s.c.start && !deps.fresh) return notRun("this server runs no case fresh (`start`)");
     const job = deps.jobs?.workflows.includes(s.c.workflow) ? trialJobId(batch.id) : undefined;
     let open: string[];
     let pages: string[] | undefined;
@@ -1300,11 +1309,14 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     }
     let runId: string | undefined;
     let output: unknown;
+    let fresh: Awaited<ReturnType<NonNullable<TrialsDeps["fresh"]>>> | undefined;
     try {
       // Nor does a sealed claim's trial log its root, that claim's page or one
       // above it: the verifier is handed it, below.
       const logsRoot = !!s.root && (!!batch.test || !batch.claim || open.includes(batch.claim));
-      const res = await deps.run(s.c.workflow, s.c.input, {
+      // A fresh case's sample runs in a strut of its own (`deps.fresh`).
+      if (s.c.start) fresh = await deps.fresh!({ workflow: s.c.workflow, start: s.c.start }, actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {});
+      const res = await (fresh ?? deps).run(s.c.workflow, s.c.input, {
         ...(actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {}),
         ...(s.branch ? { branch: s.branch } : {}),
         trial: { case: s.c.id, claims: open, ...(logsRoot ? { root: s.root! } : {}), ...(s.c.cut ? { cut: s.c.cut, pages: pages! } : {}) },
@@ -1317,7 +1329,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       if (res.status !== "success") batch.errors.push(res.error?.message ?? `the run ended ${res.status}`);
       const sample: { claims: string[]; run: string; case: string; opened?: boolean } = { claims: s.claims, run: res.runId, case: s.c.id };
       ran.get(batch.id)?.push(sample);
-      const pass = await deps.verifier.verifyRun(s.c.workflow, res.runId, s.root && !logsRoot ? { root: s.root } : {});
+      const pass = await deps.verifier.verifyRun(s.c.workflow, res.runId, { ...(s.root && !logsRoot ? { root: s.root } : {}), ...(fresh ? { services: fresh.services } : {}) });
       if (batch.test && s.side !== undefined) await recordSideRun(batch.test, s.side, res.runId);
       await learnPages(s.c, s.c.workflow, res.runId);
       // A run that ended well and whose pass observed no such page (or workflow,
@@ -1344,6 +1356,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       }
       // A job that will not close (a hold that will not let go) is kept, and the idle sweep tries again.
       if (job) await deps.jobs!.close(job).catch((err) => console.warn(`[trials] ${batch.id}: the sample's job ${job} was not closed: ${errorText(err)}`));
+      await fresh?.close().catch((err) => console.warn(`[trials] ${batch.id}: the sample's fresh strut was not dropped: ${errorText(err)}`));
       const spend = batchSpend.get(batch.id);
       if (spend && runId) spend.finished++;
       batch.done++;

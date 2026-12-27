@@ -1402,8 +1402,9 @@ export function createVerifier(deps: VerifierDeps) {
    *  members cannot page their logs back in at every turn's end. */
   const runsFor = (explicit: boolean): RunStore => (explicit ? store : localRuns(store));
 
-  async function runPass(key: string, runId: string, explicit: boolean, root?: string): Promise<VerifyResult> {
+  async function runPass(key: string, runId: string, explicit: boolean, root?: string, services?: unknown): Promise<VerifyResult> {
     const pass = newPass(key, runId, explicit);
+    if (services) pass.services = services;
     let events: RunEvent[];
     try {
       events = await runsFor(explicit).getRunEvents(key, runId);
@@ -1425,7 +1426,7 @@ export function createVerifier(deps: VerifierDeps) {
 
     // A Concept is observed by the run's WORK, never by the run alone.
     for (const o of subjectsOfRun(key, events)) if (o.subject.kind !== "concept") await verifySubject(pass, o);
-    for (const w of await workPasses(key, runId, explicit, root)) {
+    for (const w of await workPasses(key, runId, explicit, root, services)) {
       for (const s of w.subjects) if (!pass.result.subjects.some((x) => sameSubject(x, s))) pass.result.subjects.push(s);
       pass.result.checks.push(...w.checks);
       pass.result.evidence += w.evidence;
@@ -1441,7 +1442,7 @@ export function createVerifier(deps: VerifierDeps) {
    *  work is done: a run that was not the last of its work adds nothing. A
    *  child run asks nothing (its parent's end does), nor does a single-step
    *  or check run. No claim on any Concept: nothing is read. */
-  async function workPasses(key: string, runId: string, explicit: boolean, page?: string): Promise<VerifyResult[]> {
+  async function workPasses(key: string, runId: string, explicit: boolean, page?: string, services?: unknown): Promise<VerifyResult[]> {
     if (key.includes(":")) return [];
     if (!(await reader.claimedSubjects("concept", { includeSealed: true })).length) return [];
     const ended: RunRef = { workflow: key, runId };
@@ -1449,7 +1450,7 @@ export function createVerifier(deps: VerifierDeps) {
     if (!roots) return [];
     const out: VerifyResult[] = [];
     for (const root of roots) {
-      const r = await verifyWorkOnce(root, explicit, ended, page);
+      const r = await verifyWorkOnce(root, explicit, ended, page, services);
       if (r) out.push(r);
     }
     return out;
@@ -1458,13 +1459,13 @@ export function createVerifier(deps: VerifierDeps) {
   /** One pass per work at a time; an explicit one after an automatic one
    *  goes again, for its `manual` checks, and one told a `page` for that page
    *  (as `verifyRun`). */
-  async function verifyWorkOnce(root: RunRef, explicit: boolean, ended: RunRef, page?: string): Promise<VerifyResult | null> {
+  async function verifyWorkOnce(root: RunRef, explicit: boolean, ended: RunRef, page?: string, services?: unknown): Promise<VerifyResult | null> {
     const running = inflightWorks.get(root.runId);
     if (running) {
       const first = await running.promise.catch(() => null);
       if (!page && (!explicit || running.explicit)) return first;
     }
-    const promise = verifyWork(root, explicit, ended, page).finally(() => {
+    const promise = verifyWork(root, explicit, ended, page, services).finally(() => {
       if (inflightWorks.get(root.runId)?.promise === promise) inflightWorks.delete(root.runId);
     });
     inflightWorks.set(root.runId, { explicit, promise });
@@ -1493,7 +1494,7 @@ export function createVerifier(deps: VerifierDeps) {
    * pages the work opened (`concepts`), the root's job and files, and the
    * work (`work`); its bag carries the work for the standard judge.
    */
-  async function verifyWork(root: RunRef, explicit: boolean, ended: RunRef, page?: string): Promise<VerifyResult | null> {
+  async function verifyWork(root: RunRef, explicit: boolean, ended: RunRef, page?: string, services?: unknown): Promise<VerifyResult | null> {
     const members = await membersOf(dataDir(), root);
     const runs = runsFor(explicit);
     const state = await workDone({ store: runs, dataDir: dataDir(), ...(deps.isLive ? { isLive: deps.isLive } : {}) }, members, ended);
@@ -1557,7 +1558,7 @@ export function createVerifier(deps: VerifierDeps) {
     for (const k of [...remoteMap.keys()].sort()) remoteConcepts[k] = remoteMap.get(k)!;
     const hasRemote = Object.keys(remoteConcepts).length > 0;
     const work = foldWork(root, folded);
-    pass.services = { ...(deps.services() as object), work: workCapability(work) };
+    pass.services = { ...((services ?? deps.services()) as object), work: workCapability(work) };
     const rootJob = work.runs[0]?.job;
     const check = { ...rootCheck, concepts: work.concepts, ...(rootJob ? { job: rootJob } : {}), work: workSubject(work) };
     for (const [name, rs] of reads) {
@@ -1604,7 +1605,10 @@ export function createVerifier(deps: VerifierDeps) {
    * a sealed claim's trial is on, which the run's log does not name
    * (src/trials.ts); it is observed whether or not the run opened it.
    */
-  async function verifyRun(key: string, runId: string, opts: { explicit?: boolean; root?: string } = {}): Promise<VerifyResult> {
+  /** `services`: the bag its checks run with, in place of this server's — a
+   *  fresh sample's, made in a throwaway strut its checks run on
+   *  (specs/EVAL_SPEC.md §3), its runs kept here. */
+  async function verifyRun(key: string, runId: string, opts: { explicit?: boolean; root?: string; services?: unknown } = {}): Promise<VerifyResult> {
     const explicit = opts.explicit === true;
     const running = inflight.get(runId);
     if (running) {
@@ -1613,7 +1617,7 @@ export function createVerifier(deps: VerifierDeps) {
       // pass knows no `root` — go again for them.
       if (!opts.root && (!explicit || running.explicit)) return first;
     }
-    const promise = runPass(key, runId, explicit, opts.root).finally(() => {
+    const promise = runPass(key, runId, explicit, opts.root, opts.services).finally(() => {
       if (inflight.get(runId)?.promise === promise) inflight.delete(runId);
     });
     inflight.set(runId, { explicit, promise });

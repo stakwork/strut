@@ -194,11 +194,11 @@ export function canonicalParams(params?: Record<string, unknown>): string | unde
  *  the hash matches `testCaseId(workflow, input)` identically.
  *  The same case is ONE node however many claims it tests, and writing it
  *  again writes nothing. Lowercase hex, as a node key needs. */
-export function testCaseId(workflow: string, input: unknown, params?: Record<string, unknown>, cut?: string): string {
+export function testCaseId(workflow: string, input: unknown, params?: Record<string, unknown>, cut?: string, start?: { packages: readonly string[] }): string {
   const p = canonicalParams(params);
   // A past job's case (`cut`) is its own: the same message asked at another
-  // time is another case.
-  const payload = `${workflow}\n${canonical(input)}${p !== undefined ? `\n${p}` : ""}${cut ? `\ncut ${cut}` : ""}`;
+  // time is another case. So is one run fresh (`start`), from what it holds.
+  const payload = `${workflow}\n${canonical(input)}${p !== undefined ? `\n${p}` : ""}${cut ? `\ncut ${cut}` : ""}${start ? `\nstart ${canonical(start)}` : ""}`;
   return createHash("sha256").update(payload, "utf8").digest("hex").slice(0, 24);
 }
 
@@ -502,6 +502,8 @@ export interface TestCaseRow {
   pages?: string[];
   /** With a `cut`: the pages that job's own turn read (`Case.read`). */
   read?: string[];
+  /** Run in a fresh strut holding these (`Case.start`). */
+  start?: { packages: string[] };
   created_at: number;
 }
 
@@ -795,7 +797,7 @@ const CHECK_FIELDS = [
   "ref_id", "id", "name", "description", "step_type", "step_config", "run_when", "policy", "freshness_days",
   "sample_rate", "publisher", "created_at", "retired_at", "namespace",
 ] as const;
-const TESTCASE_FIELDS = ["ref_id", "id", "name", "case_workflow", "case_input", "case_params", "case_cut", "case_pages", "case_read", "created_at"] as const;
+const TESTCASE_FIELDS = ["ref_id", "id", "name", "case_workflow", "case_input", "case_params", "case_cut", "case_pages", "case_read", "case_start", "created_at"] as const;
 const EVIDENCE_FIELDS = [
   "ref_id", "id", "name", "description", "content", "evidence_mode", "evidence_status", "observed_at", "created_at",
 ] as const;
@@ -1601,6 +1603,7 @@ function parseTestCaseFields(t: Record<string, unknown>): Omit<TestCaseRow, "edg
   };
   const pages = namesIn(t["case_pages"]);
   const read = namesIn(t["case_read"]);
+  const start = startIn(t["case_start"]);
   return {
     ref_id: String(t["ref_id"]),
     id: String(t["id"]),
@@ -1611,8 +1614,22 @@ function parseTestCaseFields(t: Record<string, unknown>): Omit<TestCaseRow, "edg
     ...(cut ? { cut } : {}),
     ...(pages ? { pages } : {}),
     ...(read ? { read } : {}),
+    ...(start ? { start } : {}),
     created_at: typeof t["created_at"] === "number" ? (t["created_at"] as number) : 0,
   };
+}
+
+/** A case's `case_start`, read: what its fresh strut holds; undefined when
+ *  it has none or it does not read (that case then runs here). */
+function startIn(json: unknown): { packages: string[] } | undefined {
+  if (typeof json !== "string" || !json) return undefined;
+  try {
+    const v = JSON.parse(json) as { packages?: unknown } | null;
+    if (!v || typeof v !== "object") return undefined;
+    return { packages: Array.isArray(v.packages) ? v.packages.filter((p): p is string => typeof p === "string" && !!p) : [] };
+  } catch {
+    return undefined;
+  }
 }
 
 /** Claims `statusFor` and `compareFor` read at once: each is about a dozen statements, and a

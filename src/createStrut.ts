@@ -3356,6 +3356,43 @@ export async function createStrut<TServices = unknown>(
         }
         return run(workflow, input, o);
       },
+      // A case with `start` runs each sample FRESH (specs/EVAL_SPEC.md §3): a
+      // throwaway strut of its own with this server's steps and model access,
+      // its run kept here and its checks run there.
+      fresh: async ({ workflow: name, start }, o) => {
+        const { openThrowaway, runKept, FRESH_FEATURES } = await import("./throwaway.js");
+        // The case's workflow and those it reaches, at the versions this
+        // server runs; one this server lacks is a start package's to bring.
+        const { takeLock } = await import("./apps/releases.js");
+        const lock = await takeLock({ grants: { workflows: [name] } } as unknown as Parameters<typeof takeLock>[0], workspace);
+        const workflows: Array<{ name: string; yaml: string }> = [];
+        for (const [w, at] of Object.entries(lock.workflows)) workflows.push({ name: w, yaml: await workspace.getWorkflowSource(w, at.version) });
+        const t = await openThrowaway(
+          {
+            registry,
+            admin: o.actor ?? "strut",
+            ...(opts.kit ? { kit: opts.kit } : {}),
+            webDist,
+            label: "fresh sample",
+            on: FRESH_FEATURES,
+            models: { ...(secretsCap ? { secrets: secretsCap } : {}), ...(opts.llmAuth ? { llmAuth: opts.llmAuth } : {}) },
+          },
+          { workflows, packages: start.packages.map((ref) => ({ ref })) },
+        );
+        return {
+          run: async (workflow, input, ro) => {
+            // A branch is this server's Concepts: a fresh strut has only its own.
+            if (ro.branch) throw new Error(`a fresh case runs on the pages it starts with, not on the branch "${ro.branch}"`);
+            if (ro.params && Object.keys(ro.params).length) {
+              const widened = grantWidenedBy(await t.strut.workspace.getWorkflow(workflow), ro.params, registry);
+              if (widened) throw new Error(`params may not widen what the workflow "${workflow}" allows — more tools, or fewer approvals: ${widened}`);
+            }
+            return runKept(t, { store, dataDir }, workflow, input, ro);
+          },
+          services: t.strut.services,
+          close: t.close,
+        };
+      },
       // A job's case runs as a job of its own, closed as `DELETE /jobs/:id` closes one once it is judged.
       jobs: {
         workflows: JOB_WORKFLOWS,

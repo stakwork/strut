@@ -18,7 +18,7 @@ import type { ShotSink } from "../browser/shot.js";
 import { pathInside } from "../links.js";
 import { VIEWPORTS, fixturesOf, withSelf, type Journey, type Persona } from "./journey.js";
 import { hostFakesScript } from "./fakes.js";
-import { dirFolder, folderClaimLines, journeyClaimLines, journeyFiles, memoryFolder, readJourneys as readFolder } from "./files.js";
+import { appPersonas, dirFolder, folderClaimLines, journeyClaimLines, journeyFiles, memoryFolder, readJourneys as readFolder } from "./files.js";
 import { journeyCheckResult, journeyRows, nodeVersion, playedRows, type JourneyClaimRow } from "./claims.js";
 import type { ClaimsReconcileOutcome, AppJourneyClaim } from "../claims-authoring.js";
 import type { AppVerifyResult, NodePlay } from "../verify.js";
@@ -50,12 +50,17 @@ export interface RunJourneysDeps {
 
 export interface RunJourneysInput {
   app: string;
+  /** One journey by its name; with `spec`, the name `spec` is played as. */
   journey?: string;
   /** Only these journeys, by name; any the app does not have are left out. */
   journeys?: string[];
   version?: string;
   /** An app directory not yet published. */
   path?: string;
+  /** One journey's YAML, played in place of the app's files: a journey the
+   *  app's own code never holds, as a sealed claim's check keeps it
+   *  (specs/EVAL_SPEC.md §6). The app's personas and fixtures still serve it. */
+  spec?: string;
   mode: JourneyMode;
 }
 
@@ -65,12 +70,34 @@ export async function readJourneys(dir: string, only?: string, among?: readonly 
   return readFolder(dirFolder(join(dir, "journeys")), "app", { ...(only ? { only } : {}), ...(among ? { among } : {}) });
 }
 
+/** The name a `spec` journey plays as when the call names none. */
+const SPEC_NAME = "journey";
+
+/** A `spec` journey, read as a file of the app's `journeys/` would be, with
+ *  the app's own personas beside it. */
+async function specJourney(dir: string, name: string, spec: string): Promise<{ journeys: Journey[]; personas: Record<string, Persona> }> {
+  const read = await readFolder(memoryFolder({ [`${name}.yaml`]: Buffer.from(spec, "utf8") }), "app", { only: name });
+  return { journeys: read.journeys, personas: { ...(await appPersonas(dir)), ...read.personas } };
+}
+
+/** The newest app on a server, by when it was first published: in a fresh
+ *  strut (specs/EVAL_SPEC.md §3), the one its work made. */
+export async function newestApp(source: Pick<JourneySource, "workspace">): Promise<string> {
+  let best: { name: string; at: string } | undefined;
+  for (const a of await source.workspace.listApps()) {
+    const at = (await source.workspace.getApp(a.name).catch(() => null))?.createdAt ?? "";
+    if (!best || at > best.at) best = { name: a.name, at };
+  }
+  if (!best) throw new Error("no app on this server: name the app");
+  return best.name;
+}
+
 /** Run an app's journeys, one after another, each on a copy of its own. */
 export async function runJourneys(deps: RunJourneysDeps, input: RunJourneysInput, runId: string): Promise<JourneysRun> {
   const at = input.path ? undefined : await deps.source.apps.versionDir(input.app, input.version);
   const dir = input.path ?? at?.path;
   if (!dir) throw new Error(`no app "${input.app}"${input.version ? ` at ${input.version}` : ""} on this server`);
-  const { journeys, personas } = await readJourneys(dir, input.journey, input.journeys);
+  const { journeys, personas } = input.spec ? await specJourney(dir, input.journey ?? SPEC_NAME, input.spec) : await readJourneys(dir, input.journey, input.journeys);
   const results: JourneyResult[] = [];
   for (const [i, j] of journeys.entries()) results.push(await runOne(deps, input, dir, withSelf(j, input.app), personas, `${runId}/journey-${i + 1}`, at?.version));
   return { app: input.app, target: "app", results };
@@ -262,7 +289,8 @@ export interface JourneysVerified {
 /** `ctx.services.journeys`: what `app/journey` calls, built by createStrut
  *  over the server itself (`createJourneys`). */
 export interface JourneysCapability {
-  run(input: RunJourneysInput, call: { runId: string; sink: ShotSink; model?: JourneyModel; principal?: string }): Promise<JourneysRun>;
+  /** Play journeys of `app`; with no `app`, of the newest app here (`newestApp`). */
+  run(input: Omit<RunJourneysInput, "app"> & { app?: string }, call: { runId: string; sink: ShotSink; model?: JourneyModel; principal?: string }): Promise<JourneysRun>;
   /** The apps with journeys, and their names (`listJourneys`). */
   list(o?: { apps?: string[]; journeys?: string[] }): Promise<Array<{ app: string; journeys: string[] }>>;
   /** Play a folder of WEB journeys against links (./web.ts): journeys of
@@ -397,8 +425,9 @@ export function createJourneys(o: {
       const name = nodeSubjectName(node.type, node.name);
       return { node: name, journeys: journeyRows(await claims.nodeLedger(name)) };
     },
-    async run(input, call) {
+    async run({ app, ...input }, call) {
       const browser = browserOf("app/journey");
+      const name = app ?? (await newestApp(o.source));
       return runJourneys(
         {
           source: o.source,
@@ -408,7 +437,7 @@ export function createJourneys(o: {
           ...(call.model ? { model: call.model } : {}),
           modelAccess: { ...o.modelAccess, ...(call.principal ? { principal: call.principal } : {}) },
         },
-        input,
+        { ...input, app: name },
         call.runId,
       );
     },

@@ -122,6 +122,11 @@ export type ClaimsBlock = NonNullable<z.infer<typeof claimsBlockSchema>>;
 /** One CASE of a claim on a Concept (src/trials.ts, plans/claim-trials.md
  *  §3): a workflow, one input to it, and optional `params` overrides. A trial
  *  runs it as a fresh run, and the claim judges what the run did. */
+/** A case's `start`: what the fresh strut it runs in holds. */
+export const caseStartSchema = z.object({
+  packages: z.array(z.string().min(1)).default([]).describe("Packages installed in it first, each a ref `package/install` takes (`file:<dir>`, a git URL)."),
+});
+
 export const caseSchema = z.object({
   workflow: z.string().min(1).describe("The workflow the case runs, by name."),
   input: z.record(z.string(), z.any()).describe("That workflow's input for this case, e.g. { prompt: \"Can you use bash?\" }."),
@@ -129,8 +134,11 @@ export const caseSchema = z.object({
   cut: z.string().refine((s) => !Number.isNaN(Date.parse(s)), "an ISO time").optional().describe("A past job's case: when that job was asked (ISO). Its runs see the jobs, Recent Work and repositories as they were then."),
   pages: z.array(z.string().min(1)).optional().describe("The pages the case read: a past job's, those that job read, and every case adds those its runs read. A test of a page change runs it only when it read a changed page; a case that has never run, written by hand, always runs."),
   read: z.array(z.string().min(1)).optional().describe("With a `cut`: the pages that job's own turn was handed or opened, never one it wrote. Its runs read them as they are now, and a run that could not read one is not started."),
+  start: caseStartSchema.optional().describe("Run it in a FRESH strut that holds only these, its checks there too (specs/EVAL_SPEC.md §3); absent: here."),
 });
 export type Case = z.infer<typeof caseSchema>;
+/** What a fresh case starts from. */
+export type CaseStart = z.infer<typeof caseStartSchema>;
 
 /** The `claims:` block of a Concept PAGE's front matter: the rules its
  *  readers are held to, and the cases that test each, shipped with the page

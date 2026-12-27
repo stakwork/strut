@@ -142,7 +142,7 @@ export async function openCopy(
       ...(o.apps.some((a) => a.name === "strut/jamie" && !a.dir) ? { on: ["jamie"] as const } : {}),
     },
     // Each package from the server's own release of it.
-    { workflows, packages: closure.packages, apps: closure.apps },
+    { workflows, packages: closure.packages.map((p) => ({ ref: `file:${p.dir}`, package: p.package })), apps: closure.apps },
   );
   try {
     const copy = throwaway.strut;

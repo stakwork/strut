@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -480,6 +480,73 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     await strut.verifier!.verifyRun("shout", plain.runId);
     await projectionsSettled(backend);
     assert.equal((await strut.claims!.evidenceFor(claim, undefined, { includeSealed: true })).filter((e) => e.source?.run_id === plain.runId).length, 0);
+  });
+
+  it("a case with `start` runs each sample in a fresh strut of its own: its run is kept here, its checks run there, and the strut is dropped", async () => {
+    // A mark in the data folder of the strut it runs in: one there already means the strut is not fresh.
+    const mark = defineStep({
+      type: "test/mark",
+      input: z.object({ text: z.string() }),
+      output: z.object({ dir: z.string() }),
+      run: async ({ text }, ctx: StepContext) => {
+        const dir = join((ctx.services as { dataDir: string }).dataDir, "marks");
+        if (existsSync(join(dir, text))) throw new Error("marked already: this strut is not fresh");
+        await mkdir(dir, { recursive: true });
+        await writeFile(join(dir, text), "1");
+        return { dir };
+      },
+    });
+    const marked = defineStep({
+      type: "test/marked",
+      input: z.object({ text: z.string().default("") }),
+      output: z.any(),
+      run: async ({ text }, ctx: StepContext) => {
+        const at = join((ctx.services as { dataDir: string }).dataDir, "marks", text);
+        return { supports: !!text && existsSync(at), content: existsSync(at) ? "marked where it ran" : "no mark where the check ran" };
+      },
+    });
+    const strut = await boot([mark, marked] as AnyStepDef[]);
+    const trials = trialsOf(strut);
+    await strut.workspace.publishWorkflowByContent("mark", ["name: mark", "steps:", "  - id: put", "    type: test/mark", '    config: { text: "{{ input.text }}" }', ""].join("\n"));
+    const { buildClaimsAuthoring } = await import("../claims-authoring.js");
+    const claims = buildClaimsAuthoring({ graph: backend, workspace: strut.workspace, getRegistry: async () => strut.getRegistry() });
+    const added = await claims.addClaim(
+      { subjects: [{ kind: "workflow", name: "mark" }], text: "It leaves its mark", checks: [{ type: "test/marked", config: { text: "{{ input.input.text }}" }, policy: "manual" }] },
+      { publisher: "ada", scoped: false },
+    );
+    assert.ok("ok" in added, JSON.stringify(added));
+    const claim = added.id;
+    const [fresh] = ok(await trials.setCases({ claim, cases: [{ workflow: "mark", input: { text: "hi" }, start: { packages: [] } }] })).cases;
+    assert.deepEqual(fresh!.start, { packages: [] }, "the case keeps what it starts from");
+    const here = ok(await trials.setCases({ claim, cases: [{ workflow: "mark", input: { text: "hi" } }] })).cases[0]!;
+    assert.notEqual(here.id, fresh!.id, "the same case run here is another case");
+    ok(await trials.setCases({ claim, cases: [{ workflow: "mark", input: { text: "hi" }, start: { packages: [] } }] }));
+
+    // Two samples of one case, the same mark: each in a strut of its own, or the second would fail.
+    const started = ok(await trials.trial({ claim, n: 2, by: "ada" }));
+    for (const end = Date.now() + 60_000; started.batch.done < started.batch.total; ) {
+      if (Date.now() > end) throw new Error(`the samples never finished: ${JSON.stringify(started.batch)}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    await projectionsSettled(backend);
+    assert.deepEqual(started.batch.errors, []);
+    const { sampleOf } = await import("../trials.js");
+    const samples = (await strut.claims!.evidenceFor(claim, undefined, { includeSealed: true })).map(sampleOf).filter((x) => x !== null);
+    assert.deepEqual(samples.map((x) => x.supports), [true, true], "each check ran where its run left the mark");
+    assert.ok(samples.every((x) => x.case === fresh!.id));
+
+    // Kept here: each run's log, and the work it is the root of; nothing it wrote.
+    const runs = await strut.store.listRuns("mark");
+    assert.equal(runs.length, 2);
+    for (const id of runs) {
+      const summary = await strut.store.getRunSummary("mark", id);
+      assert.equal(summary?.status, "success");
+      const dir = (summary?.output as { dir?: string } | undefined)?.dir;
+      assert.ok(dir && !dir.startsWith(strut.dataDir), "it ran in a strut of its own");
+      assert.equal(existsSync(dir), false, "and that strut is gone");
+    }
+    assert.equal(existsSync(join(strut.dataDir, "marks")), false, "nothing was marked here");
+    assert.equal((await trials.sample({ workflow: "mark", run: runs[0]! }))?.status, "success", "a sample reads as one of this server's runs");
   });
 
   it("the check on the assistant's one question is on Orchestrator, which every turn opens: the page under it carries none, and a boot retires the one it had", async () => {
