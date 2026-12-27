@@ -521,6 +521,8 @@ export const SEED_EDGES: readonly SeedEdgeDef[] = [
   { edge: "PUBLISHED", source: PERSON_TYPE, target: "StrutWorkflowVersion" },
   { edge: "PUBLISHED", source: PERSON_TYPE, target: "StrutStepVersion" },
   { edge: "PUBLISHED", source: PERSON_TYPE, target: "StrutAppVersion" },
+  // Who authored a live-edit request on a job artifact.
+  { edge: "AUTHORED", source: PERSON_TYPE, target: "StrutArtifactEdit" },
   // A plan (plans/plan-nodes.md): the job that keeps it, its items, the item
   // each comes after, and the job each item was done in.
   { edge: "IN_JOB", source: PLAN_TYPE, target: "StrutJob" },

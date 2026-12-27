@@ -102,7 +102,7 @@ export function ArtifactCard({
   preview?: boolean;
   gallery?: ArtifactGallery;
 }) {
-  const basePlace = placeArtifact(artifact, runs);
+  const basePlace = placeArtifact(artifact, runs, conversation);
   const host = useHost();
   const uiBase = useUiBase();
   const parsedServed = artifact.url ? servedFile(artifact.url) : null;
@@ -154,7 +154,7 @@ export function ArtifactCard({
     basePlace.show === "link" && !basePlace.external
       ? basePlace.href
       : served
-        ? artifactLink(served, artifact.title, gallery?.links)
+        ? artifactLink(served, artifact.title, gallery?.links, conversation)
         : undefined;
   const tabHref =
     basePlace.show === "link" && basePlace.external
@@ -165,7 +165,7 @@ export function ArtifactCard({
           ? `${besideHref}${besideHref.includes("?") ? "&" : "?"}open=tab`
           : undefined;
   const hasActions = !!(shareUrl || downloadPath || (preview && tabHref));
-  const beside = !bare && !preview && inline && served ? artifactLink(served, artifact.title, gallery?.links) : undefined;
+  const beside = !bare && !preview && inline && served ? artifactLink(served, artifact.title, gallery?.links, conversation) : undefined;
   const isScrollableDoc =
     preview &&
     (place.show === "content" ||

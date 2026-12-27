@@ -774,6 +774,45 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       log_ref: "?string",
     },
   },
+  {
+    ...base,
+    type: "StrutArtifactEdit",
+    // Sequenced live-edit request on a job deliverable (plans: Live Edit Tool
+    // for Artifacts). One node per submitted comment, linked from its
+    // `StrutArtifact` (`HAS_EDIT`), chained chronologically via `NEXT_EDIT`,
+    // linked from its author's `Person` (`AUTHORED`), and linked to the
+    // applying `StrutRun` (`APPLIED_BY`).
+    key_spec: "strutartifactedit-edit_id",
+    exact_key: true,
+    index: ["comment", "target_quote", "author_name", "path"],
+    title_key: "comment",
+    description_key: "target_quote",
+    type_description: "One sequenced live-edit request on a job artifact — who requested it, what was targeted, and when it was applied",
+    attributes: {
+      edit_id: "string",
+      job_id: "string",
+      artifact_id: "string",
+      path: "string",
+      /** 1-based monotonic sequence per `(job_id, artifact_id)`. */
+      seq: "int",
+      /** `"text"` | `"element"` */
+      target_kind: "string",
+      target_quote: "?string",
+      target_selector: "?string",
+      comment: "string",
+      author_actor: "string",
+      author_name: "string",
+      /** pending | in_progress | applied | failed. NOT `status`: the reader
+       *  hides nodes whose `status` is failed (StrutRun / StrutProposal rule). */
+      edit_status: "string",
+      /** When the edit was requested (epoch seconds; core `created_at` is reserved on LadybugDB). */
+      requested_at: "datetime",
+      applied_at: "?datetime",
+      conversation_id: "?string",
+      run_id: "?string",
+      summary: "?string",
+    },
+  },
 ];
 
 // ── Edge registry ───────────────────────────────────────────────────────────
@@ -840,6 +879,10 @@ export const STRUT_EDGES: readonly StrutEdgeDef[] = [
   // itself points at each node its steps reported (projector.ts). Neo4j
   // keeps the tool-call form above.
   { edge: "ACCESSED", source: "StrutRun", target: "Thing", note: "any node", ladybugOnly: true },
+  // Sequenced live-edit requests on job artifacts.
+  { edge: "HAS_EDIT", source: "StrutArtifact", target: "StrutArtifactEdit" },
+  { edge: "NEXT_EDIT", source: "StrutArtifactEdit", target: "StrutArtifactEdit" },
+  { edge: "APPLIED_BY", source: "StrutArtifactEdit", target: "StrutRun" },
 ];
 
 /** The Strut types whose own time had the name the core `created_at` now

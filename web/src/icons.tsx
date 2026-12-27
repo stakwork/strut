@@ -479,3 +479,24 @@ export function TrashIcon({ size = 14, ...rest }: IconProps) {
     </Outline>
   );
 }
+
+export function EditIcon({ size = 13, ...rest }: IconProps) {
+  return (
+    <Outline size={size} rest={rest}>
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </Outline>
+  );
+}
+
+export function CrosshairIcon({ size = 13, ...rest }: IconProps) {
+  return (
+    <Outline size={size} rest={rest}>
+      <circle cx="12" cy="12" r="7" />
+      <line x1="12" y1="2" x2="12" y2="6" />
+      <line x1="12" y1="18" x2="12" y2="22" />
+      <line x1="2" y1="12" x2="6" y2="12" />
+      <line x1="18" y1="12" x2="22" y2="12" />
+    </Outline>
+  );
+}

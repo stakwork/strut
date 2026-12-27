@@ -830,8 +830,16 @@ body.is-resizing-rows * {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.artifact-dialog-body {
+.artifact-dialog-main {
   flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+.artifact-dialog-body {
+  position: relative;
+  flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
   padding: var(--sp-4);
@@ -918,6 +926,398 @@ body.is-resizing-rows * {
   color: var(--text-dim);
 }
 .artifact-status.tone-error { color: var(--warning); }
+
+/* ─── artifact live edit ─────────────────────────────────────── */
+
+.artifact-live-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.artifact-live-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.artifact-live-btn:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.artifact-live-btn.is-active {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--text);
+}
+.artifact-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+.artifact-doc-stage {
+  position: relative;
+}
+.artifact-doc-stage.is-picking,
+.artifact-doc-stage.is-picking * {
+  cursor: crosshair !important;
+}
+.artifact-doc-stage [data-live-edit-hover] {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+/* Inline comment popover anchored beside the selection */
+.artifact-comment-popover {
+  position: absolute;
+  z-index: 25;
+  width: 320px;
+  max-width: calc(100% - 24px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+}
+.artifact-comment-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.artifact-comment-preview {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.artifact-comment-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 62px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.artifact-comment-input:focus {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: -1px;
+  border-color: var(--accent);
+}
+.artifact-comment-error {
+  font-size: 11.5px;
+  color: var(--warning);
+}
+.artifact-comment-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.artifact-comment-hint {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.artifact-comment-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.artifact-comment-cancel {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.artifact-comment-cancel:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.artifact-comment-send {
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.artifact-comment-send:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.artifact-live-toast {
+  position: sticky;
+  bottom: 12px;
+  left: 50%;
+  width: fit-content;
+  margin: 12px auto 0;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 9999px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+}
+
+/* Compact chronological edit history panel */
+.artifact-history-panel {
+  width: 280px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  min-height: 0;
+}
+.artifact-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: 1px solid var(--border);
+}
+.artifact-history-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.artifact-history-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--sp-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.artifact-history-empty {
+  padding: var(--sp-3);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+.artifact-history-error {
+  padding: var(--sp-2);
+  font-size: 12px;
+  color: var(--warning);
+}
+.artifact-history-item {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.artifact-history-item.is-applied {
+  color: var(--text-muted);
+}
+.artifact-history-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.artifact-history-seq {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--text);
+}
+.artifact-history-author {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.artifact-history-time {
+  flex-shrink: 0;
+  color: var(--text-dim);
+}
+.artifact-history-status {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+.artifact-history-status.is-in_progress {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--accent);
+}
+.artifact-history-status.is-applied {
+  border-color: color-mix(in srgb, var(--border-strong) 80%, transparent);
+  color: var(--text-muted);
+}
+.artifact-history-status.is-failed {
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+  color: var(--warning);
+}
+.artifact-history-quote {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  padding-left: 7px;
+  border-left: 2px solid var(--border-strong);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.artifact-history-comment {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.artifact-history-item.is-applied .artifact-history-comment {
+  color: var(--text-muted);
+}
+.artifact-history-summary {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+/* PDF.js viewer with selectable transparent text layer */
+.pdf-viewer-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding-bottom: 16px;
+}
+.pdf-viewer-stage.is-picking .pdf-page-wrap,
+.pdf-viewer-stage.is-picking .pdf-page-wrap * {
+  cursor: crosshair !important;
+}
+.pdf-pages {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+}
+.pdf-page-wrap {
+  position: relative;
+  background: #fff;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+  border-radius: 3px;
+  overflow: hidden;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor, 1) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.pdf-page-canvas {
+  display: block;
+}
+.pdf-page-badge {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  z-index: 3;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  user-select: none;
+}
+.pdf-text-layer.textLayer {
+  color-scheme: only light;
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-size-adjust: none;
+  transform-origin: 0 0;
+  z-index: 2;
+}
+.pdf-text-layer.textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.pdf-text-layer.textLayer > :not(.markedContent),
+.pdf-text-layer.textLayer .markedContent span:not(.markedContent) {
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.pdf-text-layer.textLayer .markedContent {
+  display: contents;
+}
+.pdf-text-layer.textLayer ::selection {
+  background: rgba(37, 99, 235, 0.3);
+}
+
+@media (max-width: 720px) {
+  .artifact-dialog-main {
+    flex-direction: column;
+  }
+  .artifact-history-panel {
+    width: 100%;
+    max-height: 40%;
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+}
 /* A directory in the viewer: one level, folders first, each row a button
    that opens it in place — or a link to the served file when nothing
    renders it. */
