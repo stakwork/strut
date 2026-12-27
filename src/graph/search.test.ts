@@ -630,7 +630,7 @@ for (const tb of testBackends()) {
 
     it("ontology: listSchemas and getSchema mirror jarvis's shapes", { skip: neoOnly("the Schema meta-graph with Thing") }, async () => {
       const { schemas, edges } = await reader.listSchemas();
-      assert.equal(schemas.length, 37, "the Strut domain, Thing, the seed types (Claim, Check, Evidence, TestCase, Concept, Person, Plan, PlanStep, Usage, Error, Content + its 6 kinds of media, Account, Topic) and dictation's (Lingo, Mishearing)");
+      assert.equal(schemas.length, 38, "the Strut domain, Thing, the seed types (Claim, Check, Evidence, TestCase, Concept, Person, Plan, PlanStep, Usage, Error, Content + its 6 kinds of media, Account, Topic) and dictation's (Lingo, Mishearing)");
       const run = schemas.find((s) => s.type === "StrutRun")!;
       assert.equal(run["domain"], "Strut");
       assert.equal(run["parent"], "Thing");
@@ -645,7 +645,7 @@ for (const tb of testBackends()) {
       assert.ok(edges.some((e) => e.edge_type === "ACCESSED" && e.target_type === "Thing"));
 
       const only = await reader.listSchemas({ domains: ["STRUT"] });
-      assert.equal(only.schemas.length, 15);
+      assert.equal(only.schemas.length, 16);
       assert.ok(only.edges.every((e) => e.source_type !== "Thing" && e.target_type !== "Thing"), "Thing is outside the domain and not a wildcard");
       assert.ok(!only.edges.some((e) => e.edge_type === "ACCESSED" || e.edge_type === "CHILD_OF"));
       assert.ok(only.edges.some((e) => e.edge_type === "IN_RUN"));
