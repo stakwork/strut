@@ -75,6 +75,10 @@ export function journeyDriver(o: DriverOptions): JourneyDriver & { close(): Prom
     async tap(t) {
       await inPage("tap", async (page, frame, wait) => {
         const loc = await find(page, frame, t, wait);
+        // A person can tap a control that is turned off, and nothing happens:
+        // the tap is made, and the next step says whether that was right. One
+        // that turns on a moment later (a form's Save) is tapped once it does.
+        if (await offFor(loc, DISABLED_GRACE_MS)) return;
         await loc.click({ timeout: wait });
       });
       await settled();
@@ -209,6 +213,19 @@ function appOf(page: Page): { app?: string } {
  *  camera, a payment — a dialog strut draws), else the app's frame. */
 async function scopeOf(page: Page, frame: FrameLocator): Promise<Page | FrameLocator> {
   return (await page.locator('[role="dialog"]').filter({ visible: true }).count()) ? page : frame;
+}
+
+/** How long a tap waits for a control that is turned off to turn on. */
+export const DISABLED_GRACE_MS = 1_000;
+
+/** Is the control turned off, and still off after `ms`? */
+export async function offFor(loc: Locator, ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    if (!(await loc.isDisabled().catch(() => false))) return false;
+    if (Date.now() >= deadline) return true;
+    await new Promise((r) => setTimeout(r, 100));
+  }
 }
 
 /** The visible match, the first when several. */
