@@ -13075,8 +13075,9 @@ export async function createStrut<TServices = unknown>(
 
   // ── Chat (AI workflow builder) ───────────────────────────────────────────
   //
-  // A chat is a DETACHED background job (EVAL_SPEC §8), mirroring workflow
-  // runs: `POST /chat` launches a turn server-side and returns immediately;
+  // A chat is a DETACHED background job (docs/engine.md, "Runs launch
+  // detached"), mirroring workflow runs: `POST /chat` launches a turn
+  // server-side and returns immediately;
   // the turn keeps running (and persists to `messages.jsonl` + `events.jsonl`)
   // regardless of the connection. Watch it — live or after the fact — by
   // tailing `GET /chat/:id/stream`. Close the browser and the agent keeps

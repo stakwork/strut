@@ -6,8 +6,9 @@ Minimal workflow engine with HTTP API and web UI. See `specs/SPEC.md` for
 the full design spec (sections 1-15). This file covers how to work
 on the codebase.
 
-Companion specs: `specs/EVAL_SPEC.md` — how a run gets scored (the measurement
-substrate). `specs/EVOLVE_SPEC.md` — what varies between measured runs: the three
+Companion specs: `specs/EVAL_SPEC.md` — how strut measures a candidate: claims,
+checks, cases, branches, trials and compares. `specs/EVOLVE_SPEC.md` — what
+varies between measured runs: the three
 self-evolution layers (prompts / environment / structure), what promotes to a
 versioned artifact, and what must never evolve. `specs/ENV_SPEC.md` — the
 tools a workflow can call: a versioned manifest, the user-space prefix it is
