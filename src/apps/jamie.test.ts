@@ -1185,6 +1185,12 @@ describe("strut/jamie — the pure parts", () => {
       { p: "/jobs/j1/files/shots/003.png", t: "Third shot" },
     ]);
     assert.equal(new URLSearchParams(artifactLink("/jobs/j1/files/shots/001.png", "Only", [first.links[0]!]).slice(1)).get("gallery"), null, "single-item gallery omitted");
+    const withConv = new URLSearchParams(artifactLink("/jobs/j1/files/report.html", "Report", undefined, "paul/chat-1").slice(1));
+    assert.equal(withConv.get("conversation"), "paul/chat-1");
+    assert.deepEqual(
+      placeArtifact({ id: "r", kind: "html", title: "Report", url: "/jobs/j1/files/report.html" }, runs, "paul/chat-1"),
+      { show: "link", href: "?artifact=%2Fjobs%2Fj1%2Ffiles%2Freport.html&title=Report&conversation=paul%2Fchat-1", external: false, what: "page" },
+    );
   });
 
   it("an app named only by its document's link is still an app; an entry that opens nothing is no card", () => {

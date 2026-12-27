@@ -349,3 +349,30 @@ export function selectorForElement(el: Element | null, root: Element | null): st
   }
   return parts.join(" > ");
 }
+
+export interface ArtifactEditStatusLike {
+  editId: string;
+  seq: number;
+  status: "pending" | "in_progress" | "applied" | "failed";
+  appliedAt?: string;
+}
+
+/** Whether any edit in the artifact's queue is still pending or in progress. */
+export function hasActiveArtifactEdits(edits: readonly ArtifactEditStatusLike[]): boolean {
+  return edits.some((e) => e.status === "pending" || e.status === "in_progress");
+}
+
+/** Return edits in `next` that newly transitioned to `applied` compared to
+ *  `prev` (sorted by `seq` ascending), used to trigger live artifact reloads. */
+export function newlyAppliedArtifactEdits<T extends ArtifactEditStatusLike>(
+  prev: readonly T[],
+  next: readonly T[],
+): T[] {
+  const prevApplied = new Map<string, string | undefined>();
+  for (const e of prev) {
+    if (e.status === "applied") prevApplied.set(e.editId, e.appliedAt);
+  }
+  return next
+    .filter((e) => e.status === "applied" && (!prevApplied.has(e.editId) || prevApplied.get(e.editId) !== e.appliedAt))
+    .sort((a, b) => a.seq - b.seq);
+}

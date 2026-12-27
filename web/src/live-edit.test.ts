@@ -5,10 +5,12 @@ import {
   describeSelection,
   formatEditTime,
   formatPdfSelector,
+  hasActiveArtifactEdits,
   injectLiveEditBridge,
   jobArtifactOf,
   LIVE_EDIT_MODE_MESSAGE,
   LIVE_EDIT_SELECT_MESSAGE,
+  newlyAppliedArtifactEdits,
   parseLiveEditSelectMessage,
   parsePdfPage,
   supportsLiveEdit,
@@ -137,5 +139,36 @@ describe("popover positioning & formatting", () => {
     assert.equal(formatEditTime("2026-12-27T14:55:00Z", now), "5m ago");
     assert.equal(formatEditTime("2026-12-27T12:00:00Z", now), "3h ago");
     assert.equal(formatEditTime("2026-12-20T12:00:00Z", now), "Dec 20");
+  });
+});
+
+describe("live reload change detection", () => {
+  it("detects active edits and newly applied transitions in seq order", () => {
+    const initial = [
+      { editId: "e1", seq: 1, status: "applied" as const, appliedAt: "2026-12-27T14:00:00Z" },
+      { editId: "e2", seq: 2, status: "in_progress" as const },
+      { editId: "e3", seq: 3, status: "pending" as const },
+    ];
+    assert.equal(hasActiveArtifactEdits(initial), true);
+    assert.deepEqual(newlyAppliedArtifactEdits(initial, initial), []);
+
+    const afterSecond = [
+      initial[0]!,
+      { editId: "e2", seq: 2, status: "applied" as const, appliedAt: "2026-12-27T14:01:00Z" },
+      { editId: "e3", seq: 3, status: "in_progress" as const },
+    ];
+    assert.equal(hasActiveArtifactEdits(afterSecond), true);
+    assert.deepEqual(
+      newlyAppliedArtifactEdits(initial, afterSecond).map((e) => e.editId),
+      ["e2"],
+    );
+
+    const allDone = [
+      initial[0]!,
+      afterSecond[1]!,
+      { editId: "e3", seq: 3, status: "failed" as const },
+    ];
+    assert.equal(hasActiveArtifactEdits(allDone), false);
+    assert.deepEqual(newlyAppliedArtifactEdits(afterSecond, allDone), []);
   });
 });

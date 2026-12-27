@@ -129,7 +129,7 @@ import { createVerifyWaker, type VerifyWaker } from "./ai/verify-waker.js";
 import type { RunEndInfo } from "./runner.js";
 import { FileWaitingIndex, MemoryWaitingIndex, createParking, type ParkSource, type ParkWaker, type ParkingCapability } from "./park.js";
 import { ACTOR_SECRETS_FILE, actorSecretStore, connectRefresher, isValidProvider, type ActorSecretStore, type SecretRefresh } from "./actor-secrets.js";
-import { packageJobGrants, seedJobWorkflow, strutGrantProblem, withJobGrants, type JobSeedOptions } from "./job-seed.js";
+import { JOB_WORKFLOW, packageJobGrants, seedJobWorkflow, strutGrantProblem, withJobGrants, type JobSeedOptions } from "./job-seed.js";
 import { installedSchedules } from "./packages/schedules.js";
 import { eventMatches, installedTriggers, jobEndedInput, matches, ON_CHAIN_MAX, payoutMatches, payoutPaidInput, type EventBy, type InstalledTrigger, type PaidPayout } from "./packages/on.js";
 import { conceptFiles, findConcept, hostConcepts, seedConcepts, SHIPPED_CONCEPTS, STRUT_CONCEPTS, type ConceptFiles } from "./concept-seed.js";
@@ -226,6 +226,7 @@ import {
   type ArtifactEditStatus,
   type ArtifactEditTargetKind,
 } from "./graph/artifact-edits.js";
+import { createArtifactEditQueue, type ArtifactEditQueue } from "./artifact-edit-queue.js";
 import { createGraphChangeFeed, GRAPH_FEED_READ_MAX, type NodeValues, type OnWrites, type WriteBy } from "./graph-writes.js";
 import { bindNodeFiles, nodeFilesCapability, nodeFileStore } from "./node-files.js";
 // No runtime graph dependency in here either (type-only imports inside).
@@ -9224,6 +9225,8 @@ export async function createStrut<TServices = unknown>(
   // Sequenced live-edit history for a job's artifacts (stored in the knowledge
   // graph as `StrutArtifactEdit` nodes linked via `HAS_EDIT` / `NEXT_EDIT` /
   // `AUTHORED` / `APPLIED_BY`).
+  let artifactEditQueue: ArtifactEditQueue | undefined;
+
   app.get("/jobs/:id/artifact-edits", async (c) => {
     const at = jobRoute(c);
     if (at instanceof Response) return at;
@@ -9305,7 +9308,17 @@ export async function createStrut<TServices = unknown>(
       },
       { people },
     );
-    return c.json({ edit }, 201);
+    const dispatched = artifactEditQueue
+      ? await artifactEditQueue.enqueue(edit, { actor: authorActor })
+      : undefined;
+    return c.json(
+      {
+        edit,
+        ...(dispatched?.runId ? { runId: dispatched.runId } : {}),
+        ...(dispatched?.queued ? { queued: true } : {}),
+      },
+      201,
+    );
   });
 
   // Safe link preview (host, title, description, favicon, frameability) for
@@ -11072,6 +11085,7 @@ export async function createStrut<TServices = unknown>(
       extra?.trial,
     );
     if (extra?.origin === "peer") peerLaunched.add(controller);
+    if (body.job) artifactEditQueue?.noteJobRunStarted(body.job, runId, flow.name, extra?.startedBy?.runId);
     detachedEnds.set(`${flow.name}/${runId}`, false);
     const launcher = extra?.startedBy?.runId ? controllersByRunId.get(extra.startedBy.runId) : undefined;
     if (extra?.origin === "public" || (extra?.origin === "peer" && !extra.peerPerson) || (launcher && treeSpendsNot(launcher))) {
@@ -11118,6 +11132,7 @@ export async function createStrut<TServices = unknown>(
     // A public run counts against the caps while it is in flight — its
     // launch admitted it already; a resume of one is counted again here.
     const isPublic = extra?.origin === "public";
+    let settledRes: RunResult | undefined;
     void (async () => {
       // A resume drops the summary of the attempt it resumes FIRST, so the
       // run reads as live (its controller), never as the outcome it is
@@ -11271,6 +11286,7 @@ export async function createStrut<TServices = unknown>(
         return res;
       })
       .then(async (res) => {
+        settledRes = res;
         if (res.status === "waiting") return;
         extra?.onEnd?.(res);
         // A trial's end reaches nobody (src/trials.ts): no wake, no callback.
@@ -11301,11 +11317,24 @@ export async function createStrut<TServices = unknown>(
         const due = detachedEnds.get(`${flow.name}/${runId}`);
         detachedEnds.delete(`${flow.name}/${runId}`);
         if (due) verifier?.schedule(flow.name, runId);
-        if (!opened) return;
-        const live = liveSessions.get(opened);
-        live?.delete(runId);
-        if (!live?.size) liveSessions.delete(opened);
-        wakes.kick(opened);
+        if (opened) {
+          const live = liveSessions.get(opened);
+          live?.delete(runId);
+          if (!live?.size) liveSessions.delete(opened);
+          wakes.kick(opened);
+        }
+        if (settledRes && settledRes.status !== "waiting") {
+          const rep = replyOf(settledRes.output);
+          void artifactEditQueue?.onRunSettled({
+            workflow: flow.name,
+            runId,
+            ...(body.job ? { job: body.job } : {}),
+            ...(opened ? { session: opened } : {}),
+            status: settledRes.status,
+            ...(rep.text ? { text: rep.text } : {}),
+            ...(settledRes.error?.message ? { error: settledRes.error.message } : {}),
+          });
+        }
       });
     return runId;
   }
@@ -11366,6 +11395,56 @@ export async function createStrut<TServices = unknown>(
         },
       ),
   });
+
+  // Sequenced live artifact edits (src/artifact-edit-queue.ts): routes edits
+  // through `orchestrator` when opened beside a conversation, or directly to
+  // the artifact's job when opened standalone, draining pending edits in `seq`
+  // order from the knowledge graph.
+  artifactEditQueue = graph
+    ? createArtifactEditQueue({
+        graph,
+        isJobBusy: jobBusy,
+        isSessionBusy: (id) => liveSessions.has(id) || !!sessions.holder(id),
+        getOrchestratorFlow: async () => {
+          try {
+            await assertWorkflowEnabled(workspace, ORCHESTRATOR_WORKFLOW);
+            return await workspace.getWorkflow(ORCHESTRATOR_WORKFLOW);
+          } catch {
+            return null;
+          }
+        },
+        getJobWorkflow: async (jobId) => {
+          const record = await readJobRecord(jobRoot(dataDir, jobId));
+          const wf = turnOf(record?.runs)?.workflow ?? JOB_WORKFLOW;
+          try {
+            await assertWorkflowEnabled(workspace, wf);
+            await workspace.getWorkflow(wf);
+            return wf;
+          } catch {
+            return null;
+          }
+        },
+        launchOrchestrator: async (flow, o) =>
+          launchDetached(
+            flow,
+            { input: { prompt: o.prompt, session: o.session }, wake: true },
+            { ...(o.actor ? { actor: o.actor } : {}), ...(o.principal ? { principal: o.principal } : {}) },
+          ),
+        launchJob: async (o) =>
+          launchJobTurn({
+            job: o.job,
+            workflow: o.workflow,
+            prompt: o.prompt,
+            ...(o.actor ? { actor: o.actor } : {}),
+            ...(o.principal ? { principal: o.principal } : {}),
+          }),
+        projectRun: async (wf, rId) => {
+          const jobs = (services as Record<string, unknown>)["jobs"] as JobsCapability | undefined;
+          const convs = (services as Record<string, unknown>)["conversations"] as Partial<ConversationReader> | undefined;
+          await projectRunOnce(graph, store, wf, rId, jobs, typeof convs?.record === "function" ? (convs as ConversationReader) : undefined, ownProposals, people);
+        },
+      })
+    : undefined;
 
   /** A job turn's end as the wake keeps it: its reply, its question, what
    *  it produced, its title (the job's record), who asked for it. */
@@ -14775,6 +14854,7 @@ export async function createStrut<TServices = unknown>(
     stepsBackfillStop = true;
     await stepsBackfilled;
     await followUps.stop();
+    artifactEditQueue?.close();
     publicTools.close();
     withdrawals.stop();
     deposits.stop();

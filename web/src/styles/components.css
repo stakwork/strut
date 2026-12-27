@@ -960,6 +960,13 @@ body.is-resizing-rows * {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
   color: var(--text);
 }
+.artifact-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--accent);
+  flex-shrink: 0;
+}
 .artifact-doc-stage {
   position: relative;
 }

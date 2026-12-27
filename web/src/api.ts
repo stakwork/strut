@@ -1428,7 +1428,7 @@ export const listArtifactEdits = (
 
 /** `POST /jobs/:id/artifact-edits`: append a sequenced live-edit request for a job's artifact. */
 export const createArtifactEdit = (jobId: string, body: CreateArtifactEditRequest) =>
-  fetchJSON<{ edit: ArtifactEditRecord }>(`/jobs/${encodeURIComponent(jobId)}/artifact-edits`, {
+  fetchJSON<{ edit: ArtifactEditRecord; runId?: string; queued?: boolean }>(`/jobs/${encodeURIComponent(jobId)}/artifact-edits`, {
     method: "POST",
     body: JSON.stringify(body),
   });

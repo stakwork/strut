@@ -34,9 +34,11 @@ import {
   computePopoverPosition,
   describeSelection,
   formatEditTime,
+  hasActiveArtifactEdits,
   injectLiveEditBridge,
   jobArtifactOf,
   LIVE_EDIT_MODE_MESSAGE,
+  newlyAppliedArtifactEdits,
   parseLiveEditSelectMessage,
   parsePdfPage,
   selectorForElement,
@@ -157,6 +159,8 @@ export function ArtifactViewer(props: {
   const docStageRef = useRef<HTMLDivElement>(null);
   const docHoveredRef = useRef<Element | null>(null);
   const commentInputRef = useRef<HTMLTextAreaElement>(null);
+  const prevEditsRef = useRef<ArtifactEditRecord[]>([]);
+  const editsLoadedRef = useRef(false);
 
   const clearDocHover = () => {
     if (docHoveredRef.current) {
@@ -171,6 +175,8 @@ export function ArtifactViewer(props: {
     setSelection(null);
     setCommentText("");
     setSubmitError("");
+    prevEditsRef.current = [];
+    editsLoadedRef.current = false;
     clearDocHover();
   }, [file]);
 
@@ -198,28 +204,50 @@ export function ArtifactViewer(props: {
     return () => clearTimeout(t);
   }, [savedNotice]);
 
-  // Load chronological edit history for this local job artifact.
-  const refreshEdits = (jobId: string, relPath: string, cancelled?: () => boolean) => {
-    setEditsLoading(true);
-    setEditsError("");
+  // Load chronological edit history for this local job artifact. When polling
+  // (`quiet: true`), detect edits that newly transitioned to `applied` and
+  // trigger an automatic artifact reload (HTML, Markdown/text, and PDF).
+  const refreshEdits = (
+    jobId: string,
+    relPath: string,
+    opts?: { cancelled?: () => boolean; quiet?: boolean },
+  ) => {
+    if (!opts?.quiet) {
+      setEditsLoading(true);
+      setEditsError("");
+    }
     listArtifactEdits(jobId, { path: relPath }).then(
       (res) => {
-        if (cancelled?.()) return;
+        if (opts?.cancelled?.()) return;
         const sorted = [...(res.edits ?? [])].sort((a, b) => a.seq - b.seq);
+        if (editsLoadedRef.current) {
+          const applied = newlyAppliedArtifactEdits(prevEditsRef.current, sorted);
+          if (applied.length > 0) {
+            setReload((n) => n + 1);
+            if (kind === "html" || kind === "pdf") setFrameLoading(true);
+            setSavedNotice(
+              applied.length === 1
+                ? `Updated (#${applied[0]!.seq})`
+                : `Updated (${applied.length} edits applied)`,
+            );
+          }
+        }
+        prevEditsRef.current = sorted;
+        editsLoadedRef.current = true;
         setEdits(sorted);
-        setEditsLoading(false);
+        if (!opts?.quiet) setEditsLoading(false);
       },
       (err) => {
-        if (cancelled?.()) return;
+        if (opts?.cancelled?.()) return;
         const msg = err instanceof Error ? err.message : String(err);
         // If graph backend is not configured (501), treat history as empty quietly.
         if (msg.includes("501") || msg.includes("graph backend is not configured")) {
           setEdits([]);
           setEditsError("");
-        } else {
+        } else if (!opts?.quiet) {
           setEditsError(msg);
         }
-        setEditsLoading(false);
+        if (!opts?.quiet) setEditsLoading(false);
       },
     );
   };
@@ -229,12 +257,30 @@ export function ArtifactViewer(props: {
       setEdits([]);
       setEditsError("");
       setHistoryOpen(false);
+      prevEditsRef.current = [];
+      editsLoadedRef.current = false;
       return;
     }
     let off = false;
-    refreshEdits(jobArt.jobId, jobArt.relPath, () => off);
+    refreshEdits(jobArt.jobId, jobArt.relPath, { cancelled: () => off });
     return () => { off = true; };
-  }, [liveEditCapable, jobArt?.jobId, jobArt?.relPath, reload]);
+  }, [liveEditCapable, jobArt?.jobId, jobArt?.relPath]);
+
+  const hasActiveEdits = hasActiveArtifactEdits(edits);
+
+  // Poll edit history while edits are pending or in progress so History updates
+  // live and the artifact automatically reloads as each edit reaches `applied`.
+  useEffect(() => {
+    if (!liveEditCapable || !jobArt || !hasActiveEdits) return;
+    let off = false;
+    const id = setInterval(() => {
+      if (!off) refreshEdits(jobArt.jobId, jobArt.relPath, { cancelled: () => off, quiet: true });
+    }, 2000);
+    return () => {
+      off = true;
+      clearInterval(id);
+    };
+  }, [liveEditCapable, jobArt?.jobId, jobArt?.relPath, hasActiveEdits]);
 
   // Convert a viewport-relative rect to coordinates inside `bodyRef` (including scroll).
   const toBodyRect = (viewportRect: LiveEditRect): LiveEditRect => {
@@ -380,7 +426,7 @@ export function ArtifactViewer(props: {
     setSubmitting(true);
     setSubmitError("");
     try {
-      const { edit } = await createArtifactEdit(jobArt.jobId, {
+      const { edit, runId, queued } = await createArtifactEdit(jobArt.jobId, {
         path: jobArt.relPath,
         title: displayTitle,
         targetKind: selection.targetKind,
@@ -389,11 +435,22 @@ export function ArtifactViewer(props: {
         comment,
         ...(props.conversationId ? { conversationId: props.conversationId } : {}),
       });
-      setEdits((prev) => [...prev.filter((e) => e.editId !== edit.editId), edit].sort((a, b) => a.seq - b.seq));
+      setEdits((prev) => {
+        const next = [...prev.filter((e) => e.editId !== edit.editId), edit].sort((a, b) => a.seq - b.seq);
+        prevEditsRef.current = next;
+        editsLoadedRef.current = true;
+        return next;
+      });
       setSelection(null);
       setCommentText("");
       try { window.getSelection()?.removeAllRanges(); } catch {}
-      setSavedNotice(`Saved edit #${edit.seq}`);
+      setSavedNotice(
+        queued
+          ? `Queued edit #${edit.seq}`
+          : runId
+            ? `Applying edit #${edit.seq}…`
+            : `Saved edit #${edit.seq}`,
+      );
       props.onEditSubmitted?.(edit);
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : String(err));
@@ -405,6 +462,7 @@ export function ArtifactViewer(props: {
   const onReload = () => {
     setReload((n) => n + 1);
     if (!hosted && !peer && (kind === "html" || kind === "pdf")) setFrameLoading(true);
+    if (liveEditCapable && jobArt) refreshEdits(jobArt.jobId, jobArt.relPath);
   };
   const reloading = textLoading || frameLoading;
 
@@ -684,6 +742,7 @@ export function ArtifactViewer(props: {
             >
               <ClockIcon size={12} />
               <span>History{edits.length > 0 ? ` (${edits.length})` : ""}</span>
+              {hasActiveEdits && <span class="artifact-live-dot" aria-hidden="true" data-testid="live-edit-active-dot" />}
             </button>
           </div>
         )}

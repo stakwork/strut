@@ -12,7 +12,7 @@ import { isServedFilePath } from "@strut/kit/folds";
  *  `artifact` is a served file, and `hold` beside `job` what the job holds
  *  at an address, which the app host opens in its side panel
  *  (`panelTarget`). */
-const STRUT_PARAMS = new Set(["wf", "run", "v", "job", "hold", "app", "input", "open", "chat", "artifact", "title", "gallery", "url"]);
+const STRUT_PARAMS = new Set(["wf", "run", "v", "job", "hold", "app", "input", "open", "chat", "conversation", "artifact", "title", "gallery", "url"]);
 
 /** One served image in a gallery passed beside `?artifact=` (`?gallery=`). */
 export interface ArtifactGalleryItem {
@@ -158,7 +158,7 @@ export function peerAppLink(params: Record<string, string>, peer: string): Recor
  *  holds at an address (a pod's app), by the job and the hold's kind; or an
  *  external web URL (`?url=https://…`). */
 export type PanelTarget =
-  | { artifact: string; title?: string; gallery?: ArtifactGalleryItem[] }
+  | { artifact: string; title?: string; gallery?: ArtifactGalleryItem[]; conversation?: string }
   | { app: string; input?: string }
   | { job: string; hold: string }
   | { url: string };
@@ -180,10 +180,12 @@ export function panelTarget(params: Record<string, string>, onScreen: { name: st
   const artifact = params["artifact"];
   if (artifact && isServedFilePath(artifact)) {
     const gallery = parseArtifactGallery(params["gallery"]);
+    const conversation = params["conversation"]?.trim() || undefined;
     return {
       artifact,
       ...(params["title"] ? { title: params["title"] } : {}),
       ...(gallery ? { gallery } : {}),
+      ...(conversation ? { conversation } : {}),
     };
   }
   const job = params["job"];
