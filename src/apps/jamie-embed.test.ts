@@ -20,7 +20,7 @@ import { FileWorkspaceStore } from "../workspace.js";
 import { createRegistry } from "../steps/registry.js";
 import { kitForTests } from "../test-util/app-kit.js";
 import { appPlace, isConversationNotFoundError, newAppSessionId, turnContext, whereInApp } from "./jamie/src/lib/chat.js";
-import { appLinkUrl, newlySettled, placeOf, sameChat } from "./jamie/src/lib/embed.js";
+import { appLinkUrl, newlySettled, peelLinkOr, placeOf, sameChat } from "./jamie/src/lib/embed.js";
 import { JAMIE_APP } from "./jamie-seed.js";
 import { STEP_RUN_TOOL, buildAppTools } from "./tools.js";
 
@@ -59,6 +59,13 @@ describe("Jamie in another app: what it decides without drawing", () => {
   it("an app reads its own kind of link, never one that runs", () => {
     for (const url of ["canvas://n-1", "https://example.com/a", "docs/plan.md"]) assert.equal(appLinkUrl(url), url);
     for (const url of ["javascript:alert(1)", " JavaScript:alert(1)", "java\nscript:alert(1)", "data:text/html,x", "vbscript:x"]) assert.equal(appLinkUrl(url), "", url);
+  });
+
+  it("a link that opens Peel stays a link; any other is read as before", () => {
+    const refused = () => "";
+    const link = "peel://strut-run/approve?store=private-server&server=lsp&proposal=2e62";
+    assert.equal(peelLinkOr(link, refused), link);
+    for (const url of ["javascript:alert(1)", "peel:alert(1)", " peel://x", "file:///etc/hosts", "peels://x"]) assert.equal(peelLinkOr(url, refused), "", url);
   });
 
   it("the turns that ended since the last look, each once", () => {

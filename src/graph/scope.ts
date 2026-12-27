@@ -11,9 +11,11 @@
  *     `assistant.workflows`, the frame sealed (B's rule, strut#385);
  *   - `builder` — the chat builder's `graph_query`, `graph_get`, `graph_walk`;
  *   - `jobs` — every other step, and `ctx.services.graph` itself;
- *   - `apps` — an app's calls (`ctx.app`), but for the own call of a page
- *     strut ships shown to a person (`AppRef.firstParty`): that page acts as
- *     its viewer, so it reads as `ui`. A run the page launched does not;
+ *   - `apps` — an app's calls and the runs it launches (`ctx.app`), but not
+ *     those of a page strut ships shown to a person (`AppRef.firstParty`):
+ *     that page acts as its viewer. Its own call reads as `ui`, and a run it
+ *     launches as that run does from anywhere else: a message typed in
+ *     Jamie's app is the assistant's turn, as one a job's end wakes is;
  *   - `peers` — another strut on `/graph/*`;
  *   - `ui` — a person's credential on `/graph/*`.
  *
@@ -167,7 +169,8 @@ export function readsPrivate(ctx: ReaderCtx | undefined): boolean {
 
 export function readerKindOf(ctx: ReaderCtx | undefined, readers: GraphReaders | undefined): ReaderKind {
   const run = ctx?.workflow ?? ctx?.path?.split("/")[0];
-  if (ctx?.app) return ctx.app.firstParty === true && run === PAGE_CALL && !ctx.nested ? "ui" : "apps";
+  if (ctx?.app && ctx.app.firstParty !== true) return "apps";
+  if (ctx?.app && run === PAGE_CALL && !ctx.nested) return "ui";
   const listed = readers?.assistant?.workflows ?? [];
   if (
     ctx?.agentTool && !ctx.aiAuthored && run && listed.includes(run) &&
