@@ -141,7 +141,6 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
   const qc = useQueryClient();
   const viewer = useViewer();
   const viewerNames = useNames(viewer ? [viewer] : undefined);
-  const conv = useConversation(draft ? null : session, everyone, !!embed);
   const send = useSend();
   const stop = useStop();
   const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
@@ -150,6 +149,8 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
   const stoppedByUser = useRef<string | null>(null);
   const [restore, setRestore] = useState<{ id: string; text: string; force?: boolean } | null>(null);
   const [optimisticFirst, setOptimisticFirst] = useState<{ session: string; prompt: string; title: string } | null>(null);
+  // Its first turn, sent from here: until strut has it, it is the viewer's.
+  const conv = useConversation(draft ? null : session, everyone, !!embed, optimisticFirst?.session === session);
   const [sendGlide, setSendGlide] = useState(false);
   const [triageMotion, setTriageMotion] = useState(false);
   const triageMotionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
