@@ -1,0 +1,211 @@
+/**
+ * A THROWAWAY STRUT (specs/EVAL_SPEC.md §3): `createStrut` on a temp
+ * directory, holding the workflows, packages and apps it is handed and
+ * nothing of the server's live data, asked in process as its admin, and
+ * dropped whole. A journey plays on one (src/journeys/copy.ts).
+ *
+ * - Its WORKSPACE is its own: plain files, or a LadybugDB file of its own
+ *   (`graph`) when a package it installs keeps graph types. Never the
+ *   server's graph, which is live data.
+ * - Its DATA FOLDER is also its steps' data root (`ctx.dataRoot`,
+ *   `STRUT_DATA_ROOT`): what a step keeps there is gone with it. Its runs
+ *   are in memory.
+ * - It holds no secret of the server's, nor of its environment's.
+ * - Its STEPS are the caller's `registry`, which is the server's own steps
+ *   run in this process: whoever opens one first refuses a step that keeps
+ *   data at a fixed path (src/journeys/guard.ts), since that path is live.
+ * - Nothing runs in the background: no scheduler, resume, polls or package
+ *   indexes, and every seeded feature (the orchestrator, the builder, jobs,
+ *   Jamie, claims, voice) is off unless `on` names it.
+ *
+ * What it is handed is published in this order, each as its admin:
+ * workflows (an app's grants must name ones that exist), packages, each
+ * installed from its files (an install publishes the package's own apps),
+ * then the other apps from their files.
+ */
+import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { inProcessRequest } from "./auth.js";
+import type { KitLocation } from "./apps/kit.js";
+import type { StrutFetch } from "./browser/service.js";
+import type { StepRegistry } from "./core.js";
+import type { Strut } from "./createStrut.js";
+import type { Upstream, WorkspaceStore } from "./workspace.js";
+
+/** The seeded features, each off in a throwaway unless `on` names it. */
+const OFF = {
+  claims: false,
+  history: false,
+  voice: false,
+  stt: false,
+  tts: false,
+  job: false,
+  orchestrator: false,
+  builder: false,
+  jamie: false,
+  knowledge: false,
+  browserWorkflows: false,
+  journeyWorkflows: false,
+  mediaWorkflows: false,
+} as const;
+export type ThrowawayFeature = keyof typeof OFF;
+
+export interface ThrowawayOptions {
+  /** The steps it runs. */
+  registry: StepRegistry;
+  /** The actor its admin requests are made as. */
+  admin: string;
+  /** A graph of its own (a LadybugDB file), for packages that keep graph types. */
+  graph?: boolean;
+  kit?: KitLocation;
+  webDist?: string;
+  /** Names it in errors and its temp folder: `journey copy` → `strut-journey-`. */
+  label?: string;
+  /** The seeded features it runs, as a server does by default (`jamie`); the rest are off. */
+  on?: readonly ThrowawayFeature[];
+}
+
+export interface ThrowawayContents {
+  /** Published first, in order, at these sources. */
+  workflows?: ReadonlyArray<{ name: string; yaml: string }>;
+  /** Installed from their files (`file:<dir>`), before the apps. */
+  packages?: ReadonlyArray<{ package: string; dir: string }>;
+  /** Published from these files. One a package installed is left to it. */
+  apps?: ReadonlyArray<{ name: string; from: string; upstream?: Upstream }>;
+}
+
+export interface Throwaway {
+  /** The throwaway strut itself. */
+  strut: Strut;
+  dataDir: string;
+  /** A request to it, in process, as its admin. */
+  request(path: string, init?: RequestInit): Promise<Response>;
+  /** The same, its JSON answer; a status that is not ok throws. */
+  call(method: string, path: string, body?: unknown): Promise<Record<string, unknown>>;
+  /** Its UI and API as the browser asks them (`hostApp`): its admin with full access, anyone else as a member. */
+  fetch: StrutFetch;
+  /** A workflow run on it as its admin: the run's output; an end that is not success throws. */
+  run(workflow: string, input?: Record<string, unknown>): Promise<unknown>;
+  /** A step run on it as its admin: the step's output; a failure throws. */
+  step(type: string, config?: Record<string, unknown>, input?: Record<string, unknown>): Promise<unknown>;
+  /** Drop it: the strut, its graph and its folder. */
+  close(): Promise<void>;
+}
+
+/** Make a throwaway strut holding `contents`. On any failure nothing is left behind. */
+export async function openThrowaway(o: ThrowawayOptions, contents: ThrowawayContents = {}): Promise<Throwaway> {
+  const label = o.label ?? "throwaway strut";
+  const root = await mkdtemp(join(tmpdir(), `strut-${label.split(" ")[0]}-`));
+  const { createStrut } = await import("./createStrut.js");
+  const { MemoryRunStore } = await import("./store.js");
+  let strut: Strut | undefined;
+  /** Its own graph, when it has one. */
+  let graph: { close(): Promise<void> } | undefined;
+  const drop = async () => {
+    await strut?.close().catch(() => undefined);
+    await graph?.close().catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  };
+  try {
+    const packages = contents.packages ?? [];
+    const made = await createStrut<unknown>({
+      workspace: await workspaceOf(root, o.graph, (g) => (graph = g)),
+      dataDir: join(root, "data"),
+      store: new MemoryRunStore(),
+      services: { secrets: { get: async () => undefined, git: async () => undefined } },
+      registry: o.registry,
+      // The caller's registry holds the steps of the packages it installs.
+      ...(packages.length ? { registryHoldsPackages: true } : {}),
+      ...(o.kit ? { kit: o.kit } : {}),
+      ...(o.webDist ? { webDist: o.webDist } : {}),
+      serveUi: true,
+      enableMcp: true,
+      enableChat: false,
+      scheduler: false,
+      autoResume: false,
+      wakeDelayMs: 0,
+      packageIndexes: [],
+      serve: false,
+      servePoll: false,
+      subscriptionPoll: false,
+      ...Object.fromEntries(Object.entries(OFF).filter(([f]) => !o.on?.includes(f as ThrowawayFeature))),
+    });
+    strut = made;
+    const request = async (path: string, init: RequestInit = {}) =>
+      made.app.fetch(inProcessRequest(new Request(`http://throwaway.local${path}`, { ...init, headers: { "content-type": "application/json", ...(init.headers as Record<string, string> | undefined) } }), o.admin));
+    const call = async (method: string, path: string, body?: unknown) => {
+      const res = await request(path, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+      const text = await res.text();
+      if (!res.ok) throw new Error(`${label}: ${method} ${path}: ${res.status} ${text.slice(0, 300)}`);
+      return text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    };
+
+    // ── Workflows first: an app's grants must name ones that exist. Each is
+    // published by the admin, so a task type can start it where every run
+    // needs someone to bill (STRUT_MOTHERSHIP_REQUIRED, read from this process).
+    for (const w of contents.workflows ?? []) await made.workspace.publishWorkflowByContent(w.name, w.yaml, undefined, undefined, "journey", { actor: o.admin });
+
+    // ── The packages, before the apps: an app on a package's work is checked
+    // against it. An install publishes the package's own apps.
+    for (const p of packages) await call("POST", "/packages/install", { ref: `file:${p.dir}` });
+    const theirs = (name: string) => packages.some((p) => name.startsWith(`${p.package}/`));
+
+    // ── The apps.
+    for (const app of contents.apps ?? []) {
+      if (theirs(app.name)) continue;
+      const dir = join(root, "apps", app.name);
+      await mkdir(dirname(dir), { recursive: true });
+      // Not its `journeys/`: they are played from where they are, and one
+      // naming an app not yet published here would fail this build
+      // (app/build checks journey files).
+      const tests = join(app.from, "journeys");
+      await cp(app.from, dir, { recursive: true, filter: (f) => f !== tests && !/(^|\/)(node_modules|\.state|\.usage|data\.db.*)$/.test(f) });
+      const published = await made.apps.publish(dir, app.name, {
+        surface: "person",
+        actor: o.admin,
+        source: "seed",
+        ...(app.upstream ? { upstream: app.upstream } : {}),
+      });
+      if (!published.ok) throw new Error(`${label}: ${app.name} did not build: ${published.errors.join("; ")}`);
+    }
+
+    return {
+      strut: made,
+      dataDir: made.dataDir,
+      request,
+      call,
+      fetch: async (req, actor) => made.app.fetch(inProcessRequest(req, actor, actor === o.admin ? "full" : "member")),
+      async run(workflow, input = {}) {
+        const r = await made.run(workflow, input, { actor: o.admin, principal: o.admin });
+        if (r.status !== "success") throw new Error(`${workflow} ended ${r.status}${r.error ? `: ${r.error.message}` : ""}`);
+        return r.output;
+      },
+      async step(type, config = {}, input = {}) {
+        const r = (await call("POST", `/steps/${type}/run`, { config, input })) as { status?: string; output?: unknown; error?: unknown };
+        if (r.status && r.status !== "success") throw new Error(`${type} failed: ${JSON.stringify(r.error).slice(0, 300)}`);
+        return r.output;
+      },
+      close: drop,
+    };
+  } catch (err) {
+    await drop();
+    throw err;
+  }
+}
+
+/** Its workspace: files, or a LadybugDB file of its own under `root`. */
+async function workspaceOf(root: string, withGraph: boolean | undefined, opened: (g: { close(): Promise<void> }) => void): Promise<WorkspaceStore> {
+  const { WorkspaceManager } = await import("./workspace.js");
+  if (!withGraph) return new WorkspaceManager(join(root, "ws"));
+  // Lazily: the native addon loads only for a throwaway that needs a graph.
+  const { openGraphBackend } = await import("./graph/backend.js");
+  const { GraphWorkspaceStore } = await import("./graph/workspace-store.js");
+  const { ladybugConfigFromEnv } = await import("./graph/wiring.js");
+  const { appsRoot } = await import("./apps/files.js");
+  const { bootEnv } = await import("./env.js");
+  const cfg = { ...ladybugConfigFromEnv(bootEnv(), join(root, "graph")), path: join(root, "graph", "journey.lbug") };
+  const backend = await openGraphBackend(cfg, { embeddings: false });
+  opened(backend);
+  return new GraphWorkspaceStore(backend, { materializeDir: join(root, "steps"), appsDir: appsRoot(join(root, "data")) });
+}
