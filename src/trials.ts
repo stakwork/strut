@@ -502,6 +502,8 @@ function declaredArtifactPaths(output: unknown): string[] {
   for (const item of list) {
     if (!item || typeof item !== "object") continue;
     const rec = item as Record<string, unknown>;
+    // An app it made is kept as its folder, where app/init makes one in a job's directory.
+    if (rec["kind"] === "app" && typeof rec["app"] === "string" && /^[A-Za-z0-9._-]+$/.test(rec["app"]) && typeof rec["path"] !== "string") out.push(`apps/${rec["app"]}`);
     const isWalkthrough = rec["kind"] === "walkthrough";
     for (const k of ["path", "render"] as const) {
       const p = rec[k];
