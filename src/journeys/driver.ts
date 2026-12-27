@@ -221,7 +221,8 @@ export const APP_BACK = 'button[aria-label="Back"], [aria-label="Back"], button:
 
 /** Where a tap's words may be, best first: a button or link named so, a
  *  tab, then any element with them — inside `near`'s holder when it names
- *  one (a row, a card). */
+ *  one (a row, a card). Named EXACTLY so first, then whose name holds them:
+ *  `tap: Post` is the Post button, never "New post" above it. */
 export function tapCandidates(scope: Page | Frame | FrameLocator, q: { text?: string; selector?: string; near?: string; exact?: boolean }): Locator[] {
   let within: Page | Frame | FrameLocator | Locator = scope;
   if (q.near) {
@@ -229,13 +230,13 @@ export function tapCandidates(scope: Page | Frame | FrameLocator, q: { text?: st
     within = q.text ? holder.filter({ hasText: q.text }).last() : holder.last();
   }
   if (q.selector) return [within.locator(q.selector)];
-  const exact = q.exact ?? false;
-  return [
+  const named = (exact: boolean) => [
     within.getByRole("button", { name: q.text, exact }),
     within.getByRole("link", { name: q.text, exact }),
     within.getByRole("tab", { name: q.text, exact }),
-    within.getByText(q.text!, { exact }),
   ];
+  if (q.exact) return [...named(true), within.getByText(q.text!, { exact: true })];
+  return [...named(true), ...named(false), within.getByText(q.text!, { exact: true }), within.getByText(q.text!, { exact: false })];
 }
 
 /** A tap's target as a person names it: a selector, else its words —
