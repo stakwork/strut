@@ -1,6 +1,6 @@
 /**
  * The THROWAWAY STRUT a journey plays on (plans/app-journeys.md "How it
- * runs" 1): `createStrut` on a temp directory, holding what the journey
+ * runs" 1; the strut itself is ../throwaway.ts), holding what the journey
  * needs of the server it was asked on and nothing else — so nothing live is
  * touched, and the data is the same for every run.
  *
@@ -26,9 +26,8 @@
  *
  * Everything the copy is asked goes in process, as one of the personas.
  */
-import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { cp, mkdir, readFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import type { AppsCapability } from "../apps/apps.js";
 import { readBuildInfo } from "../apps/build.js";
 import { takeLock } from "../apps/releases.js";
@@ -38,8 +37,8 @@ import type { Step, StepRegistry } from "../core.js";
 import { walkSteps } from "../closure.js";
 import { baseType } from "../step-ref.js";
 import yaml from "js-yaml";
-import { inProcessRequest } from "../auth.js";
 import type { StrutFetch } from "../browser/service.js";
+import { openThrowaway } from "../throwaway.js";
 import type { Upstream, WorkspaceStore } from "../workspace.js";
 import { pathInside } from "../links.js";
 import { PERSONAS, type Journey, type Persona } from "./journey.js";
@@ -120,102 +119,34 @@ export async function openCopy(
   const closure = await closureOf(source, o.apps, o.journey, o.fixtures);
   await guard(source, closure);
 
-  const root = await mkdtemp(join(tmpdir(), "strut-journey-"));
-  const { createStrut } = await import("../createStrut.js");
-  const { WorkspaceManager } = await import("../workspace.js");
-  const { MemoryRunStore } = await import("../store.js");
   const { runSingleStep } = await import("../run-step.js");
   const live = source.registry();
-  let strut: { close(): Promise<void> } | undefined;
-  /** The copy's own graph, when a package it installs keeps graph types. */
-  let graph: { close(): Promise<void> } | undefined;
-  try {
-    const copy = await createStrut({
-      workspace: await copyWorkspace(root, closure.packages.some((p) => p.graphTypes), (g) => (graph = g)),
-      // The copy's data folder is also its steps' data root (ctx.dataRoot,
-      // STRUT_DATA_ROOT): what a step keeps there is gone with the copy.
-      dataDir: join(root, "data"),
-      store: new MemoryRunStore(),
-      // No secrets of the server's, nor its environment's: a model step in
-      // full mode is handed the model keys alone (./recorded.ts).
-      services: { secrets: { get: async () => undefined, git: async () => undefined } },
+  const admin = personas["admin"]!.actor;
+  // The workflows at the versions the server runs, then the journey's own.
+  const workflows: Array<{ name: string; yaml: string }> = [];
+  for (const [name, version] of closure.workflows) workflows.push({ name, yaml: await source.workspace.getWorkflowSource(name, version) });
+  for (const [name, yaml] of closure.seedWorkflows) workflows.push({ name, yaml });
+  // Model calls go through the recorder, and are still billed to the person
+  // running the journey (./recorded.ts): the copy holds no secret, so a model
+  // step in full mode is handed the model keys alone.
+  const throwaway = await openThrowaway(
+    {
       registry: { ...live, ...o.recorder.wrap(live) },
-      // The server's registry holds the steps of the packages it installs.
-      ...(closure.packages.length ? { registryHoldsPackages: true } : {}),
+      admin,
+      graph: closure.packages.some((p) => p.graphTypes),
       ...(source.kit ? { kit: source.kit } : {}),
       ...(source.webDist ? { webDist: source.webDist } : {}),
-      serveUi: true,
-      enableMcp: true,
-      enableChat: false,
-      scheduler: false,
-      autoResume: false,
-      wakeDelayMs: 0,
-      packageIndexes: [],
-      serve: false,
-      servePoll: false,
-      subscriptionPoll: false,
-      claims: false,
-      history: false,
-      voice: false,
-      stt: false,
-      tts: false,
-      job: false,
-      orchestrator: false,
-      builder: false,
+      label: "journey copy",
       // Jamie only for a journey that reaches it: it is the copy's own seed,
       // as on every server (its assistant and jobs are the journey's to seed).
-      ...(o.apps.some((a) => a.name === "strut/jamie" && !a.dir) ? {} : { jamie: false as const }),
-      knowledge: false,
-      browserWorkflows: false,
-      journeyWorkflows: false,
-      mediaWorkflows: false,
-    });
-    strut = copy;
-    const admin = personas["admin"]!.actor;
-    const request = async (path: string, init: RequestInit = {}) =>
-      copy.app.fetch(inProcessRequest(new Request(`http://journey.local${path}`, { ...init, headers: { "content-type": "application/json", ...(init.headers as Record<string, string> | undefined) } }), admin));
-    const call = async (method: string, path: string, body?: unknown) => {
-      const res = await request(path, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
-      const text = await res.text();
-      if (!res.ok) throw new Error(`journey copy: ${method} ${path}: ${res.status} ${text.slice(0, 300)}`);
-      return text ? (JSON.parse(text) as Record<string, unknown>) : {};
-    };
-
-    // ── Workflows first: an app's grants must name ones that exist. Each is
-    // published by the copy's admin, so a task type can start it where every
-    // run needs someone to bill (STRUT_MOTHERSHIP_REQUIRED, which the copy
-    // reads from the server's process). Model calls are still billed to the
-    // person running the journey (./recorded.ts).
-    for (const [name, version] of closure.workflows) {
-      const yaml = await source.workspace.getWorkflowSource(name, version);
-      await copy.workspace.publishWorkflowByContent(name, yaml, undefined, undefined, "journey", { actor: admin });
-    }
-    for (const [name, yaml] of closure.seedWorkflows) await copy.workspace.publishWorkflowByContent(name, yaml, undefined, undefined, "journey", { actor: admin });
-
-    // ── The packages it reaches, each from the server's own release of it,
-    // before the apps: an app on a package's work is checked against it.
-    // An install publishes the package's own apps, so they are not copied again.
-    for (const p of closure.packages) await call("POST", "/packages/install", { ref: `file:${p.dir}` });
-    const theirs = (name: string) => closure.packages.some((p) => name.startsWith(`${p.package}/`));
-
-    // ── The apps.
-    for (const app of closure.apps) {
-      if (theirs(app.name)) continue;
-      const dir = join(root, "apps", app.name);
-      await mkdir(dirname(dir), { recursive: true });
-      // Not its `journeys/`: the runner reads them where they are, and
-      // a journey naming an app the copy has not published yet would fail
-      // this build (app/build checks journey files).
-      const tests = join(app.from, "journeys");
-      await cp(app.from, dir, { recursive: true, filter: (f) => f !== tests && !/(^|\/)(node_modules|\.state|\.usage|data\.db.*)$/.test(f) });
-      const published = await copy.apps.publish(dir, app.name, {
-        surface: "person",
-        actor: admin,
-        source: "seed",
-        ...(app.upstream ? { upstream: app.upstream } : {}),
-      });
-      if (!published.ok) throw new Error(`journey copy: ${app.name} did not build: ${published.errors.join("; ")}`);
-    }
+      ...(o.apps.some((a) => a.name === "strut/jamie" && !a.dir) ? { on: ["jamie"] as const } : {}),
+    },
+    // Each package from the server's own release of it.
+    { workflows, packages: closure.packages, apps: closure.apps },
+  );
+  try {
+    const copy = throwaway.strut;
+    const { request, call } = throwaway;
 
     // ── Each package's own setup (./package-seed.ts): what the journey asks,
     // what its `read` found on the server, and the people it is for.
@@ -259,50 +190,17 @@ export async function openCopy(
     if (seed.graph?.length) throw new Error("journey copy: seed.graph needs a graph, and a throwaway strut has none yet");
 
     return {
-      fetch: async (req, actor) => copy.app.fetch(inProcessRequest(req, actor, actor === admin ? "full" : "member")),
+      fetch: throwaway.fetch,
       request,
-      dataDir: copy.dataDir,
+      dataDir: throwaway.dataDir,
       persona: (name) => personas[name],
-      async check(c) {
-        if (c.workflow) {
-          const r = await copy.run(c.workflow, c.input ?? {}, { actor: admin, principal: admin });
-          if (r.status !== "success") throw new Error(`${c.workflow} ended ${r.status}${r.error ? `: ${r.error.message}` : ""}`);
-          return r.output;
-        }
-        const r = (await call("POST", `/steps/${c.step}/run`, { config: c.config ?? {}, input: c.input ?? {} })) as { status?: string; output?: unknown; error?: unknown };
-        if (r.status && r.status !== "success") throw new Error(`${c.step} failed: ${JSON.stringify(r.error).slice(0, 300)}`);
-        return r.output;
-      },
-      async close() {
-        await copy.close().catch(() => undefined);
-        await graph?.close().catch(() => undefined);
-        await rm(root, { recursive: true, force: true });
-      },
+      check: (c) => (c.workflow ? throwaway.run(c.workflow, c.input) : throwaway.step(c.step!, c.config, c.input)),
+      close: throwaway.close,
     };
   } catch (err) {
-    await strut?.close().catch(() => undefined);
-    await graph?.close().catch(() => undefined);
-    await rm(root, { recursive: true, force: true });
+    await throwaway.close();
     throw err;
   }
-}
-
-/** The copy's workspace: files, or, when a package it installs keeps graph
- *  types, a LadybugDB file of its own under `root` — never the server's
- *  graph, which is its live data. */
-async function copyWorkspace(root: string, withGraph: boolean | undefined, opened: (g: { close(): Promise<void> }) => void): Promise<WorkspaceStore> {
-  const { WorkspaceManager } = await import("../workspace.js");
-  if (!withGraph) return new WorkspaceManager(join(root, "ws"));
-  // Lazily: the native addon loads only for a copy that needs a graph.
-  const { openGraphBackend } = await import("../graph/backend.js");
-  const { GraphWorkspaceStore } = await import("../graph/workspace-store.js");
-  const { ladybugConfigFromEnv } = await import("../graph/wiring.js");
-  const { appsRoot } = await import("../apps/files.js");
-  const { bootEnv } = await import("../env.js");
-  const cfg = { ...ladybugConfigFromEnv(bootEnv(), join(root, "graph")), path: join(root, "graph", "journey.lbug") };
-  const backend = await openGraphBackend(cfg, { embeddings: false });
-  opened(backend);
-  return new GraphWorkspaceStore(backend, { materializeDir: join(root, "steps"), appsDir: appsRoot(join(root, "data")) });
 }
 
 /** What a journey's copy holds, read off the server. */
