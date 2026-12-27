@@ -170,7 +170,11 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
   const fork = useFork();
   const [refusal, setRefusal] = useState<SendRefusal | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  /** The thread's content, watched for growth: cards and markdown fill in after the turns. */
+  const threadBody = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(true);
+  const pinnedRef = useRef(true);
+  pinnedRef.current = pinned;
   /** The artifacts panel beside the thread, and what it shows. */
   const [panel, setPanel] = useState<PanelView | null>(null);
   const [panelExpanded, setPanelExpanded] = useState(false);
@@ -316,12 +320,36 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
 
   /** The `focusJob` last shown. */
   const shown = useRef<number | null>(null);
+  const awaitingFocus = !!focusJob && shown.current !== focusJob.at;
+  const awaitingFocusRef = useRef(awaitingFocus);
+  awaitingFocusRef.current = awaitingFocus;
+  // Another chat opens at its newest message, however far up the last one was read.
+  useLayoutEffect(() => {
+    pinnedRef.current = true;
+    setPinned(true);
+    const el = scroller.current;
+    if (el && !awaitingFocusRef.current) el.scrollTop = el.scrollHeight;
+  }, [session]);
   // Follow the bottom unless the person scrolled up (or a job asked for
   // from the list is yet to be shown).
   useEffect(() => {
     const el = scroller.current;
-    if (el && pinned && !(focusJob && shown.current !== focusJob.at)) el.scrollTop = el.scrollHeight;
+    if (el && pinned && !awaitingFocus) el.scrollTop = el.scrollHeight;
   }, [turns.length, newest?.status, pinned, embed?.open]);
+  // And as the thread grows or the pane resizes after that: job cards,
+  // markdown and previews render after the turns are in.
+  useEffect(() => {
+    const el = scroller.current;
+    const body = threadBody.current;
+    if (!el || !body || typeof ResizeObserver === "undefined") return;
+    const follow = () => {
+      if (pinnedRef.current && !awaitingFocusRef.current) el.scrollTop = el.scrollHeight;
+    };
+    const ro = new ResizeObserver(follow);
+    ro.observe(body);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // A job asked for from the list: its newest card, once the turns are in.
   useEffect(() => {
@@ -330,6 +358,7 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
     const card = cards[cards.length - 1];
     if (!card) return;
     shown.current = focusJob.at;
+    pinnedRef.current = false;
     setPinned(false);
     card.scrollIntoView({ block: "center" });
     card.animate([{ boxShadow: "0 0 0 2px var(--ring)" }, { boxShadow: "0 0 0 0 transparent" }], { duration: 1600 });
@@ -711,12 +740,14 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
               ref={scroller}
               onScroll={(e) => {
                 const el = e.currentTarget;
-                setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
+                const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+                pinnedRef.current = atBottom;
+                setPinned(atBottom);
               }}
               className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4", isEmptyMode && "hidden")}
               data-testid="thread"
             >
-              <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
+              <div ref={threadBody} className="mx-auto flex w-full max-w-3xl flex-col gap-3">
                 {unreadable && !asAdmin && <Notice tone={refused ? "warn" : "error"}>{refused ?? errorText(conv.error)}</Notice>}
                 {showingOptimistic && (
                   <div className="flex flex-col gap-3" data-testid="optimistic-turn">
