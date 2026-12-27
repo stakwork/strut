@@ -52,11 +52,32 @@ export interface SphinxCapability {
   /** `PUT /dm/photo { data, type }` → the URL Peel loads, sent as `img` on
    *  every message; `null` clears it (`DELETE /dm/photo`). */
   setPhoto(photo: { data: string; type: string } | null): Promise<{ url: string | null }>;
+  /** `GET /dm/:id/file`: download and decrypt a worker's file on demand
+   *  (up to `DM_FILE_MAX_BYTES`, matching Peel's 100 MB limit). */
+  file?(id: string): Promise<{ bytes: Buffer; mediaType: string; name?: string }>;
 }
+
+/** Largest worker attachment fetched on demand (matching Peel's 100 MB limit). */
+export const DM_FILE_MAX_BYTES = 100 * 1024 * 1024;
 
 /** How long one call may take. A send waits about 10 s for the LSP's word. */
 const CALL_TIMEOUT_MS = 10_000;
 const SEND_TIMEOUT_MS = 30_000;
+const FILE_TIMEOUT_MS = 180_000;
+
+function fileNameOf(disposition: string | null): string | undefined {
+  if (!disposition) return undefined;
+  const star = /filename\*\s*=\s*UTF-8''([^;\s]+)/i.exec(disposition);
+  if (star?.[1]) {
+    try {
+      return decodeURIComponent(star[1]);
+    } catch {
+      // fall through to plain filename
+    }
+  }
+  const plain = /filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)/i.exec(disposition);
+  return (plain?.[1] ?? plain?.[2])?.trim() || undefined;
+}
 
 /** A send's status as the daemon says it (`pending` is the LSP's PENDING, still going). */
 export function sendStatusOf(v: unknown): SphinxSendStatus {
@@ -117,6 +138,53 @@ export function sphinxCapability(deps: { daemon: () => Promise<SphinxDaemon | nu
       const b = await call("PUT", "/dm/photo", { data: photo.data, type: photo.type }, SEND_TIMEOUT_MS);
       if (typeof b["url"] !== "string" || !b["url"]) throw new Error("daemon_error: the daemon answered no url for the picture");
       return { url: b["url"] };
+    },
+    async file(id: string) {
+      const d = await deps.daemon();
+      if (!d) throw new Error("not_available: reading Support files needs this server's wallet to be a Sphinx daemon with its message token (LIGHTNING_DAEMON_MESSAGE_TOKEN)");
+      let res: Response;
+      try {
+        res = await fetchImpl(`${d.url}/dm/${encodeURIComponent(id)}/file`, {
+          method: "GET",
+          headers: { authorization: `Bearer ${d.token}` },
+          signal: AbortSignal.timeout(FILE_TIMEOUT_MS),
+        });
+      } catch (err) {
+        throw new Error(`daemon_unreachable: the daemon did not answer: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      if (!res.ok) {
+        const b = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        const code = typeof b["code"] === "string" ? b["code"] : `http_${res.status}`;
+        const error = typeof b["error"] === "string" ? b["error"].replace(/^[a-z_]+: /, "") : `HTTP ${res.status}`;
+        throw new Error(`${code}: ${error}`);
+      }
+      const declared = Number(res.headers.get("content-length") ?? 0);
+      if (declared > DM_FILE_MAX_BYTES) {
+        await res.body?.cancel().catch(() => {});
+        throw new Error(`too_large: the file is over ${DM_FILE_MAX_BYTES / 1024 / 1024} MB`);
+      }
+      let bytes: Buffer;
+      if (res.body) {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        for await (const chunk of res.body as AsyncIterable<Uint8Array>) {
+          total += chunk.byteLength;
+          if (total > DM_FILE_MAX_BYTES) {
+            await res.body.cancel().catch(() => {});
+            throw new Error(`too_large: the file is over ${DM_FILE_MAX_BYTES / 1024 / 1024} MB`);
+          }
+          chunks.push(Buffer.from(chunk));
+        }
+        bytes = Buffer.concat(chunks, total);
+      } else {
+        bytes = Buffer.from(await res.arrayBuffer());
+        if (bytes.byteLength > DM_FILE_MAX_BYTES) {
+          throw new Error(`too_large: the file is over ${DM_FILE_MAX_BYTES / 1024 / 1024} MB`);
+        }
+      }
+      const mediaType = (res.headers.get("content-type") ?? "application/octet-stream").split(";")[0]!.trim() || "application/octet-stream";
+      const name = fileNameOf(res.headers.get("content-disposition"));
+      return { bytes, mediaType, ...(name ? { name } : {}) };
     },
   });
 }

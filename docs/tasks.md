@@ -254,7 +254,10 @@ exported from `"strut"` (docs/security.md): a page's own mark
   `_shared.ts` beside them): `support/send` (kept as `sending`, sent, kept
   as answered; Retry sends a failed one, or one stuck `sending` a minute
   with no id, under its id), `support/delete`, `support/file` (3 MB
-  pieces), `support/set-photo`, `support/send-due`. They send through the
+  pieces; when a worker's file is not kept in SQLite — e.g. over the 25 MiB
+  inline-push cap — falls back to fetching it on demand from the daemon's
+  `GET /dm/:id/file` up to 100 MiB via `sphinx.file`, cached transiently in
+  memory across piece reads), `support/set-photo`, `support/send-due`. They send through the
   `sphinx` capability (src/payments/sphinx-dm.ts over the message token):
   on an admin first-party page's bag (`adminServices`), on an installed
   package's own Workers app's (`packageAdminServices`, `workers: true`

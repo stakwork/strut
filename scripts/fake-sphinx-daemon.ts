@@ -155,8 +155,10 @@ interface DmRec {
   status?: "sending" | "sent" | "failed";
   error?: string;
 }
-/** The largest file `GET /dm/:id/file` gives (ruling 10). */
-export const DM_FILE_MAX_BYTES = 25 * 1024 * 1024;
+/** The largest file pushed inline to `support/receive` (25 MiB). */
+export const DM_PUSH_FILE_MAX_BYTES = 25 * 1024 * 1024;
+/** The largest file `GET /dm/:id/file` serves on demand (matching Peel's 100 MB limit). */
+export const DM_FILE_MAX_BYTES = 100 * 1024 * 1024;
 /** The daemon's limit on a message: its content and quoted id as JSON (sphinx-chat's `MAX_SEND_BYTES`). */
 const DM_MAX_SEND_BYTES = 32 * 1024;
 const DM_BLANK = { text: null, replyTo: null, sats: 0, deleted: false, mediaType: null, fileName: null };
@@ -232,7 +234,7 @@ export async function startFakeSphinxDaemon(opts: FakeSphinxDaemonOptions = {}):
   const nextToPush = () => [...dms.values()].filter((r) => r.seq > pushed).sort((a, b) => a.seq - b.seq)[0];
   const pushOne = async (r: DmRec): Promise<boolean> => {
     const f = r.kind === "file" && !r.fromMe && r.id ? dmFiles.get(r.id) : undefined;
-    const record = { ...r, ...(f ? (f.size > DM_FILE_MAX_BYTES ? { fileError: "too_large" } : { file: { data: f.bytes.toString("base64"), name: f.name } }) : {}) };
+    const record = { ...r, ...(f ? (f.size > DM_PUSH_FILE_MAX_BYTES ? { fileError: "too_large" } : { file: { data: f.bytes.toString("base64"), name: f.name } }) : {}) };
     const alias = r.peer.alias;
     const res = await fetch(`${opts.strutUrl!.replace(/\/+$/, "")}/mcp`, {
       method: "POST",

@@ -164,9 +164,23 @@ describe("Support as an app (plans/people-and-hosts.md §5)", () => {
     assert.equal(first.result.next, 3 * 1024 * 1024);
     const second = await page("support/file", { key: file.key, offset: first.result.next });
     assert.ok(Buffer.from(first.result.base64 + second.result.base64, "base64").equals(big));
-    // Over 25 MiB: a line saying so, no bytes.
-    await worker("/worker-dm", { pubkey: ADA, file: { name: "film.mov", type: "video/quicktime", base64: "AAAA", size: 26 * 1024 * 1024 } });
-    assert.equal((await thread(ADA)).at(-1).file_state, "too_large");
+    // Over 25 MiB: not pushed inline (`too_large`), but fetched on demand via
+    // `GET /dm/:id/file` up to 100 MiB (matching Peel's limit).
+    const filmBytes = Buffer.from("fake-mp4-video-payload");
+    await worker("/worker-dm", { pubkey: ADA, file: { name: "film.mov", type: "video/quicktime", base64: filmBytes.toString("base64"), size: 26 * 1024 * 1024 } });
+    const film = (await thread(ADA)).at(-1);
+    assert.equal(film.file_state, "too_large");
+    const onDemand = await page("support/file", { key: film.key });
+    assert.equal(onDemand.error, undefined, onDemand.error);
+    assert.equal(onDemand.result.name, "film.mov");
+    assert.equal(onDemand.result.mediaType, "video/quicktime");
+    assert.ok(Buffer.from(onDemand.result.base64, "base64").equals(filmBytes));
+    // Over 100 MiB: refused by the daemon on demand too.
+    await worker("/worker-dm", { pubkey: ADA, file: { name: "huge.mov", type: "video/quicktime", base64: "AAAA", size: 101 * 1024 * 1024 } });
+    const huge = (await thread(ADA)).at(-1);
+    assert.equal(huge.file_state, "too_large");
+    const hugeRes = await page("support/file", { key: huge.key });
+    assert.match(hugeRes.error ?? "", /^too_large:/);
   });
 
   it("an ordinary text DM from a known contact says changed, not invites", async () => {
