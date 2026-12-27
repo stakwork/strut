@@ -49,7 +49,7 @@ import type { RunResult, RunTrial, StepContext } from "./core.js";
 import { bootEnv } from "./env.js";
 import type { GraphBackend } from "./graph/backend.js";
 import { cutSql, graphCutOf } from "./graph/cut.js";
-import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, canonicalParams, testCaseId, type ConceptVersionScope, type EvidenceRow, type SubjectRef } from "./graph/claims.js";
+import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, canonicalParams, subjectName, testCaseId, type ConceptVersionScope, type EvidenceRow, type SubjectRef } from "./graph/claims.js";
 import { conceptVersionOf, readConceptTreeVersion, readConceptVersion } from "./graph/concept-version.js";
 import { BRANCH_NAMESPACE_PREFIX } from "./graph/search.js";
 import { budgetSpentMessage, jobRoot, readJobRecord, trialJobId, type JobBudget } from "./jobs.js";
@@ -175,7 +175,8 @@ export interface TestView {
 /** What is running: samples started and not yet judged. */
 export interface Batch {
   id: string;
-  concept: string;
+  /** The Concept its claim is on; absent for a claim on a workflow or a step. */
+  concept?: string;
   /** The test it runs, or the claim alone. */
   test?: string;
   claim?: string;
@@ -282,7 +283,9 @@ export interface TrialsCapability {
   /** `cases` replaces the claim's cases whole (absent: it keeps its own);
    *  `fromJobs`: past jobs, each made a case and added (src/job-case.ts). */
   setCases(input: { claim: string; cases?: Case[]; fromJobs?: string[]; budgetJob?: string }): Promise<{ ok: true; cases: TestCase[] } | Fail>;
-  /** Run a claim's cases `n` times each on the Concept as it is. Returns at once.
+  /** Run a claim's cases `n` times each, as things are. Returns at once. The
+   *  claim is on a Concept, a workflow or a step (what a run does), and every
+   *  claim each case tests judges every sample, whatever its check's policy.
    *  `budgetJob`: the job whose budget the samples spend — the job of the run
    *  that asked (`ctx.budgetJob`), so an experiment's trials are held to its
    *  budget (src/jobs.ts `budgetUsd`). */
@@ -412,14 +415,28 @@ export function sampleOf(e: EvidenceRow): (Sample & { version?: string; treeVers
 
 const isMultiTest = (rec: Pick<TestRecord, "root" | "changes">): boolean => Boolean(rec.root || rec.changes?.length);
 
+/** Pure: why cases cannot test a claim about `subjects`, or null when they
+ *  can. Cases test what a run does — a Concept it reads, a workflow or a
+ *  step it runs (specs/EVAL_SPEC.md §2). An app, a node and a job are things
+ *  that exist, checked on themselves (an app's journeys, a job's own work),
+ *  never by fresh runs. */
+export function caseRefusal(claim: string, subjects: readonly SubjectRef[]): string | null {
+  if (!subjects.length) return `no claim "${claim}"`;
+  const other = subjects.find((s) => s.kind !== "concept" && s.kind !== "workflow" && s.kind !== "step");
+  if (!other) return null;
+  const a = other.kind === "app" ? "an" : "a";
+  return `claim "${claim}" is about the ${other.kind} "${subjectName(other)}": cases test a claim on what a run does (a Concept, a workflow, a step); ${a} ${other.kind}'s claims are checked on the ${other.kind} itself`;
+}
+
 /** Pure: what a batch left with no verdict, in a line: `missing` of `total`
- *  samples, `unopened` of them because their run never opened the page, the
- *  rest for `why` (the first error) or, with none, the judge gave none. */
-export function unjudgedLine(o: { total: number; missing: number; unopened: number; why?: string }): string {
+ *  samples, `unopened` of them because their run never opened the page (or,
+ *  with `touched`, never ran that workflow or step), the rest for `why` (the
+ *  first error) or, with none, the judge gave none. */
+export function unjudgedLine(o: { total: number; missing: number; unopened: number; why?: string; touched?: string }): string {
   const why = o.why && o.why.length > 300 ? `${o.why.slice(0, 300)}…` : o.why;
   const rest = o.missing - o.unopened;
   const parts = [
-    ...(o.unopened ? [`${o.unopened === o.missing ? "their runs" : `${o.unopened} of them`} never opened the concept`] : []),
+    ...(o.unopened ? [`${o.unopened === o.missing ? "their runs" : `${o.unopened} of them`} never ${o.touched ? `ran ${o.touched}` : "opened the concept"}`] : []),
     ...(rest > 0 ? [why ? `${rest === o.missing ? "" : `${rest} more: `}${why}` : `the judge gave none${rest === o.missing ? "" : ` for ${rest}`}`] : []),
   ];
   return `${o.missing} of ${o.total} samples have no verdict: ${parts.join("; ")}`;
@@ -939,6 +956,13 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     return { ref_id: node["ref_id"], ...page, version: conceptVersionOf(page), versionWith: (docs: string) => conceptVersionOf({ ...page, docs }) };
   };
 
+  /** What a claim is about, when cases can test it (`caseRefusal`). */
+  const caseSubjectsOf = async (claim: string): Promise<{ subjects: SubjectRef[] } | Fail> => {
+    const subjects = (await reader.subjectsOf(claim, { includeSealed: true })).map((s) => s.subject);
+    const refused = caseRefusal(claim, subjects);
+    return refused ? { error: refused } : { subjects };
+  };
+
   /** The Concept a claim is about, or null. */
   const conceptOf = async (claim: string): Promise<string | null> => {
     const about = (await reader.subjectsOf(claim, { includeSealed: true })).map((s) => s.subject).find((s): s is { kind: "concept"; name: string } => s.kind === "concept");
@@ -1199,8 +1223,12 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   /** The job whose budget each batch's samples spend: the asking run's (`trial`'s `budgetJob`). */
   const budgets = new Map<string, string>();
   /** Each batch's samples as they ran: the claims judging it, the run and its case, to see which
-   *  were judged; `opened` whether the run's work opened the page, when its verify pass could say. */
+   *  were judged; `opened` whether the run's work opened the page (or ran the workflow or step
+   *  the claim is on), when its verify pass could say. */
   const ran = new Map<string, Array<{ claims: string[]; run: string; case: string; opened?: boolean }>>();
+  /** What a batch's runs must touch to be judged: its claim's workflow or step
+   *  (`trial` of a claim not on a Concept). A batch on a Concept reads `concept`. */
+  const touches = new Map<string, SubjectRef[]>();
   /** What the last batch on a page left unjudged, in a line, and the runs of each case that
    *  never opened the page (`ChecksView.problem`, `unopened`). */
   const problems = new Map<string, { line: string; unopened?: Record<string, number> }>();
@@ -1214,7 +1242,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   const pagesTested = async (batch: Batch, open: readonly string[]): Promise<string[]> => {
     const rec = batch.test ? await readTest(batch.test) : null;
     const on = (await Promise.all(open.map(conceptOf))).filter((n) => n !== null);
-    return [...new Set([...(rec ? [batch.concept] : []), ...on, ...(rec?.sides ?? []).flatMap((x) => Object.keys(x.changes ?? {}))])];
+    return [...new Set([...(rec && batch.concept ? [batch.concept] : []), ...on, ...(rec?.sides ?? []).flatMap((x) => Object.keys(x.changes ?? {}))])];
   };
 
   /** The first of `names` a run can read nowhere, neither in the graph (its
@@ -1292,8 +1320,10 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const pass = await deps.verifier.verifyRun(s.c.workflow, res.runId, s.root && !logsRoot ? { root: s.root } : {});
       if (batch.test && s.side !== undefined) await recordSideRun(batch.test, s.side, res.runId);
       await learnPages(s.c, s.c.workflow, res.runId);
-      // A run that ended well and whose pass observed no such page never opened it: nothing judged it on the page.
-      if (res.status === "success" && !pass.skipped && pass.subjects) sample.opened = pass.subjects.some((x) => x.kind === "concept" && x.name === batch.concept);
+      // A run that ended well and whose pass observed no such page (or workflow,
+      // or step) never touched it: nothing judged it there.
+      const wanted: SubjectRef[] = batch.concept ? [{ kind: "concept", name: batch.concept }] : (touches.get(batch.id) ?? []);
+      if (res.status === "success" && !pass.skipped && pass.subjects) sample.opened = pass.subjects.some((x) => wanted.some((w) => w.kind === x.kind && subjectName(w) === subjectName(x)));
     } catch (err) {
       batch.errors.push(errorText(err));
     } finally {
@@ -1348,7 +1378,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     batch.total = samples.length;
     batches.set(batch.id, batch);
     ran.set(batch.id, []);
-    problems.delete(batch.concept);
+    if (batch.concept) problems.delete(batch.concept);
     if (from.by) actors.set(batch.id, from.by);
     if (from.budgetJob) {
       const b = await deps.budget?.(from.budgetJob).catch(() => undefined);
@@ -1365,10 +1395,14 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         budgets.delete(batch.id);
         ran.delete(batch.id);
         retained.delete(batch.id);
+        touches.delete(batch.id);
       });
   };
 
-  /** A batch that ended with samples no verdict came of says so on the Concept, until the next one starts. */
+  /** A batch that ended with samples no verdict came of says so on the
+   *  Concept, until the next one starts; a batch on a workflow's or a step's
+   *  claim, in the server's log (its verdicts are read where that subject's
+   *  are: `GET /workflows/:name/evidence`). */
   const unjudged = async (batch: Batch) => {
     const runs = ran.get(batch.id) ?? [];
     const judged = new Set<string>();
@@ -1380,9 +1414,16 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     const unopened: Record<string, number> = {};
     for (const r of runs) if (r.opened === false && !judged.has(r.run)) unopened[r.case] = (unopened[r.case] ?? 0) + 1;
     const never = Object.values(unopened).reduce((n, k) => n + k, 0);
-    const line = unjudgedLine({ total: batch.total, missing, unopened: never, ...(batch.errors[0] ? { why: batch.errors[0] } : {}) });
-    problems.set(batch.concept, { line, ...(never ? { unopened } : {}) });
-    console.warn(`[trials] ${batch.concept}: ${line}`);
+    const subjects = touches.get(batch.id);
+    const line = unjudgedLine({
+      total: batch.total,
+      missing,
+      unopened: never,
+      ...(batch.errors[0] ? { why: batch.errors[0] } : {}),
+      ...(!batch.concept && subjects?.length ? { touched: subjects.map((s) => `the ${s.kind} "${subjectName(s)}"`).join(" or ") } : {}),
+    });
+    if (batch.concept) problems.set(batch.concept, { line, ...(never ? { unopened } : {}) });
+    console.warn(`[trials] ${batch.concept ?? `claim ${batch.claim}`}: ${line}`);
   };
 
   const dropBranch = async (name: string) => {
@@ -1581,7 +1622,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     },
 
     async setCases({ claim, cases, fromJobs, budgetJob }) {
-      if (!(await conceptOf(claim))) return { error: `claim "${claim}" is not about a Concept: cases test a claim on a Concept` };
+      const testable = await caseSubjectsOf(claim);
+      if ("error" in testable) return testable;
       const jobCases: Case[] = [];
       for (const job of fromJobs ?? []) {
         const getRunEvents = deps.store.getRunEvents?.bind(deps.store);
@@ -1612,16 +1654,19 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     async trial({ claim, n, root, by, budgetJob }) {
       const each = await nOf(n, budgetJob);
       if (!each) return { error: `n is a whole number from 1 to ${TRIAL_N_MAX} (to ${BUDGETED_MAX} on a job with budget left): the samples of each case` };
-      const concept = await conceptOf(claim);
-      if (!concept) return { error: `claim "${claim}" is not about a Concept` };
+      const testable = await caseSubjectsOf(claim);
+      if ("error" in testable) return testable;
+      const concept = testable.subjects.find((s): s is { kind: "concept"; name: string } => s.kind === "concept")?.name;
       // A trial's root is observed on every sample, so its claims judge the runs:
       // only the claim's own Concept or one above it, never an unrelated tree.
-      if (root && root !== concept && !(await ancestorsOf(concept)).has(root)) {
+      if (root && !concept) return { error: `root observes a tree of Concepts, and claim "${claim}" is not on a Concept` };
+      if (root && concept && root !== concept && !(await ancestorsOf(concept)).has(root)) {
         return { error: `root "${root}" is not "${concept}" or a Concept above it: a trial observes the tree its claim's Concept is in` };
       }
       const cases = await (await casesRun(budgetJob))(claim);
       if (!cases.length) return { error: "this check has no case yet: add a message that tests it" };
-      const batch: Batch = { id: newId(), concept, claim, total: 0, done: 0, errors: [] };
+      const batch: Batch = { id: newId(), ...(concept ? { concept } : {}), claim, total: 0, done: 0, errors: [] };
+      if (!concept) touches.set(batch.id, testable.subjects);
       const samples: Sampled[] = [];
       for (const c of cases) {
         const judges = await claimsOfCase(c.id, claim);

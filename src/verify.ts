@@ -1264,10 +1264,10 @@ export function createVerifier(deps: VerifierDeps) {
       }
     })();
     const activeStepHashes = await activeStepHashesOf(pass);
-    // A trial is judged by every claim its case tests, every sample (src/trials.ts).
+    // A trial is judged by every claim its case tests, every sample, whatever
+    // the claim is on: a Concept, a workflow, a step (src/trials.ts).
     const replayed = (await trialClaimsOf(pass)).has(claim.id);
-    const forced = o.subject.kind === "concept" && replayed;
-    const fires = forced || policyFires({
+    const fires = replayed || policyFires({
       check,
       evidence: seen.filter((e) => e.evidence_status === "collected"),
       version: o.version,
@@ -1418,6 +1418,9 @@ export function createVerifier(deps: VerifierDeps) {
     pass.principal = launch.principal;
     pass.budgetJob = launch.budgetJob ?? launch.job;
     setBranch(pass, launch.branch);
+    // A trial's run is judged by every claim its case tests, on the workflow
+    // and the steps it ran as on the pages its work opened (`verifyWork`).
+    if (launch.trial) pass.trial = launch.trial;
     if (!events.some((e) => e.type === "run.end" || e.type === "run.error" || e.type === "run.cancelled")) return { ...pass.result, skipped: "unfinished" };
 
     // A Concept is observed by the run's WORK, never by the run alone.

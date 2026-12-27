@@ -28,7 +28,7 @@ import { ORCHESTRATOR_PAGE, ORCHESTRATOR_WORKFLOW, orchestratorRules } from "../
 import { createRegistry } from "../steps/registry.js";
 import { emptyUsage } from "../pricing.js";
 import { MemoryRunStore, type RunStore } from "../store.js";
-import { SEED_SPEAKER, createTrials, unjudgedLine, type ChecksView, type TrialsCapability } from "../trials.js";
+import { SEED_SPEAKER, caseRefusal, createTrials, unjudgedLine, type ChecksView, type TrialsCapability } from "../trials.js";
 import type { ConceptSources, PageSource } from "../concept-sources.js";
 
 /** Strut's own Knowledge page shown to an admin: who adds a check as a person (`trials.addCheck`'s caller). */
@@ -415,6 +415,71 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     const next = await settled(strut, "Tone");
     assert.equal(next.problem, undefined);
     assert.equal(next.unopened, undefined);
+  });
+
+  it("a claim on a workflow is tested by cases too: a manual check judges every sample of a trial and no ordinary run, and a run that never ran the workflow has no verdict", async () => {
+    const shout = defineStep({
+      type: "test/shout",
+      input: z.object({ text: z.string() }),
+      output: z.object({ text: z.string() }),
+      run: async ({ text }) => ({ text: text.toUpperCase() }),
+    });
+    const loud = defineStep({
+      type: "test/loud",
+      input: z.object({ text: z.string().default("") }),
+      output: z.any(),
+      run: async ({ text }) => ({ supports: text.length > 0 && text === text.toUpperCase(), content: text ? `answered "${text}"` : "answered nothing" }),
+    });
+    const strut = await boot([shout, loud] as AnyStepDef[]);
+    const trials = trialsOf(strut);
+    await strut.workspace.publishWorkflowByContent("shout", ["name: shout", "steps:", "  - id: up", "    type: test/shout", '    config: { text: "{{ input.text }}" }', ""].join("\n"));
+    await strut.workspace.publishWorkflowByContent("quiet", ["name: quiet", "steps:", "  - id: result", "    type: pack", '    config: { text: "hi" }', ""].join("\n"));
+    const { buildClaimsAuthoring } = await import("../claims-authoring.js");
+    const claims = buildClaimsAuthoring({ graph: backend, workspace: strut.workspace, getRegistry: async () => strut.getRegistry() });
+    const added = await claims.addClaim(
+      { subjects: [{ kind: "workflow", name: "shout" }], text: "Its answer is in capitals", checks: [{ type: "test/loud", config: { text: "{{ input.output.text }}" }, policy: "manual" }] },
+      { publisher: "ada", scoped: false },
+    );
+    assert.ok("ok" in added, JSON.stringify(added));
+    const claim = added.id;
+
+    const set = ok(
+      await trials.setCases({ claim, cases: [{ workflow: "shout", input: { text: "hi" } }, { workflow: "shout", input: { text: "" } }, { workflow: "quiet", input: {} }] }),
+    ).cases;
+    const caseOf = (workflow: string, text?: string) => set.find((c) => c.workflow === workflow && (text === undefined || c.input["text"] === text));
+    const [hi, empty, other] = [caseOf("shout", "hi"), caseOf("shout", ""), caseOf("quiet")];
+    assert.ok(hi && empty && other, JSON.stringify(set));
+    assert.match((await trials.trial({ claim, n: 1, root: "Orchestrator" }) as { error: string }).error, /not on a Concept/, "a root observes a tree of Concepts");
+
+    const started = ok(await trials.trial({ claim, n: 2, by: "ada" }));
+    assert.equal(started.batch.total, 6, "three cases, two samples each");
+    assert.equal(started.batch.concept, undefined, "a batch on a workflow's claim names no Concept");
+    for (const end = Date.now() + 60_000; started.batch.done < started.batch.total; ) {
+      if (Date.now() > end) throw new Error(`the samples never finished: ${JSON.stringify(started.batch)}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    await projectionsSettled(backend);
+
+    // Each sample of the workflow is judged, by its case; the one that never ran it, not at all.
+    const { sampleOf } = await import("../trials.js");
+    const samples = (await strut.claims!.evidenceFor(claim, undefined, { includeSealed: true })).map(sampleOf).filter((s) => s !== null);
+    assert.equal(samples.length, 4, JSON.stringify(samples));
+    assert.ok(samples.every((s) => s.trial && s.workflow === "shout"), JSON.stringify(samples));
+    assert.deepEqual(samples.filter((s) => s.case === hi.id).map((s) => s.supports), [true, true]);
+    assert.deepEqual(samples.filter((s) => s.case === empty.id).map((s) => s.supports), [false, false]);
+    assert.ok(samples.every((s) => s.case !== other.id), "a run of another workflow is not judged on this one's claim");
+    // The same verdicts, where a workflow's runs' evidence is read.
+    const res = await strut.app.request("/workflows/shout/evidence?limit=50");
+    const listed = ((await res.json()) as { evidence: Array<{ claim: { id: string }; verdict: string; run: { runId?: string } }> }).evidence.filter((e) => e.claim.id === claim);
+    assert.deepEqual(listed.map((e) => e.verdict).sort(), ["refutes", "refutes", "supports", "supports"]);
+    assert.equal(new Set(listed.map((e) => e.run.runId)).size, 4, "one verdict a sample");
+
+    // An ordinary run is no trial: its manual check does not fire.
+    const plain = await strut.run("shout", { text: "hi" });
+    assert.equal(plain.status, "success");
+    await strut.verifier!.verifyRun("shout", plain.runId);
+    await projectionsSettled(backend);
+    assert.equal((await strut.claims!.evidenceFor(claim, undefined, { includeSealed: true })).filter((e) => e.source?.run_id === plain.runId).length, 0);
   });
 
   it("the check on the assistant's one question is on Orchestrator, which every turn opens: the page under it carries none, and a boot retires the one it had", async () => {
@@ -1096,5 +1161,21 @@ describe("what a batch left with no verdict, in a line", () => {
     assert.equal(unjudgedLine({ total: 8, missing: 6, unopened: 4 }), "6 of 8 samples have no verdict: 4 of them never opened the concept; the judge gave none for 2");
     assert.equal(unjudgedLine({ total: 8, missing: 6, unopened: 4, why: "boom" }), "6 of 8 samples have no verdict: 4 of them never opened the concept; 2 more: boom");
     assert.equal(unjudgedLine({ total: 1, missing: 1, unopened: 0, why: "x".repeat(400) }), `1 of 1 samples have no verdict: ${"x".repeat(300)}…`);
+    // A claim on a workflow: the runs that never ran it.
+    assert.equal(unjudgedLine({ total: 6, missing: 2, unopened: 2, touched: 'the workflow "shout"' }), '2 of 6 samples have no verdict: their runs never ran the workflow "shout"');
+  });
+});
+
+describe("which claims cases test", () => {
+  it("what a run does: a claim on a Concept, a workflow or a step, never on an app, a node or a job", () => {
+    assert.equal(caseRefusal("c1", [{ kind: "concept", name: "Tone" }]), null);
+    assert.equal(caseRefusal("c1", [{ kind: "workflow", name: "builder" }, { kind: "step", type: "clip/compute-times" }]), null);
+    assert.equal(caseRefusal("c1", []), 'no claim "c1"');
+    assert.equal(
+      caseRefusal("c1", [{ kind: "app", name: "acme/board" }]),
+      'claim "c1" is about the app "acme/board": cases test a claim on what a run does (a Concept, a workflow, a step); an app\'s claims are checked on the app itself',
+    );
+    assert.match(caseRefusal("c1", [{ kind: "workflow", name: "builder" }, { kind: "job", id: "j1" }]) ?? "", /about the job "j1"/);
+    assert.match(caseRefusal("c1", [{ kind: "node", name: "Workspace/acme" }]) ?? "", /about the node "Workspace\/acme"/);
   });
 });

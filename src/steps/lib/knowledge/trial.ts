@@ -4,7 +4,8 @@ import { requireAdminOrBudget, requireTrials } from "./_shared.js";
 
 /**
  * RUN a check (plans/claim-trials.md §3): each of its cases, `n` times, as
- * fresh runs on the Concept as it is. A run is a TRIAL: nothing it starts
+ * fresh runs, as things are. The claim is on a Concept, a workflow or a step
+ * (specs/EVAL_SPEC.md §5). A run is a TRIAL: nothing it starts
  * leaves it (a job, a proposal, a run on another strut are held), and the
  * check judges every sample whatever its policy. Returns at once; the
  * verdicts land as evidence, which knowledge/checks reads.
@@ -13,8 +14,8 @@ export default defineStep({
   type: "knowledge/trial",
   effect: "write",
   description:
-    "RUN a check on a Concept: each of its cases, `n` times, as fresh runs, each judged by the check and by every other check the same case tests. A run here is a trial: the jobs it would start, its proposals and its runs on other servers are held, so it leaves nothing behind; a case whose workflow is a job's runs as a job of its own (with what it holds, a pod), closed once it is judged. " +
-    "Returns at once with { ok, batch: { id, total, done } }; the verdicts arrive as they are judged (knowledge/checks: `samples`, and `running` while any is left). Each sample spends as a run and its judge do. " +
+    "RUN a check — a claim on a Concept, a workflow or a step: each of its cases, `n` times, as fresh runs, each judged by the check and by every other check the same case tests, whatever their policy. A run here is a trial: the jobs it would start, its proposals and its runs on other servers are held, so it leaves nothing behind; a case whose workflow is a job's runs as a job of its own (with what it holds, a pod), closed once it is judged. " +
+    "Returns at once with { ok, batch: { id, total, done } }; the verdicts arrive as they are judged (a Concept's: knowledge/checks `samples`, and `running` while any is left; a workflow's: its runs' evidence). Each sample spends as a run and its judge do. " +
     "Only strut's own admin page, or a run whose job has a budget, may call it.",
   input: z.object({
     claim: z.string().describe("The check, by its claim id."),

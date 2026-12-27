@@ -737,7 +737,19 @@ index. A change in this area updates this file, not AGENTS.md.
   swarm's graph shares that type and strut does not extend it. A TRIAL
   runs a claim's cases as fresh runs, and EVERY claim a case tests judges
   each run of it (`reader.claimsOfTestCase`), so a dear run (a job that
-  sets a workspace up) feeds all its claims at once. Within each subject
+  sets a workspace up) feeds all its claims at once. CASES TEST WHAT A RUN
+  DOES (specs/EVAL_SPEC.md §2): a claim on a Concept it reads, or on a
+  workflow or a step it runs, takes cases and trials alike (`setCases`,
+  `trial`); one on an app, a node or a job is refused (`caseRefusal`),
+  since those are things that exist, checked on themselves (an app's
+  journeys, a job's own work). A batch on a workflow's or a step's claim
+  names no Concept and takes no `root`; a sample whose run never ran that
+  workflow or step has no verdict, and the batch says so in the server's
+  log (`unjudgedLine`'s `touched`: "never ran the workflow …"), as a
+  Concept's says "never opened the concept" on the page. Its verdicts are
+  read where the subject's are (`GET /workflows/:name/evidence`, one per
+  sample's run); each one's case is on its source's context (`sampleOf`).
+  Within each subject
   verification pass (`verifySubject` and `verifyNode` in `src/verify.ts`),
   `(claim, check)` pairs execute concurrently via `mapLimit` bounded by
   `STRUT_VERIFY_CONCURRENCY` (integer 1–32, default 6; a JOB's checks one at a
@@ -933,8 +945,11 @@ index. A change in this area updates this file, not AGENTS.md.
   (`launchDetached`). A shell or the web an agent has is NOT held, nor, with no
   `cut`, are its writes and publishes. Every
   claim a trial's case tests judges it whatever its check's policy
-  (`verifyOne`: forced when the claim is among the pass's `trial.claims`;
-  every other claim keeps its policy), and every evidence a trial is the
+  (`verifyOne`: forced when the claim is among the pass's `trial.claims`,
+  whatever the claim is on; every other claim keeps its policy; a run's
+  own pass over its workflow and steps, `runPass`, and its work's pass over
+  the pages it opened, `verifyWork`, both read the trial off its
+  `run.start`), and every evidence a trial is the
   source of says so (`SourceContext.trial`, and `case`, the TestCase's id,
   on the evidence of each claim it tests). A sample is one run and its
   verdicts; four run at once across everything in flight, and what is in
