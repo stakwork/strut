@@ -35,7 +35,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
     assert.equal(claim.attributes["belief_valid_from"], "?datetime");
     const testCase = ladybugSchema("TestCase")!;
     assert.equal(testCase.key_spec, "testcase-id");
-    assert.deepEqual(Object.keys(testCase.attributes).sort(), ["case_cut", "case_input", "case_pages", "case_params", "case_read", "case_workflow", "id", "name"]);
+    assert.deepEqual(Object.keys(testCase.attributes).sort(), ["case_cut", "case_input", "case_pages", "case_params", "case_read", "case_start", "case_workflow", "id", "name"]);
     assert.equal(testCase.embed, false, "found from its claims, never by search");
     const check = ladybugSchema("Check")!;
     assert.equal(check.attributes["created_at"], undefined, "when a check was written is the core created_at");
@@ -153,7 +153,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
 
   it("the seed's stamp is pinned: a new stamp re-seeds every file's Schema rows at its next open", () => {
     // Change this only with a change to the seed's content you mean to ship.
-    assert.equal(ontologySeed().id, "ladybug_ontology_seed:c3dd50d51f8b22ca");
+    assert.equal(ontologySeed().id, "ladybug_ontology_seed:8041b436d84eb240");
   });
 
   it("seeds Content, its kinds of media, Account, and Topic with descriptions and edges", () => {
