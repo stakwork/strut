@@ -240,6 +240,9 @@ async function workspaceOf(root: string, withGraph: boolean | undefined, opened:
 export interface Home {
   store: RunStore;
   dataDir: string;
+  /** What a kept run that spends a job's budget here cost (`totals.cost`):
+   *  the throwaway's jobs never heard of that job, so home's records it. */
+  spent?(job: string, runId: string, usd: number): Promise<void>;
 }
 
 /** How long `runKept` waits for the rest of a work once its first run ended. */
@@ -251,8 +254,9 @@ const WORK_WAIT_MS = 30 * 60_000;
  * caused, ended) each of those runs is copied into home's store under its
  * own workflow and id, with what caused it, and its job's directory into
  * home's jobs, without `node_modules`. Home then reads it as one of its own
- * runs: its verify pass, its trial's sample. The throwaway's other data
- * stays there and goes with it.
+ * runs: its verify pass, its trial's sample, and a budget's spend (each
+ * top-level run's, as a run that settles here records it). The
+ * throwaway's other data stays there and goes with it.
  */
 export async function runKept(t: Throwaway, home: Home, workflow: string, input: unknown, o: StrutRunOptions<unknown>): Promise<RunResult> {
   const result = await t.strut.run(workflow, input, o);
@@ -273,6 +277,8 @@ export async function runKept(t: Throwaway, home: Home, workflow: string, input:
     if (summary) await home.store.finalize(m.workflow, m.runId, summary);
     const start = events.find((e) => e.type === "run.start");
     if (start) await recordCaused(home.dataDir, m.workflow, start);
+    const cost = summary?.totals?.cost;
+    if (start?.budgetJob && !start.parentRunId && typeof cost === "number") await home.spent?.(start.budgetJob, m.runId, cost);
   }
   const job = o.job ? jobRoot(t.dataDir, o.job) : undefined;
   if (job && existsSync(job)) await cp(job, jobRoot(home.dataDir, o.job!), { recursive: true, filter: (f) => !/(^|\/)node_modules$/.test(f) });

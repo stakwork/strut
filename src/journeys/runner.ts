@@ -18,7 +18,7 @@ import type { ShotSink } from "../browser/shot.js";
 import { pathInside } from "../links.js";
 import { VIEWPORTS, fixturesOf, withSelf, type Journey, type Persona } from "./journey.js";
 import { hostFakesScript } from "./fakes.js";
-import { appPersonas, dirFolder, folderClaimLines, journeyClaimLines, journeyFiles, memoryFolder, readJourneys as readFolder } from "./files.js";
+import { dirFolder, folderClaimLines, journeyClaimLines, journeyFiles, memoryFolder, readJourneys as readFolder } from "./files.js";
 import { journeyCheckResult, journeyRows, nodeVersion, playedRows, type JourneyClaimRow } from "./claims.js";
 import type { ClaimsReconcileOutcome, AppJourneyClaim } from "../claims-authoring.js";
 import type { AppVerifyResult, NodePlay } from "../verify.js";
@@ -73,11 +73,17 @@ export async function readJourneys(dir: string, only?: string, among?: readonly 
 /** The name a `spec` journey plays as when the call names none. */
 const SPEC_NAME = "journey";
 
-/** A `spec` journey, read as a file of the app's `journeys/` would be, with
- *  the app's own personas beside it. */
-async function specJourney(dir: string, name: string, spec: string): Promise<{ journeys: Journey[]; personas: Record<string, Persona> }> {
-  const read = await readFolder(memoryFolder({ [`${name}.yaml`]: Buffer.from(spec, "utf8") }), "app", { only: name });
-  return { journeys: read.journeys, personas: { ...(await appPersonas(dir)), ...read.personas } };
+/** A `spec` journey, read as a file of the app's `journeys/`: the app's
+ *  folder (its personas, its fixtures) with this one journey in place of
+ *  the app's own. */
+export async function specJourney(dir: string, name: string, spec: string): Promise<{ journeys: Journey[]; personas: Record<string, Persona> }> {
+  const own = dirFolder(join(dir, "journeys"));
+  const file = `${name}.yaml`;
+  const folder = {
+    top: async () => [file, ...(await own.top()).filter((f) => !/\.ya?ml$/.test(f) || /^personas\.ya?ml$/.test(f))],
+    read: async (rel: string) => (rel === file ? Buffer.from(spec, "utf8") : own.read(rel)),
+  };
+  return readFolder(folder, "app", { only: name });
 }
 
 /** The newest app on a server, by when it was first published: in a fresh

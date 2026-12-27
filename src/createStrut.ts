@@ -3387,7 +3387,8 @@ export async function createStrut<TServices = unknown>(
               const widened = grantWidenedBy(await t.strut.workspace.getWorkflow(workflow), ro.params, registry);
               if (widened) throw new Error(`params may not widen what the workflow "${workflow}" allows — more tools, or fewer approvals: ${widened}`);
             }
-            return runKept(t, { store, dataDir }, workflow, input, ro);
+            const jobs = (services as { jobs?: Pick<JobsCapability, "recordCost"> }).jobs;
+            return runKept(t, { store, dataDir, ...(jobs?.recordCost ? { spent: (job, runId, usd) => jobs.recordCost!(job, runId, usd) } : {}) }, workflow, input, ro);
           },
           services: t.strut.services,
           close: t.close,

@@ -749,6 +749,25 @@ index. A change in this area updates this file, not AGENTS.md.
   Concept's says "never opened the concept" on the page. Its verdicts are
   read where the subject's are (`GET /workflows/:name/evidence`, one per
   sample's run); each one's case is on its source's context (`sampleOf`).
+  A CASE THAT STARTS FRESH (specs/EVAL_SPEC.md §3): `start: { packages }`
+  (install refs, `file:<dir>` or a git URL) on the case (`TestCase`
+  `case_start`, JSON, and in its id) runs each sample in a throwaway strut of
+  its own (`TrialsDeps.fresh`, createStrut's over src/throwaway.ts): the
+  case's workflow and those it reaches at the versions this server runs
+  (`takeLock`), then the packages, this server's steps, its model keys alone
+  and its gateway, and the seeded features a server runs but claims, page
+  history and speech (`FRESH_FEATURES`). `runKept` runs the case there and,
+  once its work is done, copies each of its runs home (log, summary, what
+  caused it) with its job's directory (no `node_modules`), and records each
+  top-level run's cost on the budget job it spends, as a run that settles
+  here would. The verify pass then reads the sample as one of this server's
+  runs, its checks run with the throwaway's services (`verifyRun`'s
+  `services`): a journey check (`app/journey` with no `app`) plays the app
+  the work made, which exists only there. The strut is dropped once the
+  sample is judged. A fresh case on a branch is refused: a branch is this
+  server's pages. A case whose work writes apps, workflows or packages
+  needs this: samples side by side here would collide, and leave their
+  writes behind.
   Within each subject
   verification pass (`verifySubject` and `verifyNode` in `src/verify.ts`),
   `(claim, check)` pairs execute concurrently via `mapLimit` bounded by
