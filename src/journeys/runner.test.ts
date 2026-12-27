@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { newestApp, specJourney } from "./runner.js";
+import { createJourneys, newestApp, specJourney } from "./runner.js";
+import { journeyCheckResult } from "./claims.js";
 import type { WorkspaceStore } from "../workspace.js";
 
 describe("a journey the app does not hold, and the app it plays", () => {
@@ -29,7 +30,18 @@ describe("a journey the app does not hold, and the app it plays", () => {
       getApp: async (name: string) => ({ name, createdAt: created[name] }),
     } as unknown as WorkspaceStore;
     assert.equal(await newestApp({ workspace }), "counter");
-    const empty = { listApps: async () => [], getApp: async () => null } as unknown as WorkspaceStore;
-    await assert.rejects(newestApp({ workspace: empty }), /no app on this server/);
+    const shipped = { listApps: async () => [{ name: "strut/jamie" }, { name: "strut/views" }], getApp: async (name: string) => ({ name, createdAt: "2026-12-27T12:00:00Z" }) } as unknown as WorkspaceStore;
+    assert.equal(await newestApp({ workspace: shipped }), undefined, "an app strut ships is never one a work made");
+  });
+
+  it("a hidden journey where the work made no app is refuted at its first step, not left unjudged", async () => {
+    const workspace = { listApps: async () => [{ name: "strut/jamie" }], getApp: async (name: string) => ({ name, createdAt: "2026-12-27T12:00:00Z" }) } as unknown as WorkspaceStore;
+    const journeys = createJourneys({ source: { workspace } as never, browser: () => undefined, dataDir: tmpdir() });
+    const spec = ["claim: Tapping Add one twice shows Count 2", "steps:", "  - open: .", "  - tap: Add one", ""].join("\n");
+    const run = await journeys.run({ spec, journey: "counts", mode: "free" }, { runId: "r1", sink: {} as never });
+    assert.equal(run.results.length, 1);
+    const check = journeyCheckResult(run.results[0]!);
+    assert.ok("supports" in check && check.supports === false, JSON.stringify(check));
+    assert.match((check as { content: string }).content, /Stopped at step 1 \(open\).*only the apps strut ships/);
   });
 });

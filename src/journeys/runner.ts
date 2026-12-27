@@ -31,7 +31,7 @@ import { openCopy, type CopiedApp, type JourneySource } from "./copy.js";
 import { Recorder, type ModelAccess } from "./recorded.js";
 import { CALLS_FILE, CallRecorder, type CallsSummary } from "./calls.js";
 import type { JourneyMode, JourneyModel } from "./play.js";
-import { notPlayed, playInto, type JourneyResult, type JourneysRun } from "./result.js";
+import { FAILURE_CHOICES, notPlayed, playInto, resultOf, type JourneyResult, type JourneysRun } from "./result.js";
 export { FAILURE_CHOICES, type JourneyResult, type JourneysRun } from "./result.js";
 import { checkWebFolder, runWebJourneys, type WebFolderCheck, type WebJourneysCall } from "./web.js";
 import { webBrowser } from "./web-driver.js";
@@ -86,16 +86,26 @@ export async function specJourney(dir: string, name: string, spec: string): Prom
   return readFolder(folder, "app", { only: name });
 }
 
-/** The newest app on a server, by when it was first published: in a fresh
- *  strut (specs/EVAL_SPEC.md §3), the one its work made. */
-export async function newestApp(source: Pick<JourneySource, "workspace">): Promise<string> {
+/** The newest app made on a server, by when it was first published, never
+ *  one strut ships (`strut/…`): in a fresh strut (specs/EVAL_SPEC.md §3),
+ *  the one its work made. Undefined when there is none. */
+export async function newestApp(source: Pick<JourneySource, "workspace">): Promise<string | undefined> {
   let best: { name: string; at: string } | undefined;
   for (const a of await source.workspace.listApps()) {
+    if (a.name.startsWith("strut/")) continue;
     const at = (await source.workspace.getApp(a.name).catch(() => null))?.createdAt ?? "";
     if (!best || at > best.at) best = { name: a.name, at };
   }
-  if (!best) throw new Error("no app on this server: name the app");
-  return best.name;
+  return best?.name;
+}
+
+/** A `spec` journey where no app was made: it stops at its first step,
+ *  with nothing to open. A failure of the work, so the claim is refuted,
+ *  never a play that says nothing. */
+async function nothingMade(spec: string, name: string): Promise<JourneysRun> {
+  const { journeys } = await readFolder(memoryFolder({ [`${name}.yaml`]: Buffer.from(spec, "utf8") }), "app", { only: name });
+  const failed = { step: 1, verb: "open", expected: "an app made on this server", seen: "none: only the apps strut ships are here" };
+  return { app: "", target: "app", results: journeys.map((j) => ({ ...resultOf(j), failed, choices: FAILURE_CHOICES })) };
 }
 
 /** Run an app's journeys, one after another, each on a copy of its own. */
@@ -432,8 +442,12 @@ export function createJourneys(o: {
       return { node: name, journeys: journeyRows(await claims.nodeLedger(name)) };
     },
     async run({ app, ...input }, call) {
-      const browser = browserOf("app/journey");
       const name = app ?? (await newestApp(o.source));
+      if (!name) {
+        if (input.spec) return nothingMade(input.spec, input.journey ?? SPEC_NAME);
+        throw new Error("no app made on this server: name the app");
+      }
+      const browser = browserOf("app/journey");
       return runJourneys(
         {
           source: o.source,
