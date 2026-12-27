@@ -239,6 +239,8 @@ index. A change in this area updates this file, not AGENTS.md.
   (hive pushes one per workspace swarm, id = the workspace slug, what a
   person types as `@slug`) or `STRUT_PEERS` / `createStrut({ peers })` on a
   strut nobody can push to — kept in a fourth encrypted file, `peers.json`.
+  A record stored under another `STRUT_SECRET_KEY` counts as not there, so
+  the host puts it again.
   **Two kinds of link** (plans/peer-person-links.md): the record's `token`
   is the BOX's, for everyone here, and may be left out; beside it a person
   may hold their OWN token for the same peer id (`PUT
