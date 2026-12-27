@@ -218,6 +218,14 @@ import { isStrutType } from "./graph/strut-schemas.js";
 import { createUsagePass } from "./usage.js";
 import { CRASH_KEY, noteChecks, noteCrash, noteUse, type ChecksRead } from "./graph/errors.js";
 import { backfillPeople, jobNodeRef, projectChatOnce, projectProposalOnce, projectRunOnce, type ConversationReader } from "./graph/projector.js";
+import {
+  ARTIFACT_EDIT_STATUSES,
+  ARTIFACT_EDIT_TARGET_KINDS,
+  createArtifactEdit,
+  listArtifactEdits,
+  type ArtifactEditStatus,
+  type ArtifactEditTargetKind,
+} from "./graph/artifact-edits.js";
 import { createGraphChangeFeed, GRAPH_FEED_READ_MAX, type NodeValues, type OnWrites, type WriteBy } from "./graph-writes.js";
 import { bindNodeFiles, nodeFilesCapability, nodeFileStore } from "./node-files.js";
 // No runtime graph dependency in here either (type-only imports inside).
@@ -3602,6 +3610,8 @@ export async function createStrut<TServices = unknown>(
     ["GET", /^\/artifacts\/[^/]+(?:\/.+)?$/],
     ["GET", /^\/jobs\/[^/]+\/files(?:\/.+)?$/],
     ["GET", /^\/jobs\/[^/]+\/urls$/],
+    ["GET", /^\/jobs\/[^/]+\/artifact-edits$/],
+    ["POST", /^\/jobs\/[^/]+\/artifact-edits$/],
     ["GET", /^\/link-preview$/],
   ];
   const memberMay = (method: string, path: string) =>
@@ -9209,6 +9219,93 @@ export async function createStrut<TServices = unknown>(
     if (at instanceof Response) return at;
     const rec = await readJobRecord(at.root);
     return c.json({ job: at.id, urls: holdUrls(rec?.holds ?? []) });
+  });
+
+  // Sequenced live-edit history for a job's artifacts (stored in the knowledge
+  // graph as `StrutArtifactEdit` nodes linked via `HAS_EDIT` / `NEXT_EDIT` /
+  // `AUTHORED` / `APPLIED_BY`).
+  app.get("/jobs/:id/artifact-edits", async (c) => {
+    const at = jobRoute(c);
+    if (at instanceof Response) return at;
+    if (!graph) return c.json({ error: "graph backend is not configured" }, 501);
+    const path = c.req.query("path")?.trim() || undefined;
+    const artifactId = c.req.query("artifactId")?.trim() || undefined;
+    const rawStatus = c.req.query("status")?.trim();
+    if (rawStatus && !(ARTIFACT_EDIT_STATUSES as readonly string[]).includes(rawStatus)) {
+      return c.json({ error: `invalid status "${rawStatus}": expected one of ${ARTIFACT_EDIT_STATUSES.join(", ")}` }, 400);
+    }
+    const edits = await listArtifactEdits(graph, {
+      jobId: at.id,
+      ...(path ? { path } : {}),
+      ...(artifactId ? { artifactId } : {}),
+      ...(rawStatus ? { status: rawStatus as ArtifactEditStatus } : {}),
+    });
+    return c.json({ edits });
+  });
+
+  app.post("/jobs/:id/artifact-edits", async (c) => {
+    const at = jobRoute(c);
+    if (at instanceof Response) return at;
+    if (!graph) return c.json({ error: "graph backend is not configured" }, 501);
+    let body: Record<string, unknown>;
+    try {
+      body = (await c.req.json()) as Record<string, unknown>;
+    } catch {
+      return c.json({ error: "invalid JSON body" }, 400);
+    }
+    const rawPath = typeof body["path"] === "string" ? body["path"].trim().replace(/^\/+/, "") : "";
+    if (!rawPath) return c.json({ error: "path is required" }, 400);
+    try {
+      jobFilePath(at.root, rawPath);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "invalid path" }, 400);
+    }
+    const targetKind = body["targetKind"];
+    if (typeof targetKind !== "string" || !(ARTIFACT_EDIT_TARGET_KINDS as readonly string[]).includes(targetKind)) {
+      return c.json({ error: `targetKind must be one of ${ARTIFACT_EDIT_TARGET_KINDS.join(", ")}` }, 400);
+    }
+    const comment = typeof body["comment"] === "string" ? body["comment"].trim() : "";
+    if (!comment) return c.json({ error: "comment is required" }, 400);
+
+    const targetQuote = typeof body["targetQuote"] === "string" ? body["targetQuote"] : undefined;
+    const targetSelector = typeof body["targetSelector"] === "string" ? body["targetSelector"] : undefined;
+    const conversationId = typeof body["conversationId"] === "string" && body["conversationId"].trim() ? body["conversationId"].trim() : undefined;
+
+    let artifactId = typeof body["artifactId"] === "string" && body["artifactId"].trim() ? body["artifactId"].trim() : undefined;
+    let title = typeof body["title"] === "string" && body["title"].trim() ? body["title"].trim() : undefined;
+    let kind: string | undefined;
+    let url: string | undefined;
+    if ((!artifactId || !title) && jobsCap?.get) {
+      const view = await jobsCap.get(at.id, { threads: false }).catch(() => null);
+      const match = view?.artifacts.find((a) => !a.peer && (a.path === rawPath || (artifactId && a.id === artifactId)));
+      if (match) {
+        artifactId ??= match.id;
+        title ??= match.title;
+        kind = match.kind;
+        url = match.url;
+      }
+    }
+
+    const authorActor = (await resolveActor(c)) ?? personOf(c)?.actor ?? "key";
+    const edit = await createArtifactEdit(
+      graph,
+      {
+        jobId: at.id,
+        path: rawPath,
+        ...(artifactId ? { artifactId } : {}),
+        ...(title ? { title } : {}),
+        ...(kind ? { kind } : {}),
+        ...(url ? { url } : {}),
+        targetKind: targetKind as ArtifactEditTargetKind,
+        ...(targetQuote !== undefined ? { targetQuote } : {}),
+        ...(targetSelector !== undefined ? { targetSelector } : {}),
+        comment,
+        authorActor,
+        ...(conversationId ? { conversationId } : {}),
+      },
+      { people },
+    );
+    return c.json({ edit }, 201);
   });
 
   // Safe link preview (host, title, description, favicon, frameability) for

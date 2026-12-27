@@ -669,7 +669,7 @@ for (const tb of testBackends()) {
         "Account", "Article", "Check", "Claim", "Concept", "Content", "EdgeText", "Error", "Evidence",
         "Image", "Lingo", "Merge", "Mishearing", "Person", "Plan", "PlanStep",
         "SocialMediaPost", "StrutApp", "StrutAppVersion",
-        "StrutArtifact", "StrutJob", "StrutProposal", "StrutRun", "StrutStep", "StrutStepVersion",
+        "StrutArtifact", "StrutArtifactEdit", "StrutJob", "StrutProposal", "StrutRun", "StrutStep", "StrutStepVersion",
         "StrutWorkflow", "StrutWorkflowStep", "StrutWorkflowVersion", "TestCase", "TextContent",
         "Topic", "Usage", "Video", "WebPage",
       ]);
@@ -685,7 +685,7 @@ for (const tb of testBackends()) {
       assert.equal(concept["domain"], undefined);
       assert.equal(concept["key_spec"], "concept-name");
       assert.equal(concept.attributes["file"], "?string");
-      assert.equal(new Set(edges.map((e) => e.edge_type)).size, 35);
+      assert.equal(new Set(edges.map((e) => e.edge_type)).size, 39);
       assert.ok(edges.some((e) => e.edge_type === "FIRST_STEP" && e.source_type === "StrutWorkflowVersion" && e.target_type === "StrutWorkflowStep"));
       assert.ok(edges.some((e) => e.edge_type === "NEXT" && e.source_type === "StrutWorkflowStep" && e.target_type === "StrutWorkflowStep"));
       assert.ok(edges.some((e) => e.edge_type === "STEP_TYPE" && e.source_type === "StrutWorkflowStep" && e.target_type === "StrutStep"));
@@ -699,7 +699,7 @@ for (const tb of testBackends()) {
       assert.ok(edges.some((e) => e.edge_type === "IN_RUN" && e.source_type === "StrutProposal" && e.target_type === "StrutRun"));
 
       const only = await reader.listSchemas({ domains: ["STRUT"] });
-      assert.equal(only.schemas.length, 11);
+      assert.equal(only.schemas.length, 12);
       assert.ok(only.edges.every((e) => e.source_type.startsWith("Strut") && e.target_type.startsWith("Strut")));
 
       const single = await reader.getSchema("strutrun");
