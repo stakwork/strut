@@ -12,6 +12,10 @@ its own docs.
 Read a kind's docs before building one. When a convention names an existing
 workflow, use that workflow: do not publish a new one for the same job.
 
+An app, a game, a page or a tool a person asks for is an App: read the App
+page first, make it with `app/init` and publish it. A loose HTML file is
+never the answer.
+
 To record a new kind, add a child Concept here with the convention as its
 docs.
 
