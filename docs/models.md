@@ -252,8 +252,13 @@ grant's spend is outside the run's own cap. Tests: `src/mothership.test.ts`
   providers — or the host's listed models — so the builder only authors
   runnable `model:` values. Jamie's picker drops a remembered pick the
   list no longer has: the turn then sends no `params.model`. A job a turn
-  starts or continues runs on the turn's `params.model` (the job launcher
-  reads it off the turn's `run.start`; no pick, the job's own), and Jamie's
+  starts or continues runs on the turn's model: its `params.model` (the job
+  launcher reads it off the turn's `run.start`), else the model strut's own
+  agent ran that turn on (`ctx.turnModel`, which the `agent` step puts on
+  its tools' context and job/start and job/continue hand the launcher), so
+  a turn on the connected model never starts a job on the job workflow's own
+  default (`claude-sonnet-5-5`, which a Mac with only a Google key cannot
+  run; 2026-12-28). Jamie's
   cards send their job turns (Fix, a captcha's answer, a stored secret) on
   the viewer's pick, so a conversation and its jobs run on one model.
 

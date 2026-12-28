@@ -11733,7 +11733,7 @@ export async function createStrut<TServices = unknown>(
     return (start?.startedBy ? start.startedBy.session : (start?.conversation ?? threadOfRun(start))) || undefined;
   }
   if (launchCap) {
-    launchCap.launch = async ({ job, title, input, from, actor, principal, mcp, attachments, workflow: wanted, budgetUsd }) => {
+    launchCap.launch = async ({ job, title, input, from, actor, principal, mcp, attachments, workflow: wanted, budgetUsd, model: turnModel }) => {
       // A trial starts no job (src/trials.ts): job/start and job/continue
       // answer that it was held before they get here; this is the backstop.
       if (controllersByRunId.get(from)?.trial) throw new Error(`trial_held: run ${from} is a trial, and a trial starts no job`);
@@ -11786,10 +11786,13 @@ export async function createStrut<TServices = unknown>(
       // launched and the conversation it named, so a host that hears the
       // job's run.end on a per-person channel (a room) finds the
       // conversation — a URL per conversation carries that by itself. The
-      // job runs on the turn's model when the turn picked one, so a
-      // conversation and its jobs run on one model; job/continue reads the
-      // turn that continues it, so a new pick reaches the job's next turn.
-      const { startedBy, model } = await launchingTurnOf(from);
+      // job runs on the turn's model, so a conversation and its jobs run on
+      // one model: the person's pick, else the model the calling agent runs
+      // on (the deployment's connected model, never the job workflow's own
+      // default); job/continue reads the turn that continues it, so a new
+      // pick reaches the job's next turn.
+      const { startedBy, model: picked } = await launchingTurnOf(from);
+      const model = picked ?? turnModel;
       // The job INHERITS the launching run's job callback: on file before
       // the run starts, so its first update finds it — the latest launch
       // that carries one wins, as over HTTP; a run launched with none

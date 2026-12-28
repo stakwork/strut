@@ -1833,6 +1833,8 @@ const agentStep = defineStep({
     const earlierFiles = session ? threadAttachments(session.turns) : [];
     if (toolCtx && earlierFiles.length) toolCtx.attachments = [...(toolCtx.attachments ?? []), ...earlierFiles];
     if (toolCtx && session) toolCtx.agentTurn = { session: session.id, turn: session.turns.length };
+    // A job this turn starts runs on the model the turn runs on (job/start).
+    if (toolCtx) toolCtx.turnModel = resolved.name;
     const system = session?.system ?? cfg.system;
     // What the requests send: the same text, with its own cache breakpoint.
     const instructions = cachedSystem(system, providerOptions) as any;

@@ -1025,6 +1025,10 @@ export interface JobLaunch {
    *  launches (`job/start`, `job/continue` naming one): the person's word,
    *  passed on by their conversation. Absent: the record's stands. */
   budgetUsd?: number;
+  /** The model the calling agent's turn runs on (`ctx.turnModel`): the job
+   *  runs on it when the turn picked none, so a conversation and its jobs
+   *  run on one model. Never the model's to name. */
+  model?: string;
 }
 
 /** What `JobsCapability.cancel` takes (`job/cancel`). */
