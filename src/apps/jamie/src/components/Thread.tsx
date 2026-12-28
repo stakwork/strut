@@ -49,7 +49,7 @@ import { SecretBox } from "./SecretBox";
 import { SignInCard } from "./SignInCard";
 import { ErrorCard } from "./ErrorCard";
 import { ProposalCard } from "./ProposalCard";
-import { CopyButton, IconButton, Notice, PlaceChip, RenameInput, errorText } from "./bits";
+import { CopyButton, IconButton, Notice, PlaceChip, RenameInput, WorkingComet, errorText } from "./bits";
 import { ShareMenu } from "./Share";
 import { DayDivider, GapHeader, Timestamp } from "./Timestamp";
 import { TurnAttachments } from "./Attachments";
@@ -758,7 +758,7 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
                       <span className="px-1 text-[11px] text-muted-foreground">Just now</span>
                     </div>
                     <div className="jamie-working-enter flex items-center gap-2 rounded-lg border bg-card px-3 py-2.5" data-testid="working-card">
-                      <Loader2 className="size-3.5 animate-spin text-sky-600" />
+                      <WorkingComet className="size-4.5 text-sky-600" />
                       <span className="text-sm font-medium">Jamie is working on it</span>
                     </div>
                   </div>
@@ -1055,7 +1055,7 @@ function Turn({
       ) : null}
       {working && (
         <div className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2.5" data-testid="working-card">
-          <Loader2 className="size-3.5 animate-spin text-sky-600" />
+          <WorkingComet className="size-4.5 text-sky-600" />
           <span className="text-sm font-medium">{stopping || turn.status === "cancelling" ? "Stopping…" : "Jamie is working on it"}</span>
         </div>
       )}

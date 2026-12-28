@@ -218,6 +218,16 @@
 .jamie-msg-enter { animation: jamieMsgRise 320ms var(--jamie-ease) 110ms both; }
 .jamie-working-enter { animation: jamieMsgRise 260ms var(--jamie-ease) 210ms both; }
 
+/* The working comet (WorkingComet): each drop runs the same eased lap a
+   little behind the one before, so the tail stretches as the lap speeds up
+   and catches up as it slows. */
+@keyframes jamieCometLap { to { transform: rotate(360deg); } }
+.jamie-comet circle { transform-box: view-box; transform-origin: 12px 12px; animation: jamieCometLap 1.5s cubic-bezier(0.7, 0, 0.3, 1) infinite; }
+.jamie-comet circle:nth-child(2) { animation-delay: -1.44s; }
+.jamie-comet circle:nth-child(3) { animation-delay: -1.38s; }
+.jamie-comet circle:nth-child(4) { animation-delay: -1.32s; }
+.jamie-comet circle:nth-child(5) { animation-delay: -1.26s; }
+
 /* Grid-row collapses for For you section, individual rows, and Show more accordion */
 .foryou-section-wrap,
 .foryou-row-wrap,
@@ -272,4 +282,5 @@
     transition-delay: 0ms !important;
   }
   .jamie-msg-enter, .jamie-working-enter, .jamie-left-sidebar, .jamie-right-drawer { animation-duration: 1ms !important; animation-delay: 0ms !important; }
+  .jamie-comet circle { animation: none; }
 }
