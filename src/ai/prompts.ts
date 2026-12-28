@@ -49,8 +49,9 @@ export interface AiDeps {
    *  env (see shell.ts — server API keys never reach model-authored
    *  commands). Optional: without it the bash tool isn't offered.
    *  `sandbox`, in container mode (plans/agent-containers.md §4): each
-   *  command runs in a sandbox it hands `use`, in the sandbox's own folder
-   *  (`folders[0]`), never in the data dir. The file tool stays on `cwd`. */
+   *  command runs in a sandbox it hands `use`, and `cwd` is that sandbox's
+   *  own folder, never the data dir. The file tool and the app/* tools work
+   *  in `cwd` in both modes. */
   shell?: { cwd: string; sandbox?: <T>(use: (box: import("../shell.js").RunSandbox) => Promise<T>) => Promise<T> };
   /** The strut graph backend, when the deployment has one (the graph-backed
    *  workspace, or any wired Neo4j). Offers the read-only `graph_query`
@@ -631,9 +632,16 @@ export async function buildSystem(deps: AiDeps): Promise<string> {
   const host = deps.hostSystem?.trim();
   return `${BASE_SYSTEM}
 ${deps.claims ? `\n${CLAIMS_SECTION}\n` : ""}${host ? `\n${host}\n` : ""}
-${renderModels(deps.models)}${renderGraph(deps.graph)}Available steps:
+${renderModels(deps.models)}${renderShell(deps.shell)}${renderGraph(deps.graph)}Available steps:
 ${tree}
 `;
+}
+
+/** Container mode: where "the server's data directory" of the tools' lines
+ *  is, for a builder that has a folder of its own instead. */
+function renderShell(shell: AiDeps["shell"]): string {
+  if (!shell?.sandbox) return "";
+  return "On this server bash, the file tool and the app_* tools' paths work in a folder of your own, kept between calls (scratch/ is in it), not in the server's data directory: read what a run left with get_run, not from artifacts/<runId>/.\n\n";
 }
 
 /** How nodes and edges are laid out for the model's Cypher, per backend —

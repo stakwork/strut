@@ -1,16 +1,20 @@
 /**
  * LIVE container-mode test: real runs whose programs start in real
  * sandboxes, through the rule createStrut puts in the bag (runs.ts) and the
- * launcher over Docker's API. Skipped unless STRUT_TEST_DOCKER=1:
+ * launcher behind its socket (socket.ts). Skipped unless STRUT_TEST_DOCKER=1:
  *
- *   npm run test:docker          strut on this machine, its folders bind-mounted
- *   npm run test:docker:linux    strut in a container of its image, as root, its
- *                                data in a volume (as on a box): the owner
- *                                hand-off and the SSH agent's socket for real
+ *   npm run test:docker          strut on this machine, its folders bind-mounted,
+ *                                the launcher's end of the socket in this process
+ *   npm run test:docker:linux    as on a box: strut in a container of its image,
+ *                                as root, its data in a volume, the launcher in
+ *                                a second container (scripts/test-docker-linux.sh).
+ *                                The owner hand-off, the SSH agent's socket and
+ *                                the network walls for real
  *
- * The second sets STRUT_TEST_DOCKER_DATA=<volume>:<path>. Docker Desktop
- * can't carry a Unix socket through a bind mount (ENOTSUP), so on a Mac the
- * first skips the SSH case. It uses strut's image when one is local
+ * The second sets STRUT_TEST_DOCKER_DATA to strut's data folder and
+ * STRUT_AGENT_LAUNCHER to the launcher's socket. Docker Desktop can't carry a
+ * Unix socket through a bind mount (ENOTSUP), so on a Mac the first skips the
+ * SSH case. It uses strut's image when one is local
  * (ghcr.io/stakwork/strut:*), otherwise node:22-bookworm-slim. Everything it
  * makes is removed at the end.
  */
@@ -19,6 +23,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import http from "node:http";
 import { existsSync } from "node:fs";
+import { connect, type Server } from "node:net";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,17 +39,17 @@ import { MemoryRunStore } from "../store.js";
 import { docker, DockerError } from "./docker.js";
 import { createLauncher, type Launcher } from "./launcher.js";
 import { launcherSettings, sandboxRule } from "./runs.js";
+import { launcherAt, serveLauncher } from "./socket.js";
 import { agentsVolumeName, homeVolume, sandboxName, type LauncherSettings } from "./shape.js";
 import { createTurnDoors, sandboxListenBase } from "../turn-doors.js";
 import { FileWorkspaceStore } from "../workspace.js";
 import { buildRegistry } from "../steps/registry.js";
 import { sandboxedSteps } from "../step-runner.js";
-import { networkInterfaces } from "node:os";
 
 const live = process.env["STRUT_TEST_DOCKER"] === "1";
 const host = process.env["DOCKER_HOST"];
 const socketPath = host?.startsWith("unix://") ? host.slice("unix://".length) : "/var/run/docker.sock";
-const dataSpec = process.env["STRUT_TEST_DOCKER_DATA"]; // "<volume>:<path>", strut in a container
+const onBox = process.env["STRUT_TEST_DOCKER_DATA"]; // strut's data folder, strut in a container
 const api = docker(socketPath);
 const tag = randomBytes(3).toString("hex");
 
@@ -123,21 +128,29 @@ describe("container mode live (STRUT_TEST_DOCKER=1)", { skip: live ? false : "ST
   const job = `test-${tag}/review`;
   const runFolder = (run: string) => join(settings.dataDir, "artifacts", run);
   let sshKey: string;
+  let server: Server | undefined;
 
   before(async () => {
-    const image = await pickImage();
-    const [volume, at] = dataSpec ? dataSpec.split(":") : [];
-    root = await mkdtemp(join(at ?? tmpdir(), "strut-runs-live-"));
-    console.log(`[runs live] image: ${image}, socket: ${socketPath}, data: ${dataSpec ? `volume ${volume} at ${at}` : "bind mounts"}, uid ${process.getuid?.()}`);
-    settings = {
-      ...launcherSettings(join(root, "data"), {}),
-      image,
-      limits: { pids: 256, memory: 512 * 1024 * 1024, cpus: 1 },
-      agentsVolume: `strut-test-agents-${tag}`,
-      ...(volume && at ? { dataVolume: { name: volume, at } } : {}),
-    };
-    await mkdir(settings.stepsDir, { recursive: true });
-    launcher = createLauncher(settings);
+    if (onBox) {
+      // The launcher's container has its own settings: strut knows its data folder and the socket.
+      settings = launcherSettings(onBox, {});
+      await mkdir(settings.stepsDir, { recursive: true });
+      launcher = launcherAt(process.env["STRUT_AGENT_LAUNCHER"]!, settings.dataDir);
+      console.log(`[runs live] the launcher's container at ${process.env["STRUT_AGENT_LAUNCHER"]}, data ${onBox}, uid ${process.getuid?.()}`);
+    } else {
+      root = await mkdtemp(join(tmpdir(), "strut-runs-live-"));
+      settings = {
+        ...launcherSettings(join(root, "data"), {}),
+        socketPath,
+        image: await pickImage(),
+        limits: { pids: 256, memory: 512 * 1024 * 1024, cpus: 1 },
+        agentsVolume: `strut-test-agents-${tag}`,
+      };
+      await mkdir(settings.stepsDir, { recursive: true });
+      server = await serveLauncher(createLauncher(settings), join(root, "l.sock"), settings.dataDir);
+      launcher = launcherAt(join(root, "l.sock"), settings.dataDir);
+      console.log(`[runs live] image: ${settings.image}, socket: ${socketPath}, data: bind mounts, uid ${process.getuid?.()}`);
+    }
     registry = await createRegistry([sandboxThere]);
     sshKey = newSshKey();
     services = {
@@ -156,7 +169,8 @@ describe("container mode live (STRUT_TEST_DOCKER=1)", { skip: live ? false : "ST
 
   after(async () => {
     await launcher?.sweep().catch(() => {});
-    for (const v of [settings && agentsVolumeName(settings), homeVolume(person)]) if (v) await api.call("DELETE", `/volumes/${v}`).catch(() => {});
+    server?.close();
+    for (const v of [!onBox && settings && agentsVolumeName(settings), homeVolume(person)]) if (v) await api.call("DELETE", `/volumes/${v}`).catch(() => {});
     if (root) await rm(root, { recursive: true, force: true });
   });
 
@@ -199,6 +213,87 @@ describe("container mode live (STRUT_TEST_DOCKER=1)", { skip: live ? false : "ST
     const res = await runWorkflow(wf, {}, registry, { services, job, actor: person });
     assert.equal(res.status, "success", JSON.stringify(res.error));
     assert.equal((res.output as { stdout: string }).stdout, paths.map((p) => `no ${p}\n`).join(""));
+  });
+
+  // plans/agent-containers.md Validation 1, 4, 5 and 9, as on a box.
+  describe("the walls, with the launcher in its own container", { skip: onBox ? false : "npm run test:docker:linux" }, () => {
+    /** What an exec in a sandbox prints, under the job. */
+    const inside = async (script: string) => {
+      const res = await runWorkflow(flow("live-walls-box", { input: z.any(), steps: [step("x", "exec", { cmd: "sh", args: ["-c", script] })] }), {}, registry, { services, job, actor: person });
+      assert.equal(res.status, "success", JSON.stringify(res.error));
+      return { run: res.runId, out: (res.output as { stdout: string }).stdout };
+    };
+
+    it("its own run and job and nothing else of strut's: no data folder, no other job, no process of strut's, no socket", async () => {
+      const data = settings.dataDir;
+      const { run, out } = await inside(
+        `ls -A ${data}; echo --; ls -A ${data}/artifacts; echo --; ls -A ${data}/jobs; echo --; ls -A ${data}/sandboxes; echo --; ` +
+          `cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n' | grep -c in-struts-environment; echo --; ` +
+          `cat /proc/[0-9]*/cmdline | tr '\\0' ' ' | grep -c 'runs[.]live'; echo --; ls -A /run/strut-launcher /var/run/docker.sock 2>/dev/null | wc -l; echo --; touch ${data}/steps/mine 2>/dev/null && echo wrote || echo read-only`,
+      );
+      assert.equal(process.env["STRUT_TEST_ONLY_STRUTS"], "in-struts-environment", "there to be found");
+      assert.deepEqual(out.trim().split(/\n?--\n/), ["artifacts\njobs\nsandboxes\nsteps", run, encodeURIComponent(job), run, "0", "0", "0", "read-only"]);
+    });
+
+    it("the internet and strut's port answer; the metadata address, Neo4j, another sandbox, the host and strut's other ports don't", async () => {
+      const own = http.createServer((_q, r) => r.end("strut"));
+      const other = http.createServer((_q, r) => r.end("strut's own business"));
+      await new Promise<void>((r) => own.listen(3000, "0.0.0.0", r));
+      await new Promise<void>((r) => other.listen(9999, "0.0.0.0", r));
+      const testName = process.env["STRUT_TEST_DOCKER_LABEL"]!;
+      const listen = (ports: number[]) => `for (const p of ${JSON.stringify(ports)}) require("node:http").createServer((q, r) => r.end("here")).listen(p, "0.0.0.0", () => console.log("up"))`;
+      const image = (await api.call("GET", `/containers/${testName}-strut/json`)).Image as string;
+      const addressOf = async (name: string) => Object.values((await api.call("GET", `/containers/${name}/json`)).NetworkSettings.Networks as Record<string, { IPAddress: string; Gateway: string }>)[0]!;
+      const box = sandboxRule(launcher, settings)({ run: `other${tag}` });
+      const answers = async (host: string, port: number) => {
+        for (let i = 0; i < 40; i++) {
+          const up = await new Promise<boolean>((r) => {
+            const c = connect({ host, port, timeout: 1000 }, () => (c.destroy(), r(true)));
+            c.on("error", () => r(false)).on("timeout", () => (c.destroy(), r(false)));
+          });
+          if (up) return true;
+          await new Promise((r) => setTimeout(r, 250));
+        }
+        return false;
+      };
+      try {
+        const stand = async (name: string, ports: number[], network: string) => {
+          await api.call("POST", `/containers/create?name=${testName}-${name}`, { Image: image, Entrypoint: ["node", "-e", listen(ports)], Labels: { "strut.test": testName }, HostConfig: { NetworkMode: network } });
+          await api.call("POST", `/containers/${testName}-${name}/start`);
+          return (await addressOf(`${testName}-${name}`)).IPAddress;
+        };
+        // Neo4j, stood in for: on Docker's default network, as another service of the box is on the stack's.
+        const neo4j = await stand("neo4j", [7687], "bridge");
+        // A neighbour with no walls of its own, on the sandboxes' network: what a sandbox would reach there without its walls.
+        const neighbour = await stand("neighbour", [8080, 53], testName);
+        // Another run's sandbox, with a server of its own, on a name server's port too.
+        const p = box.start({ cmd: "node", args: ["-e", listen([8080, 53])], cwd: box.folders[0]! });
+        await new Promise((r) => p.stdout.once("data", r));
+        const { IPAddress: another, Gateway: gateway } = await addressOf(sandboxName(`other${tag}`));
+        for (const [host, port] of [[neo4j, 7687], [neighbour, 8080], [neighbour, 53]] as const) assert.ok(await answers(host, port), `${host}:${port} is up, and answers strut's container`);
+
+        const open = ["http://strut:3000/", "https://registry.npmjs.org/ms"];
+        const closed = ["http://169.254.169.254/latest/meta-data/", "http://169.254.170.2/", `http://${neo4j}:7687/`, `http://${neighbour}:8080/`, `http://${neighbour}:53/`, `http://${another}:8080/`, `http://${another}:53/`, "http://strut:9999/", `http://${gateway}:22/`, "http://host.docker.internal/"];
+        const { out } = await inside(`for u in ${[...open, ...closed].join(" ")}; do curl -s -m 5 -o /dev/null "$u"; echo "$u $?"; done; /usr/sbin/nft flush ruleset 2>/dev/null; echo "undone $?"`);
+        // curl's 7 is refused at once, by the walls: a silent address would be 28, a time-out.
+        const noName = /host\.docker\.internal\/ (6|7)/;
+        const lines = out.trim().split("\n");
+        assert.deepEqual(lines.filter((l) => !l.includes("host.docker.internal")), [...open.map((u) => `${u} 0`), ...closed.filter((u) => !u.includes("host.docker")).map((u) => `${u} 7`), "undone 1"]);
+        assert.match(out, noName);
+      } finally {
+        own.close();
+        other.close();
+        await box.remove();
+        for (const name of ["neo4j", "neighbour"]) await api.call("DELETE", `/containers/${testName}-${name}?force=true`).catch(() => {});
+      }
+    });
+
+    it("the launcher takes no name, mount or folder that isn't a sandbox's", async () => {
+      await assert.rejects(launcher.sandbox({ run: `no${tag}`, job: ".." }), /sandbox refused: job folder/);
+      await assert.rejects(launcher.sandbox({ run: `no${tag}`, mounts: ["/"] } as never), /not a request the launcher takes/);
+      await assert.rejects(launcherAt(process.env["STRUT_AGENT_LAUNCHER"]!, "/data").sweep(), /strut's data folder is \/data and the launcher's is/);
+      assert.ok(await gone(sandboxName(`no${tag}`)));
+    });
   });
 
   it("a conversation's earlier jobs: read in the sandbox, never written", async () => {
@@ -272,7 +367,7 @@ describe("container mode live (STRUT_TEST_DOCKER=1)", { skip: live ? false : "ST
   });
 
   it("ssh-add -L in the sandbox lists the person's key, and no key file is there", async (t) => {
-    if (!dataSpec && process.platform === "darwin") return t.skip("Docker Desktop can't carry a Unix socket through a bind mount: npm run test:docker:linux");
+    if (!onBox && process.platform === "darwin") return t.skip("Docker Desktop can't carry a Unix socket through a bind mount: npm run test:docker:linux");
     const stub = await modelStub([
       { name: "bash", input: { command: 'ssh-add -L; echo "sock=$SSH_AUTH_SOCK"; grep -rl "PRIVATE KEY" "$PWD" /home/agent /tmp 2>/dev/null | wc -l' } },
       { name: "final_answer", input: { answer: "done" } },
@@ -296,10 +391,11 @@ describe("container mode live (STRUT_TEST_DOCKER=1)", { skip: live ? false : "ST
 
   it("a sandbox that can't start fails the run with no_sandbox:", async () => {
     const broken = { ...settings, image: `ghcr.io/stakwork/strut:no-such-tag-${tag}` };
-    const bag = { ...services, sandboxFor: sandboxRule(createLauncher(broken), broken) };
+    const noLauncher = onBox ? launcherAt("/run/strut-launcher/none.sock", settings.dataDir, 300) : createLauncher(broken);
+    const bag = { ...services, sandboxFor: sandboxRule(noLauncher, broken) };
     const res = await runWorkflow(flow("live-no-image", { input: z.any(), steps: [step("x", "exec", { cmd: "true" })] }), {}, registry, { services: bag });
     assert.equal(res.status, "error");
-    assert.match(res.error!.message, /^no_sandbox: docker POST \/containers\/create.*: 404/);
+    assert.match(res.error!.message, onBox ? /^no_sandbox: the agent launcher at .* does not answer/ : /^no_sandbox: docker POST \/containers\/create.*: 404/);
   });
 
   it("a restart leaves no sandbox behind: the boot sweep removes what a dead process left", async () => {
@@ -308,7 +404,7 @@ describe("container mode live (STRUT_TEST_DOCKER=1)", { skip: live ? false : "ST
     const p = box.start({ cmd: "sh", args: ["-c", "echo up; sleep 300"], cwd: box.folders[0]! });
     await new Promise((r) => p.stdout.once("data", r)); // made and running; then "the process dies"
     assert.equal(await gone(sandboxName(`dead${tag}`)), false);
-    const swept = await createLauncher(settings).sweep();
+    const swept = await launcher.sweep();
     assert.ok(swept.includes(`dead${tag}`));
     assert.ok(await gone(sandboxName(`dead${tag}`)));
     assert.equal(existsSync(join(settings.dataDir, "sandboxes", `dead${tag}`)), false);
@@ -317,17 +413,17 @@ describe("container mode live (STRUT_TEST_DOCKER=1)", { skip: live ? false : "ST
 
   it("an ACP agent's turn: in the run's sandbox and the job's folder, on a gateway grant revoked at the end, its door reached from there", async () => {
     // strut's door on this machine; from a sandbox, through the host's name
-    // (or, with strut in a container, that container's own address).
+    // (or, with strut in a container, strut's name and port on the
+    // sandboxes' network, the one address of the box they reach).
     const hits: string[] = [];
     const door = http.createServer((req, res) => {
       hits.push(`${req.method} ${req.url}`);
       res.writeHead(200, { "content-type": "application/json" });
       res.end("{}");
     });
-    await new Promise<void>((r) => door.listen(0, dataSpec ? "0.0.0.0" : "127.0.0.1", r));
+    await new Promise<void>((r) => door.listen(onBox ? 3000 : 0, onBox ? "0.0.0.0" : "127.0.0.1", r));
     const port = (door.address() as { port: number }).port;
-    const ip = Object.values(networkInterfaces()).flat().find((a) => a && a.family === "IPv4" && !a.internal)?.address;
-    const doors = createTurnDoors(() => undefined, () => (dataSpec ? `http://${ip}:${port}` : sandboxListenBase(port)));
+    const doors = createTurnDoors(() => undefined, () => (onBox ? "http://strut:3000" : sandboxListenBase(port)));
     const revoked: string[] = [];
     const llm = {
       grant: async () => ({ id: "g-live", env: { ANTHROPIC_BASE_URL: "https://gateway.example/anthropic", ANTHROPIC_API_KEY: "vk-live" }, expiresAt: "2099-01-01T00:00:00Z" }),
@@ -382,9 +478,10 @@ rl.on("line", async (line) => {
     const url = `http://127.0.0.1:${(page.address() as { port: number }).port}/page`;
     // The workspace's custom steps folder is the one every sandbox mounts.
     const workspace = new FileWorkspaceStore(settings.dataDir);
-    assert.equal(await workspace.materializeCustomSteps(), settings.stepsDir);
+    assert.equal(await workspace.materializeCustomSteps(), join(settings.stepsDir, "custom"));
     const sandboxed = sandboxedSteps({ sandboxFor: services["sandboxFor"] as never, cacheDir: join(settings.dataDir, "steps", "_definitions") });
-    const getRegistry = async () => (await buildRegistry(await workspace.materializeCustomSteps(), { sandboxed })).registry;
+    const loadVersion = (name: string, version: string) => workspace.materializeStepVersion(name, version);
+    const getRegistry = async () => (await buildRegistry(await workspace.materializeCustomSteps(), { sandboxed, loadVersion })).registry;
     const bag: Record<string, unknown> = { ...services, http: httpCapability() };
     const authoring = buildAuthoringCapability({ workspace, store: new MemoryRunStore(), getRegistry, services: bag, dataDir: settings.dataDir });
     bag["authoring"] = authoring;
@@ -423,6 +520,9 @@ export default defineStep({
       const second = await authoring.runStep("live/probe", { config: { url } });
       assert.equal(second.status, "success", JSON.stringify(second.error));
       assert.equal((second.output as Record<string, unknown>)["says"], "two", "the edit runs at once");
+      const pinned = await runWorkflow(flow("live-pinned", { input: z.any(), steps: [step("x", `live/probe@${made["version"]}`, { url })] }), {}, await getRegistry(), { services: bag });
+      assert.equal(pinned.status, "success", JSON.stringify(pinned.error));
+      assert.equal((pinned.output as Record<string, unknown>)["says"], "one", "a pinned version is the one it names");
 
       const broken = (await authoring.editStep("live/probe", { edits: [{ old: "export default", new: "throw new Error('not today'); export default" }] } as never)) as Record<string, unknown>;
       assert.match(String(broken["error"]), /failed to load: .*not today/, "its import error, read in a sandbox");

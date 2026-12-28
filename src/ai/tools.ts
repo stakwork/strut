@@ -1,3 +1,5 @@
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { z } from "zod";
 import { tool, type ToolSet } from "ai";
 import { runWorkflow } from "../runner.js";
@@ -43,6 +45,7 @@ import {
   seededNote,
 } from "../authoring.js";
 import { bootEnv } from "../env.js";
+import { pathInside } from "../links.js";
 // The agent step's own plumbing, reused whole (plans/apps.md §8): the
 // registry-steps-as-tools builder that hands the builder the app/* steps by
 // name, and the text editor's pure handler.
@@ -1291,7 +1294,8 @@ export function buildTools(deps: AiDeps): ToolSet {
     // The app/* steps as the builder's tools (plans/apps.md §8): a step's
     // input schema is the tool schema and its run() the executor, under a
     // context with no run — app paths then resolve against the server's
-    // data directory (app/_shared.ts), where the editor and bash work. The
+    // data directory (app/_shared.ts), where the editor and bash work, or
+    // in container mode the builder's own folder, where they do then. The
     // same steps are a job agent's through agentTools and anyone's through
     // run_step: one implementation, three doors.
     ...buildRegistryTools(
@@ -1306,26 +1310,27 @@ export function buildTools(deps: AiDeps): ToolSet {
         services: deps.services,
         registry: deps.registry,
         ...(deps.actor ? { actor: deps.actor, principal: deps.actor } : {}),
+        ...(deps.shell?.sandbox ? { sandbox: { folders: [deps.shell.cwd], sockets: deps.shell.cwd } } : {}),
       },
       tool,
     ),
 
     // The text editor the agent step has (`str_replace_based_edit_tool`,
-    // its `textEdit` handler), sandboxed to the builder's data directory —
-    // the same root as bash: a front-end project (an app) wants an editor,
+    // its `textEdit` handler), sandboxed to the builder's data directory, or
+    // its own folder in container mode — the same root as bash: a front-end project (an app) wants an editor,
     // and a workflow or a step still travels as a tool argument. Offered
     // where bash is: with `deps.shell`.
     ...(deps.shell
       ? {
           str_replace_based_edit_tool: tool({
             description:
-              "View and edit text files under the server's data directory (where bash runs; scratch/ is yours — an app you build lives at scratch/apps/<name>). Commands: " +
+              `View and edit text files under ${deps.shell.sandbox ? "your folder" : "the server's data directory"} (where bash runs; scratch/ is yours — an app you build lives at scratch/apps/<name>). Commands: ` +
               "`view` (path; a directory lists its entries; optional view_range [start, end]), `create` (path, file_text), " +
               "`str_replace` (path, old_str — must match EXACTLY once — new_str), `insert` (path, insert_line — 0 = top of file — insert_text). " +
-              "Paths are relative to the data directory or absolute inside it; nothing outside it.",
+              "Paths are relative to that directory or absolute inside it; nothing outside it.",
             inputSchema: z.object({
               command: z.enum(["view", "create", "str_replace", "insert"]),
-              path: z.string().describe("The file (or, for view, a directory), relative to the data directory."),
+              path: z.string().describe("The file (or, for view, a directory), relative to where bash runs."),
               file_text: z.string().optional().describe("create: the whole file."),
               old_str: z.string().optional().describe("str_replace: the text to replace — exactly one match."),
               new_str: z.string().optional().describe("str_replace: its replacement."),
@@ -1333,9 +1338,13 @@ export function buildTools(deps: AiDeps): ToolSet {
               insert_text: z.string().optional().describe("insert: the text to insert."),
               view_range: z.array(z.number().int()).length(2).optional().describe("view: [start, end] lines (1-based; end -1 = the last)."),
             }),
-            // Container mode: `bash` runs in a sandbox whose folder is under
-            // artifacts/, as its user, so what this makes there is that user's.
-            execute: async (input) => textEditIn(input as TextEditInput, deps.shell!.cwd, undefined, deps.shell!.sandbox ? [`${deps.shell!.cwd}/artifacts`] : undefined),
+            // Container mode: `bash` runs in a sandbox on the same folder, as
+            // its user, so what this makes there is that user's.
+            execute: async (input) => {
+              const { cwd, sandbox } = deps.shell!;
+              if (sandbox) await mkdir(cwd, { recursive: true });
+              return textEditIn(input as TextEditInput, cwd, undefined, sandbox ? [cwd] : undefined);
+            },
           }),
         }
       : {}),
@@ -1347,7 +1356,7 @@ export function buildTools(deps: AiDeps): ToolSet {
           bash: tool({
             description:
               (deps.shell.sandbox
-                ? "Execute a bash command in a sandbox: a container that sees one folder of its own, kept between calls (under artifacts/ in the data directory, where the file tool reaches it), and nothing else of the server — for BUILD-TIME exploration while authoring: curl an API to see its real response shape before writing a step, clone a repo to inspect a data format, check a CLI exists."
+                ? "Execute a bash command in a sandbox: a container that sees one folder of its own, kept between calls (the file tool's), and nothing else of the server — for BUILD-TIME exploration while authoring: curl an API to see its real response shape before writing a step, clone a repo to inspect a data format, check a CLI exists."
                 : "Execute a bash command in the server's data directory — for BUILD-TIME exploration while authoring: curl an API to see its real response shape before writing a step, clone a repo into scratch/ to inspect a data format, check a CLI exists, read a run's file outputs under artifacts/<runId>/.") +
               " Commands run under a scrubbed environment (no server API keys — use placeholder values when probing an authed API, or author the step and run_step it with the real secret). This tool is NOT how production workflows reach the outside world: steps you author must still use ctx.services.http + ctx.services.secrets so runs stay recordable and secrets scrubbed. Output is captured with a cap; default timeout 30s (raise timeoutMs up to 10 min for clones/installs).",
             inputSchema: z.object({
@@ -1366,9 +1375,13 @@ export function buildTools(deps: AiDeps): ToolSet {
                 // Lazy so embedders that never call bash don't load the module.
                 const { runShell } = await import("../shell.js");
                 // Container mode: in a sandbox for this call, in its own folder.
-                if (sandbox) return { output: await sandbox((box) => runShell(command, box.folders[0]!, timeoutMs, 20_000, undefined, box.start)) };
-                const { mkdir } = await import("node:fs/promises");
-                const { join } = await import("node:path");
+                // Its scratch/ is made here first, so it is the sandbox's user's
+                // from the start (and never through a link, src/links.ts).
+                if (sandbox) {
+                  await mkdir(cwd, { recursive: true });
+                  await mkdir(pathInside(cwd, "scratch/apps"), { recursive: true });
+                  return { output: await sandbox((box) => runShell(command, box.folders[0]!, timeoutMs, 20_000, undefined, box.start)) };
+                }
                 // scratch/ always exists — the advertised home for clones and
                 // experiments, so they never land among workspace internals.
                 await mkdir(join(cwd, "scratch"), { recursive: true });

@@ -1,7 +1,7 @@
 import { after, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,10 @@ import { z } from "zod";
 import { buildAuthoringCapability } from "../authoring.js";
 import { MemoryChatStore } from "../chat-store.js";
 import { createStrut } from "../createStrut.js";
+import { buildTools } from "../ai/tools.js";
+import exec from "../steps/core/exec.js";
+import { shellOf } from "../steps/lib/git/_shared.js";
+import { resolveAppPath } from "../steps/lib/app/_shared.js";
 import { WorkspaceManager } from "../workspace.js";
 import { fileArtifactsCapability, shellCapability, type ShellCapability } from "../capabilities.js";
 import { defineStep, flow, step, type StepRegistry } from "../core.js";
@@ -19,8 +23,9 @@ import { startLocal, type SandboxFor } from "../shell.js";
 import { cacheFor, cachePath, fetchCache, parseRepo } from "../steps/lib/git/_shared.js";
 import { createRegistry } from "../steps/registry.js";
 import { MemoryRunStore } from "../store.js";
-import type { Launcher } from "./launcher.js";
-import { READS_MAX, launcherMode, launcherSettings, sandboxRule } from "./runs.js";
+import { createLauncher, type Launcher } from "./launcher.js";
+import { READS_MAX, launcherMode, launcherModeAtBoot, launcherSettings, sandboxRule, stepStart } from "./runs.js";
+import { serveLauncher } from "./socket.js";
 import type { LauncherSettings, SandboxRequest } from "./shape.js";
 
 /**
@@ -88,19 +93,27 @@ const cancel = defineStep({ type: "test/cancel", input: z.any(), output: z.any()
 const echo = (id: string) => step(id, "exec", { cmd: "sh", args: ["-c", "pwd"] });
 
 describe("STRUT_AGENT_LAUNCHER", () => {
-  it("unset is local mode, docker is container mode, anything else is refused", () => {
+  it("unset is local mode, docker or a socket's path is container mode, anything else is refused", () => {
     assert.equal(launcherMode({}), "local");
     assert.equal(launcherMode({ STRUT_AGENT_LAUNCHER: "" }), "local");
     assert.equal(launcherMode({ STRUT_AGENT_LAUNCHER: " docker " }), "docker");
-    assert.throws(() => launcherMode({ STRUT_AGENT_LAUNCHER: "/run/strut/launcher.sock" }), /not a mode.*socket is not supported yet/);
+    assert.equal(launcherMode({ STRUT_AGENT_LAUNCHER: "/run/strut/launcher.sock" }), "/run/strut/launcher.sock");
     assert.throws(() => launcherMode({ STRUT_AGENT_LAUNCHER: "podman" }), /not a mode/);
+  });
+
+  it("container mode doesn't boot without STRUT_API_KEY, in either form", () => {
+    assert.equal(launcherModeAtBoot({}), "local");
+    for (const v of ["docker", "/run/strut/launcher.sock"]) {
+      assert.throws(() => launcherModeAtBoot({ STRUT_AGENT_LAUNCHER: v }), /needs STRUT_API_KEY/);
+      assert.equal(launcherModeAtBoot({ STRUT_AGENT_LAUNCHER: v, STRUT_API_KEY: "k" }), v);
+    }
   });
 
   it("the launcher's settings: Docker's Unix socket, strut's image, the custom steps folder", () => {
     const s = launcherSettings("/data", {});
     assert.equal(s.socketPath, "/var/run/docker.sock");
     assert.equal(s.image, "ghcr.io/stakwork/strut:stable");
-    assert.equal(s.stepsDir, "/data/steps/custom");
+    assert.equal(s.stepsDir, "/data/steps");
     assert.equal(launcherSettings("/data", { DOCKER_HOST: "unix:///run/user/1000/docker.sock" }).socketPath, "/run/user/1000/docker.sock");
     assert.equal(launcherSettings("/data", { STRUT_SANDBOX_IMAGE: "ghcr.io/stakwork/strut:abc123" }).image, "ghcr.io/stakwork/strut:abc123");
     assert.throws(() => launcherSettings("/data", { DOCKER_HOST: "tcp://10.0.0.1:2375" }), /Unix socket/);
@@ -293,6 +306,52 @@ describe("a sandbox for each run (container mode, a fake launcher)", () => {
   });
 });
 
+describe("a journey's copy in container mode", () => {
+  it("its runs' sandboxes are on its own folders, under strut's data folder, and are asked for by its name", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "strut-runs-copy-"));
+    try {
+      const fake = fakeLauncher();
+      const settings = launcherSettings(dir, {});
+      const rule = sandboxRule(fake.launcher, settings, { copy: "strut-journey-AbC123" });
+      const box = rule({ run: "r1", job: "j" });
+      const data = join(dir, "journeys", "strut-journey-AbC123", "data");
+      assert.deepEqual(box.folders.slice(0, 4), [join(data, "artifacts", "r1"), join(data, "sandboxes", "r1"), join(data, "jobs", "j"), join(dir, "steps")]);
+      mkdirSync(box.folders[0]!, { recursive: true });
+      assert.deepEqual(await box.start({ cmd: "true", args: [], cwd: box.folders[0]! }).exit, { code: 0, signal: null });
+      assert.deepEqual(fake.made, [{ run: "r1", copy: "strut-journey-AbC123", job: "j" }]);
+      assert.throws(() => sandboxRule(fake.launcher, settings, { copy: "../jobs" }), /is not a journey's copy/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the chat builder's tools in container mode", () => {
+  it("bash, the file tool and an app's path are all in the builder's own folder, and nothing of the data folder's is", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "strut-runs-builder-"));
+    try {
+      const cwd = join(dir, "artifacts", "chat-1");
+      writeFileSync(join(dir, "secrets.json"), "{}");
+      const box = { start: startLocal, folders: [cwd], sockets: dir, remove: async () => {} };
+      const deps = { workspace: new WorkspaceManager(dir), registry: await createRegistry([]), store: new MemoryRunStore(), dataDir: dir, shell: { cwd, sandbox: <T,>(use: (b: typeof box) => Promise<T>) => use(box) } };
+      const tools = buildTools(deps as never) as Record<string, { execute: (input: unknown) => Promise<unknown> }>;
+      const edit = (input: object) => tools["str_replace_based_edit_tool"]!.execute(input);
+      assert.match(String(await edit({ command: "create", path: "scratch/apps/a/app.yaml", file_text: "title: A\n" })), /Successfully created/);
+      assert.deepEqual(await tools["bash"]!.execute({ command: "cat scratch/apps/a/app.yaml", timeoutMs: 30_000 }), { output: "title: A\n" });
+      assert.equal(existsSync(join(cwd, "scratch", "apps", "a", "app.yaml")), true);
+      for (const path of ["../../secrets.json", join(dir, "secrets.json"), join(dir, "steps", "custom", "x.ts")]) {
+        assert.match(String(await edit({ command: "view", path })), /escapes the working directory/, path);
+        assert.match(String(await edit({ command: "create", path, file_text: "x" })), /escapes the working directory/, path);
+      }
+      const ctx = { runId: "", services: { dataDir: dir }, sandbox: { folders: [cwd], sockets: cwd } } as never;
+      assert.equal(await resolveAppPath(ctx, "scratch/apps/a"), join(realpathSync(cwd), "scratch", "apps", "a"));
+      await assert.rejects(resolveAppPath(ctx, "../../steps"), /leaves the chat's directory/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("git in container mode", () => {
   it("git/checkout keeps a remote's cache in the folder its working copy is in", () => {
     const r = parseRepo("https://github.com/stakwork/strut");
@@ -451,6 +510,17 @@ describe("createStrut in container mode", () => {
     }
   });
 
+  it("a step with no sandbox starts nothing: never a local child", async () => {
+    await withEnv({ STRUT_AGENT_LAUNCHER: "docker" }, async () => {
+      assert.throws(() => stepStart(undefined), /^Error: no_sandbox: /);
+      assert.equal(stepStart({ startProgram: startLocal }), startLocal);
+      const ctx = { runId: "r", path: "x", services: { shell: shellCapability() } } as never;
+      assert.throws(() => shellOf(ctx), /^Error: no_sandbox: /);
+      await assert.rejects(exec.run(exec.input.parse({ cmd: "true", cwd: "/" }), ctx) as Promise<unknown>, /^Error: no_sandbox: /);
+    });
+    assert.equal(stepStart(undefined), startLocal, "local mode");
+  });
+
   it("a chat turn's bash: one sandbox for the turn, on the chat's own folder, removed when the turn ends", async () => {
     const dir = mkdtempSync(join(tmpdir(), "strut-runs-chat-"));
     // A model that runs `bash` twice, then answers; each turn the same.
@@ -577,11 +647,14 @@ describe("createStrut in container mode", () => {
     }
   });
 
-  it("puts the rule in the bag: a run's exec asks Docker, and fails no_sandbox: when it isn't there, never a local spawn", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "strut-runs-boot-"));
+  for (const over of ["in this process", "behind its socket"]) it(`the launcher ${over} is the bag's rule: a run's exec asks Docker, and fails no_sandbox: when it isn't there, never a local spawn`, async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "strut-runs-boot-")));
     const marker = join(dir, "spawned-locally");
+    const at = join(dir, "l.sock");
+    const noDocker = { DOCKER_HOST: `unix://${join(dir, "no-docker.sock")}` };
+    const server = over === "in this process" ? undefined : await serveLauncher(createLauncher(launcherSettings(dir, noDocker)), at, dir);
     try {
-      await withEnv({ STRUT_AGENT_LAUNCHER: "docker", DOCKER_HOST: `unix://${join(dir, "no-docker.sock")}` }, async () => {
+      await withEnv({ STRUT_AGENT_LAUNCHER: server ? at : "docker", STRUT_API_KEY: "k", ...(server ? {} : noDocker) }, async () => {
         const strut = await boot(dir);
         try {
           assert.equal(typeof (strut.services as { sandboxFor?: unknown }).sandboxFor, "function");
@@ -594,6 +667,7 @@ describe("createStrut in container mode", () => {
         }
       });
     } finally {
+      server?.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

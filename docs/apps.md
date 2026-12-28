@@ -149,7 +149,9 @@ index. A change in this area updates this file, not AGENTS.md.
   `buildRegistryTools`, grant `app/*` — beside the package store's three
   reads, `package/search`, `package/get`, `package/concepts`, by name; app
   paths resolve against the data directory under no run) and the text editor (`str_replace_based_edit_tool`
-  over `textEdit`, sandboxed to the data directory, offered with `shell`);
+  over `textEdit`, sandboxed to the data directory, offered with `shell`;
+  in container mode both are in the builder's own folder instead, its
+  sandbox's: docs/agent-launcher.md "The builder's tools");
   the `builder` seed's `params.tools` gains `app/*` and `params.builtins`
   the editor family (`str_replace_based_edit_tool`, `repo_overview`,
   `fulltext_search`), still no bash; the `App` Concept page

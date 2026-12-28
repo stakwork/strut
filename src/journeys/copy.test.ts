@@ -10,9 +10,10 @@
  */
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { startLocal } from "../shell.js";
 import { createStrut, type Strut } from "../createStrut.js";
 import { WorkspaceManager, type WorkspaceStore } from "../workspace.js";
 import { MemoryRunStore } from "../store.js";
@@ -146,6 +147,40 @@ describe("a journey's copy of a server that bills every run", () => {
     } finally {
       delete process.env["STRUT_MOTHERSHIP_REQUIRED"];
     }
+  });
+
+  it("in container mode: made in the folder the server's launcher mounts, its programs in sandboxes from the server's rule, asked for by the copy's name", async () => {
+    const asked: string[] = [];
+    const source: JourneySource = {
+      workspace: strut.workspace,
+      apps: strut.apps,
+      registry: () => strut.getRegistry(),
+      request: async (path, init = {}) => strut.app.fetch(inProcessRequest(new Request(`http://localhost${path}`, init), "admin")),
+      kit,
+      copies: {
+        dir: join(root, "journeys"),
+        sandboxFor: (copy) => {
+          const folder = (run: string) => join(root, "journeys", copy, "data", "artifacts", run);
+          return ({ run }) => ({ start: (p) => (asked.push(copy), startLocal(p)), folders: [folder(run)], sockets: folder(run), remove: async () => {} });
+        },
+      },
+    };
+    const copy = await openCopy(source, {
+      journey: parseJourney("claim: A scan is kept\nsteps:\n  - open: scan-app\n", "in-a-sandbox"),
+      apps: [{ name: "scan-app" }],
+      fixtures: join(root, "fixtures"),
+      recorder: await Recorder.open(join(root, "rec", "in-a-sandbox.json"), "free"),
+    });
+    const name = basename(dirname(copy.dataDir));
+    try {
+      assert.equal(copy.dataDir, join(root, "journeys", name, "data"));
+      const out = (await copy.check({ step: "exec", config: { cmd: "pwd" } })) as { stdout: string };
+      assert.match(out.stdout, new RegExp(`/journeys/${name}/data/artifacts/`));
+      assert.deepEqual(asked, [name]);
+    } finally {
+      await copy.close();
+    }
+    assert.deepEqual(await readdir(join(root, "journeys")), [], "gone with the journey");
   });
 
   it("preserves a package admin app's upstream provenance so admin calls reach the staff door while non-admins are denied", async () => {

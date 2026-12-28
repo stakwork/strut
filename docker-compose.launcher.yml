@@ -1,0 +1,52 @@
+# Overlay: container mode. Every program a run starts (`bash`, `exec`, git, a
+# custom step, a coding agent) runs in a sandbox of its own, a container of
+# strut's image that sees the run's files and its job's, never in strut's.
+# docs/agent-launcher.md.
+#
+#   STRUT_API_KEY=<a secret> docker compose -f docker-compose.yml -f docker-compose.launcher.yml up -d
+#
+# `launcher` starts the sandboxes. It is strut's own image, on the same tag,
+# and the one service with Docker's socket: whoever holds that socket holds
+# the machine, so strut never gets it, and asks over a socket of the
+# launcher's instead. Docker Engine 26 or newer.
+services:
+  launcher:
+    image: ghcr.io/stakwork/strut:${STRUT_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    entrypoint: ["node", "--import", "tsx", "build/agent-launcher.js"]
+    network_mode: none   # it speaks to Docker's socket and strut's alone
+    environment: &launcher
+      STRUT_AGENT_LAUNCHER: /run/strut-launcher/launcher.sock
+      # Where a sandbox reaches strut: the one address of this stack it does.
+      STRUT_SANDBOX_STRUT_URL: http://strut:3000
+      STRUT_SANDBOX_NETWORK: ${COMPOSE_PROJECT_NAME}-agents
+      STRUT_WORKSPACE: /data/workspace
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - strut-workspace:/data/workspace   # at strut's own path
+      - launcher:/run/strut-launcher
+    healthcheck:   # the image's asks for strut's port
+      test: ["CMD", "test", "-S", "/run/strut-launcher/launcher.sock"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  strut:
+    depends_on:
+      launcher:
+        condition: service_healthy
+    networks:
+      - agents
+    environment:
+      <<: *launcher
+      STRUT_API_KEY: ${STRUT_API_KEY:?container mode needs a key, since a sandbox reaches strut}
+    volumes:
+      - launcher:/run/strut-launcher
+
+networks:
+  # The sandboxes', and strut. Named, since the launcher joins them to it.
+  agents:
+    name: ${COMPOSE_PROJECT_NAME}-agents
+
+volumes:
+  launcher:

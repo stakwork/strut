@@ -6,24 +6,16 @@
  */
 import { after, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { closed } from "../shell.js";
-import { demux, docker } from "./docker.js";
+import { demux, docker, frame } from "./docker.js";
 import { createLauncher, startIn } from "./launcher.js";
 import { AGENTS_MANIFEST } from "./agents.js";
 import { agentsVolumeName, homeVolume, sandboxCreate, type LauncherSettings } from "./shape.js";
-
-const frame = (stream: number, text: string) => {
-  const data = Buffer.from(text);
-  const head = Buffer.alloc(8);
-  head[0] = stream;
-  head.writeUInt32BE(data.length, 4);
-  return Buffer.concat([head, data]);
-};
 
 describe("demux: Docker's stdout and stderr on one stream", () => {
   const frames = Buffer.concat([frame(1, "out one\n"), frame(2, "err one\n"), frame(1, ""), frame(1, "out two"), frame(3, "oci error")]);
@@ -361,6 +353,27 @@ describe("making and removing a sandbox (createLauncher) against a fake Docker",
     assert.ok(!lines().some((l) => l.startsWith("POST /v1.45/containers/create?name=")));
   });
 
+  describe("on a box with network walls", () => {
+    const walled = () => ({ ...settings(), strut: { host: "strut", port: 3000 } });
+    const at = (c: Call): Reply | undefined => (c.url === "/v1.45/containers/strut-sandbox-8/json" ? [200, { NetworkSettings: { Networks: { "strut-agents": { IPAddress: "172.20.0.4", IPPrefixLen: 16 } } } }] : undefined);
+
+    it("sets them once the sandbox has started, as its root, before it is anyone's", async () => {
+      reply = at;
+      await createLauncher(walled()).sandbox({ run: "8" });
+      assert.deepEqual(lines().slice(-5), ["POST /v1.45/containers/strut-sandbox-8/start", "GET /v1.45/containers/strut-sandbox-8/json", "POST /v1.45/containers/strut-sandbox-8/exec", "POST /v1.45/exec/exec-0/start", "GET /v1.45/exec/exec-0/json"]);
+      const { body } = calls.at(-3)!;
+      assert.deepEqual([body.User, body.Privileged], ["0:0", true]);
+      assert.match(body.Cmd[4], /ip daddr strut tcp dport 3000 accept\n\s+ip daddr 172\.20\.0\.4\/16 reject/);
+    });
+
+    it("no sandbox without them: one whose walls don't set is removed, with what nft said", async () => {
+      sessions["exec-0"] = async (s) => void s.end(frame(2, "nft: Operation not supported"));
+      reply = (c) => at(c) ?? (c.url === "/v1.45/exec/exec-0/json" ? [200, { Running: false, ExitCode: 1 }] : undefined);
+      await assert.rejects(createLauncher(walled()).sandbox({ run: "8" }), /network walls could not be set \(exit 1\): nft: Operation not supported/);
+      assert.ok(lines().includes("DELETE /v1.45/containers/strut-sandbox-8?force=true"));
+    });
+  });
+
   it("refuses a sandbox the shape check refuses, before any request", async () => {
     await assert.rejects(createLauncher(settings()).sandbox({ run: "5", job: ".." }), /sandbox refused: job folder "\.\." is not a job's name/);
     await assert.rejects(createLauncher(settings()).sandbox({ run: "../5" }), /sandbox refused: "strut-sandbox-..\/5" is not a run.s sandbox name/);
@@ -420,6 +433,17 @@ describe("the agent programs (launcher.agents, the sweep) against a fake Docker"
     assert.deepEqual(calls, [], "filled in this process: nothing more");
   });
 
+  it("on a box with network walls, the fill waits for its own, which one privileged command of the launcher's sets", async () => {
+    const s = { ...settings(), strut: { host: "strut", port: 3000 } };
+    reply = (c) => (c.url === "/v1.45/containers/chown-1/json" ? [200, { NetworkSettings: { Networks: { "strut-agents": { IPAddress: "172.20.0.4", IPPrefixLen: 16 } } } }] : undefined);
+    await createLauncher(s).agents();
+    const fill = calls.filter((c) => c.url === "/v1.45/containers/create")[1]!.body;
+    assert.match(fill.Entrypoint[2], /^i=0; until \[ -e \/tmp\/walled \]; .* npm install; touch \.ready$/);
+    const walls = calls.filter((c) => c.url === "/v1.45/containers/chown-1/exec");
+    assert.equal(walls.length, 1);
+    assert.deepEqual([walls[0]!.body.User, walls[0]!.body.Privileged, walls[0]!.body.Cmd[2]], ["0:0", true, '/usr/sbin/nft "$1" && touch /tmp/walled']);
+  });
+
   it("says why a fill failed, from the container's log, and tries again on the next call", async () => {
     const launcher = createLauncher(settings());
     let fills = 0;
@@ -435,6 +459,22 @@ describe("the agent programs (launcher.agents, the sweep) against a fake Docker"
     assert.ok(lines().includes("DELETE /v1.45/containers/chown-1?force=true"), "the fill container is removed");
     await launcher.agents();
     assert.equal(fills, 2);
+  });
+
+  it("the sweep removes the sandboxes of a journey's copy a dead process left, and the copies", async () => {
+    const s = settings();
+    const copy = join(s.dataDir, "journeys", "strut-journey-x");
+    await mkdir(join(copy, "data", "sandboxes", "r-in-copy"), { recursive: true });
+    await mkdir(join(s.dataDir, "sandboxes", "r-live"), { recursive: true });
+    await mkdir(join(s.dataDir, "sandboxes", "x?force=1"), { recursive: true }); // no run's
+    reply = (c) => (c.url.startsWith("/v1.45/containers/json") ? [200, []] : c.url.startsWith("/v1.45/volumes?") ? [200, { Volumes: [] }] : undefined);
+    assert.deepEqual(await createLauncher(s).sweep(), ["r-live", "r-in-copy"]);
+    assert.deepEqual(
+      lines().filter((l) => l.startsWith("DELETE /v1.45/containers/")),
+      ["DELETE /v1.45/containers/strut-sandbox-r-live?force=true", "DELETE /v1.45/containers/strut-sandbox-r-in-copy?force=true"],
+    );
+    await assert.rejects(stat(join(s.dataDir, "journeys")), { code: "ENOENT" });
+    assert.deepEqual(await readdir(join(s.dataDir, "sandboxes")), []);
   });
 
   it("the sweep removes ended fill containers and every other set's volume no container uses", async () => {

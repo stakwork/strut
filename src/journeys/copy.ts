@@ -28,7 +28,7 @@
  */
 import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { AppsCapability } from "../apps/apps.js";
 import { readBuildInfo } from "../apps/build.js";
 import { takeLock } from "../apps/releases.js";
@@ -48,6 +48,7 @@ import { LiveDataError, liveDataFindings } from "./guard.js";
 import { journeyRead, journeySeeded, type ProvidesJourney } from "./package-seed.js";
 import type { ProvidesHuman } from "../human-provider.js";
 import type { InstalledPackage } from "../packages/installed.js";
+import type { SandboxFor } from "../shell.js";
 
 /** The server a journey is asked on, as the copy reads it. */
 export interface JourneySource {
@@ -65,6 +66,10 @@ export interface JourneySource {
   /** Run a package's step on the server as strut's own call, in its package
    *  (a `provides.journey.read`), answering its output. */
   runPackageStep?: (type: string, pkg: string, config: Record<string, unknown>) => Promise<unknown>;
+  /** Container mode (docs/agent-launcher.md): the folder copies are made in,
+   *  which the server's launcher can mount, and the rule that gives a copy's
+   *  runs their sandboxes, by the copy's folder name. */
+  copies?: { dir: string; sandboxFor: (copy: string) => SandboxFor };
 }
 
 /** The server's installed packages as the copy takes them: each release by
@@ -120,7 +125,8 @@ export async function openCopy(
   const closure = await closureOf(source, o.apps, o.journey, o.fixtures);
   await guard(source, closure);
 
-  const root = await mkdtemp(join(tmpdir(), "strut-journey-"));
+  if (source.copies) await mkdir(source.copies.dir, { recursive: true });
+  const root = await mkdtemp(join(source.copies?.dir ?? tmpdir(), "strut-journey-"));
   const { createStrut } = await import("../createStrut.js");
   const { WorkspaceManager } = await import("../workspace.js");
   const { MemoryRunStore } = await import("../store.js");
@@ -138,7 +144,7 @@ export async function openCopy(
       store: new MemoryRunStore(),
       // No secrets of the server's, nor its environment's: a model step in
       // full mode is handed the model keys alone (./recorded.ts).
-      services: { secrets: { get: async () => undefined, git: async () => undefined } },
+      services: { secrets: { get: async () => undefined, git: async () => undefined }, ...(source.copies ? { sandboxFor: source.copies.sandboxFor(basename(root)) } : {}) },
       registry: { ...live, ...o.recorder.wrap(live) },
       // The server's registry holds the steps of the packages it installs.
       ...(closure.packages.length ? { registryHoldsPackages: true } : {}),
