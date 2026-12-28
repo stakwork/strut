@@ -476,6 +476,174 @@ export function heardOnly(text: string, lexicon: Lexicon): { text: string; chang
   return finish(text, [...removals, ...edits], removals.length > 0);
 }
 
+/** One taught mishearing pair: `heard` becomes `written`. */
+export interface LingoPair {
+  heard: string;
+  written: string;
+}
+
+export interface LingoMatchOptions {
+  /** Also apply single-word pairs (default false: two words or more). */
+  oneWord?: boolean;
+  /** Skip fenced code blocks, inline code, URLs, and slash-separated paths. */
+  skipCodeAndUrls?: boolean;
+}
+
+/** Pre-compiled, deterministic Lingo matcher indexed by first word (longest
+ *  phrase first), running in O(message words) time with zero allocations of
+ *  the vocabulary table per call. */
+export interface LingoMatcher {
+  match(text: string, opts?: LingoMatchOptions): Edit[];
+}
+
+interface CompiledPair {
+  keys: string[];
+  written: string;
+}
+
+/** Compiles taught `(heard, written)` pairs into an O(message words) matcher
+ *  indexed by first word (lowercase), sorted longest-phrase first. Pairs with
+ *  no letters or digits ("&") are ignored. */
+export function compileLingoMatcher(pairs: ReadonlyArray<LingoPair>): LingoMatcher {
+  const byFirst = new Map<string, CompiledPair[]>();
+  for (const p of pairs) {
+    const keys = tokens(p.heard).map((t) => t.core.toLowerCase());
+    if (!keys.length) continue;
+    const first = keys[0]!;
+    const bucket = byFirst.get(first);
+    if (bucket) bucket.push({ keys, written: p.written });
+    else byFirst.set(first, [{ keys, written: p.written }]);
+  }
+  for (const bucket of byFirst.values()) {
+    bucket.sort((a, b) => b.keys.length - a.keys.length);
+  }
+  return {
+    match(text: string, opts: LingoMatchOptions = {}): Edit[] {
+      if (!text || !byFirst.size) return [];
+      const toks = tokens(text);
+      if (!toks.length) return [];
+      const minLen = opts.oneWord ? 1 : 2;
+      let excluded: boolean[] | null = null;
+      if (opts.skipCodeAndUrls) {
+        const spans = excludedSpans(text);
+        excluded = toks.map((t) => t.hasSlash || spans.some(([s, e]) => t.start < e && t.end > s));
+      }
+      const edits: Edit[] = [];
+      for (let i = 0; i < toks.length; i++) {
+        if (excluded?.[i]) continue;
+        const bucket = byFirst.get(toks[i]!.core.toLowerCase());
+        if (!bucket) continue;
+        const p = bucket.find((cand) => {
+          const len = cand.keys.length;
+          if (len < minLen || i + len > toks.length) return false;
+          if (excluded) {
+            for (let j = 1; j < len; j++) if (excluded[i + j]) return false;
+          }
+          if (!contiguous(toks, i, len)) return false;
+          for (let j = 1; j < len; j++) if (toks[i + j]!.core.toLowerCase() !== cand.keys[j]) return false;
+          return true;
+        });
+        if (!p) continue;
+        const from = text.slice(toks[i]!.start, toks[i + p.keys.length - 1]!.end);
+        if (from !== p.written) edits.push({ from, to: p.written, at: toks[i]!.start });
+        i += p.keys.length - 1;
+      }
+      return edits;
+    },
+  };
+}
+
+/** Character spans `[start, end)` in `text` that must never be rewritten:
+ *  fenced code blocks (``` / ~~~), inline code (`...`), and URLs. */
+function excludedSpans(text: string): Array<[number, number]> {
+  const spans: Array<[number, number]> = [];
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    // 1. Fenced code block at start of line: optional spaces/tabs, then 3+ ` or ~.
+    if (i === 0 || text[i - 1] === "\n") {
+      let j = i;
+      while (j < n && (text[j] === " " || text[j] === "\t")) j++;
+      const ch = text[j];
+      if (ch === "`" || ch === "~") {
+        let k = j;
+        while (k < n && text[k] === ch) k++;
+        const len = k - j;
+        if (len >= 3) {
+          const lineEnd = text.indexOf("\n", k);
+          if (lineEnd === -1) {
+            const closeIdx = text.indexOf(ch.repeat(len), k);
+            if (closeIdx >= 0) {
+              spans.push([j, closeIdx + len]);
+              i = closeIdx + len;
+              continue;
+            }
+            spans.push([j, n]);
+            break;
+          }
+          let pos = lineEnd + 1;
+          let closed = -1;
+          while (pos < n) {
+            let p = pos;
+            while (p < n && (text[p] === " " || text[p] === "\t")) p++;
+            let c = p;
+            while (c < n && text[c] === ch) c++;
+            if (c - p >= len) {
+              let tail = c;
+              while (tail < n && (text[tail] === " " || text[tail] === "\t" || text[tail] === "\r")) tail++;
+              if (tail === n || text[tail] === "\n") {
+                closed = tail;
+                break;
+              }
+            }
+            const nextNl = text.indexOf("\n", pos);
+            if (nextNl === -1) break;
+            pos = nextNl + 1;
+          }
+          const end = closed >= 0 ? closed : n;
+          spans.push([j, end]);
+          i = end;
+          continue;
+        }
+      }
+    }
+    // 2. Inline code span: 1+ backticks matched by the exact same count.
+    if (text[i] === "`") {
+      let k = i;
+      while (k < n && text[k] === "`") k++;
+      const ticks = k - i;
+      let p = k;
+      let found = -1;
+      while (p < n) {
+        if (text[p] === "`") {
+          let e = p;
+          while (e < n && text[e] === "`") e++;
+          if (e - p === ticks) {
+            found = e;
+            break;
+          }
+          p = e;
+        } else {
+          p++;
+        }
+      }
+      if (found >= 0) {
+        spans.push([i, found]);
+        i = found;
+        continue;
+      }
+      i = k;
+      continue;
+    }
+    i++;
+  }
+  // 3. URLs (http/https/ftp/file/mailto/www).
+  for (const m of text.matchAll(/(?:https?|ftp|file):\/\/\S+|mailto:\S+|www\.\S+/gi)) {
+    spans.push([m.index!, m.index! + m[0].length]);
+  }
+  return spans;
+}
+
 /** `heardOnly`'s vocabulary half: the learned mishearings found exactly in
  *  `text`, each an edit to how its word is written — whole words, case
  *  aside, never across punctuation; at each word the longest that starts
@@ -483,22 +651,11 @@ export function heardOnly(text: string, lexicon: Lexicon): { text: string; chang
  *  more words unless the caller asks for one-word pairs too (`oneWord`):
  *  lingo/correct, on a server where every pair was entered by a person,
  *  never dictation, which types anywhere. No fillers, no tidying. */
-export function learnedEdits(text: string, lexicon: Lexicon, opts: { oneWord?: boolean } = {}): Edit[] {
-  const toks = tokens(text);
-  const pairs = lexicon.entries.filter((e) => !e.dictationOff)
-    .flatMap((e) => e.heard.map((h) => ({ keys: tokens(h.value).map((t) => t.core.toLowerCase()), written: h.form ?? e.name })))
-    // One word needs the fixer's check in context, unless the caller asks; none ("&") would match every bare mark.
-    .filter((p) => p.keys.length >= (opts.oneWord ? 1 : 2))
-    .sort((a, b) => b.keys.length - a.keys.length);
-  const edits: Edit[] = [];
-  for (let i = 0; i < toks.length; i++) {
-    const p = pairs.find((p) => i + p.keys.length <= toks.length && p.keys.every((key, j) => toks[i + j]!.core.toLowerCase() === key) && contiguous(toks, i, p.keys.length));
-    if (!p) continue;
-    const from = text.slice(toks[i]!.start, toks[i + p.keys.length - 1]!.end);
-    if (from !== p.written) edits.push({ from, to: p.written, at: toks[i]!.start });
-    i += p.keys.length - 1;
-  }
-  return edits;
+export function learnedEdits(text: string, lexicon: Lexicon, opts: LingoMatchOptions = {}): Edit[] {
+  const pairs: LingoPair[] = lexicon.entries
+    .filter((e) => !e.dictationOff)
+    .flatMap((e) => e.heard.map((h) => ({ heard: h.value, written: h.form ?? e.name })));
+  return compileLingoMatcher(pairs).match(text, opts);
 }
 
 /** Applies the edits that do not overlap an earlier one; the changes in text
@@ -862,6 +1019,7 @@ interface Token {
   end: number;
   lead: string;
   trail: string;
+  hasSlash: boolean;
 }
 
 /** The whitespace-separated words of a text that hold a letter or digit. */
@@ -875,7 +1033,7 @@ function tokens(text: string): Token[] {
     while (!isPart(chars[last]!)) last--;
     const lead = chars.slice(0, first).join(""), core = chars.slice(first, last + 1).join("");
     const start = m.index! + lead.length;
-    out.push({ core, start, end: start + core.length, lead, trail: chars.slice(last + 1).join("") });
+    out.push({ core, start, end: start + core.length, lead, trail: chars.slice(last + 1).join(""), hasSlash: m[0].includes("/") });
   }
   return out;
 }

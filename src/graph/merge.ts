@@ -384,6 +384,10 @@ export async function mergeNodes(b: GraphBackend, input: MergeInput, opts: { now
   });
   // The moved facts' rows are embedded now, after the commit.
   if (out.moved.length && b.embedder) await b.nodeEngine.embedPendingRows?.(b.embedder);
+  if (b.nodes.mutated.size) {
+    const schema = await b.schemas.schema(out.merged.node_type).catch(() => null);
+    b.nodes.mutated.tell({ op: "delete", ref_id: dup, node_type: out.merged.node_type, role: schema?.role });
+  }
   return out;
 }
 
@@ -438,7 +442,7 @@ export async function unmergeNodes(b: GraphBackend, input: UnmergeInput, opts: {
   // the node it kept, which its reader must see.
   const found = await readMergeRow(boundsOf(b)?.query ?? b.query.bind(b), String(input.merge ?? ""));
   if (!found || !(await b.reader.getNode(found.kept_ref_id))) throw new MergeError("NOT_FOUND", `no merge ${input.merge} that this caller can see`);
-  return b.tx(async (tx) => {
+  const out = await b.tx(async (tx) => {
     const run = tx.run.bind(tx);
     const rec = await readMergeRow(run, found.ref_id);
     if (!rec) throw new MergeError("NOT_FOUND", `no merge ${input.merge}`);
@@ -507,6 +511,10 @@ export async function unmergeNodes(b: GraphBackend, input: UnmergeInput, opts: {
     await markUndone(tx, rec.ref_id, by, now);
     return { merge: rec.ref_id, kept: rec.kept_ref_id, restored: rec.duplicate_ref_id, removed: moves.moved.map((m) => m.to) };
   });
+  if (b.nodes.mutated.size) {
+    b.nodes.mutated.tell({ op: "restore", ref_id: out.restored, namespace: found.namespace });
+  }
+  return out;
 }
 
 export { mergedInto };

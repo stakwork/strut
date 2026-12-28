@@ -39,3 +39,38 @@ export class WrittenListeners {
     return this.listeners.size;
   }
 }
+
+/** A node mutation committed through `NodeWriter` (or Ladybug merge / test
+ *  clear): what in-process caches subscribe to for automatic invalidation. */
+export interface NodeMutation {
+  op: "write" | "update" | "delete" | "restore" | "clear";
+  ref_id: string;
+  node_type?: string;
+  role?: string;
+  namespace?: string;
+}
+
+export type NodeMutationListener = (m: NodeMutation) => void;
+
+/** A writer's mutation listeners: told after a node write, update, delete,
+ *  restore or merge commits. A listener that throws never fails the write. */
+export class NodeMutationListeners {
+  private readonly listeners = new Set<NodeMutationListener>();
+  /** Listen; the answer stops listening. */
+  on(fn: NodeMutationListener): () => void {
+    this.listeners.add(fn);
+    return () => void this.listeners.delete(fn);
+  }
+  tell(m: NodeMutation): void {
+    for (const fn of this.listeners) {
+      try {
+        fn(m);
+      } catch (err) {
+        console.error("[graph] a mutation-listener failed:", err);
+      }
+    }
+  }
+  get size(): number {
+    return this.listeners.size;
+  }
+}
