@@ -17,7 +17,7 @@ import {
   useSql, useSqlMutation, SQL_STEPS,
   useAssistant, assistantJobs, useJobUpdates, useGraphChanges, FEED_WAIT_MS,
   useAppState, APP_STATE_STEP, APP_STATE_WRITE_MS,
-  useRunFile, useRunFileUrl, runFileBlob, type RunFile,
+  useRunFile, useRunFileUrl, runFileBlob, useJobFileUrl, jobFileBlob, type RunFile,
   useTask, useWorker, useWorkerLive, useTaskHistory, useOpenTasks, useKept, useKeptTask, useWithdraw, useTaskFile, useTaskFileUrl, taskErrorCode, TASK_WAIT_S, useWorkerSteps,
 } from "./hooks.js";
 import { WORKER_META, workerSteps } from "./folds/worker-steps.js";
@@ -78,7 +78,8 @@ async function renderHook<T>(use: () => T, opts: { client: StrutClient; host?: S
     result: () => current as T,
     rerender: () => act(async () => { render(); }),
     renders: () => renders,
-    unmount: () => act(async () => { root.unmount(); container.remove(); }),
+    // The cache with it: a hook that keeps what it read would hold the process open.
+    unmount: () => act(async () => { root.unmount(); container.remove(); queryClient.clear(); }),
   };
 }
 
@@ -280,6 +281,87 @@ describe("the run hooks name their step and pass what they were given", () => {
     assert.deepEqual(calls, [{ type: "run/workflow", config: { workflow: "wf" } }]);
     assert.equal(h.result().data!.description, "a workflow");
     await h.unmount();
+  });
+});
+
+describe("a job's file of any size, read in parts", () => {
+  const PART = 1000;
+  const film = Buffer.from(Array.from({ length: PART * 2 + 7 }, (_, i) => i % 251));
+  /** `job/file` over `film`, a part at a time. */
+  const answer = (c: Call, over: Record<string, unknown> = {}) => {
+    const at = c.config?.at as number;
+    return { path: c.config?.path, mediaType: "video/quicktime", size: film.length, version: "v1", at, data: film.subarray(at, at + PART).toString("base64"), ...over };
+  };
+
+  it("jobFileBlob: every part in turn, joined, of the file's type; progress after each", async () => {
+    const { client, calls } = fakeClient({ "job/file": answer });
+    const seen: number[] = [];
+    const blob = await jobFileBlob(client, "library", "uploads/take.mov", { onProgress: (n) => seen.push(n) });
+    assert.equal(blob.type, "video/quicktime");
+    assert.deepEqual(Buffer.from(await blob.arrayBuffer()), film);
+    assert.deepEqual(calls.map((c) => c.config), [0, 1000, 2000].map((at) => ({ job: "library", path: "uploads/take.mov", at })));
+    assert.deepEqual(seen, [1000 / 2007, 2000 / 2007, 1]);
+
+    const empty = fakeClient({ "job/file": () => ({ mediaType: "text/plain", size: 0, version: "v1", data: "" }) });
+    assert.equal((await jobFileBlob(empty.client, "library", "uploads/empty.txt")).size, 0);
+    assert.equal(empty.calls.length, 1);
+  });
+
+  it("a part the network lost is asked for again, not the file; a refusal, a file written meanwhile and one cut short are errors", async () => {
+    let lost = 0;
+    const flaky = fakeClient({ "job/file": (c) => { if (c.config?.at === 1000 && !lost++) throw new Error("Failed to fetch"); return answer(c); } });
+    assert.deepEqual(Buffer.from(await (await jobFileBlob(flaky.client, "library", "uploads/take.mov")).arrayBuffer()), film);
+    assert.deepEqual(flaky.calls.map((c) => c.config?.at), [0, 1000, 1000, 2000]);
+
+    const none = fakeClient({ "job/file": () => { throw new Error('No file "uploads/x.mov" in job "library"'); } });
+    await assert.rejects(jobFileBlob(none.client, "library", "uploads/x.mov"), /No file/);
+    assert.equal(none.calls.length, 1, "an answer is not asked for again");
+    const written = fakeClient({ "job/file": (c) => answer(c, c.config?.at ? { version: "v2" } : {}) });
+    await assert.rejects(jobFileBlob(written.client, "library", "uploads/take.mov"), /changed while it was read/);
+    const cut = fakeClient({ "job/file": (c) => answer(c, c.config?.at ? { data: "" } : {}) });
+    await assert.rejects(jobFileBlob(cut.client, "library", "uploads/take.mov"), /ended at 1000 of 2007 bytes/);
+  });
+
+  it("useJobFileUrl: how far it is, then a blob: URL, read once however many show it and let go of on unmount; nothing without a path", async () => {
+    const revoked: string[] = [];
+    const revoke = URL.revokeObjectURL;
+    URL.revokeObjectURL = (u: string) => { revoked.push(u); revoke(u); };
+    try {
+      let go: () => void = () => {};
+      const held = new Promise<void>((r) => { go = r; });
+      const { client, calls } = fakeClient({ "job/file": async (c) => { if (c.config?.at) await held; return answer(c); } });
+      const h = await renderHook(() => ({ a: useJobFileUrl("library", "uploads/take.mov"), b: useJobFileUrl("library", "uploads/take.mov"), none: useJobFileUrl("library", undefined) }), { client });
+      await until(() => h.result().a.progress > 0, "the first part");
+      assert.deepEqual([h.result().a.url, h.result().a.pending, h.result().a.progress, h.result().b.progress], [null, true, 1000 / 2007, 1000 / 2007]);
+      go();
+      await until(() => h.result().a.url !== null && h.result().b.url !== null, "the URL");
+      const { a, b, none } = h.result();
+      assert.match(a.url!, /^blob:/);
+      assert.deepEqual([a.pending, a.error, a.progress, a.file!.size, none.url, none.pending, none.progress], [false, null, 1, film.length, null, false, 0]);
+      assert.equal(calls.length, 3, "one read for both");
+      await h.unmount();
+      assert.deepEqual(revoked.sort(), [a.url!, b.url!].sort());
+
+      const bad = fakeClient({ "job/file": () => { throw new Error("No file"); } });
+      const e = await renderHook(() => useJobFileUrl("library", "uploads/x.mov"), { client: bad.client });
+      await until(() => e.result().error !== null, "the error");
+      assert.deepEqual([e.result().url, e.result().pending], [null, false]);
+      await e.unmount();
+    } finally {
+      URL.revokeObjectURL = revoke;
+    }
+  });
+
+  it("useJobFileUrl stops reading once nothing shows the file", async () => {
+    let go: () => void = () => {};
+    const held = new Promise<void>((r) => { go = r; });
+    const { client, calls } = fakeClient({ "job/file": async (c) => { if (c.config?.at === 1000) await held; return answer(c); } });
+    const h = await renderHook(() => useJobFileUrl("library", "uploads/take.mov"), { client });
+    await until(() => calls.length === 2, "the second part");
+    await h.unmount();
+    go();
+    await sleep(30);
+    assert.equal(calls.length, 2);
   });
 });
 

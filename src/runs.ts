@@ -76,13 +76,17 @@ export interface RunLaunchQuery {
   attachments?: AttachmentInput[];
   /** The conversation a JOB turn belongs to (`POST …/run { conversation }`,
    *  plans/jamie-app.md §1.2): its wake goes there when the turn ends.
-   *  Strut's own app alone names one, and only one its viewer may
-   *  continue (§2.2): a captcha's answer is a job turn the page launches. */
+   *  A page names one: strut's own app one its viewer may continue (§2.2),
+   *  a package's one of its own chats with them. A captcha's answer is a
+   *  job turn the page launches. */
   conversation?: string;
   /** A new chat's first turn: the graph node the chat is about, linked as
    *  the person when strut writes the chat's record (src/about.ts). A
    *  page's own call alone; a chat already on file keeps its links. */
   about?: string;
+  /** Wake the chat this turn is in when a job it starts ends (src/wake.ts):
+   *  a package page's to ask for. Strut's own app always does. */
+  wake?: boolean;
 }
 
 /** Who is launching, and for what — from the calling step's context. */
@@ -361,7 +365,8 @@ const CONTENT_TYPES: Record<string, string> = {
   js: "text/javascript", mjs: "text/javascript", ts: "text/typescript", tsx: "text/typescript", jsx: "text/javascript",
   json: "application/json", yaml: "text/yaml", yml: "text/yaml", xml: "application/xml", svg: "image/svg+xml",
   png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp",
-  mp4: "video/mp4", webm: "video/webm", mp3: "audio/mpeg", wav: "audio/wav", pdf: "application/pdf",
+  mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime", mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4", ogg: "audio/ogg",
+  pdf: "application/pdf",
   log: "text/plain", diff: "text/plain", patch: "text/plain", sql: "text/plain", py: "text/plain", sh: "text/plain",
 };
 

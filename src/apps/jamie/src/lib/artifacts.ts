@@ -231,12 +231,13 @@ export function galleryPosition(entries: readonly GalleryEntry[], activeKey: str
 }
 
 /** A deep link the host follows (`ui/open-link`), relative to strut's UI. */
-export const artifactLink = (servedPath: string, title?: string, gallery?: readonly GalleryLinkItem[]) => {
+export const artifactLink = (servedPath: string, title?: string, gallery?: readonly GalleryLinkItem[], conversation?: string) => {
   const q = new URLSearchParams({ artifact: servedPath });
   if (title?.trim()) q.set("title", title.trim());
   if (gallery && gallery.length > 1) {
     q.set("gallery", JSON.stringify(gallery.map((g) => (g.title?.trim() ? { p: g.path, t: g.title.trim() } : { p: g.path }))));
   }
+  if (conversation?.trim()) q.set("conversation", conversation.trim());
   return `?${q}`;
 };
 /** A deep link the host follows (`ui/open-link`) to download a served file directly. */
@@ -319,6 +320,7 @@ export function appLink(key: string, input?: Record<string, string>): string {
 export function placeArtifact(
   ref: ArtifactRef,
   runs: { byJob: ReadonlyMap<string, FileRun>; byRun: ReadonlyMap<string, FileRun> },
+  conversation?: string,
 ): ArtifactPlace {
   if (ref.kind === "claims" && ref.app?.name) return { show: "claims", app: ref.app.name };
   if (ref.kind === "claims" && ref.node) return { show: "claims", node: ref.node };
@@ -363,7 +365,7 @@ export function placeArtifact(
   // A served file the page cannot read without a run (an `/artifacts/` path
   // of a run the turn does not know) or does not draw in place (a page,
   // markdown, text, a PDF, a video): the host shows it, on the first click.
-  if (!kind || (!run && !job)) return { show: "link", href: artifactLink(pathOf(url), ref.title), external: false, what: cardWord(ref, served.rel) };
+  if (!kind || (!run && !job)) return { show: "link", href: artifactLink(pathOf(url), ref.title, undefined, conversation), external: false, what: cardWord(ref, served.rel) };
   return { show: "file", kind, path: rel, ...(run ? { run } : {}), ...(job ? { job } : {}) };
 }
 

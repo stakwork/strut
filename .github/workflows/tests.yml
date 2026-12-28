@@ -93,12 +93,19 @@ jobs:
           fi
           echo "concepts_only=${concepts_only}" >> "$GITHUB_OUTPUT"
 
+  # One job per database, side by side. In one job, one after the other, they
+  # took 10.6 min on 2026-12-17 and ran out of the 15 on 2026-12-27 with every
+  # finished test passing. The limit stays: it is what catches a hang.
   concepts:
-    name: concepts (LadybugDB + Neo4j)
+    name: concepts (${{ matrix.db }})
     needs: changes
     if: needs.changes.outputs.concepts_only == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [LadybugDB, Neo4j]
     services:
       neo4j:
         image: neo4j:5.19.0
@@ -130,6 +137,7 @@ jobs:
         run: yarn --cwd kit install --frozen-lockfile --ignore-scripts
 
       - name: Test seeded Concepts (LadybugDB)
+        if: matrix.db == 'LadybugDB'
         run: >-
           ./node_modules/.bin/tsx --test --test-timeout=120000 --test-force-exit
           src/concept-seed.test.ts
@@ -144,6 +152,7 @@ jobs:
           STRUT_PACKAGE_INDEXES: "[]"
 
       - name: Test seeded Concepts (Neo4j)
+        if: matrix.db == 'Neo4j'
         run: >-
           npm run test:graph --
           src/concept-seed.test.ts
@@ -156,7 +165,9 @@ jobs:
           STRUT_TEST_NEO4J_PASSWORD: struttest
           STRUT_TEST_LADYBUG: "off"
 
+      # Once is enough.
       - name: Build engine
+        if: matrix.db == 'Neo4j'
         run: npm run build:engine
 
   # Six shards (`STRUT_TEST_SHARD`, read by scripts/test.mjs), their files
@@ -265,7 +276,7 @@ jobs:
           STRUT_TEST_SHARD: ${{ matrix.shard }}/6
 
   # Single non-matrix check for GitHub branch protection. Skipping a matrix job
-  # (`test`, `graph`) via top-level `if:` skips it before matrix expansion, so
+  # (`test`, `graph`, `concepts`) via top-level `if:` skips it before matrix expansion, so
   # requiring an individual shard check like `test (1/6)` would stay pending on
   # Concept-only PRs. Require `all-tests` instead if branch protection is enabled.
   all-tests:

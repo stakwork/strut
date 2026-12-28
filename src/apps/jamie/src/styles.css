@@ -10,6 +10,11 @@
   --jamie-composer-focus-border: rgba(0, 0, 0, 0.28);
   --jamie-composer-focus-shadow: 0 6px 20px rgba(0, 0, 0, 0.07), 0 0 0 3px rgba(0, 0, 0, 0.04);
   --jamie-composer-dock-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --jamie-link-fill: #eef3ff;
+  --jamie-link-hover: #e3ecff;
+  --jamie-link-border: rgba(63, 104, 224, 0.18);
+  --jamie-link-divider: rgba(63, 104, 224, 0.14);
+  --jamie-link-host: #3f68e0;
 }
 
 .dark,
@@ -20,6 +25,84 @@
   --jamie-composer-focus-border: rgba(255, 255, 255, 0.26);
   --jamie-composer-focus-shadow: 0 8px 28px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --jamie-composer-dock-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --jamie-link-fill: #1c2b42;
+  --jamie-link-hover: #223552;
+  --jamie-link-border: rgba(143, 176, 255, 0.22);
+  --jamie-link-divider: rgba(143, 176, 255, 0.16);
+  --jamie-link-host: #8fb0ff;
+}
+
+/* Tinted link object blocks in chat messages (matching Peel's LinkObjectBlock) */
+.jamie-link-block {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  margin: 2px 6px 2px 0;
+  vertical-align: middle;
+  border-radius: 7px;
+  border: 1px solid var(--jamie-link-border);
+  background: var(--jamie-link-fill);
+  transition: background-color 120ms ease;
+  text-decoration: none;
+  line-height: 1.25;
+}
+.jamie-link-block:hover {
+  background: var(--jamie-link-hover);
+}
+.jamie-link-block-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 8px;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.jamie-link-block-host {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--jamie-link-host);
+  white-space: nowrap;
+}
+.jamie-link-block-title {
+  min-width: 0;
+  max-width: 230px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
+}
+.jamie-link-block-title.is-fallback {
+  color: var(--muted-foreground);
+}
+.jamie-link-block-divider {
+  width: 1px;
+  height: 16px;
+  flex-shrink: 0;
+  background: var(--jamie-link-divider);
+}
+.jamie-link-block-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 0 3px;
+  flex-shrink: 0;
+}
+.jamie-link-block-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.jamie-link-block-btn:hover {
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  color: var(--foreground);
 }
 
 /* Sidebar collapse/restore during triage */
@@ -93,9 +176,22 @@
 .jamie-composer[data-variant="centered"] .jamie-composer-textarea { min-height: 54px; padding: 14px 16px 8px; font-size: 14.5px; }
 .jamie-workspace[data-triage="true"] .jamie-composer[data-variant="centered"] .jamie-composer-textarea { min-height: 42px; padding: 10px 14px 5px; font-size: 14px; }
 
+.jamie-composer-dock-wrap { width: 100%; flex-shrink: 0; position: relative; z-index: 20; }
+.jamie-shell[data-mode="thread"] .jamie-composer-dock-wrap {
+  margin-top: -36px;
+  padding-top: 16px;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--background) 0%, transparent) 0%,
+    color-mix(in srgb, var(--background) 88%, transparent) 16px,
+    var(--background) 28px
+  );
+}
 .jamie-composer-dock { width: 100%; flex-shrink: 0; position: relative; z-index: 20; }
 .jamie-shell[data-send-glide="true"] .jamie-composer-dock { will-change: transform, max-width; }
 .jamie-shell[data-mode="thread"] .jamie-composer-dock { max-width: 800px; margin-left: auto; margin-right: auto; padding: 0 16px 16px; }
+.jamie-shell[data-mode="thread"] .jamie-composer-dock > * { pointer-events: auto; }
 
 /* Right-hand triage panel */
 .jamie-triage-panel { flex: 1 1 0%; min-width: 0; min-height: 0; overflow: hidden; opacity: 0; pointer-events: none; display: flex; flex-direction: column; padding: 0; }
@@ -122,6 +218,16 @@
 .jamie-msg-enter { animation: jamieMsgRise 320ms var(--jamie-ease) 110ms both; }
 .jamie-working-enter { animation: jamieMsgRise 260ms var(--jamie-ease) 210ms both; }
 
+/* The working comet (WorkingComet): each drop runs the same eased lap a
+   little behind the one before, so the tail stretches as the lap speeds up
+   and catches up as it slows. */
+@keyframes jamieCometLap { to { transform: rotate(360deg); } }
+.jamie-comet circle { transform-box: view-box; transform-origin: 12px 12px; animation: jamieCometLap 1.5s cubic-bezier(0.7, 0, 0.3, 1) infinite; }
+.jamie-comet circle:nth-child(2) { animation-delay: -1.44s; }
+.jamie-comet circle:nth-child(3) { animation-delay: -1.38s; }
+.jamie-comet circle:nth-child(4) { animation-delay: -1.32s; }
+.jamie-comet circle:nth-child(5) { animation-delay: -1.26s; }
+
 /* Grid-row collapses for For you section, individual rows, and Show more accordion */
 .foryou-section-wrap,
 .foryou-row-wrap,
@@ -140,13 +246,41 @@
 .foryou-more-wrap[data-open="true"] { grid-template-rows: 1fr; opacity: 1; }
 .foryou-more-inner { overflow: hidden; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 2px; }
 
+/* Jamie inside another app (JamieEmbed): the bar it folds to, and its two folding shapes */
+.jamie-bar {
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
+  transition: transform 220ms var(--jamie-ease), opacity 180ms ease, border-color 180ms ease;
+}
+
+.jamie-left-sidebar {
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.24);
+  animation: jamieDockIn 220ms var(--jamie-ease) both;
+}
+
+.jamie-right-drawer {
+  box-shadow: -8px 0 32px rgba(0, 0, 0, 0.2);
+  animation: jamieDrawerIn 220ms var(--jamie-ease) both;
+}
+
+@keyframes jamieDockIn {
+  from { opacity: 0; transform: translate3d(-12px, 8px, 0) scale(0.985); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes jamieDrawerIn {
+  from { opacity: 0; transform: translate3d(16px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .jamie-sidebar, .jamie-header, .jamie-header-content, .jamie-ws-left-spacer, .jamie-inbox-left,
   .jamie-v-spacer-top, .jamie-v-spacer-bottom, .jamie-empty-top, .jamie-h-pad-left, .jamie-greeting,
   .jamie-composer, .jamie-composer-textarea, .jamie-triage-panel, .jamie-triage-panel-inner,
-  .jamie-exit-ghost, .foryou-section-wrap, .foryou-section-inner, .foryou-row-wrap, .foryou-more-wrap {
+  .jamie-exit-ghost, .foryou-section-wrap, .foryou-section-inner, .foryou-row-wrap, .foryou-more-wrap,
+  .jamie-bar {
     transition-duration: 1ms !important;
     transition-delay: 0ms !important;
   }
-  .jamie-msg-enter, .jamie-working-enter { animation-duration: 1ms !important; animation-delay: 0ms !important; }
+  .jamie-msg-enter, .jamie-working-enter, .jamie-left-sidebar, .jamie-right-drawer { animation-duration: 1ms !important; animation-delay: 0ms !important; }
+  .jamie-comet circle { animation: none; }
 }

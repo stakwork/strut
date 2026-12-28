@@ -46,13 +46,14 @@
 
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { access, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { aboutNodes, changeLinks, liveLinks, type AboutBy, type AboutChange, type AboutLink } from "./about.js";
 import { postCallback } from "./callback.js";
 import { roomsFor } from "./rooms.js";
 import type { McpServer, PartState, StartedBy, StepContext, StepRegistry } from "./core.js";
 import type { ShellCapability } from "./capabilities.js";
+import { fileVersion } from "./file-response.js";
 import { downloadFolder, uploadFolder } from "./job-archive.js";
 import { ARCHIVE_BYTES_PER_SWEEP, RESTORED_KEEP_MS } from "./retention.js";
 import { errorText, type RunArchive } from "./run-archive.js";
@@ -1708,6 +1709,37 @@ export function jobFilePath(root: string, relPath: string): string {
     throw new Error(`jobs: path escapes the job directory: ${relPath}`);
   }
   return pathInside(root, abs);
+}
+
+/** The most of a file one `job/file` call reads: as base64 it fits the 5 MB
+ *  one answer to a page may be (src/apps/tools.ts `STEP_RUN_RESULT_MAX_CHARS`). */
+export const JOB_FILE_PART_BYTES = 3 * 1024 * 1024;
+
+/** One part of a job's file: up to `JOB_FILE_PART_BYTES` from `at`, that
+ *  part alone read off the disk, so a recording is never held whole.
+ *  `version` changes when the file is written again, so whoever joins the
+ *  parts can tell they are of one file. Null when there is no such file. */
+export async function readJobFilePart(root: string, relPath: string, at: number): Promise<{ bytes: Buffer; size: number; version: string } | null> {
+  await openJobFiles(root);
+  const file = await open(jobFilePath(root, relPath), "r").catch((err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT" || err.code === "ENOTDIR") return null;
+    throw err;
+  });
+  if (!file) return null;
+  try {
+    const info = await file.stat();
+    if (!info.isFile()) return null;
+    const bytes = Buffer.alloc(Math.max(0, Math.min(JOB_FILE_PART_BYTES, info.size - at)));
+    let read = 0;
+    while (read < bytes.length) {
+      const { bytesRead } = await file.read(bytes, read, bytes.length - read, at + read);
+      if (!bytesRead) break;
+      read += bytesRead;
+    }
+    return { bytes: bytes.subarray(0, read), size: info.size, version: fileVersion(info) };
+  } finally {
+    await file.close();
+  }
 }
 
 /** The folder of a job's directory that uploads go into (plans/apps.md §12). */

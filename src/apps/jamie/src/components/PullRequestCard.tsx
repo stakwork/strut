@@ -16,7 +16,8 @@ import { modelParams, sendRefusal } from "../lib/chat";
 import { jobViewQuery, useModelPick } from "../hooks";
 import type { ConversationPr } from "../lib/types";
 import { Markdown } from "./Markdown";
-import { Notice, Pill, errorText } from "./bits";
+import { Notice, OpenInJamie, Pill, errorText } from "./bits";
+import { useOpenInJamie } from "../viewer";
 
 /** The cards the thread shows once (`threadCardKey`: a pull request, a
  *  Requirements card), each with the turn that shows it (its newest mention)
@@ -119,6 +120,7 @@ export function PullRequestCard({
     }
     wasJobRunning.current = jobRunning;
   }, [jobRunning, fixSent, qc, key]);
+  const openInJamie = useOpenInJamie();
   const merge = useMutation({
     mutationFn: () => client.run("git/merge-pull-request", { url: pr.url, ...(s?.headSha ? { sha: s.headSha } : {}) }),
     onSuccess: () => {
@@ -248,7 +250,8 @@ export function PullRequestCard({
 
       {s?.state === "open" && s.mergeable === false && <p className="border-t px-3 py-2 text-xs text-amber-700 dark:text-amber-300">It has conflicts with {s.base}.</p>}
       <div className="flex flex-wrap items-center gap-2 border-t px-3 py-2">
-        {s && canMerge(s) && (
+        {s && canMerge(s) && openInJamie && <OpenInJamie onOpen={openInJamie} />}
+        {s && canMerge(s) && !openInJamie && (
           <button
             type="button"
             disabled={merge.isPending || !!block}

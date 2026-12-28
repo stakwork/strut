@@ -6,6 +6,7 @@ import type { HistoryCapability } from "./history.js";
 import type { Channels } from "./channels.js";
 import type { InboxCapability } from "./inbox.js";
 import type { DevicesCapability } from "./devices.js";
+import type { SharedData } from "./apps/shared-data.js";
 import type { AppDatabases } from "./apps/data.js";
 import type { PackagesCapability } from "./packages/indexes.js";
 import type { TurnDoorsCapability } from "./turn-doors.js";
@@ -749,6 +750,10 @@ export interface StrutCapabilities {
    *  `ctx.app`'s, or the one a call with no app names. Set by the standard
    *  server. */
   appDb?: AppDatabases;
+  /** Where an app that says `data: { shared: true }` keeps its tables and its
+   *  jobs' files, when that is a linked server (src/apps/shared-data.ts).
+   *  Set where the strut was started with `STRUT_SHARED_DATA=home`. */
+  sharedData?: SharedData;
   /** The package STORE (src/packages/indexes.ts): the reads — `search`
    *  over the indexes this strut follows and the peers' installed packages,
    *  `get` a package's page, `concepts` / `concept` the Concept tree — what

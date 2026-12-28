@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { appKey, appMessage, appPageAddress, appToolInput, artifactDownload, artifactSoloAddress, frameableHold, holdAddress, holdNavigation, isPreviewVersion, isWithdrawal, namesApp, pageOpen, panelAppTabAddress, panelTarget, parseAppKey, parseArtifactGallery, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink, tabOpen, uiBaseAddress } from "./app-links";
+import { readFile } from "node:fs/promises";
+import { appKey, appMessage, appPageAddress, appToolInput, artifactDownload, artifactSoloAddress, frameableHold, frameableWebUrl, holdAddress, holdNavigation, isPreviewVersion, isWithdrawal, namesApp, pageOpen, panelAppTabAddress, panelOpens, panelTarget, parseAppKey, parseArtifactGallery, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink, tabOpen, uiBaseAddress, webNavigation } from "./app-links";
 import { workerSteps } from "../../kit/src/folds/worker-steps";
 import { appLink } from "../../kit/src/links";
 
@@ -105,6 +106,7 @@ describe("the app host", () => {
     // A served file: a job's, a run's, a peer's through the read-through.
     assert.deepEqual(panelTarget(link("?artifact=%2Fjobs%2Fj1%2Ffiles%2Freport.html"), [bench]), { artifact: "/jobs/j1/files/report.html" });
     assert.deepEqual(panelTarget(link("?artifact=%2Fjobs%2Fj1%2Ffiles%2Freport.md&title=Q4+Report"), [bench]), { artifact: "/jobs/j1/files/report.md", title: "Q4 Report" });
+    assert.deepEqual(panelTarget(link("?artifact=%2Fjobs%2Fj1%2Ffiles%2Freport.md&conversation=paul%2Fchat-1"), [bench]), { artifact: "/jobs/j1/files/report.md", conversation: "paul/chat-1" });
     assert.deepEqual(panelTarget(link("?artifact=/artifacts/17/clip.mp4"), [bench]), { artifact: "/artifacts/17/clip.mp4" });
     assert.deepEqual(panelTarget(link("?artifact=/peers/acme/jobs/j1/files/a.pdf"), [bench]), { artifact: "/peers/acme/jobs/j1/files/a.pdf" });
     // Another app, here or a peer's, with what it is opened with.
@@ -322,5 +324,35 @@ describe("the app host", () => {
 
   it("a page's message names the app it is about", () => {
     assert.equal(appMessage({ name: "bench", version: "v2" }, " add a tab for the latest run's output "), 'About the app "bench" (v2, open in front of me): add a tab for the latest run\'s output');
+  });
+
+  it("opens external http(s) ?url= links in the side panel and rejects unsafe schemes", () => {
+    const here = { origin: "https://strut.test", pathname: "/" };
+    const params = strutLink("?url=https%3A%2F%2Fgithub.com%2Fstakwork%2Fstrut", here);
+    assert.deepEqual(params, { url: "https://github.com/stakwork/strut" });
+    assert.deepEqual(panelTarget(params!, [{ name: "strut/jamie", version: "v1" }]), { url: "https://github.com/stakwork/strut" });
+    assert.equal(panelTarget({ url: "javascript:alert(1)" }, []), null);
+    assert.equal(frameableWebUrl("https://example.com/a", "https://strut.test"), "https://example.com/a");
+    assert.equal(frameableWebUrl("https://strut.test/secret", "https://strut.test"), null);
+    assert.equal(frameableWebUrl("data:text/html,hi"), null);
+    assert.equal(webNavigation("github.com/stakwork/strut"), "https://github.com/stakwork/strut");
+    assert.equal(webNavigation("javascript:alert(1)"), null);
+    assert.deepEqual(peerAppLink({ url: "https://example.com/page" }, "acme"), { url: "https://example.com/page" });
+  });
+
+  it("the side panel opens a web page only just after the person's click; what this strut serves opens as before", () => {
+    const web = panelTarget({ url: "https://example.com/?note=private" }, [])!;
+    assert.equal(panelOpens(web, { isActive: true }), true);
+    assert.equal(panelOpens(web, { isActive: false }), false, "an app's own idea");
+    assert.equal(panelOpens(web, undefined), false, "a browser that cannot say");
+    for (const params of [{ artifact: "/jobs/j1/files/a.html" }, { app: "strut/views" }, { job: "j1", hold: "pod" }]) {
+      assert.equal(panelOpens(panelTarget(params as Record<string, string>, [])!, { isActive: false }), true, JSON.stringify(params));
+    }
+  });
+
+  it("a web page in the side panel cannot read the clipboard", async () => {
+    const source = await readFile(new URL("./components/AppWithPanel.tsx", import.meta.url), "utf-8");
+    const panelWeb = source.slice(source.indexOf("function PanelWeb("), source.indexOf("function PanelApp("));
+    assert.deepEqual([...panelWeb.matchAll(/ allow="([^"]*)"/g)].map((m) => m[1]), ["clipboard-write; fullscreen"]);
   });
 });

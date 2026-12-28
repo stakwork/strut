@@ -1,4 +1,5 @@
 import { exportBundle, importBundle, parseBundle } from "./workflow-bundle.js";
+import { fetchLinkPreview } from "./link-preview.js";
 import { Hono, type Context } from "hono";
 import { logger } from "hono/logger";
 import type { DatabaseSync } from "node:sqlite";
@@ -115,7 +116,7 @@ import type { AppManifest } from "./apps/manifest.js";
 import type { GraphReader } from "./graph/search.js";
 import { isFirstParty, knowsActor, type AppRef, type PublicVia, type PreparedJob, type StartedBy, type WakeMark } from "./core.js";
 import { WAKE_MAX, artifactsOf, createWakes, parseWakeDoor, replyOf, unmarked, type WakeEnd, type WakeOutcome } from "./wake.js";
-import { createConversations, isConversationFlow, outsideConversations, type ConversationStart, type ConversationViewer } from "./conversations.js";
+import { createConversations, isAppConversation, isConversationFlow, outsideConversations, type ConversationStart, type ConversationViewer } from "./conversations.js";
 import { createVerifier, type Verifier, type VerifyResult } from "./verify.js";
 import { recordCaused } from "./work.js";
 import { CLAIMS_OFF, type ClaimsBlock } from "./claims-schemas.js";
@@ -128,7 +129,7 @@ import { createVerifyWaker, type VerifyWaker } from "./ai/verify-waker.js";
 import type { RunEndInfo } from "./runner.js";
 import { FileWaitingIndex, MemoryWaitingIndex, createParking, type ParkSource, type ParkWaker, type ParkingCapability } from "./park.js";
 import { ACTOR_SECRETS_FILE, actorSecretStore, connectRefresher, isValidProvider, type ActorSecretStore, type SecretRefresh } from "./actor-secrets.js";
-import { packageJobGrants, seedJobWorkflow, strutGrantProblem, withJobGrants, type JobSeedOptions } from "./job-seed.js";
+import { JOB_WORKFLOW, packageJobGrants, seedJobWorkflow, strutGrantProblem, withJobGrants, type JobSeedOptions } from "./job-seed.js";
 import { installedSchedules } from "./packages/schedules.js";
 import { eventMatches, installedTriggers, jobEndedInput, matches, ON_CHAIN_MAX, payoutMatches, payoutPaidInput, type EventBy, type InstalledTrigger, type PaidPayout } from "./packages/on.js";
 import { conceptFiles, findConcept, hostConcepts, seedConcepts, SHIPPED_CONCEPTS, STRUT_CONCEPTS, type ConceptFiles } from "./concept-seed.js";
@@ -159,6 +160,7 @@ import { boxWorkerPage, TASKS_APP } from "./apps/tasks-link.js";
 import { createKnowledge, type KnowledgeCapability } from "./knowledge.js";
 import type { KitLocation } from "./apps/kit.js";
 import { appsRoot, isPreviewLabel, listAppFiles, readAppFile, reservedAppName, validateAppName, writeAppFiles } from "./apps/files.js";
+import { createSharedData, databasesBeside, sharedDataMode } from "./apps/shared-data.js";
 import { createPeerPages, type PeerPagesDoor } from "./apps/peer-pages.js";
 import { DOCUMENT_FILE, readBuildInfo, withFileLinks, withPublicIdentity, withToken, withoutTokenMeta } from "./apps/build.js";
 import { MAX_UNPACKED_BYTES, packArchive, packTar, packZip, readCapped, unpackZip } from "./packages/archive.js";
@@ -216,6 +218,15 @@ import { isStrutType } from "./graph/strut-schemas.js";
 import { createUsagePass } from "./usage.js";
 import { CRASH_KEY, noteChecks, noteCrash, noteUse, type ChecksRead } from "./graph/errors.js";
 import { backfillPeople, jobNodeRef, projectChatOnce, projectProposalOnce, projectRunOnce, type ConversationReader } from "./graph/projector.js";
+import {
+  ARTIFACT_EDIT_STATUSES,
+  ARTIFACT_EDIT_TARGET_KINDS,
+  createArtifactEdit,
+  listArtifactEdits,
+  type ArtifactEditStatus,
+  type ArtifactEditTargetKind,
+} from "./graph/artifact-edits.js";
+import { createArtifactEditQueue, type ArtifactEditQueue } from "./artifact-edit-queue.js";
 import { createGraphChangeFeed, GRAPH_FEED_READ_MAX, type NodeValues, type OnWrites, type WriteBy } from "./graph-writes.js";
 import { bindNodeFiles, nodeFilesCapability, nodeFileStore } from "./node-files.js";
 // No runtime graph dependency in here either (type-only imports inside).
@@ -728,6 +739,11 @@ export interface StrutOptions<TServices = unknown> {
    *  seeds the `home-sync` workflow that copy runs. Off unless set, or
    *  STRUT_HOME_SYNC=box | copy. */
   homeSync?: HomeSyncRole;
+
+  /** `"home"`: an app followed from a linked server that says `data: {
+   *  shared: true }` keeps its data on that server (src/apps/shared-data.ts).
+   *  For one person's own strut. Off unless set, or STRUT_SHARED_DATA=home. */
+  sharedData?: "home";
 
   /** The voice service beside this strut (src/voice.ts,
    *  plans/private-voice.md §4.1): `POST /voice/calls` forwards a person's
@@ -1794,6 +1810,17 @@ export async function createStrut<TServices = unknown>(
   // `<dataDir>/apps/<name>/data.db`, what the `sqlite/*` steps run on and an
   // app's migrations are applied to. Memory where the run store is.
   const appDb = createAppDatabases(store instanceof MemoryRunStore ? { memory: true } : { dataDir });
+  // An app followed from a linked server may keep its data there
+  // (src/apps/shared-data.ts): its tables and its jobs' files, by the
+  // `sqlite/*` and `job/*` steps that ask this first.
+  const sharedData =
+    (opts.sharedData ?? sharedDataMode(bootEnv()["STRUT_SHARED_DATA"])) === "home"
+      ? createSharedData({
+          manifestOf: (name) => apps.manifestOf(name),
+          followedFrom: async (pkg) => (await subscriptions.team(pkg))?.peer,
+          peers: peersFor,
+        })
+      : undefined;
   // SENDING AS SUPPORT (plans/people-and-hosts.md §4, src/payments/sphinx-dm.ts):
   // the treasury daemon on its MESSAGE token. Never on the shared bag: on
   // the admin door's (a first-party page shown to an admin), on a run such
@@ -2096,7 +2123,8 @@ export async function createStrut<TServices = unknown>(
     people: peopleReader(people),
     // The apps' own databases (`sqlite/*`): `ctx.app`'s, or the app a call
     // with none names.
-    appDb,
+    appDb: sharedData ? databasesBeside(appDb, sharedData) : appDb,
+    ...(sharedData ? { sharedData } : {}),
     // A person's linked accounts and a challenge that links one
     // (`account/*`, plans/people-and-hosts.md §2.1): strut's own app's page
     // alone. A challenge names strut's address, so the app door hands each
@@ -3583,6 +3611,9 @@ export async function createStrut<TServices = unknown>(
     ["GET", /^\/artifacts\/[^/]+(?:\/.+)?$/],
     ["GET", /^\/jobs\/[^/]+\/files(?:\/.+)?$/],
     ["GET", /^\/jobs\/[^/]+\/urls$/],
+    ["GET", /^\/jobs\/[^/]+\/artifact-edits$/],
+    ["POST", /^\/jobs\/[^/]+\/artifact-edits$/],
+    ["GET", /^\/link-preview$/],
   ];
   const memberMay = (method: string, path: string) =>
     MEMBER_ROUTES.some(([m, re]) => (m === method || (m === "GET" && method === "HEAD")) && re.test(path));
@@ -6194,6 +6225,8 @@ export async function createStrut<TServices = unknown>(
     const at = appRoute(c);
     if (at instanceof Response) return at;
     if (!(await workspace.getApp(at.name).catch(() => null))) return c.json({ error: `App "${at.name}" not found` }, 404);
+    const kept = await sharedData?.home({ name: at.name });
+    if (kept) return c.json({ error: `App "${at.name}" keeps its data on ${kept}: download it there` }, 409);
     const copy = await appDb.copy(at.name);
     if (!copy) return c.json({ error: `App "${at.name}" has no database yet: its migrations (db/*.sql) make one at publish` }, 404);
     return new Response(Readable.toWeb(copy.stream) as ReadableStream, {
@@ -7185,7 +7218,8 @@ export async function createStrut<TServices = unknown>(
           async () => {
             // An open repo's package goes with its repo: close it first.
             if (await packages.repos.isOpen(pkg)) throw repoOwned(pkg);
-            const out = await uninstallPackage(packageDeps, pkg, { ...opts, busy: busyWorkflow, forget: forgetWorkflow });
+            const door = opts.door ?? ((await subscriptions.left(pkg)) ? "distro" : undefined);
+            const out = await uninstallPackage(packageDeps, pkg, { ...opts, ...(door ? { door } : {}), busy: busyWorkflow, forget: forgetWorkflow });
             await rebuildRegistry();
             // What its images registered goes with it.
             await packageImages.release(pkg).catch(() => {});
@@ -9223,6 +9257,123 @@ export async function createStrut<TServices = unknown>(
     return c.json({ job: at.id, urls: holdUrls(rec?.holds ?? []) });
   });
 
+  // Sequenced live-edit history for a job's artifacts (stored in the knowledge
+  // graph as `StrutArtifactEdit` nodes linked via `HAS_EDIT` / `NEXT_EDIT` /
+  // `AUTHORED` / `APPLIED_BY`).
+  let artifactEditQueue: ArtifactEditQueue | undefined;
+
+  app.get("/jobs/:id/artifact-edits", async (c) => {
+    const at = jobRoute(c);
+    if (at instanceof Response) return at;
+    if (!graph) return c.json({ error: "graph backend is not configured" }, 501);
+    const path = c.req.query("path")?.trim() || undefined;
+    const artifactId = c.req.query("artifactId")?.trim() || undefined;
+    const rawStatus = c.req.query("status")?.trim();
+    if (rawStatus && !(ARTIFACT_EDIT_STATUSES as readonly string[]).includes(rawStatus)) {
+      return c.json({ error: `invalid status "${rawStatus}": expected one of ${ARTIFACT_EDIT_STATUSES.join(", ")}` }, 400);
+    }
+    const edits = await listArtifactEdits(graph, {
+      jobId: at.id,
+      ...(path ? { path } : {}),
+      ...(artifactId ? { artifactId } : {}),
+      ...(rawStatus ? { status: rawStatus as ArtifactEditStatus } : {}),
+    });
+    return c.json({ edits });
+  });
+
+  app.post("/jobs/:id/artifact-edits", async (c) => {
+    const at = jobRoute(c);
+    if (at instanceof Response) return at;
+    if (!graph) return c.json({ error: "graph backend is not configured" }, 501);
+    let body: Record<string, unknown>;
+    try {
+      body = (await c.req.json()) as Record<string, unknown>;
+    } catch {
+      return c.json({ error: "invalid JSON body" }, 400);
+    }
+    const rawPath = typeof body["path"] === "string" ? body["path"].trim().replace(/^\/+/, "") : "";
+    if (!rawPath) return c.json({ error: "path is required" }, 400);
+    try {
+      jobFilePath(at.root, rawPath);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "invalid path" }, 400);
+    }
+    const targetKind = body["targetKind"];
+    if (typeof targetKind !== "string" || !(ARTIFACT_EDIT_TARGET_KINDS as readonly string[]).includes(targetKind)) {
+      return c.json({ error: `targetKind must be one of ${ARTIFACT_EDIT_TARGET_KINDS.join(", ")}` }, 400);
+    }
+    const comment = typeof body["comment"] === "string" ? body["comment"].trim() : "";
+    if (!comment) return c.json({ error: "comment is required" }, 400);
+
+    const targetQuote = typeof body["targetQuote"] === "string" ? body["targetQuote"] : undefined;
+    const targetSelector = typeof body["targetSelector"] === "string" ? body["targetSelector"] : undefined;
+    const conversationId = typeof body["conversationId"] === "string" && body["conversationId"].trim() ? body["conversationId"].trim() : undefined;
+
+    let artifactId = typeof body["artifactId"] === "string" && body["artifactId"].trim() ? body["artifactId"].trim() : undefined;
+    let title = typeof body["title"] === "string" && body["title"].trim() ? body["title"].trim() : undefined;
+    let kind: string | undefined;
+    let url: string | undefined;
+    if ((!artifactId || !title) && jobsCap?.get) {
+      const view = await jobsCap.get(at.id, { threads: false }).catch(() => null);
+      const match = view?.artifacts.find((a) => !a.peer && (a.path === rawPath || (artifactId && a.id === artifactId)));
+      if (match) {
+        artifactId ??= match.id;
+        title ??= match.title;
+        kind = match.kind;
+        url = match.url;
+      }
+    }
+
+    const authorActor = (await resolveActor(c)) ?? personOf(c)?.actor ?? "key";
+    const edit = await createArtifactEdit(
+      graph,
+      {
+        jobId: at.id,
+        path: rawPath,
+        ...(artifactId ? { artifactId } : {}),
+        ...(title ? { title } : {}),
+        ...(kind ? { kind } : {}),
+        ...(url ? { url } : {}),
+        targetKind: targetKind as ArtifactEditTargetKind,
+        ...(targetQuote !== undefined ? { targetQuote } : {}),
+        ...(targetSelector !== undefined ? { targetSelector } : {}),
+        comment,
+        authorActor,
+        ...(conversationId ? { conversationId } : {}),
+      },
+      { people },
+    );
+    const dispatched = artifactEditQueue
+      ? await artifactEditQueue.enqueue(edit, { actor: authorActor })
+      : undefined;
+    return c.json(
+      {
+        edit,
+        ...(dispatched?.runId ? { runId: dispatched.runId } : {}),
+        ...(dispatched?.queued ? { queued: true } : {}),
+      },
+      201,
+    );
+  });
+
+  // Safe link preview (host, title, description, favicon, frameability) for
+  // web URLs opened in the app side panel. SSRF-guarded and cached in memory.
+  app.get("/link-preview", async (c) => {
+    const raw = c.req.query("url");
+    if (!raw) return c.json({ error: "Missing url" }, 400);
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      return c.json({ error: "Invalid url" }, 400);
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return c.json({ error: "Only http(s) URLs are supported" }, 400);
+    }
+    const pageOrigin = c.req.header("origin") || undefined;
+    return c.json(await fetchLinkPreview(parsed.href, pageOrigin ? { pageOrigin } : {}));
+  });
+
   app.get("/jobs/:id/files", async (c) => {
     const refused = badToken(c);
     if (refused) return refused;
@@ -10846,7 +10997,7 @@ export async function createStrut<TServices = unknown>(
     // wakes there. Forking it is how a person continues it here.
     const host = hostOfSession(id);
     if (host) return { refused: hostedRefusal(id, host) };
-    if (id === actor || id.startsWith(`${actor}/`) || outsideConversations(id) || idProblem(id)) return {};
+    if (id === actor || id.startsWith(`${actor}/`) || outsideConversations(id) || isAppConversation(id) || idProblem(id)) return {};
     const may = await conversations.mayContinue(id, actor);
     if (may === true) return { continues: id };
     if (may === false) {
@@ -10969,6 +11120,7 @@ export async function createStrut<TServices = unknown>(
       extra?.trial,
     );
     if (extra?.origin === "peer") peerLaunched.add(controller);
+    if (body.job) artifactEditQueue?.noteJobRunStarted(body.job, runId, flow.name, extra?.startedBy?.runId);
     detachedEnds.set(`${flow.name}/${runId}`, false);
     const launcher = extra?.startedBy?.runId ? controllersByRunId.get(extra.startedBy.runId) : undefined;
     if (extra?.origin === "public" || (extra?.origin === "peer" && !extra.peerPerson) || (launcher && treeSpendsNot(launcher))) {
@@ -10995,13 +11147,13 @@ export async function createStrut<TServices = unknown>(
     // a name a stranger chose.
     const rawSession = (body.input as Record<string, unknown> | undefined)?.["session"];
     const session = typeof rawSession === "string" && rawSession && extra?.origin !== "public" ? rawSession : undefined;
-    if (session) liveSessions.set(session, new Set([...(liveSessions.get(session) ?? []), runId]));
     // A turn of a conversation (src/conversations.ts): recorded at launch,
     // so a turn that fails — and commits nothing to the session — still
     // shows. The session the run's agent opens (runner.ts bindPeer, bindApp):
-    // a plain peer's and an app's are their own namespaces, never a
-    // conversation; a person's token and a first-party app (plans/jamie-app.md
-    // §3) open the person's own as they are, and the one it continues (§2.2).
+    // a plain peer's is its own namespace, never a conversation, and a
+    // package app's is that app's own chat with this viewer; a person's token
+    // and a first-party app (plans/jamie-app.md §3) open the person's own as
+    // they are, and the one it continues (§2.2).
     const opened = !session
       ? undefined
       : extra?.app
@@ -11009,11 +11161,13 @@ export async function createStrut<TServices = unknown>(
         : extra?.origin === "peer"
           ? peerSessionId(session, extra.peerPerson ? extra.actor : undefined, extra.continues)
           : session;
+    if (opened) liveSessions.set(opened, new Set([...(liveSessions.get(opened) ?? []), runId]));
     const conversation = opened && isConversationFlow(flow) && !outsideConversations(opened) && !idProblem(opened) ? opened : undefined;
     let principal = extra?.principal;
     // A public run counts against the caps while it is in flight — its
     // launch admitted it already; a resume of one is counted again here.
     const isPublic = extra?.origin === "public";
+    let settledRes: RunResult | undefined;
     void (async () => {
       // A resume drops the summary of the attempt it resumes FIRST, so the
       // run reads as live (its controller), never as the outcome it is
@@ -11167,6 +11321,7 @@ export async function createStrut<TServices = unknown>(
         return res;
       })
       .then(async (res) => {
+        settledRes = res;
         if (res.status === "waiting") return;
         extra?.onEnd?.(res);
         // A trial's end reaches nobody (src/trials.ts): no wake, no callback.
@@ -11184,7 +11339,7 @@ export async function createStrut<TServices = unknown>(
           ...(controller.unknownActor ? { unknownActor: true as const } : {}),
           ...(principal ? { principal } : {}),
           ...(extra?.wake ? { mark: extra.wake } : {}),
-          ...(session ? { session } : {}),
+          ...(opened ? { session: opened } : {}),
           ...(body.branch ? { branch: body.branch } : {}),
           ...(onWrite ? { onWrite } : {}),
         });
@@ -11197,11 +11352,24 @@ export async function createStrut<TServices = unknown>(
         const due = detachedEnds.get(`${flow.name}/${runId}`);
         detachedEnds.delete(`${flow.name}/${runId}`);
         if (due) verifier?.schedule(flow.name, runId);
-        if (!session) return;
-        const live = liveSessions.get(session);
-        live?.delete(runId);
-        if (!live?.size) liveSessions.delete(session);
-        wakes.kick(session);
+        if (opened) {
+          const live = liveSessions.get(opened);
+          live?.delete(runId);
+          if (!live?.size) liveSessions.delete(opened);
+          wakes.kick(opened);
+        }
+        if (settledRes && settledRes.status !== "waiting") {
+          const rep = replyOf(settledRes.output);
+          void artifactEditQueue?.onRunSettled({
+            workflow: flow.name,
+            runId,
+            ...(body.job ? { job: body.job } : {}),
+            ...(opened ? { session: opened } : {}),
+            status: settledRes.status,
+            ...(rep.text ? { text: rep.text } : {}),
+            ...(settledRes.error?.message ? { error: settledRes.error.message } : {}),
+          });
+        }
       });
     return runId;
   }
@@ -11210,8 +11378,9 @@ export async function createStrut<TServices = unknown>(
   // A job turn that ends naming a conversation here wakes it: one more turn
   // of the conversation's workflow, its prompt the workflow's `params.wake`.
 
-  /** Every run in flight launched on a session (`input.session`), by
-   *  session: a wake waits for them. */
+  /** Every run in flight launched on a session, by the session it opened
+   *  (a package app's `input.session` in that app's namespace): a wake waits
+   *  for them. */
   const liveSessions = new Map<string, Set<string>>();
   // The conversation index (src/conversations.ts, plans/jamie-app.md §2):
   // what `conversation/*` and `/conversations` read, written by the
@@ -11256,10 +11425,61 @@ export async function createStrut<TServices = unknown>(
           ...(run.principal ? { principal: run.principal } : {}),
           ...(run.callback ? { callback: { url: run.callback } } : {}),
           ...(run.jobCallback ? { jobCallback: { url: run.jobCallback } } : {}),
+          ...(run.app ? { origin: "app" as const, app: run.app } : {}),
           wake: run.wake,
         },
       ),
   });
+
+  // Sequenced live artifact edits (src/artifact-edit-queue.ts): routes edits
+  // through `orchestrator` when opened beside a conversation, or directly to
+  // the artifact's job when opened standalone, draining pending edits in `seq`
+  // order from the knowledge graph.
+  artifactEditQueue = graph
+    ? createArtifactEditQueue({
+        graph,
+        isJobBusy: jobBusy,
+        isSessionBusy: (id) => liveSessions.has(id) || !!sessions.holder(id),
+        getOrchestratorFlow: async () => {
+          try {
+            await assertWorkflowEnabled(workspace, ORCHESTRATOR_WORKFLOW);
+            return await workspace.getWorkflow(ORCHESTRATOR_WORKFLOW);
+          } catch {
+            return null;
+          }
+        },
+        getJobWorkflow: async (jobId) => {
+          const record = await readJobRecord(jobRoot(dataDir, jobId));
+          const wf = turnOf(record?.runs)?.workflow ?? JOB_WORKFLOW;
+          try {
+            await assertWorkflowEnabled(workspace, wf);
+            await workspace.getWorkflow(wf);
+            return wf;
+          } catch {
+            return null;
+          }
+        },
+        launchOrchestrator: async (flow, o) =>
+          launchDetached(
+            flow,
+            { input: { prompt: o.prompt, session: o.session }, wake: true },
+            { ...(o.actor ? { actor: o.actor } : {}), ...(o.principal ? { principal: o.principal } : {}) },
+          ),
+        launchJob: async (o) =>
+          launchJobTurn({
+            job: o.job,
+            workflow: o.workflow,
+            prompt: o.prompt,
+            ...(o.actor ? { actor: o.actor } : {}),
+            ...(o.principal ? { principal: o.principal } : {}),
+          }),
+        projectRun: async (wf, rId) => {
+          const jobs = (services as Record<string, unknown>)["jobs"] as JobsCapability | undefined;
+          const convs = (services as Record<string, unknown>)["conversations"] as Partial<ConversationReader> | undefined;
+          await projectRunOnce(graph, store, wf, rId, jobs, typeof convs?.record === "function" ? (convs as ConversationReader) : undefined, ownProposals, people);
+        },
+      })
+    : undefined;
 
   /** A job turn's end as the wake keeps it: its reply, its question, what
    *  it produced, its title (the job's record), who asked for it. */
@@ -11420,6 +11640,13 @@ export async function createStrut<TServices = unknown>(
     const root = rootRunOf(runId);
     return root ? store.getRunJobCallback(root.workflow, root.runId) : null;
   }
+  /** The session a run opened, off its `run.start`: what its launch named,
+   *  which for a package app's is that app's own (`appSessionId`). */
+  function threadOfRun(start: RunEvent | undefined): string | undefined {
+    const session = (start?.input as Record<string, unknown> | undefined)?.["session"];
+    if (typeof session !== "string" || !session) return undefined;
+    return start?.app && !isFirstParty(start.app) ? appSessionId(session, start.app.name, start.actor, start.job) : session;
+  }
   /** The TURN the run `runId` belongs to, for the jobs it starts: the root
    *  run and the `session` its launch named (`RunEvent.startedBy`), and the
    *  model its launch picked (`params.model`, a person's pick in their
@@ -11429,10 +11656,10 @@ export async function createStrut<TServices = unknown>(
     const root = rootRunOf(runId);
     if (!root) return {};
     const start = (await store.getRunEvents(root.workflow, root.runId).catch(() => [])).find((e) => e.type === "run.start");
-    const session = (start?.input as Record<string, unknown> | undefined)?.["session"];
+    const session = threadOfRun(start);
     const model = start?.params?.["model"];
     return {
-      startedBy: { workflow: root.workflow, runId: root.runId, ...(typeof session === "string" && session ? { session } : {}) },
+      startedBy: { workflow: root.workflow, runId: root.runId, ...(session ? { session } : {}) },
       ...(typeof model === "string" && model ? { model } : {}),
     };
   }
@@ -11456,7 +11683,8 @@ export async function createStrut<TServices = unknown>(
       if (start.origin === "peer" || start.origin === "host" || start.origin === "public") return false;
       // Nor a workflow key's (src/workflow-keys.ts): a program, nobody's.
       if (start.workflowKey) return false;
-      if (start.origin === "app") return start.app?.admin === true;
+      // A package app's wake has no page behind it: its job's starter says.
+      if (start.origin === "app" && !start.wake) return start.app?.admin === true;
       if (start.startedBy) at = { workflow: start.startedBy.workflow, runId: start.startedBy.runId };
       else if (start.wake && !start.wake.peer && start.wake.job) {
         // A job's run (a decision's mark names the job that proposed it).
@@ -11475,10 +11703,7 @@ export async function createStrut<TServices = unknown>(
     const root = rootRunOf(runId);
     if (!root) return undefined;
     const start = (await store.getRunEvents(root.workflow, root.runId).catch(() => [])).find((e) => e.type === "run.start");
-    const session = start?.startedBy
-      ? start.startedBy.session
-      : (start?.conversation ?? (start?.input as Record<string, unknown> | undefined)?.["session"]);
-    return typeof session === "string" && session ? session : undefined;
+    return (start?.startedBy ? start.startedBy.session : (start?.conversation ?? threadOfRun(start))) || undefined;
   }
   if (launchCap) {
     launchCap.launch = async ({ job, title, input, from, actor, principal, mcp, attachments, workflow: wanted, budgetUsd }) => {
@@ -11991,21 +12216,25 @@ export async function createStrut<TServices = unknown>(
           : q.input;
       const attachments = parseAttachments(q.attachments);
       if (attachments.length) requireRunFiles();
-      // A job turn's conversation (plans/jamie-app.md §5): strut's own app
-      // names one its viewer may continue (§2.2: their own, one they took a
-      // turn in, a shared one) — a captcha's answer, a job continued from a
-      // card — so the wake finds it. Never another person's, never a page
-      // a model wrote.
-      if (q.conversation !== undefined) {
-        if (!isFirstParty(by.app) || !by.actor) throw new Error("conversation: only strut's own app names the conversation a launch belongs to, for its viewer (plans/jamie-app.md §5)");
+      // A job turn's conversation (plans/jamie-app.md §5): a page names one
+      // its viewer may continue (§2.2: their own, one they took a turn in, a
+      // shared one) — a captcha's answer, a job continued from a card — so
+      // the wake finds it. Never another person's; and for a page a model
+      // wrote, one of the chats it holds with this viewer (`appSessionId`),
+      // which only a turn it was granted has opened.
+      let conversation = q.conversation;
+      if (conversation !== undefined) {
+        if (!by.app || !by.actor) throw new Error("conversation: only an app's page names the conversation a launch belongs to, for its viewer (plans/jamie-app.md §5)");
         if (!(JOB_WORKFLOWS as readonly string[]).includes(flow.name)) throw new Error(`conversation names the conversation a JOB turn belongs to (${JOB_WORKFLOWS.join(", ")}), not a run of "${q.workflow}"`);
-        const problem = idProblem(q.conversation);
-        if (problem) throw new Error(`conversation "${q.conversation}" ${problem}`);
-        const hosted = hostOfSession(q.conversation);
-        if (hosted) throw new Error(hostedRefusal(q.conversation, hosted));
-        const own = q.conversation === by.actor || q.conversation.startsWith(`${by.actor}/`);
-        if (!own && (await conversations.mayContinue(q.conversation, by.actor)) !== true) {
-          throw new Error(`conversation_not_yours: "${q.conversation}" is not a conversation you may continue — your own (${by.actor}/…), one you took a turn in, or a shared one`);
+        const first = isFirstParty(by.app);
+        if (!first) conversation = appSessionId(conversation, by.app.name, by.actor);
+        const problem = idProblem(conversation);
+        if (problem) throw new Error(`conversation "${conversation}" ${problem}`);
+        const hosted = hostOfSession(conversation);
+        if (hosted) throw new Error(hostedRefusal(conversation, hosted));
+        const own = first && (conversation === by.actor || conversation.startsWith(`${by.actor}/`));
+        if (!own && (await conversations.mayContinue(conversation, by.actor)) !== true) {
+          throw new Error(`conversation_not_yours: "${conversation}" is not a conversation you may continue — your own (${by.actor}/…), one you took a turn in, or a shared one`);
         }
       }
       if (q.about !== undefined && !isConversationFlow(flow)) throw new Error(`about names what a new CHAT is about, for its first turn; "${q.workflow}" holds no chat`);
@@ -12027,10 +12256,12 @@ export async function createStrut<TServices = unknown>(
           ...(q.params ? { params: q.params } : {}),
           ...(q.job ? { job: q.job } : {}),
           ...(q.job && q.title ? { title: q.title } : {}),
-          ...(q.conversation ? { conversation: q.conversation } : {}),
+          ...(conversation ? { conversation } : {}),
           // A first-party page's turn is the person's (plans/jamie-app.md
-          // §3): strut is its host, so strut wakes it when its jobs end.
-          ...(isFirstParty(by.app) ? { wake: true } : {}),
+          // §3): strut is its host, so strut wakes it when its jobs end. A
+          // package's page asks for it (naming the chat is asking): one that
+          // shows a chat its own way may not follow a turn it did not launch.
+          ...(isFirstParty(by.app) || (by.app && (q.wake || conversation)) ? { wake: true } : {}),
           // Launched from a run on a Concept branch: on it (src/branches.ts).
           ...(by.branch ? { branch: by.branch } : {}),
         },
@@ -12123,7 +12354,7 @@ export async function createStrut<TServices = unknown>(
     if (!flow || !isConversationFlow(flow)) throw new Error(`conversation/start: this strut server has no "${ORCHESTRATOR_WORKFLOW}" workflow to hold the chat`);
     await assertWorkflowEnabled(workspace, flow.name);
     const session = `${q.person}/${randomBytes(6).toString("hex")}`;
-    const problem = idProblem(session) ?? (outsideConversations(session) ? "is not a person's" : undefined);
+    const problem = idProblem(session) ?? (outsideConversations(session) || isAppConversation(session) ? "is not a person's" : undefined);
     if (problem) throw new Error(`conversation/start: no chat for "${q.person}": "${session}" ${problem}`);
     // The asking run's `on:` mark goes on to the turn, and from it to the
     // job: a package's chain stays one chain through the chat it started.
@@ -14658,6 +14889,7 @@ export async function createStrut<TServices = unknown>(
     stepsBackfillStop = true;
     await stepsBackfilled;
     await followUps.stop();
+    artifactEditQueue?.close();
     publicTools.close();
     withdrawals.stop();
     deposits.stop();

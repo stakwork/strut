@@ -20,6 +20,7 @@ import type { StepRegistry } from "../core.js";
 import type { KitLocation } from "./kit.js";
 import { STEP_RUN_TOOL, buildAppTools } from "./tools.js";
 import { JAMIE_APP, JAMIE_DIR, RETIRED_APP, seedJamieApp } from "./jamie-seed.js";
+import { readManifest } from "./manifest.js";
 import { VIEWS_APP } from "./views-seed.js";
 import modelsStep from "../steps/lib/llm/models.js";
 import verifyStep from "../steps/lib/job/verify.js";
@@ -27,10 +28,11 @@ import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, composerEnterKeyHint, draftKey, draftOf, draftText, effortLockedTooltip, effortUnlockedTooltip, enterSends, modelCachePolicy, resolveEffortState, selectedModelName, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, newestJobCards } from "./jamie/src/lib/chat.js";
 import { appKey, artifactDownloadLink, artifactLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, galleryPosition, inlineKind, openable, placeArtifact, placementOf, servedFile, servedPathOf, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, holdRows, isJobRunning, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
+import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, followsLive, holdRows, isJobRunning, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
 import { CLEAR_P, SHIFT_WORDS, fisherP, headlineOf, shareText, shiftOf, testTotals } from "./jamie/src/lib/test-result.js";
 import { keepPages, keptLine, rulePage } from "./jamie/src/lib/keep.js";
 import { amountOf, isPageCard, testChangesPrompt } from "./jamie/src/lib/test-changes.js";
+import { displayHost, fallbackPath, isRawUrlLabel, shortenedTitle, sidebarLinkHref, webUrlOf } from "./jamie/src/lib/link-metadata.js";
 import { makeSentPrdRecord, newerSentPrdRecord, parseSentPrdRecord, prdHasNewAsk, prdSentStateKey, PRD_SENT_TTL_MS, readSentPrd, sentPrdCovers, staleSentPrds, writeSentPrd, type MinimalStorage } from "./jamie/src/lib/prd-sent.js";
 import type { Prd } from "../../kit/src/folds/prd.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
@@ -39,7 +41,7 @@ import { pullRequestAt } from "../git-hosts.js";
 import { acceptLook, applyDraftToEditable, conceptGraphConfig, conceptProposalTarget, inlineDocsField, isUnifiedDiffText, mergeInlineEdits, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { nodeLabel, nodesOnce } from "./jamie/src/lib/about.js";
-import { ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, pickDefaultReplayRun, planConcepts, runErrors } from "./jamie/src/lib/trace.js";
+import { ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, pickDefaultReplayRun, planConcepts, runErrors, workingLine } from "./jamie/src/lib/trace.js";
 import { GAP_HEADER_MS, actorDisplayName, calendarDaysBetween, formatClockTime, formatDayDivider, formatDuration, formatExactDate, formatExactDateTime, hasUserMessage, isTurnVisible, localDayKey, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "./jamie/src/lib/time.js";
 import { FOR_YOU_INITIAL_CAP, NEW_CHAT_PLACEHOLDER, buildForYouItems, candidateInboxPrs, deliverableVisualKind, firstNameOf, greetingLine, greetingParts, nextTriageSelection, prRowDetail, pruneSuppressed, timeOfDayGreeting } from "./jamie/src/lib/inbox.js";
 
@@ -208,6 +210,18 @@ describe("strut/jamie — the pure parts", () => {
     const concepts = [c("c-job", "Job", ["injected"]), c("c-code", "Code Change", ["opened", "searched"]), c("c-hit", "Email", ["searched"]), c("c-pod", "Pod", ["proposed"]), c("c-orch", "Orchestrator", ["neighbors", "injected"])];
     assert.deepEqual(conceptsReadBy(concepts as never).map((x) => x.name), ["Code Change", "Pod", "Orchestrator"]);
     assert.deepEqual(conceptsReadBy(undefined), []);
+  });
+
+  it("workingLine: the newest page read or job started, in the working card's words", () => {
+    const page = (name: string, at: string, uses = ["opened"]) => ({ ref_id: name, name, uses, at: `2026-12-28T10:00:${at}Z` });
+    const jobs = new Map([["j1", { job: "j1", title: "Fix the login bug", runs: [{ workflow: "job", runId: "r1", status: "running", at: "2026-12-28T10:00:05Z" }] }]]);
+    const line = (concepts: unknown[], started: Array<{ job: string; runId: string }> = []) => workingLine({ concepts: concepts as never, jobs: started }, jobs as never);
+    assert.equal(line([]), null, "nothing yet: the card keeps its own words");
+    assert.equal(line([page("Orchestrator", "00", ["injected"]), page("Email", "01", ["searched"])]), null, "a page it was only given or saw in a search is not a read");
+    assert.equal(line([page("Billing", "01"), page("Refund policy", "02")]), "Reading Refund policy");
+    assert.equal(line([page("Billing", "01")], [{ job: "j1", runId: "r1" }]), "Started a job: Fix the login bug");
+    assert.equal(line([page("Billing", "09")], [{ job: "j1", runId: "r1" }]), "Reading Billing", "a page read after the job started");
+    assert.equal(line([page("Billing", "09")], [{ job: "j2", runId: "r2" }]), "Started a job", "a job whose view has not loaded: just appeared, no title yet");
   });
 
   it("planConcepts: each read under the plan step under way then; read before any plan, before it", () => {
@@ -678,8 +692,8 @@ describe("strut/jamie — the pure parts", () => {
       command: "claude auth login",
     });
     assert.deepEqual(
-      signInOf("sign_in: Claude Code is not signed in. Run `npx -y @agentclientprotocol/claude-agent-acp@0.93.0 --cli auth login --claudeai` in a terminal, then try again."),
-      { agent: "Claude Code", command: "npx -y @agentclientprotocol/claude-agent-acp@0.93.0 --cli auth login --claudeai" },
+      signInOf("sign_in: Claude Code is not signed in. Run `npx -y @agentclientprotocol/claude-agent-acp@0.119.2 --cli auth login --claudeai` in a terminal, then try again."),
+      { agent: "Claude Code", command: "npx -y @agentclientprotocol/claude-agent-acp@0.119.2 --cli auth login --claudeai" },
     );
     assert.deepEqual(signInOf("sign_in: Codex is not signed in. Sign in to it (API Key or ChatGPT), then try again."), { agent: "Codex" }, "no command to run");
     assert.equal(signInOf("acp: Authentication required"), null);
@@ -1184,6 +1198,12 @@ describe("strut/jamie — the pure parts", () => {
       { p: "/jobs/j1/files/shots/003.png", t: "Third shot" },
     ]);
     assert.equal(new URLSearchParams(artifactLink("/jobs/j1/files/shots/001.png", "Only", [first.links[0]!]).slice(1)).get("gallery"), null, "single-item gallery omitted");
+    const withConv = new URLSearchParams(artifactLink("/jobs/j1/files/report.html", "Report", undefined, "paul/chat-1").slice(1));
+    assert.equal(withConv.get("conversation"), "paul/chat-1");
+    assert.deepEqual(
+      placeArtifact({ id: "r", kind: "html", title: "Report", url: "/jobs/j1/files/report.html" }, runs, "paul/chat-1"),
+      { show: "link", href: "?artifact=%2Fjobs%2Fj1%2Ffiles%2Freport.html&title=Report&conversation=paul%2Fchat-1", external: false, what: "page" },
+    );
   });
 
   it("an app named only by its document's link is still an app; an entry that opens nothing is no card", () => {
@@ -2337,6 +2357,15 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(isJobRunning({ runs: [{ workflow: "job", runId: "1", status: "pending" }] }), true);
     assert.equal(isJobRunning({ runs: [{ workflow: "job", runId: "1", status: "cancelling" }] }), true);
 
+    // A long thread mounts a card per turn before any run is read: none
+    // follows its job live until its own run reads in flight.
+    assert.equal(followsLive(undefined), false, "a run not read yet is not followed");
+    assert.equal(followsLive({ status: "success" }), false);
+    assert.equal(followsLive({ status: "error" }), false);
+    assert.equal(followsLive({}), false);
+    assert.equal(followsLive({ status: "running" }), true);
+    assert.equal(followsLive({ status: "paused" }), true);
+
     assert.deepEqual(prFixState(conflictsPr, {}), { disabled: false, label: "Fix conflicts", title: "Ask the job to fix it" });
     assert.deepEqual(prFixState(failedPr, {}), { disabled: false, label: "Fix failing checks", title: "Ask the job to fix it" });
     assert.deepEqual(prFixState(conflictsPr, { jobRunning: true }), { disabled: true, label: "Fixing…", title: "The job is already working on this" });
@@ -2645,7 +2674,7 @@ describe("strut/jamie — its steps, as its viewer", () => {
     assert.match((await alice.call("git/merge-pull-request", { url: "https://git.acme.test/a/b/pulls/5" })).error!, /pr_no_provider: nothing here merges a pull request on git\.acme\.test/);
   });
 
-  it("a job turn names the viewer's own conversation (a captcha's answer): strut's own app only, never another's", async () => {
+  it("a job turn names the viewer's own conversation (a captcha's answer), never another's; a model-written page none of theirs", async () => {
     const alice = page(JAMIE_APP, "alice");
     // A launch answers before its run's first event lands: run/get waits on the run, then its log has `run.start`.
     const startOf = async (runId: string) => {
@@ -2670,7 +2699,7 @@ describe("strut/jamie — its steps, as its viewer", () => {
     assert.match((await page(JAMIE_APP, "bob").call("run/launch", { workflow: "job", job: "bob-j1", input: { prompt: "x" }, conversation: "c-hive-1" })).error!, /conversation_not_yours/, "never one bob had no turn in");
     assert.match((await alice.call("run/launch", { workflow: ORCHESTRATOR_WORKFLOW, input: { prompt: "x", session: "alice/c3" }, conversation: "alice/c1" })).error!, /a JOB turn belongs to/);
 
-    // A model-written app may not name one.
+    // A model-written app names only a chat of its own (jamie-embed.test.ts), never the person's.
     const dir = join(root, "plain");
     await mkdir(join(dir, "src"), { recursive: true });
     await writeFile(join(dir, "app.yaml"), "title: Plain\ngrants:\n  workflows: [job]\n");
@@ -2678,7 +2707,7 @@ describe("strut/jamie — its steps, as its viewer", () => {
     const published = await strut.apps.publish(dir, "plain", { surface: "person" });
     assert.ok(published.ok, JSON.stringify(published));
     const plain = page("plain", "alice");
-    assert.match((await plain.call("run/launch", { workflow: "job", job: "j", input: { prompt: "x" }, conversation: "alice/c1" })).error!, /only strut's own app/);
+    assert.match((await plain.call("run/launch", { workflow: "job", job: "j", input: { prompt: "x" }, conversation: "alice/c1" })).error!, /conversation_not_yours: "app\/plain\/alice\/alice\/c1"/);
   });
 
   it("Connect and tribe conversations (plans/people-and-hosts.md §2.1; plans/jamie-in-tribes.md §5.1): the viewer's own link challenge and links; a host's conversation forked, never continued here", async () => {
@@ -2946,5 +2975,36 @@ describe("test these changes: a chat's page cards, and what Jamie is asked", () 
   it("names the chat and the amount the person gave", () => {
     assert.equal(testChangesPrompt("ann/chat-1", 5), "Test the page changes from the chat ann/chat-1 on past work: the pages without them against the pages with them. Spend up to $5.");
     assert.deepEqual(["5", "$7.5", " 12 ", "0", "-3", "abc", ""].map(amountOf), [5, 7.5, 12, null, null, null, null]);
+  });
+});
+
+describe("link-metadata: web URL cards in chat messages", () => {
+  it("parses http(s) URLs and rejects non-web schemes", () => {
+    assert.equal(webUrlOf("https://github.com/stakwork/strut/blob/main/src/concepts/Job.md")?.hostname, "github.com");
+    assert.equal(webUrlOf("http://example.com/a")?.hostname, "example.com");
+    assert.equal(webUrlOf("mailto:ada@example.com"), null);
+    assert.equal(webUrlOf("canvas://node/123"), null);
+    assert.equal(webUrlOf("javascript:alert(1)"), null);
+    assert.equal(webUrlOf("#section"), null);
+  });
+
+  it("formats hostname, decoded fallback path, shortened title, raw-label detection, and sidebar link", () => {
+    const u = webUrlOf("https://github.com/stakwork/strut/blob/main/src/concepts/Workflow%20Builder.md")!;
+    assert.equal(displayHost(u), "github.com");
+    assert.equal(fallbackPath(u, 36), "/stakwork/strut/blob/main/src/conce…");
+    assert.equal(fallbackPath(webUrlOf("https://example.com/")!), null);
+    assert.equal(shortenedTitle("  A   very   long   title   here ", 15), "A very long ti…");
+    assert.equal(isRawUrlLabel("https://github.com/stakwork/strut", "https://github.com/stakwork/strut"), true);
+    assert.equal(isRawUrlLabel("github.com/stakwork/strut", "https://github.com/stakwork/strut"), true);
+    assert.equal(isRawUrlLabel("Job Concept", "https://github.com/stakwork/strut/blob/main/src/concepts/Job.md"), false);
+    assert.equal(sidebarLinkHref("https://example.com/a?b=1"), "?url=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1");
+  });
+
+  it("a link in a reply asks nothing of its site until it is clicked", async () => {
+    const read = await readManifest(JAMIE_DIR);
+    assert.ok(read.ok);
+    assert.deepEqual(read.manifest.grants.steps.filter((s) => /^(http\/|\*)/.test(s)), [], "no step that fetches an address the page names");
+    const block = await readFile(join(JAMIE_DIR, "src", "components", "LinkObjectBlock.tsx"), "utf-8");
+    assert.doesNotMatch(block, /useQuery|useStrutClient|useStep|fetch\(|<img/, "drawn from the link alone");
   });
 });

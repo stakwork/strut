@@ -548,7 +548,10 @@ index. A change in this area updates this file, not AGENTS.md.
   CLI sign-in when that program is on the agent's PATH (the step's `env`
   PATH, else the boot PATH) — `claude auth login`, `codex login` — else
   the first terminal method's; in a sandbox none, since the person runs
-  nothing there. The title: the preset's (`AGENT_TITLES`, also acp/agents'),
+  nothing there. When the `npx` that would run is one strut carries in its
+  own folder (Jamie's `node/bin`, for a Mac without Node), the person's
+  terminal has neither it nor `node`, so a terminal method's command puts
+  that folder last on its PATH: `PATH="$PATH":<folder> npx …`. The title: the preset's (`AGENT_TITLES`, also acp/agents'),
   else the agent's `agentInfo.title`, else its program's name. Jamie shows
   it as a card with Try again (docs/apps.md, `strut/jamie`). What the
   pinned adapters do with no login (checked 2026-12-08, a scratch HOME):
@@ -563,7 +566,8 @@ index. A change in this area updates this file, not AGENTS.md.
   ChatGPT) would need a step that starts the agent just to sign in, on the
   person's own machine only, held open while they finish in the browser.
   Tests: `src/steps/lib/acp/prompt.test.ts` (the stand-in signed out on
-  session/prompt, session/new and session/load; the command to show) and
+  session/prompt, session/new and session/load; the command to show, run
+  in a shell without Node) and
   `tools.test.ts` (an orchestrator turn fails `sign_in:` and commits
   nothing; signed in, the same message goes through).
 

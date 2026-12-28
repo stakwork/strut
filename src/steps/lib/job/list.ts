@@ -2,7 +2,7 @@ import { z } from "zod";
 import { defineStep } from "../../../core.js";
 import type { JobListing } from "../../../job-index.js";
 import { PEOPLE_READ_MAX, type Names, type PeopleReader } from "../../../people.js";
-import { requireJobIndex } from "./_shared.js";
+import { onJobsServer, requireJobIndex } from "./_shared.js";
 
 /**
  * The job index's listing (plans/job-index.md §5) as a step, so a turn can
@@ -28,6 +28,8 @@ export default defineStep({
   }),
   output: z.object({ jobs: z.array(z.any()), searchedSince: z.string().optional() }),
   async run(cfg, ctx) {
+    const there = await onJobsServer(ctx, "job/list", cfg.prefix, cfg);
+    if (there) return there.output as { jobs: unknown[]; searchedSince?: string };
     const { jobs, searchedSince } = await requireJobIndex(ctx.services).list(cfg);
     const people = (ctx.services as { people?: PeopleReader } | undefined)?.people;
     const others = [...new Set(jobs.filter((j) => !mine(j, ctx.actor)).flatMap((j) => (j.createdBy ? [j.createdBy] : [])))].slice(0, PEOPLE_READ_MAX);

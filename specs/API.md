@@ -1386,6 +1386,16 @@ step's error from the app's `run/launch`). Having opened it while it was
 shared is not a turn. An id that is no conversation stays in the caller's
 own namespace (`peer/<id>`, `app/<name>/<viewer>/<id>`), as before.
 
+**An app's own chat** (`app/<name>/<viewer>/<id>`): what a package app's page
+holds with its viewer over a granted `orchestrator` (§14.10; the embedded
+Jamie, §14.11). The page reads and lists them with `scope: "app"` on
+`conversation/get` and `conversation/list`, by its own id for one (`card-12`)
+or the full id; no other list has them, `everyone` included. In strut's own
+app the viewer, and nobody else, reads one by its full id, with `app:
+"<name>"` on the row. It is read-only there, as a host's is: only the app
+takes a turn in it, `conversation/update` refuses it, and
+`conversation/fork` copies it to continue as the person's own.
+
 **A host's conversation** (`host/<name>/…`, §13.4; `plans/jamie-in-tribes.md`
 §5.1): a host opened it, not a person, so several people may speak in it (a
 Sphinx tribe's thread). It is listed for each person who took a turn in it,
@@ -1442,6 +1452,7 @@ interface ConversationListItem {
   team?: true;           // listed because it is shared, not the viewer's yet; opening it makes it theirs
   startedBy?: string;    // who took its first turn (with `everyone`, for a row from before it was kept: the actor its id is under)
   host?: string;         // a host's conversation (`host/<name>/…`, §13.4): the host's name; continued by it alone
+  app?: string;          // another app's own chat with the viewer (`app/<name>/…`, above): the app's name; continued there alone
   reasoning?: string;    // its effort: low | medium | high | xhigh, its first turn's `params.reasoning`; every later run of it runs at it
   about?: string[];      // the graph nodes it is linked to, by ref_id (above, "Work about a node")
   from?: string;         // the package that started it (`conversation/start`)
@@ -1521,7 +1532,8 @@ launch and end, not only when the agent's session commits. The
 `conversation/update` and `conversation/fork` steps are the same reads and
 writes, as the step's actor; they are refused to an app's page, except
 strut's own (first-party, §14.10), which reads them as its viewer's
-person token does. `conversation/list` also answers `viewer`, the actor the
+person token does, `conversation/list` of the viewer's own chats, and with
+`scope: "app"` the app's own chats (above). `conversation/list` also answers `viewer`, the actor the
 list is for — where a page mints a new conversation, `<viewer>/<id>` — and
 `admin: true` when the page's viewer is an admin here. `conversation/list`,
 `conversation/get` and `conversation/fork` take `everyone: true`, the routes'
@@ -2748,10 +2760,10 @@ components as an app other apps import (`import { RunTimeline } from
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET    | `/apps` | `{ apps: [{ name, activeVersion, versions, title, description?, icon?, grants, publisher?, owner?, pinned?, live?, admin?, workers?, warnings? }] }` — `pinned: true` only on an app pinned as a tab; `live` (the release id) only on an app held at a release; `admin: true` only on an ADMIN-ONLY app, which is listed to full scope alone (§14.14); `workers: true` only on the box's Workers app (§14.15), to full scope; `strut/tasks` (§14.16) only on a box that has a Workers app, though it is seeded and served on every box; `warnings` (§14.6) only when the active version has some from the last day |
+| GET    | `/apps` | `{ apps: [{ name, activeVersion, versions, title, description?, icon?, grants, publisher?, owner?, pinned?, live?, admin?, workers?, shared?, warnings? }] }` — `pinned: true` only on an app pinned as a tab; `live` (the release id) only on an app held at a release; `admin: true` only on an ADMIN-ONLY app, which is listed to full scope alone (§14.14); `workers: true` only on the box's Workers app (§14.15), to full scope; `shared: true` only on an app that says `data: { shared: true }` (§14.17 "Shared data"), which Peel offers to run on the person's Mac; `strut/tasks` (§14.16) only on a box that has a Workers app, though it is seeded and served on every box; `warnings` (§14.6) only when the active version has some from the last day |
 | GET    | `/apps/:name[?version=vN]` | one version (the active one by default): the record (`version`, `hash`, `manifest`, `createdAt`, `upstream?`, `active`, `versions: { vN: { createdAt, hash, publisher?, source?, actor?, job?, runId?, upstream?, summary? } }`, `publisher?`, `owner?`, `pinned?`) plus `dir`, `files`, `build` (`dist/build.json`: `kit`, `builtAt`, `hash`, `imports: [{ name, version, hash, pinned? }]`, `bytes`, `warnings`, `title?`, `wallet?`, `permissions?` — what the version's frame is granted beyond every app's, `motion` / `camera` / `geolocation` / `live-video` from `app.yaml`'s `permissions:`, which a host adds to the frame's `allow` before the document loads — `live-video` adds nothing there: it lets the page connect to its `csp.resourceDomains` (the build's CSP), to join a live video room itself, docs/apps.md "LIVE VIDEO"), `stale` (the document is older than the sources, or an installed app it imports moved: the live version is then built again in the background, at boot and when that app is published), `missing` (the directory is not on this host), `inertGrants` (granted workflows that no longer exist), `live?` and `releases?: [{ id, version, createdAt, by? }]` (§14.5, without their locks); 404 |
 | GET    | `/apps/:name/usage` | what the app's pages cost the server (§14.6): `{ app, since, lastCallAt?, hour, day, minutes, types, warnings }`; 404 for an unknown app |
-| GET    | `/apps/:name/data` | the app's own SQLite database (§14.17) as a file: `application/vnd.sqlite3`, `content-disposition: attachment; filename="<name, / as ->.db"`, a copy taken in one go (`VACUUM INTO`), so consistent while pages write. Full scope only (the deployment key, an admin's session), 403 otherwise; 404 for an unknown app or one with no database yet |
+| GET    | `/apps/:name/data` | the app's own SQLite database (§14.17) as a file: `application/vnd.sqlite3`, `content-disposition: attachment; filename="<name, / as ->.db"`, a copy taken in one go (`VACUUM INTO`), so consistent while pages write. Full scope only (the deployment key, an admin's session), 403 otherwise; 404 for an unknown app or one with no database yet; 409 for a downloaded app whose data is on the strut it came from (§14.17 "Shared data") |
 | GET    | `/apps/:name/versions` | `{ name, active, versions` (each `{ createdAt, hash, source?, actor?, job?, runId?, publisher?, upstream?, summary? }` — `job` and `runId` are the job and run that made it; `summary` is the version's ONE-LINE change summary, written by a small model a moment AFTER the publish returns, so absent while pending, when no model was available, and on versions older than the feature), `publisher?, owner?, pinned?, live, releases, behind }` — `live` is the live release's id or `"latest"`; `releases` each with its `lock` (§14.5); `behind: [{ kind: "workflow" \| "step", name, locked, current }]`, what the live release's lock names that has moved on since (`current: null` when gone) |
 | GET    | `/apps/:name/:version/files` | `{ app, version, hash, files, token? }` — the version's directory, served exactly as a run's artifacts are (§5): the listing mints the app's FILE TOKEN (scope `app:<name>@<vN>`), absent with no secret to sign it. A version past the newest five (not the active one) is restored from its history and rebuilt first, ~2 s |
 | GET    | `/apps/:name/:version/files/<path>` | one file, by `?t=<token>` or the key, sandboxed (`CSP: sandbox`, `nosniff`). `dist/index.html` — the document — read by TOKEN carries the token in `<meta name="strut-app-token">` (written as it is served; `dist/` holds no credential) and gets `sandbox allow-scripts`; read by the KEY it carries no meta and runs no script. The document has an `ETag` and `Cache-Control: private, no-cache`: the same version is the same bytes every time it is served, so a host keeps it and sends `If-None-Match`, answered `304` while it is current. A token for another app or version is `401` whatever else the request carries |
@@ -2811,7 +2823,7 @@ the call against that app's manifest, in every host:
 | `llm`, `agent`, `exec`, `acp/prompt` | refused whatever the manifest says — the workflow is the unit of spend (§5.1): a paid or shell-shaped step runs inside a workflow the app launches |
 | a sealed step | refused |
 | a graph write (`graph/create-node`, `edit-node`, `create-triplet`, `create-batch-triplet`, `delete-edge`, `edit-edge`, `delete-node`, `move-node`) | refused on a type the manifest's `data.graph.types` does not declare, and on a type strut keeps whatever it declares — the type from the config for a create, the node read first for an edit or delete by `ref_id` (case-blind); every value checked must be a literal, an edge is located by its endpoints |
-| `job/upload`, `job/delete-upload`, `job/get`, `job/read`, `job/list` | only when `grants.steps` names them |
+| `job/upload`, `job/delete-upload`, `job/file`, `job/get`, `job/read`, `job/list` | only when `grants.steps` names them |
 | `sqlite/query`, `sqlite/exec`, `sqlite/batch` | only when the manifest says `grants: { sqlite: true }` (`sqlite/*` in `grants.steps` grants nothing), on the app's own database alone (§14.17) |
 | `automation/*` | "not available in this strut yet" (work item 7) |
 | `graph/create-schema`, `graph/register-namespace`, `graph/project`, `app/init`, `app/checkout`, `app/build`, `app/publish`, `app/pin`, `app/grant`, `job/dir`, `job/start`, `job/continue` | not a thing a page does (a page runs a workflow in its own job with `run/launch { job }`) |
@@ -2851,10 +2863,10 @@ as `agentTools: ["run/*"]`, and the §3 … §7 routes' layers one more way
 | `run/get` | `{ workflow, runId, wait? (ms, ≤ 55 000) }` | the summary whole + `artifacts`; in flight, the partial summary (`partial: true`) after holding up to `wait` |
 | `run/events` | `{ workflow, runId, skip? }` | the log as `GET …/events` serves it (transcripts as links, long fields replaced by their size), cut at 5 000 keeping the head and the last event |
 | `run/transcript` | `{ workflow, runId, path, full? }` | `{ path, messages, full?, truncated? }` — one agent's session by step path, the bare array `GET …/transcripts/<path>` serves (a page cannot follow that link); `full` = `?full=1`, a session turn's thread (`full: true` when stitched). Cut at 2 MB of JSON: long strings to head + tail (64k, 16k, then 4k chars), then messages left out after the system prompt and the task; `truncated: { chars, strings, stringMax, messages?: { at, count } }` says what went. No transcript at the path, or a session gone, is an error with the route's 404 message |
-| `run/launch` | `{ workflow, input?, params?, job?, title?, key?, attachments?, conversation? }` | `{ runId }` at once (detached, like `POST …/run`; `params` may narrow a grant, never widen it, and may add to an `approve` list, never take from it); with `key`, the run of this workflow still in flight under the same key: `{ runId, existing: true }`. `attachments`: `POST …/run`'s (§3: `[{ name, mediaType?, data }]`, at most 10, 200 MB each and together, 5 MB an image; one over 10 MB is `{ name, mediaType?, upload }`, sent in parts first with `app/upload`; 15 MB together on a stranger's launch), saved under the run's artifacts as `attachments/<name>` and on each agent's prompt, never in `input`. `conversation`: `POST …/run`'s (§3), the conversation a JOB turn (`job`, `builder`) belongs to, so strut wakes it when the turn ends — strut's own app only, and only a conversation its viewer may continue (their own `<actor>/…`, one they took a turn in, a shared one: §9.1; else `conversation_not_yours:`) |
+| `run/launch` | `{ workflow, input?, params?, job?, title?, key?, attachments?, conversation?, wake? }` | `{ runId }` at once (detached, like `POST …/run`; `params` may narrow a grant, never widen it, and may add to an `approve` list, never take from it); with `key`, the run of this workflow still in flight under the same key: `{ runId, existing: true }`. `attachments`: `POST …/run`'s (§3: `[{ name, mediaType?, data }]`, at most 10, 200 MB each and together, 5 MB an image; one over 10 MB is `{ name, mediaType?, upload }`, sent in parts first with `app/upload`; 15 MB together on a stranger's launch), saved under the run's artifacts as `attachments/<name>` and on each agent's prompt, never in `input`. `conversation`: `POST …/run`'s (§3), the conversation a JOB turn (`job`, `builder`) belongs to, so strut wakes it when the turn ends — in strut's own app one its viewer may continue (their own `<actor>/…`, one they took a turn in, a shared one: §9.1), in a package's one of that app's own chats with them (else `conversation_not_yours:`). `wake: true`: on a package page's chat turn, strut runs one more turn of the chat when a job it started ends (`POST …/run`'s `wake`, §3); strut's own app always gets it |
 | `run/cancel` | `{ workflow, runId, force? }` | `{ ok: true, runId, state }`; a run that is not live is an error. `force: true` is `POST …/cancel { force: true }` (§6.1): it abandons a step that never returns. A paired device's run is cancelled only by that device, an admin or a caller with no actor (§13.7) |
 | `run/workflow` | `{ workflow }` | `{ name, description?, category?, activeVersion?, input? (the \`input:\` block), params?, peer? }` |
-| `run/files` | `{ workflow, runId, path }` | `{ path, mediaType, bytes, text }` or `{ …, base64 }`, cut at 2 MB (`truncated: true`) — the job's directory for a job run, else the run's artifacts |
+| `run/files` | `{ workflow, runId, path }` | `{ path, mediaType, bytes, text }` or `{ …, base64 }`, cut at 10 MB (`truncated: true`); a page's answer is 5 MB of text at most, so a binary file up to about 3.7 MB — the job's directory for a job run, else the run's artifacts |
 
 **Files from a page** (plans/apps.md §12). A page can open no connection,
 so its files ride `step_run` as base64, a third larger. A file for one run
@@ -2866,6 +2878,7 @@ for an agent's thread, goes into one of the app's jobs (above: the page's
 | ---- | ------ | ------ |
 | `job/upload` | `{ job, name, mediaType?, data \| upload }` — `data` base64 or a data URL, or `upload` a file sent in parts (`app/upload`), at most 200 MB | `{ job, path, name, mediaType, size }`: saved at `<job's directory>/uploads/<name>`, a taken name numbered (`notes-2.txt`), never overwritten; the job is made when there is none. Takes no hold and is never kept as a run (its input is the bytes) |
 | `job/delete-upload` | `{ job, path }` | `{ job, path, removed }` — only a file under `uploads/`; `removed: false` when there was none |
+| `job/file` | `{ job, path, at? }` — `at` where the part starts, in bytes (default 0) | `{ path, mediaType, size, version, at, data }`: up to 3 MB of the file from `at` as base64, `size` the whole file's, `version` another once the file is written again. Any kind of file under the job's directory. Read on from `at` plus the part's bytes until `size`. Only from an app's page; kit: `useJobFileUrl(job, path)` |
 
 A run launched under the same job (`run/launch { job: "library", input:
 { file: "uploads/notes.txt" } }`) finds the file at that path in the folder
@@ -3011,11 +3024,12 @@ monitor does not count them.
 
 **The side panel** (`plans/jamie-app.md` §4; `web/src/components/AppWithPanel.tsx`,
 `panelTarget` in `web/src/app-links.ts`). An app's document frames
-nothing (`frame-src 'none'`) and `run/files` returns 2 MB at most, so an
-HTML page an agent wrote, another app, a PDF or a video cannot show inside
-it. The page hands such a thing to its host with `ui/open-link`, and
+nothing (`frame-src 'none'`), so an HTML page an agent wrote, another app
+or a PDF cannot show inside it, and a run's video over about 3.7 MB does
+not fit one `run/files` answer. The page hands such a thing to its host
+with `ui/open-link`, and
 strut's UI — in the canvas area and alone (`&solo=1`, which is how Hive
-and Peel frame an app, so the panel is inside that one page) — opens two
+and Peel frame an app, so the panel is inside that one page) — opens these
 deep links in a panel BESIDE the page, which stays on screen with its
 state:
 
@@ -3023,6 +3037,7 @@ state:
 |---|---|
 | `?artifact=<path>` | the file through the artifact viewer, as "One file alone" below reads it: `path` must be a served file (`isServedFilePath`: `/jobs/<job>/files/…`, `/artifacts/<runId>/…`, either behind `/peers/<id>` hops), else the link is not the panel's. A page this strut serves runs its scripts under its file token (`?t=`, the one credential a file URL carries; a strut with no secret to sign one falls back to `?key=`, as the viewer does everywhere); a peer's is read with the UI's credential and shown from its bytes, scripts off, no credential in any URL. |
 | `?app=<key>&input=…` | another app (`@<peer>/<name>` a peer's, a key may pin `@vN`) under a bar with its title, opened with `input`. A link to the page on screen is not the panel's: its input goes to it in place, as before. An app of this strut with more than one version, or held at a release, gets a chip on that bar (`v3 · draft`, `v1 · live · 2 drafts`) listing its versions (`GET /apps/:name/versions`): a click shows that one in the panel. For anyone but a member's session (`GET /auth/session`'s `role`), the list also holds the app's mode (Hold at vN / Follow latest) and each version's Make live or Restore, each confirmed first, over `PUT /apps/:name/active`; then the panel shows what is live. A member's list is for viewing only (the route refuses a member). |
+| `?url=<address>` | a web page (`http(s)`, never this page's own origin), framed when the site allows it, else a card with its title and Open in new tab. `GET /link-preview?url=` reads which, from the server: `{ url, host, title, description, favicon, frameable }`. The app wrote the address, so the link is followed only just after the person's click (`navigator.userActivation` on strut's page) and dropped otherwise. |
 
 A new link replaces what the panel shows (a link to the app already in it
 is its new input, in place); ✕ closes it; its left edge drags its width,
@@ -3347,8 +3362,8 @@ launched (`origin: "app"`):
   another viewer's (the run's own job id opens as it is);
 - starts its jobs (`job/start`) under `app/<name>/`, and `job/continue`
   continues only those — where the page reads them;
-- leaves out every tool its agent's `approve:` gates (graph writes): nothing
-  shows an app turn's proposals, and a page must not decide them;
+- leaves out every tool its agent's `approve:` gates (graph writes): a page
+  must not decide a proposal;
 - carries no MCP servers (a page's call has none).
 
 ### 14.9 Channels — live messages between an app's viewers (`src/channels.ts`; `plans/app-channels.md`)
@@ -3570,6 +3585,15 @@ every viewer reads "Admins on this server can read conversations with
 Jamie." A deliverable `strut/views`
 draws shows in the thread; the rest is handed to the host as
 `?artifact=<served path>` or `?app=<key>` (`ui/open-link`, §14.3).
+
+A package's app puts the same thread in its own page with `import {
+JamieEmbed } from "strut/jamie"` (docs/apps.md, "Jamie inside another app"):
+the app's own chats with its viewer (§9.1), never the person's others. What
+only strut's own page may do (`proposal/decide`, `secret/add`,
+`git/merge-pull-request`, `job/verify`) shows there as **Open in Jamie**, which
+opens that chat here by its full id: readable by its viewer alone, "In
+<app>: reply there" in place of the composer, and **Continue here** for a
+copy.
 
 ### 14.13 `strut/knowledge` — the Concept tree (`plans/knowledge-app.md`)
 
@@ -3889,6 +3913,18 @@ whose file changed since is a publish WARNING, never a re-run (on a
 package install, one of the install's `warnings`, under the app's name). Rolling
 the app back never rolls its schema back, so migrations are additive. A
 migration that commits or rolls back strut's transaction itself fails.
+
+**Shared data** (`src/apps/shared-data.ts`). `app.yaml`'s `data: { shared:
+true }` says the app has one set of data for everyone who has it. On a
+strut started with `STRUT_SHARED_DATA=home`, such an app followed from a
+linked strut has its `sqlite/*` and `job/upload`, `job/delete-upload`,
+`job/list`, `job/get`, `job/read` and `job/file` calls made on that strut's
+copy of the app, as the person: its live version's grants hold, and `:actor`
+is their name there. A preview, or a version newer than the live one, keeps
+its data here, and the job a run is working in is always here. The errors
+are "Can't reach <server>", "Link <server> again to see this app's data" and
+"Ask an admin to add this app to <server>"; nothing is saved here instead.
+Anywhere else the line changes nothing.
 
 **The steps.** Each runs ONE statement (text holding another is refused,
 never cut short; comments after it are fine):
@@ -4290,7 +4326,7 @@ installed it, it can be a mirror. `file:`, `pk:` and `git+` refs resolve
 | POST   | `/packages/install` | `{ ref, digest?, url?, index?, wait? }` → 201 `InstallResult` (`src/packages/install.ts`), or with `wait: false` 202 `{ install: InstallState }` at once, the install going on behind it — follow it at `GET /packages/installs/:id` ("An install as it goes" below); a body that is not one is still 400 before anything starts. `ref` is `file:/path/to/package`, `pk:<key>/<publisher>/<name>[@sha256:<hex>]` with `url`, where the publisher's catalog is served (a strut's `…/packages/catalog?public=1`, or the file it uploaded) — see "Installing by key" below — `git+https://host/org/repo[@<branch\|tag\|commit>][#<folder>]`, a git repository read with the token for its host ("Git credentials by host" below; a `tokenSecret` is 400, `tokenSecret is gone: …`) — see "Installing from a repository" below — or a bare NAME, `publisher/name`, looked up in the indexes this strut follows (the first whose card lists the publisher, or the one `index` names) and installed as `pk:` with the row's key and catalog URLs, tried in order. A name with `url` is 400; 404 `package_not_listed` when no index lists the publisher, `package_index_unknown` for an `index` not followed; 502 `package_index_unreachable` when no index card could be read; 400 when this strut follows none. A person's act: behind the key at full scope (a peer is 403), one at a time |
 | GET    | `/packages/installs` | `{ installs: InstallState[] }` (`src/packages/progress.ts`): every install as it goes, whichever door started it — this route with or without `wait`, a `package/install` proposal's apply, the boot list (`STRUT_PACKAGES`), a subscription — newest first, and the last 20 that ended within the hour. In memory: a restart forgets them |
 | GET    | `/packages/installs/:id` | One `InstallState`; 404 for an id this process does not hold |
-| DELETE | `/packages/:publisher/:name` | Uninstall → `{ ok: true, package, removed, kept }` (`UninstallResult`) |
+| DELETE | `/packages/:publisher/:name` | Uninstall → `{ ok: true, package, removed, kept }` (`UninstallResult`); 409 `package_distro_owned` for one a subscription here brought (stop it with `?uninstall=1`), but not once that subscription is deleted and nothing here requires it |
 | GET    | `/packages/:publisher/:name/archive?digest=sha256:<hex>[&format=tar]` | With `format=tar`, the package's PLAIN TAR (`content-type: application/x-tar`, `ETag: "<digest>.tar"`): the uncompressed tar of its files in one pinned layout (`packTar`, `src/packages/archive.ts`), the same bytes on every strut that holds the package and what its torrent hashes (`plans/marketplace.md` §13); a strut fetches this form. With no `format`, the package at that digest as a `.tar.gz` of its files, for a strut from before the plain tar — ustar, a path past what its header holds in a POSIX PAX extended header, which a strut from before 2026-11-09 cannot read (`content-type: application/gzip`, `ETag: "<digest>"`, `cache-control: private, max-age=31536000, immutable`; `If-None-Match` → 304). 400 without a well-formed `digest`; 404 when this strut holds no package `publisher/name` at that digest. Behind the key like every route; with `?t=` a subscriber's read of a digest the fleet catalog names; with `?public=1` anyone's read of a digest the PUBLIC catalog names (404 for any other, whatever the gate's mode) |
 | GET    | `/packages/:publisher/:name/items?digest=sha256:<hex>` | `{ package, version, digest, items: [{ kind: "workflow" \| "step" \| "app" \| "concept" \| "type", name, alone? }] }`: what the package at that digest holds, each by its name INSIDE the package (`summarize` for `acme/tools/summarize`; a Concept by its page name, a graph type by its type), helpers left out — what the package page ticks from a release (`plans/packages-ux.md` §3). `alone: true` on a Concept page that has pages under it in this graph none of which the release holds: it went alone (`conceptsAlone`), and the page picks it alone again. 400 without a well-formed `digest`; 404 when this strut's cache holds no package `publisher/name` at that digest |
 | GET    | `/publisher` | This strut's publisher → `{ key, name?, host: "self", createdAt, public?, publicChannels, membersPush? }` (`src/packages/publisher.ts`); 404 before a key is minted. `key` is the FLEET key, what a subscribing strut follows; `public` the PUBLIC key, once a channel was made public — the only key the world sees; `publicChannels` the channels in the public catalog ("One publisher, two keys" below). `name` is the publisher's prefix segment (`stakwork` in `stakwork/tools`), when set. `membersPush` what a member's push does here ("Pushes" below), absent for `off`. Any credential may read it (a subscriber's, hive's) |
@@ -4304,9 +4340,9 @@ installed it, it can be a mirror. `file:`, `pk:` and `git+` refs resolve
 | POST   | `/publisher/listings` | `{ index, base, description?, url?, live?, repos? }` → the index's answer + `record` (`repos`: the packages this publisher keeps in git, name → `git+https://…` branch ref — the whole list, `{}` drops it, absent keeps the row's; a server with nothing public lists by them alone, the ask minting the public key and an empty public catalog as with `live: true`; the index reads each repository as anyone would before it lists, `422 listing_repo_invalid` naming one it cannot read or that holds another package, and from a stranger reads only https repositories at public names): ask a followed index to LIST this strut's name, or change its row. Sealed by the PUBLIC key under `strut-listing\n` with the publisher's name as `prefix`, POSTed to the index strut beside the followed card (`…/index/catalog` → `…/index/requests`); the index key comes from the followed record. `base` is where this server is reached — an origin and at most one path segment (`https://<swarm>:3355/lab`); `live` also lists its public view (a live row at the base), `false` drops it. A server with NO package public (`plans/public-view-listing.md`) asks with `live: true`: the ask mints the public key when there is none and seals an EMPTY public catalog with it, which `GET /packages/catalog?public=1` then serves — the index's proof that this base holds the key — and the index lists the name for the public view alone. 200 `{ status: "listed" }`, 202 `{ status: "pending", reason }` (waiting for the index's operator); the index's 4xx passed on with its `error`, 502 when it cannot be reached. 409 `listing_nothing_public` (no package under the name is public and `live` is not `true`: nothing is minted), `publisher_no_name`, `publisher_unsafe_key` (a file store with `STRUT_SECRET_KEY` unset mints no key), `listing_no_route`; 400 `listing_invalid`; 404 `package_index_unknown`. Full scope. After every change to the public catalog, and every save of the public view (`PUT /public-view`, a served box's deploy), this strut also POSTs `{ key }` to `…/index/ping` on every index it asked and has not taken itself off |
 | DELETE | `/publisher/listings/:index` | Take this strut's row — or its waiting request — off that index (a request with `remove: true`) → `{ status: "removed" }`; the index's 404 `listing_not_listed` passed on |
 | POST   | `/publisher/tokens` | `{ subscriber, days? }` → 201 `{ key, subscriber, token, exp }`: a READ TOKEN for a strut that subscribes to this one's catalog (default 60 days, at most 366). Full scope; the key is minted first when there is none |
-| GET    | `/packages/subscriptions` | `{ subscriptions: SubscriptionInfo[] }` (`src/packages/subscriptions.ts`): what this strut follows, what it accepted and applied, the secrets a package of it waits for (`waiting`), the packages another subscription holds (`held`, "One package, one subscription" below), and each package it installed with the items edited here (`diverged`). A bundle's has `parts`, each a `SubscriptionInfo` of its own ("Bundles" below); its parts are never listed beside it. Never a token: a catalog's at a `url` shows `token: boolean`, one through a peer `peer` alone, a `git+` one's the NAME of the secret that serves its host (`tokenSecret`; absent when none does, "Git credentials by host" below) |
+| GET    | `/packages/subscriptions` | `{ subscriptions: SubscriptionInfo[] }` (`src/packages/subscriptions.ts`): what this strut follows, what it accepted and applied, the secrets a package of it waits for (`waiting`), what is left out for a package that is already here (`held`, "One package, one subscription" and "Never someone else's" below), and each package it installed with the items edited here (`diverged`). A bundle's has `parts`, each a `SubscriptionInfo` of its own ("Bundles" below); its parts are never listed beside it. Never a token: a catalog's at a `url` shows `token: boolean`, one through a peer `peer` alone, a `git+` one's the NAME of the secret that serves its host (`tokenSecret`; absent when none does, "Git credentials by host" below) |
 | PUT    | `/packages/subscriptions/:id` | `{ key, url, channel?, package?, token? }` (a publisher's catalog), `{ peer, channel?, package?, key? }` (the same through a peer, "Through a peer" below) , `{ ref }` (a git branch, below) or `{ here: true, package }` (this box's own catalog, the package on its latest: the box runs it by the team's rules — an admin's yes to run here a package sent from elsewhere; a Commit… here makes it for one made here) → the `SubscriptionInfo`; the first read starts at once, its outcome on the `GET`. A changed `key` or `ref` starts the state over. The request's actor, when it has one, is the subscription's PERSON (`actor` on the record; "Whose a subscription is", below); a later `PUT` records its own. The operator's act: full scope (a peer is 403). 400 `subscription_invalid`: two shapes at once, a `peer` beside a `url` or `token`, a `package` that is not `publisher/name`, a `key` the peer does not hold, a `ref` that is not `git+…`, one naming a full commit sha, any `tokenSecret` (gone: a branch is read with the token for its host), an `actor` in the body. Through a peer: 404 `peer_unknown` when no token reaches it for this person, 502 `subscription_unreachable` / `subscription_refused` when its `GET /publisher` fails |
-| POST   | `/packages/subscriptions/:id/sync` | → 200 `SyncOutcome` `{ id, status: "applied" \| "current" \| "waiting" \| "held" \| "error", seq?, from?, to?, error?, waiting?, held?, result?, parts? }`: one sync now, answered when it is done — `waiting` (`{ secrets }`) when a package lacks a required secret and is not installed (the secrets gate, below), `held` (`[{ package, by }]`) when another subscription holds a package and it is left to it, `seq` a catalog's, `from`/`to` a `git+` ref's commits (the one applied before, the one the branch is at; `to` absent when the read failed), `result` the `InstallResult` when something went in, `parts` a bundle's: each part's outcome, the status then the most pressing of the bundle's and its parts' (`error`, `waiting`, `held`, `applied`, `current`). How a host moves a `git+` subscription in its own window. Full scope: a peer is 403 (it may send only the ping below). 404 when there is none |
+| POST   | `/packages/subscriptions/:id/sync` | → 200 `SyncOutcome` `{ id, status: "applied" \| "current" \| "waiting" \| "held" \| "error", seq?, from?, to?, error?, waiting?, held?, result?, parts? }`: one sync now, answered when it is done — `waiting` (`{ secrets }`) when a package lacks a required secret and is not installed (the secrets gate, below), `held` (`[{ package, by, for?, digest? }]`) when another subscription holds a package and it is left to it, when a later release adds one that is here from somewhere else, or when a package (`for`) needs another build of one that came from somewhere else, `seq` a catalog's, `from`/`to` a `git+` ref's commits (the one applied before, the one the branch is at; `to` absent when the read failed), `result` the `InstallResult` when something went in, `parts` a bundle's: each part's outcome, the status then the most pressing of the bundle's and its parts' (`error`, `waiting`, `held`, `applied`, `current`). How a host moves a `git+` subscription in its own window. Full scope: a peer is 403 (it may send only the ping below). 404 when there is none |
 | DELETE | `/packages/subscriptions/:id[?uninstall=1]` | Stop following → `{ ok, removed, uninstalled }`, after a sync under way ends; a bundle's parts stop with it. With `uninstall=1` every package it brought (a bundle's: every part's) goes through the distro's door (forks kept); without, they stay as they are, followed by nothing. 404 when there is none |
 | GET    | `/packages/indexes` | `{ indexes: IndexSubscriptionInfo[] }` (`src/packages/indexes.ts`): the indexes this strut FOLLOWS, each `{ id, key, urls, label?, read?: { seq, digest, at, url, publishers }, error? }` — the last read of its card in this process |
 | PUT    | `/packages/indexes/:id` | `{ key, urls, label? }` → the `IndexSubscriptionInfo`, its card read at once (a wrong key or URL shows as `error`). `key` is the index key; `urls` where its card is served (an index strut's `…/index/catalog`). Kept in `<dataDir>/packages/indexes.json`; `STRUT_PACKAGE_INDEXES` and `createStrut({ packageIndexes })` put entries on file at boot. Full scope; 400 `package_index_invalid` |
@@ -5952,10 +5988,23 @@ subscription on file or a part of one — is left to it: a subscription that
 also lists it (a bundle's part, a channel, a branch) installs and removes
 nothing of it, and says `held: [{ package, by: "subscription:<x>" }]` and
 status `held` until that one lets go (it is deleted, or its release drops
-the package); its next sync then takes it. A package nobody follows — a
-person's install, the boot list, one a subscription since deleted left
-here — a subscription takes, as it always has: from that sync on it is the
-distro's, recorded as that subscription's, and updated by it.
+the package); its next sync then takes it, if it may (next paragraph).
+
+**Never someone else's.** strut never replaces a package a person got from
+someone else. To switch, uninstall it, or follow that package by name (a
+subscription with `package`). A subscription changes a package that is here,
+at its first read or a later one, listed by a release or required by one
+(`requires.packages`), only when it came from the same place (the same
+publisher's key, the same repository, this box's own catalog) or that
+subscription brought it (a bundle and its parts are one). Anything else
+stays as it is, and the subscription says status `held` and `held:
+[{ package, by, for? }]`: `package` the one here, `by` whose it is
+(`subscription:<x>`, else the ref it was installed from), and `for` the
+package of the release that requires another build of it, when that is why.
+The rest of a channel or a bundle goes in; what is left out stays at the
+release it was at, and a branch whose package was renamed keeps what it had.
+The first sync after the one here is gone brings the update (an edit the
+uninstall `kept` is still in the way, until it is deleted too).
 
 ## 17. The public view — what anyone may read (`plans/public-surface.md`)
 

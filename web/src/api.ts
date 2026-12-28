@@ -1376,6 +1376,77 @@ export const getJob = (id: string, opts: { nodes?: boolean; limit?: number } = {
 export const getJobUrls = (id: string) =>
   fetchJSON<{ job: string; urls: Record<string, string> }>(`/jobs/${encodeURIComponent(id)}/urls`);
 
+export type ArtifactEditStatus = "pending" | "in_progress" | "applied" | "failed";
+export type ArtifactEditTargetKind = "text" | "element";
+
+export interface ArtifactEditRecord {
+  editId: string;
+  refId: string;
+  jobId: string;
+  artifactId: string;
+  path: string;
+  seq: number;
+  targetKind: ArtifactEditTargetKind;
+  targetQuote?: string;
+  targetSelector?: string;
+  comment: string;
+  authorActor: string;
+  authorName: string;
+  status: ArtifactEditStatus;
+  createdAt: string;
+  appliedAt?: string;
+  conversationId?: string;
+  runId?: string;
+  summary?: string;
+}
+
+export interface CreateArtifactEditRequest {
+  path: string;
+  artifactId?: string;
+  title?: string;
+  targetKind: ArtifactEditTargetKind;
+  targetQuote?: string;
+  targetSelector?: string;
+  comment: string;
+  conversationId?: string;
+}
+
+/** `GET /jobs/:id/artifact-edits`: chronological sequenced edit history for a job's artifact. */
+export const listArtifactEdits = (
+  jobId: string,
+  query: { path?: string; artifactId?: string; status?: ArtifactEditStatus } = {},
+) => {
+  const p = new URLSearchParams();
+  if (query.path) p.set("path", query.path);
+  if (query.artifactId) p.set("artifactId", query.artifactId);
+  if (query.status) p.set("status", query.status);
+  const qs = p.toString();
+  return fetchJSON<{ edits: ArtifactEditRecord[] }>(
+    `/jobs/${encodeURIComponent(jobId)}/artifact-edits${qs ? `?${qs}` : ""}`,
+  );
+};
+
+/** `POST /jobs/:id/artifact-edits`: append a sequenced live-edit request for a job's artifact. */
+export const createArtifactEdit = (jobId: string, body: CreateArtifactEditRequest) =>
+  fetchJSON<{ edit: ArtifactEditRecord; runId?: string; queued?: boolean }>(`/jobs/${encodeURIComponent(jobId)}/artifact-edits`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
+/** `GET /link-preview`: safe metadata and frameability for a web URL opened in
+ *  the app side panel. */
+export interface LinkPreviewResponse {
+  url: string;
+  host: string;
+  title: string | null;
+  description: string | null;
+  favicon: string | null;
+  frameable: boolean;
+}
+
+export const getLinkPreview = (url: string) =>
+  fetchJSON<LinkPreviewResponse>(`/link-preview?url=${encodeURIComponent(url)}`);
+
 /** A stored model message, as a transcript endpoint serves it. */
 export interface StoredMessage {
   role: string;
@@ -3076,8 +3147,10 @@ export interface SubscriptionInfo {
   error?: string;
   /** The secrets a package of it waits for before it goes in. */
   waiting?: { secrets: string[] };
-  /** Packages another subscription holds, left to it (`by`: `subscription:<id>`). */
-  held?: Array<{ package: string; by: string }>;
+  /** What is left out for a package that is here: one another subscription
+   *  holds (`by`: `subscription:<id>`), or that came from somewhere else.
+   *  `for`: what needs another build of it. */
+  held?: Array<{ package: string; by: string; for?: string }>;
   warnings?: string[];
   /** Each package it installed, and the items edited here since (a bundle's: every part's). */
   packages: Array<{ package: string; version?: string; digest?: string; diverged: string[] }>;

@@ -44,6 +44,16 @@ export function canStopJob(status: string | undefined, workflow: string | undefi
   return !readOnly && !!workflow && inFlight(status);
 }
 
+/** Whether a card follows its job live (`job/updates`' long-poll, `job/get`
+ *  every few seconds): only once its run is read and still going. A card
+ *  whose run is not read yet shows as running but waits: a long thread
+ *  mounts one card per turn, and each following at once held a connection
+ *  for 25 s, so the page's other reads (another chat) queued until they
+ *  timed out. */
+export function followsLive(run: { status?: string } | undefined): boolean {
+  return run !== undefined && inFlight(run.status);
+}
+
 /** Whether a job currently holds a live turn or workdir lock (`job/get`). */
 export function isJobRunning(view: Pick<JobView, "busy" | "runs"> | null | undefined): boolean {
   if (!view) return false;

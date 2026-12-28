@@ -1930,9 +1930,12 @@ describe("the API key gate", () => {
       "GET /jobs/x/files",
       "GET /jobs/x/files/x",
       "GET /jobs/x/urls",
+      "GET /jobs/x/artifact-edits",
+      "POST /jobs/x/artifact-edits",
+      "GET /link-preview",
     ];
     for (const r of allowed) assert.ok(routes.includes(r), r);
-    assert.equal(routes.filter((r) => allowed.includes(r)).length, 16);
+    assert.equal(routes.filter((r) => allowed.includes(r)).length, 19);
     assert.ok(routes.length > 100, `swept ${routes.length} routes`);
     assert.ok(routes.includes("GET /host/mounted") && routes.includes("POST /host/mounted"));
     for (const route of routes) {

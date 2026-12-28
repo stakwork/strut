@@ -90,7 +90,7 @@ await test("listModels: one entry per alias, PROVIDERS order, defaults flagged",
   eq([sonnet.provider, sonnet.modelId, sonnet.default], ["anthropic", "claude-sonnet-5-5", true], "sonnet");
   eq(all.find((m) => m.alias === "opus")!.default, false, "opus is not the default");
   eq(all.find((m) => m.alias === "kimi")!.modelId, "moonshotai/kimi-k3", "kimi keeps its org/ id");
-  eq(all.find((m) => m.alias === "opus")!.modelId, "claude-opus-5-5", "opus");
+  eq(all.find((m) => m.alias === "opus")!.modelId, "claude-opus-5-6", "opus");
   eq(all.find((m) => m.alias === "grok")!.modelId, "grok-4.7", "grok");
   eq(all.find((m) => m.alias === "gpt")!.modelId, "gpt-5.6-luna", "gpt");
   eq(all.find((m) => m.alias === "argon")!.modelId, "gemini-4-argon", "argon");
@@ -139,7 +139,7 @@ const canonCases: [string | undefined, string | undefined, [string, string, stri
   ["openrouter/openai/gpt-5", undefined, ["openrouter", "openai/gpt-5", "openrouter/openai/gpt-5"]],
   ["openai/gpt-5", undefined, ["openai", "gpt-5", "openai/gpt-5"]],
   ["kimi", undefined, ["openrouter", "moonshotai/kimi-k3", "openrouter/moonshotai/kimi-k3"]],
-  ["opus", undefined, ["anthropic", "claude-opus-5-5", "anthropic/claude-opus-5-5"]],
+  ["opus", undefined, ["anthropic", "claude-opus-5-6", "anthropic/claude-opus-5-6"]],
   ["grok", undefined, ["xai", "grok-4.7", "xai/grok-4.7"]],
   ["claude-opus-5", undefined, ["anthropic", "claude-opus-5", "anthropic/claude-opus-5"]],
   ["claude-opus-5-5", undefined, ["anthropic", "claude-opus-5-5", "anthropic/claude-opus-5-5"]],
@@ -304,7 +304,7 @@ await test("resolveModel: alias → concrete model, context limit, output cap", 
 
 await test("resolveModel: context limits for the alias targets", async () => {
   const limit = async (model: string) => (await resolveModel({ model, apiKey: "k" })).contextLimit;
-  eq(await limit("opus"), 1_000_000, "claude-opus-5-5");
+  eq(await limit("opus"), 1_000_000, "claude-opus-5-6");
   eq(await limit("gpt"), 1_050_000, "gpt-5.6-luna");
   eq(await limit("grok"), 500_000, "grok-4.7");
   eq(await limit("kimi"), 1_048_576, "moonshotai/kimi-k3");
