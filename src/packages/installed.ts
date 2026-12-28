@@ -32,6 +32,7 @@ import type { PackageCache } from "./cache.js";
 import type { PackageChange } from "./pushes.js";
 import { MANIFEST_FILE, PACKAGE_DIGEST, type DeclaredImage } from "./format.js";
 import { packageTypeStamps, type TypeStamp } from "./graph-types.js";
+import { perFolder } from "../folder-maps.js";
 
 /** The stamp prefix of a package's Concepts (`seedConcepts`' set prefix). */
 export const conceptPrefix = (pkg: string): string => `pkg/${pkg}/`;
@@ -241,7 +242,7 @@ export function pathLookup(path: string | undefined): (bin: string) => Promise<b
 
 type ToolsRequired = { binaries: string[]; runtimes: Array<{ name: string }>; images: DeclaredImage[] };
 /** By the `strut.yaml`'s path: a digest's directory never changes. */
-const toolsRead = new Map<string, ToolsRequired>();
+const toolsRead = perFolder("installed.toolsRead", new Map<string, ToolsRequired>());
 
 /** `requires.binaries`, `requires.runtimes` and `requires.images` off the
  *  package's `strut.yaml` in the cache: that file alone, never the tree's hash, read

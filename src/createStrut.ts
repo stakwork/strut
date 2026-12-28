@@ -240,6 +240,7 @@ import { readLexicon } from "./steps/lib/dictation/_shared.js";
 import { createAudioUpgradeHandler } from "./audio/ws.js";
 import { driveLookStream, LOOK_STREAM_PATH, type LookTarget } from "./browser/look-stream.js";
 import { roomsFor } from "./rooms.js";
+import { holdFolder } from "./folder-maps.js";
 import { createInbox, envelopeOf, INBOX_DEFAULT_LIMIT, INBOX_IN_MEMORY, INBOX_READ_MAX, inboxPath, type Inbox } from "./inbox.js";
 import { createChannels, type ChannelApp, type ChannelConnection, type Channels, type ChannelTransport } from "./channels.js";
 import { pipeChannelToPeer } from "./channels-peer.js";
@@ -1294,6 +1295,9 @@ export async function createStrut<TServices = unknown>(
   // In container mode a path a step makes of it is a sandbox's folder, which
   // is absolute (plans/agent-containers.md §2.1: the same path both sides).
   const dataDir = programsIn === "docker" ? resolve(dataDirAsGiven) : dataDirAsGiven;
+  // What the modules keep by this folder (src/folder-maps.ts), forgotten at
+  // `close()` when no other strut in the process is open over it.
+  const releaseFolder = holdFolder(dataDir);
   // FILES ON A NODE (src/node-files.ts, plans/package-seams.md §1): every
   // package's folder on every node, under `<dataDir>/nodes`. A write lands
   // only on a node the graph holds live; a delete for good takes them
@@ -14911,15 +14915,18 @@ export async function createStrut<TServices = unknown>(
     for (const ws of lookWss.clients) ws.terminate();
     channels.close();
     const s = httpServer;
-    if (!s) return;
     httpServer = null;
     listeningAt = undefined;
     listeningPort = undefined;
-    if (!s.listening) return; // bind failed or already closed
-    await new Promise<void>((resolveClose, reject) => {
-      s.close((e) => (e ? reject(e) : resolveClose()));
-      s.closeAllConnections?.();
-    });
+    // Not listening: the bind failed, or it is closed already.
+    if (s?.listening)
+      await new Promise<void>((resolveClose, reject) => {
+        s.close((e) => (e ? reject(e) : resolveClose()));
+        s.closeAllConnections?.();
+      });
+    // Last, with nothing left to write them: this folder's entries in the
+    // modules' maps go, unless another strut is open over it.
+    releaseFolder();
   }
 
   // Boot-time auto-resume (§5.3): on by default whenever the RUN STORE

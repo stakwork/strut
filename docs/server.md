@@ -167,6 +167,17 @@ index. A change in this area updates this file, not AGENTS.md.
   `wrapToolsWithEmit` for tool calls; `messagesOf` reads it).
   `server.ts` is a thin wrapper (`getApp`/`startServer`) over
   `createStrut()` — graph workspace by default, file stores for the rest.
+  **Many struts in one process** (`src/folder-maps.ts`): a module that
+  keeps something per data folder in a module-level map (the rooms, the
+  proposals' index, the jobs' feeds, their archive and index passes, the
+  history's repository state, the packages' `strut.yaml` reads) declares
+  it with `perFolder(name, map)`. Each strut holds its folder from
+  construction (`holdFolder`) and lets go last in `close()`; when no other
+  strut in the process is open over the folder, every such map forgets its
+  keys under it. So a process that opens and closes thousands of struts
+  (an eval's samples, each on a folder of its own) keeps none of them, and
+  a strut still open over the same folder keeps what it shares with the one
+  that closed. A new map of that shape is declared the same way.
 
 - **Run callbacks — a host hears the result without tailing**
   (`src/callback.ts`; createStrut's `postRunCallback`). `POST
@@ -334,6 +345,10 @@ design specs — read SPEC.md first; EVAL_, EVOLVE_, RUN_CONTROL_ companions; AP
 
 createStrut() factory: Hono HTTP API + detached run launch + SSE run reattach (tail) + detached /chat (launch+reattach) + static serving; injectable registry/store/chatStore/services
 
+### `src/folder-maps.ts`
+
+The module-level maps keyed by paths under a data folder (`perFolder`), and the count of open struts over each folder (`holdFolder`, taken at construction, let go last in `close()`): the last strut over a folder to close makes every such map forget its keys under it, except under a folder inside it that another strut still has open. `keysUnder(dir)` lists what each map holds there (what `folder-maps.test.ts` reads). See "Many struts in one process" above.
+
 ### `src/server.ts`
 
 thin wrapper over createStrut() (getApp/startServer) — the default server, on the backend `STRUT_WORKSPACE_BACKEND` names (graph/wiring.ts): Neo4j by default, `ladybug` one LadybugDB file + the fs import (a failed import boots the fs workspace, loudly), `fs` the file stores. Boots itself ONLY when it is the process entry (argv[1]'s realpath == its own file: `tsx src/server.ts`, `node build/server.js`, a symlink to either; or, under pm2, whose wrapper is argv[1], pm2's `pm_exec_path` == its own file) — a host whose own entry is called `server.js` and imports the barrel never starts it, run directly or by pm2 (server.test.ts spawns that host, and pm2's wrapper). Its SIGTERM/SIGINT handler first calls `markCleanStop()` (exported for scripts/desktop.js's handler too): `<dataDir>/stopped.json`, so the next boot resumes the runs this stop cut off as a planned restart, which the 5-resume crash-loop guard does not count (RUN_CONTROL_SPEC §5.3); then it closes the Ladybug graph and exits within 1.5 s
@@ -352,7 +367,7 @@ host callbacks, shared by `POST …/run { callback }` and `POST /chat { callback
 
 ### `src/rooms.ts`
 
-ROOMS (plans/chained-orchestrators.md §3): the callback contract over a socket the CLIENT holds open — a room per ACTOR, every open socket gets each `run.end` / `job.update`, none open → a bounded in-memory queue (1 000) flushed in order on the next join, a 30 s ping; `roomsFor(dataDir)` (one registry per data directory: the job callbacks' deliverer finds it from the job's root). createStrut's `GET /rooms` + `strut.upgrade(req, socket, head, { basePath })` run the upgrade through the app's own gate and hooks (`env.incoming` = the Node request, as on HTTP), so a standalone strut (`listen()` hooks it) and a host that owns the server (mcp routes `/lab/rooms`) decide the room the same way; only a `full` or `peer:person` request with an actor joins
+ROOMS (plans/chained-orchestrators.md §3): the callback contract over a socket the CLIENT holds open — a room per ACTOR, every open socket gets each `run.end` / `job.update`, none open → a bounded in-memory queue (1 000) flushed in order on the next join, a 30 s ping; `roomsFor(dataDir)` (one registry per data directory: the job callbacks' deliverer finds it from the job's root; forgotten when the last strut over the folder closes, `src/folder-maps.ts`). createStrut's `GET /rooms` + `strut.upgrade(req, socket, head, { basePath })` run the upgrade through the app's own gate and hooks (`env.incoming` = the Node request, as on HTTP), so a standalone strut (`listen()` hooks it) and a host that owns the server (mcp routes `/lab/rooms`) decide the room the same way; only a `full` or `peer:person` request with an actor joins
 
 ### `src/inbox.ts`
 
