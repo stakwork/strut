@@ -4,6 +4,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 
 import { createPulse, fingerprint, ladybugPlan, neo4jPlan, pulse, readsEvery, type PulseSource } from "./pulse.js";
 import { endsWith } from "./llm.js";
@@ -40,6 +42,21 @@ describe("plans", () => {
     assert.deepEqual(ladybugPlan([{ "explain result": text }]), ["PROJECTION", "SCAN_NODE_TABLE"]);
     assert.equal(readsEvery(["PROJECTION", "SCAN_NODE_TABLE"]), true);
     assert.equal(readsEvery(["PROJECTION", "PRIMARY_KEY_SCAN_NODE_TABLE"]), false);
+  });
+
+  it("keeps a plan's operators apart from the drawing they were read in", () => {
+    // A name read out of a long text is a slice of it: kept as it is, each of
+    // the pulse's plans kept its whole drawing (up to 2 MB for a wide statement).
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+    const drawing = (i: number) => `┌──┐\n│ RESULT_COLLECTOR[${i}] │\n│ SCAN_NODE_TABLE[0] │\n${"─".repeat(300_000)}`;
+    gc();
+    const before = process.memoryUsage().heapUsed;
+    const plans = Array.from({ length: 100 }, (_, i) => ladybugPlan([{ "explain result": drawing(i) }]));
+    gc();
+    const kept = process.memoryUsage().heapUsed - before;
+    assert.deepEqual(plans[7], ["RESULT_COLLECTOR", "SCAN_NODE_TABLE"]);
+    assert.ok(kept < 5e6, `100 plans kept ${(kept / 1e6).toFixed(1)} MB`);
   });
 
   it("walks a Neo4j plan, dropping the runtime suffix", () => {

@@ -15,7 +15,7 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { gunzipSync } from "node:zlib";
 import { EDGE_COLUMNS, LADYBUG_EDGE_TYPES, nodeColumns, ontologySeed } from "./registry.js";
-import { CORE_RENAME_MIGRATION, FTS_REBUILT_MIGRATION, MIGRATIONS, NAMESPACES_MIGRATION, ONE_WAY_MIGRATIONS, SCHEMA_RULES_MIGRATION, SEARCH_TEXT_ONE_LINE_MIGRATION, appliedLogPath, backupPath, ddlStatements, indexCalls, loadLadybug, openLadybug, type LadybugHandle } from "./db.js";
+import { CORE_RENAME_MIGRATION, FTS_REBUILT_MIGRATION, MIGRATIONS, NAMESPACES_MIGRATION, ONE_WAY_MIGRATIONS, SCHEMA_RULES_MIGRATION, SEARCH_TEXT_ONE_LINE_MIGRATION, STATEMENTS_MAX, appliedLogPath, backupPath, ddlStatements, indexCalls, loadLadybug, openLadybug, type LadybugHandle } from "./db.js";
 import { EXTENSION_NAMES, pinnedExtensions } from "./extensions.js";
 import { openGraphBackend } from "../backend.js";
 import { testBackends } from "../test-util.js";
@@ -553,6 +553,52 @@ describe("ladybug handle", { skip }, () => {
       { env: process.env, encoding: "utf-8" },
     );
     assert.deepEqual([child.signal, child.status, child.stdout.trim()], [null, 0, "the graph is closing"], child.stderr);
+  });
+
+  it("prepares a statement once on a connection and runs it again with each call's parameters: no call leaves one for the collector", async () => {
+    // A statement holds what its last run read until a GC finds it, and the
+    // engine keeps the memory: prepared per call, the graph grew on every read.
+    const lbug = await loadLadybug();
+    const proto = lbug.Connection.prototype;
+    const prepare = proto.prepare;
+    const prepared: string[] = [];
+    proto.prepare = function (this: InstanceType<typeof lbug.Connection>, statement: string) {
+      prepared.push(statement);
+      return prepare.call(this, statement);
+    };
+    const g = await openLadybug(join(dir, "prepared", "graph.lbug"));
+    try {
+      const times = (text: string) => prepared.filter((t) => t === text).length;
+      await g.withWrite((tx) => tx.run("UNWIND range(1, 5) AS i CREATE (:Node {ref_id: concat('p', string(i)), name: string(i)})"));
+      const read = "MATCH (n:Node) WHERE n.ref_id = $id RETURN n.name AS name";
+      for (let i = 0; i < 50; i++) assert.deepEqual(await g.query(read, { id: `p${(i % 5) + 1}` }), [{ name: String((i % 5) + 1) }]);
+      assert.equal(times(read), 1, "a read, once on the read connection");
+      const write = "MATCH (n:Node) WHERE n.ref_id = $id SET n.title = $title";
+      for (let i = 1; i <= 5; i++) await g.withWrite((tx) => tx.run(write, { id: `p${i}`, title: `t${i}` }));
+      assert.equal(times(write), 1, "a write, once on the write connection");
+      assert.deepEqual(await g.query("MATCH (n:Node) WHERE n.ref_id IN $ids RETURN n.title AS t ORDER BY t", { ids: ["p1", "p5"] }), [{ t: "t1" }, { t: "t5" }]);
+
+      // One naming a column the file lacks runs once the column is there, and
+      // the others are still right: after a schema change Ladybug prepares them again itself.
+      const later = "MATCH (n:Node) WHERE n.ref_id = $id RETURN n.prepared_later AS v";
+      await assert.rejects(g.query(later, { id: "p1" }), /prepared_later/);
+      await g.exclusive((w) => w("ALTER TABLE Node ADD IF NOT EXISTS `prepared_later` STRING DEFAULT 'there'"));
+      assert.deepEqual(await g.query(later, { id: "p1" }), [{ v: "there" }]);
+      assert.deepEqual(await g.query(read, { id: "p2" }), [{ name: "2" }]);
+
+      // One the engine cannot read is not kept: it is prepared again at the next call.
+      const unreadable = "MATCH (n:Node WHERE n.ref_id = $x RETURN n";
+      for (let i = 0; i < 2; i++) await assert.rejects(g.query(unreadable, { x: 1 }), /Parser exception/);
+      assert.equal(times(unreadable), 2);
+
+      // At most STATEMENTS_MAX are kept on a connection: past that the least recently run goes.
+      for (let i = 0; i < STATEMENTS_MAX; i++) await g.query(`MATCH (n:Node) WHERE n.ref_id = $id RETURN ${i} AS k`, { id: "p1" });
+      assert.deepEqual(await g.query(read, { id: "p3" }), [{ name: "3" }]);
+      assert.equal(times(read), 2, "let go, then prepared again");
+    } finally {
+      proto.prepare = prepare;
+      await g.close();
+    }
   });
 
   it("close() frees the native database: a GC during the next open of the file leaves that open's WAL alone", async () => {

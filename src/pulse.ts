@@ -157,10 +157,12 @@ export function readsEvery(plan: readonly string[]): boolean {
 }
 
 /** A LadybugDB `EXPLAIN`'s answer (one row, its plan drawn as boxes) as its
- *  operators, top down. */
+ *  operators, top down. Each name is a copy: a match of 13 characters or
+ *  more (`RESULT_COLLECTOR`) is a slice of the text it was found in, and a
+ *  kept plan would keep that whole drawing, hundreds of kB, with it. */
 export function ladybugPlan(rows: ReadonlyArray<Record<string, unknown>>): string[] {
   const text = rows.map((r) => Object.values(r).join("\n")).join("\n");
-  return [...text.matchAll(/│\s*([A-Z][A-Z0-9_]*)\[\d+\]\s*│/g)].map((m) => m[1]!);
+  return [...text.matchAll(/│\s*([A-Z][A-Z0-9_]*)\[\d+\]\s*│/g)].map((m) => Buffer.from(m[1]!, "latin1").toString("latin1"));
 }
 
 /** A Neo4j plan (`summary.plan`) as its operators, top down. */

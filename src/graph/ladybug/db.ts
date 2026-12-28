@@ -634,6 +634,43 @@ function clean(v: unknown): unknown {
 
 type Conn = import("@ladybugdb/core").Connection;
 type QueryResult = import("@ladybugdb/core").QueryResult;
+type PreparedStatement = import("@ladybugdb/core").PreparedStatement;
+
+/** Statements kept prepared on one connection, the least recently run let go
+ *  first. strut's own reads and writes are fewer texts than this (171 on a
+ *  server through a day's trial samples, 2026-12-27). */
+export const STATEMENTS_MAX = 256;
+const statements = new WeakMap<Conn, Map<string, PreparedStatement>>();
+
+/** `cypher` prepared on `conn` once, and run again with each call's own
+ *  parameters: Ladybug binds them anew on every run, and prepares the
+ *  statement again by itself once the schema has changed. Never prepared
+ *  per call: the addon gives a statement no `close`, and each holds what its
+ *  last run read (megabytes, for a wide one) until the garbage collector
+ *  finds its small wrapper, which it has little reason to look for. The
+ *  engine keeps the memory it has used, so prepared per call a busy graph
+ *  grew by that much on every read: about 150 MB for each `GET /claims` of a
+ *  workflow with a dozen claims, 1.1 GB within 50 trial samples, where 150 MB
+ *  holds once statements are kept. */
+async function prepared(conn: Conn, cypher: string): Promise<PreparedStatement> {
+  let byText = statements.get(conn);
+  if (!byText) statements.set(conn, (byText = new Map()));
+  const known = byText.get(cypher);
+  if (known) {
+    // The most recently run goes last.
+    byText.delete(cypher);
+    byText.set(cypher, known);
+    return known;
+  }
+  const ps = await conn.prepare(cypher);
+  // One the parser refused is not kept (a name the schema lacks fails at the
+  // run instead, and runs once the schema has it).
+  if (ps.isSuccess()) {
+    byText.set(cypher, ps);
+    if (byText.size > STATEMENTS_MAX) byText.delete(byText.keys().next().value!);
+  }
+  return ps;
+}
 
 function plainRow(r: Record<string, unknown>): Row {
   const out: Row = {};
@@ -728,7 +765,7 @@ function plainRowGraphMeta(r: Record<string, unknown>): Row {
  *  held. */
 async function execute(conn: Conn, cypher: string, params: Params): Promise<QueryResult> {
   const result = Object.keys(params).length
-    ? await conn.execute(await conn.prepare(cypher), clean(params) as Record<string, never>)
+    ? await conn.execute(await prepared(conn, cypher), clean(params) as Record<string, never>)
     : await conn.query(cypher);
   if (!Array.isArray(result)) return result;
   for (const r of result.slice(0, -1)) r.close();
