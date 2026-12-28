@@ -21,6 +21,22 @@ export function conceptsReadBy(concepts: readonly RunConcept[] | undefined): Run
   return (concepts ?? []).filter((c) => c.uses.some(isRead));
 }
 
+/** What the working card says while a turn runs: the newest page it read
+ *  ("Reading Billing") or job it started ("Started a job: Fix the login
+ *  bug"), whichever came last; null before either, for the card's own words.
+ *  A job whose view has not loaded yet has no start time: it has only just
+ *  appeared, so it counts as the newer of the two. */
+export function workingLine(turn: Pick<ConversationTurn, "concepts" | "jobs">, jobsById?: ReadonlyMap<string, JobView>): string | null {
+  const page = conceptsReadBy(turn.concepts).at(-1);
+  const started = turn.jobs.at(-1);
+  if (started) {
+    const view = jobsById?.get(started.job);
+    const at = view?.runs.find((r) => r.runId === started.runId)?.at;
+    if (!page || !at || Date.parse(at) >= Date.parse(page.at)) return view?.title ? `Started a job: ${view.title}` : "Started a job";
+  }
+  return page ? `Reading ${page.name}` : null;
+}
+
 /** One step of a job run's plan, and the Concepts read while it was under way. */
 export interface PlanStep {
   text: string;

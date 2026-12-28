@@ -31,8 +31,8 @@ import { newlySettled, sameChat, type JamieAsk, type placeOf } from "../lib/embe
 import { NEW_CHAT_PLACEHOLDER, REPLY_PLACEHOLDER, greetingParts } from "../lib/inbox";
 import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib/artifacts";
 import { formatDuration, formatExactDateTime, hasUserMessage, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "../lib/time";
-import { conceptsReadBy, conversationDeliverables, conversationJobIds, conversationLive, conversationRuns, conversationTraceTree } from "../lib/trace";
-import type { ConversationListItem, ConversationTurn, WakeMark } from "../lib/types";
+import { conceptsReadBy, conversationDeliverables, conversationJobIds, conversationLive, conversationRuns, conversationTraceTree, workingLine } from "../lib/trace";
+import type { ConversationListItem, ConversationTurn, JobView, WakeMark } from "../lib/types";
 import { useAgents, useConversation, useConversationJobs, useEffortPick, useFork, useModelPick, useModels, useNow, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type ArtifactGallery, type TurnRuns } from "./ArtifactCard";
 import { ConceptGroup } from "./Concepts";
@@ -49,7 +49,7 @@ import { SecretBox } from "./SecretBox";
 import { SignInCard } from "./SignInCard";
 import { ErrorCard } from "./ErrorCard";
 import { ProposalCard } from "./ProposalCard";
-import { CopyButton, IconButton, Notice, PlaceChip, RenameInput, errorText } from "./bits";
+import { CopyButton, IconButton, Notice, PlaceChip, RenameInput, WorkingComet, errorText } from "./bits";
 import { ShareMenu } from "./Share";
 import { DayDivider, GapHeader, Timestamp } from "./Timestamp";
 import { TurnAttachments } from "./Attachments";
@@ -758,7 +758,7 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
                       <span className="px-1 text-[11px] text-muted-foreground">Just now</span>
                     </div>
                     <div className="jamie-working-enter flex items-center gap-2 rounded-lg border bg-card px-3 py-2.5" data-testid="working-card">
-                      <Loader2 className="size-3.5 animate-spin text-sky-600" />
+                      <WorkingComet className="size-4.5 text-sky-600" />
                       <span className="text-sm font-medium">Jamie is working on it</span>
                     </div>
                   </div>
@@ -788,6 +788,7 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
                             conversation={session!}
                             carded={carded}
                             jobCards={jobCards}
+                            jobsById={convJobs.jobsById}
                             newest={t.runId === newest?.runId}
                             now={now}
                             timeZone={host.timeZone}
@@ -964,6 +965,7 @@ function Turn({
   conversation,
   carded,
   jobCards,
+  jobsById,
   newest,
   now,
   timeZone,
@@ -977,6 +979,8 @@ function Turn({
   carded: ReadonlySet<string>;
   /** Each job's newest card's run (`newestJobCards`). */
   jobCards: ReadonlyMap<string, string>;
+  /** The conversation's jobs, for the working card's line. */
+  jobsById?: ReadonlyMap<string, JobView>;
   newest: boolean;
   /** Current clock epoch ms for relative timestamps. */
   now: number;
@@ -1055,8 +1059,8 @@ function Turn({
       ) : null}
       {working && (
         <div className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2.5" data-testid="working-card">
-          <Loader2 className="size-3.5 animate-spin text-sky-600" />
-          <span className="text-sm font-medium">{stopping || turn.status === "cancelling" ? "Stopping…" : "Jamie is working on it"}</span>
+          <WorkingComet className="size-4.5 text-sky-600" />
+          <span className="min-w-0 truncate text-sm font-medium">{stopping || turn.status === "cancelling" ? "Stopping…" : (workingLine(turn, jobsById) ?? "Jamie is working on it")}</span>
         </div>
       )}
       {/* What the turn read itself, before any job it starts reads its own. */}

@@ -1,7 +1,8 @@
 // Small pieces every card shares: a status pill, an icon button with its
 // label as a tooltip, a quiet notice line, a copy button, a chat title
-// edited in place, and what a tap opened brought into view on a phone.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+// edited in place, what a tap opened brought into view on a phone, and the
+// comet that says Jamie is working.
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Check, Copy, ExternalLink, MapPin } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { placeOf } from "../lib/embed";
@@ -18,6 +19,30 @@ export function reveal(el: Element | null) {
   if (el && typeof window !== "undefined" && window.matchMedia?.(`(max-width: ${NARROW - 1}px)`).matches) {
     el.scrollIntoView({ block: "start", behavior: "smooth" });
   }
+}
+
+/** The drops of the working comet, head first. */
+const COMET_DROPS = [3.2, 2.7, 2.3, 1.9, 1.5];
+
+/** Jamie at work: drops chase round a ring, the tail stretching into
+ *  droplets as it speeds up and joining the head as it slows. The goo filter
+ *  blurs them, then cuts the blur back to a hard edge, so drops near each
+ *  other join with a liquid neck. The motion is `.jamie-comet` in styles.css. */
+export function WorkingComet({ className }: { className?: string }) {
+  const goo = `jamie-goo-${useId().replace(/[^\w-]/g, "")}`;
+  return (
+    <svg viewBox="0 0 24 24" className={cn("jamie-comet shrink-0", className)} aria-hidden="true">
+      <defs>
+        <filter id={goo} x="-50%" y="-50%" width="200%" height="200%" colorInterpolationFilters="sRGB">
+          <feGaussianBlur in="SourceGraphic" stdDeviation="1.6" />
+          <feColorMatrix values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 18 -7" />
+        </filter>
+      </defs>
+      <g filter={`url(#${goo})`} fill="currentColor">
+        {COMET_DROPS.map((r) => <circle key={r} cx="19" cy="12" r={r} />)}
+      </g>
+    </svg>
+  );
 }
 
 export const TONE: Record<Tone, string> = {
