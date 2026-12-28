@@ -41,7 +41,7 @@ import { reachPolicyOf, withinReach } from "./reach.js";
 import { appSessionId, hostSessionId, peerSessionId, publicSessionId, type SessionsCapability } from "./session-store.js";
 import { bindGraph } from "./graph-writes.js";
 import { bindNodeFiles } from "./node-files.js";
-import { bindBranch, branchOfServices, type BranchesCapability } from "./branches.js";
+import { bindBranch, branchOfServices, overridesOn, type BranchesCapability } from "./branches.js";
 import { withCut, withEval } from "./graph/scope.js";
 import type { GraphBackend } from "./graph/backend.js";
 import type { ConversationsCapability } from "./conversations.js";
@@ -866,8 +866,11 @@ async function executeRun<TServices = unknown>(
     await onEvent?.(full);
   };
 
-  // Validate input, and the branch the run is on.
+  // Validate input, and the branch the run is on. A branch's params go
+  // under the run's own overrides (src/branches.ts `overridesOn`), recorded
+  // on `run.start` so a resume runs with the same.
   let parsedInput: unknown;
+  let paramOverrides = opts?.paramOverrides;
   try {
     if (opts?.branch && onBag && opts.branch !== onBag) {
       throw new Error(`branch_fixed: this run is started from one on Concept branch "${onBag}", and stays on it — it cannot run on "${opts.branch}"`);
@@ -875,7 +878,9 @@ async function executeRun<TServices = unknown>(
     if (branch) {
       const branches = (opts?.services as { branches?: BranchesCapability } | undefined)?.branches;
       if (!branches) throw new Error(`no_branch: this strut server keeps no Concept branches (they need a graph) — the run cannot be on "${branch}"`);
-      if (!(await branches.get(branch))) throw new Error(`no_branch: there is no Concept branch "${branch}" here (it was dropped, or never made) — GET /branches lists them`);
+      const on = await branches.get(branch);
+      if (!on) throw new Error(`no_branch: there is no Concept branch "${branch}" here (it was dropped, or never made) — GET /branches lists them`);
+      paramOverrides = overridesOn(on.params, paramOverrides);
     }
     // A job whose budget is spent starts nothing more (stadeum
     // plans/experiments.md, "A budget on a job"): a new run under it is
@@ -975,7 +980,7 @@ async function executeRun<TServices = unknown>(
       ...(opts?.prepared ? { prepared: opts.prepared } : {}),
       // Recorded so a durable resume re-executes with the same knob values.
       ...(opts?.params ? { params: opts.params } : {}),
-      ...(opts?.paramOverrides ? { paramOverrides: opts.paramOverrides } : {}),
+      ...(paramOverrides ? { paramOverrides } : {}),
     });
     // The job's own record of the run (plans/job-index.md §1) — every
     // launch site passes through here, children included. Bookkeeping: a
@@ -1009,7 +1014,7 @@ async function executeRun<TServices = unknown>(
     emit,
     workspace: opts?.workspace,
     services,
-    paramOverrides: opts?.paramOverrides,
+    paramOverrides,
     settings: opts?.settings,
     controller: opts?.controller,
     journal: opts?.journal,

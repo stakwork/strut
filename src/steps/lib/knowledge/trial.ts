@@ -4,8 +4,8 @@ import { requireAdminOrBudget, requireTrials } from "./_shared.js";
 
 /**
  * RUN a check (plans/claim-trials.md §3): each of its cases, `n` times, as
- * fresh runs, as things are. The claim is on a Concept, a workflow or a step
- * (specs/EVAL_SPEC.md §5). A run is a TRIAL: nothing it starts
+ * fresh runs, as things are, on main or on a branch. The claim is on a
+ * Concept, a workflow or a step (specs/EVAL_SPEC.md §5). A run is a TRIAL: nothing it starts
  * leaves it (a job, a proposal, a run on another strut are held), and the
  * check judges every sample whatever its policy. Returns at once; the
  * verdicts land as evidence, which knowledge/checks reads.
@@ -21,6 +21,7 @@ export default defineStep({
     claim: z.string().describe("The check, by its claim id."),
     n: z.number().int().min(1).default(4).describe("Samples of each case (at most 20; up to 100 on a job with budget left)."),
     root: z.string().optional().describe("Optional target Concept root for routing-miss observation during the trial."),
+    branch: z.string().optional().describe("Run every sample on this branch, its pages and its params; main when absent. knowledge/compare then reads it against another."),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext) {
@@ -29,6 +30,7 @@ export default defineStep({
       claim: cfg.claim,
       n: cfg.n,
       ...(cfg.root ? { root: cfg.root } : {}),
+      ...(cfg.branch ? { branch: cfg.branch } : {}),
       ...(ctx.actor ? { by: ctx.actor } : {}),
       // The samples spend the asking job's budget (src/jobs.ts `budgetUsd`).
       ...(ctx.budgetJob ? { budgetJob: ctx.budgetJob } : {}),

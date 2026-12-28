@@ -606,9 +606,9 @@ export interface ClaimStatusInput {
   /** Content hash of the subject's active version, or null when it has none.
    *  On a branch, its own page's (`ClaimsReader.activeVersion`). */
   activeVersion: string | null;
-  /** A CONCEPT subject's status is read where its page was used: main
-   *  (absent) counts only evidence whose source ran on main, a branch only
-   *  its own (`SourceContext.branch`). The other kinds ignore it. */
+  /** A status is read where its verdicts were made (specs/EVAL_SPEC.md
+   *  §4): main (absent) counts only evidence whose source ran on main, a
+   *  branch only its own (`SourceContext.branch`), whatever the subject. */
   branch?: string;
   /** On a branch: when it was made, epoch ms. Evidence whose source run
    *  started before (run ids are ms start times) is an earlier branch's of
@@ -684,10 +684,11 @@ export function newestFirst(a: EvidenceRow, b: EvidenceRow): number {
  * A refutation on the current version always wins, so a second check can
  * never paper over a failing one.
  *
- * A CONCEPT's status is per branch (plans/concept-evals.md item d): only the
- * evidence of works run where it is read counts — main's on main, a
- * branch's on that branch (`evidenceOn`) — and the active version is that
- * side's page. One bad trial on a branch never marks main's claim refuted.
+ * A status is per branch (plans/concept-evals.md item d, specs/EVAL_SPEC.md
+ * §4): only the evidence of works run where it is read counts — main's on
+ * main, a branch's on that branch (`evidenceOn`) — and a Concept's active
+ * version is that side's page. One bad trial on a branch never marks main's
+ * claim refuted, whatever the claim is about.
  */
 export function claimStatus(input: ClaimStatusInput): ClaimStatus {
   const { subject, activeVersion } = input;
@@ -749,7 +750,7 @@ function measured(input: ClaimStatusInput): { active: Set<string>; mine: Evidenc
       e.claim_id === claim.id &&
       isVersionOf(e.about, subject) &&
       (e.check_id === undefined || active.has(e.check_id)) &&
-      (subject.kind !== "concept" || evidenceOn(e, input)),
+      evidenceOn(e, input),
   );
   const counted = mine.filter((e) => e.evidence_status === "collected" && typeof e.strength === "number" && e.strength !== 0);
   return { active, mine, counted };
@@ -1200,6 +1201,19 @@ export class ClaimsReader {
     } else if (subject.kind === "node" && opts.side) {
       match += `, (e)-[hs:\`${CLAIM_EDGES.HAS_SOURCE}\`]->(src)`;
       where.push(d.edgeLive("hs"), `hs.context CONTAINS '"version":'`);
+    } else if (opts.side) {
+      // A workflow's or a step's side (a compare of two branches): the
+      // verdicts of runs on it, as a Concept's are read.
+      match += `, (e)-[hs:\`${CLAIM_EDGES.HAS_SOURCE}\`]->(src)`;
+      where.push(d.edgeLive("hs"));
+      if (opts.side.branch) {
+        where.push("hs.context CONTAINS $branch");
+        params["branch"] = `"branch":${JSON.stringify(opts.side.branch)}`;
+        if (opts.side.since !== undefined) {
+          where.push("src.run_id >= $since");
+          params["since"] = String(opts.side.since);
+        }
+      } else where.push(`NOT (hs.context CONTAINS '"branch":')`);
     }
     return { match: `${match}\n       WHERE ${where.join(" AND ")}`, params };
   }
@@ -1488,23 +1502,25 @@ export class ClaimsReader {
    *  `scope === "tree"`), status, verdicts on its current version, Clopper–Pearson
    *  count, its newest `works` verdicts, and all current-version `TestCase` verdicts. */
   async compareFor(
-    subject: Extract<SubjectRef, { kind: "concept" }>,
+    subject: Extract<SubjectRef, { kind: "concept" | "workflow" | "step" }>,
     branch: string,
     works: number,
-    opts: { includeSealed?: boolean; scope?: ConceptVersionScope } = {},
+    opts: { includeSealed?: boolean; scope?: ConceptVersionScope; against?: string } = {},
   ): Promise<Array<{ claim: ClaimRow; main: ClaimSide; branch: ClaimSide }>> {
     const sealed = opts.includeSealed ? { includeSealed: true } : {};
     const scope: ConceptVersionScope = opts.scope === "tree" ? "tree" : "node";
-    const [claims, onMain, onBranch, where] = await Promise.all([
+    // `main` is the side the branch is read against: main, or `against`, another branch.
+    const [claims, onMain, onBranch, where, whereMain] = await Promise.all([
       this.claimsFor(subject, sealed),
-      this.activeVersion(subject, undefined, { ...sealed, scope }),
+      this.activeVersion(subject, opts.against, { ...sealed, scope }),
       this.activeVersion(subject, branch, { ...sealed, scope }),
       this.scopeOf(branch),
+      opts.against ? this.scopeOf(opts.against) : Promise.resolve({}),
     ]);
     return mapLimit(claims, STATUS_CONCURRENCY, async (claim) => {
       const checks = await this.checksFor(claim.id, sealed);
       const [main, onIt] = await Promise.all([
-        this.sideOf(claim, checks, subject, {}, onMain, works, opts.includeSealed, scope),
+        this.sideOf(claim, checks, subject, whereMain, onMain, works, opts.includeSealed, scope),
         this.sideOf(claim, checks, subject, where, onBranch, works, opts.includeSealed, scope),
       ]);
       return { claim, main, branch: onIt };

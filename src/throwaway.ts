@@ -37,6 +37,7 @@ import type { StrutFetch } from "./browser/service.js";
 import type { RunEvent, RunResult, StepRegistry } from "./core.js";
 import type { Strut, StrutRunOptions } from "./createStrut.js";
 import type { SecretsCapability } from "./capabilities.js";
+import { conceptFiles, hostConcepts, type ConceptFiles } from "./concept-seed.js";
 import { jobRoot } from "./jobs.js";
 import { MODEL_SECRET } from "./journeys/recorded.js";
 import type { LlmAuth } from "./llm.js";
@@ -82,6 +83,10 @@ export interface ThrowawayOptions {
   /** The server's model access, for runs there that call a model: its
    *  secrets answer the model keys alone (`MODEL_SECRET`), and its gateway. */
   models?: { secrets?: SecretsCapability; llmAuth?: LlmAuth };
+  /** Concept pages its runs read in place of those strut ships, by name: a
+   *  branch's changes (src/branches.ts `changes`), so a case run fresh on a
+   *  branch reads the branch's wording. A page strut does not ship is new. */
+  pages?: ReadonlyArray<{ name: string; docs: string }>;
 }
 
 export interface ThrowawayContents {
@@ -138,6 +143,7 @@ export async function openThrowaway(o: ThrowawayOptions, contents: ThrowawayCont
           get: async (name: string) => (MODEL_SECRET.test(name) ? o.models?.secrets?.get(name) : undefined),
           git: async () => undefined,
         },
+        ...(o.pages?.length ? { conceptFiles: pagesOver(conceptFiles(hostConcepts(undefined).sets), o.pages) } : {}),
       },
       ...(o.models?.llmAuth ? { llmAuth: o.models.llmAuth } : {}),
       registry: o.registry,
@@ -258,7 +264,7 @@ const WORK_WAIT_MS = 30 * 60_000;
  * top-level run's, as a run that settles here records it). The
  * throwaway's other data stays there and goes with it.
  */
-export async function runKept(t: Throwaway, home: Home, workflow: string, input: unknown, o: StrutRunOptions<unknown>): Promise<RunResult> {
+export async function runKept(t: Throwaway, home: Home, workflow: string, input: unknown, o: StrutRunOptions<unknown>, kept: { branch?: string } = {}): Promise<RunResult> {
   const result = await t.strut.run(workflow, input, o);
   const root: RunRef = { workflow, runId: result.runId };
   const there = { store: t.strut.store, dataDir: t.dataDir };
@@ -271,9 +277,12 @@ export async function runKept(t: Throwaway, home: Home, workflow: string, input:
   }
   for (const m of members) {
     if (await home.store.getRunStart(m.workflow, m.runId)) throw new Error(`this server already has the run ${m.workflow}/${m.runId}`);
-    const events: RunEvent[] = await there.store.getRunEvents(m.workflow, m.runId);
+    // A run made for a branch says so here, as one run on it would: its
+    // verdicts count on that branch (src/graph/claims.ts `evidenceOn`).
+    const events: RunEvent[] = (await there.store.getRunEvents(m.workflow, m.runId)).map((e) => (kept.branch && e.type === "run.start" ? { ...e, branch: kept.branch } : e));
     for (const e of events) await home.store.append(m.workflow, m.runId, e);
-    const summary = await there.store.getRunSummary(m.workflow, m.runId);
+    const was = await there.store.getRunSummary(m.workflow, m.runId);
+    const summary = was && kept.branch ? { ...was, branch: kept.branch } : was;
     if (summary) await home.store.finalize(m.workflow, m.runId, summary);
     const start = events.find((e) => e.type === "run.start");
     if (start) await recordCaused(home.dataDir, m.workflow, start);
@@ -283,4 +292,20 @@ export async function runKept(t: Throwaway, home: Home, workflow: string, input:
   const job = o.job ? jobRoot(t.dataDir, o.job) : undefined;
   if (job && existsSync(job)) await cp(job, jobRoot(home.dataDir, o.job!), { recursive: true, filter: (f) => !/(^|\/)node_modules$/.test(f) });
   return result;
+}
+
+/** `pages` read in place of `shipped`'s, by name as a Concept's key is
+ *  (case, spaces and punctuation ignored): a page strut ships keeps its
+ *  place in the tree with the new wording; one it does not is new. */
+export function pagesOver(shipped: ConceptFiles, pages: ReadonlyArray<{ name: string; docs: string }>): ConceptFiles {
+  const keyOf = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const byKey = new Map(pages.map((p) => [keyOf(p.name), p]));
+  return {
+    async get(nameOrRef) {
+      const page = await shipped.get(nameOrRef);
+      const over = byKey.get(keyOf(page?.name ?? nameOrRef));
+      if (!over) return page;
+      return page ? { ...page, docs: over.docs } : { ref_id: `file:branch/${keyOf(over.name)}`, name: over.name, attributes: {}, docs: over.docs, parents: [], children: [] };
+    },
+  };
 }

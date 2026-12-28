@@ -180,6 +180,8 @@ export interface Batch {
   /** The test it runs, or the claim alone. */
   test?: string;
   claim?: string;
+  /** The branch its samples run on (`trial`'s); absent: main. */
+  branch?: string;
   total: number;
   done: number;
   /** Samples that could not be run or judged, in a line each. */
@@ -289,7 +291,7 @@ export interface TrialsCapability {
    *  `budgetJob`: the job whose budget the samples spend — the job of the run
    *  that asked (`ctx.budgetJob`), so an experiment's trials are held to its
    *  budget (src/jobs.ts `budgetUsd`). */
-  trial(input: { claim: string; n: number; root?: string; by?: string; budgetJob?: string }): Promise<{ ok: true; batch: Batch } | Fail>;
+  trial(input: { claim: string; n: number; root?: string; by?: string; budgetJob?: string; branch?: string }): Promise<{ ok: true; batch: Batch } | Fail>;
   /** Test a change: every check on the Concept (or tree), `n` samples a case on the
    *  changed side and the base topped up to as many. Supports single-Concept
    *  `{ concept, docs }`, multi-Concept `{ root?, changes, from? }`, or re-running
@@ -370,8 +372,10 @@ export interface TrialsDeps {
    *  as this server runs it (and those it reaches), made for it alone. Its
    *  `run` keeps the run here (its work's runs, their causes and its job's
    *  directory), its checks run there with its `services`, and `close`
-   *  drops it once the sample is judged. Without it such a case is not run. */
-  fresh?(c: { workflow: string; start: CaseStart }, o: { actor?: string }): Promise<{ run: TrialsDeps["run"]; services: unknown; close(): Promise<void> }>;
+   *  drops it once the sample is judged. On a `branch`, the fresh strut reads
+   *  the branch's changed pages and its runs get its params; its kept runs
+   *  say the branch. Without it such a case is not run. */
+  fresh?(c: { workflow: string; start: CaseStart; branch?: string }, o: { actor?: string }): Promise<{ run: TrialsDeps["run"]; services: unknown; close(): Promise<void> }>;
   /** A case whose workflow is one of `workflows` IS a job: each sample runs as a job of its own, and
    *  `close` lets the job go once the sample is judged (what it held, its directory, its record). */
   jobs?: { workflows: readonly string[]; close(id: string): Promise<void> };
@@ -1317,7 +1321,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       // above it: the verifier is handed it, below.
       const logsRoot = !!s.root && (!!batch.test || !batch.claim || open.includes(batch.claim));
       // A fresh case's sample runs in a strut of its own (`deps.fresh`).
-      if (s.c.start) fresh = await deps.fresh!({ workflow: s.c.workflow, start: s.c.start }, actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {});
+      if (s.c.start) fresh = await deps.fresh!({ workflow: s.c.workflow, start: s.c.start, ...(s.branch ? { branch: s.branch } : {}) }, actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {});
       const res = await (fresh ?? deps).run(s.c.workflow, s.c.input, {
         ...(actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {}),
         ...(s.branch ? { branch: s.branch } : {}),
@@ -1666,9 +1670,11 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       return { ok: true, cases: await casesOf(claim) };
     },
 
-    async trial({ claim, n, root, by, budgetJob }) {
+    async trial({ claim, n, root, by, budgetJob, branch }) {
       const each = await nOf(n, budgetJob);
       if (!each) return { error: `n is a whole number from 1 to ${TRIAL_N_MAX} (to ${BUDGETED_MAX} on a job with budget left): the samples of each case` };
+      // On a branch, every sample runs on it: its pages and its params (src/branches.ts).
+      if (branch && !(await deps.branches?.get(branch))) return { error: `no branch "${branch}" — GET /branches lists them` };
       const testable = await caseSubjectsOf(claim);
       if ("error" in testable) return testable;
       const concept = testable.subjects.find((s): s is { kind: "concept"; name: string } => s.kind === "concept")?.name;
@@ -1680,12 +1686,12 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       }
       const cases = await (await casesRun(budgetJob))(claim);
       if (!cases.length) return { error: "this check has no case yet: add a message that tests it" };
-      const batch: Batch = { id: newId(), ...(concept ? { concept } : {}), claim, total: 0, done: 0, errors: [] };
+      const batch: Batch = { id: newId(), ...(concept ? { concept } : {}), claim, ...(branch ? { branch } : {}), total: 0, done: 0, errors: [] };
       if (!concept) touches.set(batch.id, testable.subjects);
       const samples: Sampled[] = [];
       for (const c of cases) {
         const judges = await claimsOfCase(c.id, claim);
-        for (let i = 0; i < each; i++) samples.push({ c, claims: judges, ...(root ? { root } : {}) });
+        for (let i = 0; i < each; i++) samples.push({ c, claims: judges, ...(root ? { root } : {}), ...(branch ? { branch } : {}) });
       }
       await start(batch, { by, budgetJob }, samples);
       return { ok: true, batch };

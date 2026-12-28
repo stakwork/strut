@@ -549,6 +549,88 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.equal((await trials.sample({ workflow: "mark", run: runs[0]! }))?.status, "success", "a sample reads as one of this server's runs");
   });
 
+  it("a branch's params reach every run on it, here and fresh; trials run on a branch, its verdicts count there alone, and a compare reads any two branches over a workflow's claims", async () => {
+    // A word the run was given: its branch's, else the workflow's own.
+    const say = defineStep({
+      type: "test/say",
+      input: z.object({ word: z.string() }),
+      output: z.object({ word: z.string() }),
+      run: async ({ word }) => ({ word }),
+    });
+    const shouts = defineStep({
+      type: "test/shouts",
+      input: z.object({ word: z.string().default("") }),
+      output: z.any(),
+      run: async ({ word }) => ({ supports: word === "LOUD", content: `said "${word}"` }),
+    });
+    const strut = await boot([say, shouts] as AnyStepDef[]);
+    const trials = trialsOf(strut);
+    await strut.workspace.publishWorkflowByContent("knob", ["name: knob", "params:", "  word: plain", "steps:", "  - id: out", "    type: test/say", '    config: { word: "{{ params.word }}" }', ""].join("\n"));
+    const made = async (name: string, params?: unknown) =>
+      strut.app.request("/branches", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, ...(params ? { params } : {}) }) });
+    assert.equal((await made("loud", { knob: { word: "LOUD" } })).status, 201);
+    assert.equal((await made("hushed", { knob: { word: "hush" } })).status, 201);
+    const unknown = await made("nowhere", { nope: { word: "x" } });
+    assert.equal(unknown.status, 400, "params name a workflow that is here");
+    assert.match(((await unknown.json()) as { error: string }).error, /"nope", which is not here/);
+
+    // An ordinary run on the branch takes its params; the run's own still win.
+    assert.equal(((await strut.run("knob", {}, { branch: "loud" })).output as { word: string }).word, "LOUD");
+    assert.equal(((await strut.run("knob", {}, { branch: "loud", params: { word: "mine" } })).output as { word: string }).word, "mine");
+    assert.equal(((await strut.run("knob", {})).output as { word: string }).word, "plain", "main has none");
+
+    const { buildClaimsAuthoring } = await import("../claims-authoring.js");
+    const claims = buildClaimsAuthoring({ graph: backend, workspace: strut.workspace, getRegistry: async () => strut.getRegistry() });
+    const added = await claims.addClaim(
+      { subjects: [{ kind: "workflow", name: "knob" }], text: "It shouts", checks: [{ type: "test/shouts", config: { word: "{{ input.output.word }}" }, policy: "manual" }] },
+      { publisher: "ada", scoped: false },
+    );
+    assert.ok("ok" in added, JSON.stringify(added));
+    const claim = added.id;
+    ok(await trials.setCases({ claim, cases: [{ workflow: "knob", input: {} }, { workflow: "knob", input: { fresh: true }, start: { packages: [] } }] }));
+    assert.match(((await trials.trial({ claim, n: 1, branch: "gone" })) as { error: string }).error, /no branch "gone"/);
+
+    const finish = async (batch: { done: number; total: number; errors: string[] }) => {
+      for (const end = Date.now() + 60_000; batch.done < batch.total; ) {
+        if (Date.now() > end) throw new Error(`the samples never finished: ${JSON.stringify(batch)}`);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.deepEqual(batch.errors, []);
+    };
+    // Two samples of each case (here and fresh) on each side.
+    for (const branch of ["loud", "hushed", undefined]) {
+      const t = ok(await trials.trial({ claim, n: 2, by: "ada", ...(branch ? { branch } : {}) }));
+      assert.equal(t.batch.branch, branch);
+      await finish(t.batch);
+    }
+    await projectionsSettled(backend);
+
+    // Each sample's verdict is on its side, fresh ones too (their kept runs say the branch).
+    const { sampleOf } = await import("../trials.js");
+    const all = (await strut.claims!.evidenceFor(claim, undefined, { includeSealed: true })).map((e) => ({ s: sampleOf(e), branch: e.source?.context?.branch as string | undefined })).filter((x) => x.s !== null);
+    assert.equal(all.length, 12, "two cases, two samples, three sides");
+    const on = (b?: string) => all.filter((x) => x.branch === b).map((x) => x.s!.supports);
+    assert.deepEqual(on("loud"), [true, true, true, true]);
+    assert.deepEqual(on("hushed"), [false, false, false, false]);
+    assert.deepEqual(on(undefined), [false, false, false, false]);
+
+    // Main's status counts main's verdicts alone: the loud branch's never make it hold.
+    const listed = (await claims.listClaims({ kind: "workflow", name: "knob" })) as unknown as { claims?: Array<{ id: string; status: string }> };
+    assert.equal(listed.claims?.find((c) => c.id === claim)?.status, "refuted", JSON.stringify(listed).slice(0, 400));
+
+    // A compare of two branches over the workflow's claims, and of one against main.
+    const knowledge = (strut.services as unknown as { knowledge: import("../knowledge.js").KnowledgeCapability }).knowledge;
+    const both = (await knowledge.compare!({ branch: "loud", against: "hushed", workflow: "knob" })) as import("../knowledge.js").KnowledgeCompare;
+    assert.equal(both.against, "hushed");
+    const row = both.claims.find((c) => c.id === claim)!;
+    assert.deepEqual(row.subject, { kind: "workflow", name: "knob" });
+    assert.deepEqual([row.branch.count.passed, row.branch.count.judged, row.main.count.passed, row.main.count.judged], [4, 4, 0, 4]);
+    assert.equal(row.outcome, "better", JSON.stringify(row));
+    const vsMain = (await knowledge.compare!({ branch: "hushed", workflow: "knob" })) as import("../knowledge.js").KnowledgeCompare;
+    const same = vsMain.claims.find((c) => c.id === claim)!;
+    assert.deepEqual([same.branch.count.judged, same.main.count.judged, same.outcome], [4, 4, "same"]);
+  });
+
   it("the check on the assistant's one question is on Orchestrator, which every turn opens: the page under it carries none, and a boot retires the one it had", async () => {
     const strut = await boot();
     const trials = trialsOf(strut);
