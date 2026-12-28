@@ -568,6 +568,36 @@ describe("conversations: reads bounded by what is returned", () => {
     ]);
   });
 
+  it("a turn in flight carries its newest tool call, in a person's words (`doing`); a settled one carries none", async () => {
+    const store = new MemoryRunStore();
+    const c = createConversations({
+      dataDir: dir,
+      store,
+      sessions: { turns: async () => [], list: async () => [] } as never,
+      getWorkflow: async () => ({ params: { wake: "w" } }) as never,
+      running: () => true,
+      liveState: () => "running",
+      artifactRefs: async () => undefined,
+    });
+    await c.launched("alice/w1", { runId: "r-w1", workflow: "orchestrator", actor: "alice", prompt: "ship it" });
+    const ev = (ts: string, e: Partial<RunEvent>) => ({ ts, workflow: "orchestrator", runId: "r-w1", ...e }) as RunEvent;
+    const log: RunEvent[] = [
+      ev("2026-12-28T10:00:00.000Z", { type: "run.start", input: { prompt: "ship it" } }),
+      ev("2026-12-28T10:00:01.000Z", { type: "step.start", path: "o/turn", stepType: "agent" }),
+      ev("2026-12-28T10:00:02.000Z", { type: "step.start", path: "o/turn/001-strut_run_workflow", stepType: "tool:strut_run_workflow", input: { peer: "acme", workflow: "deploy-preview", input: {} } }),
+      ev("2026-12-28T10:00:05.000Z", { type: "step.end", path: "o/turn/001-strut_run_workflow", stepType: "tool:strut_run_workflow", output: "{}" }),
+      // A tool with no words leaves the line as it was.
+      ev("2026-12-28T10:00:06.000Z", { type: "step.start", path: "o/turn/002-strut_list_peers", stepType: "tool:strut_list_peers", input: {} }),
+    ];
+    store.events.set("orchestrator/r-w1", log);
+    const read = async () => (await c.get({ session: "alice/w1" }, { actor: "alice" }))!.turns[0]!;
+    assert.deepEqual((await read()).doing, { text: "Running Deploy preview", at: "2026-12-28T10:00:02.000Z" });
+    log.push(ev("2026-12-28T10:00:07.000Z", { type: "reply.delta", path: "o/turn", call: "toolu_1", text: "" } as never));
+    assert.deepEqual((await read()).doing, { text: "Writing the reply", at: "2026-12-28T10:00:07.000Z" }, "the reply as it begins");
+    log.push(ev("2026-12-28T10:00:08.000Z", { type: "run.end", output: { text: "Done." } }));
+    assert.equal((await read()).doing, undefined, "ended: nothing to say it is doing");
+  });
+
   it("a conversation's coding agent is its first turn's, never a later one's", async () => {
     const c = index();
     const launch = async (id: string, agent: unknown) => (await c.launched(id, { runId: `r-${Math.random()}`, workflow: "orchestrator", actor: "alice", prompt: "hi", agent })).agent;

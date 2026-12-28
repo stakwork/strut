@@ -224,6 +224,21 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(line([page("Billing", "09")], [{ job: "j2", runId: "r2" }]), "Started a job", "a job whose view has not loaded: just appeared, no title yet");
   });
 
+  it("workingLine: what strut says the turn is doing (its newest tool call, its reply), newest of all wins", () => {
+    const page = (name: string, at: string) => ({ ref_id: name, name, uses: ["opened"], at: `2026-12-28T10:00:${at}Z` });
+    const doing = (text: string, at: string) => ({ text, at: `2026-12-28T10:00:${at}Z` });
+    const jobs = new Map([["j1", { job: "j1", title: "Fix the login bug", runs: [{ workflow: "job", runId: "r1", status: "running", at: "2026-12-28T10:00:05Z" }] }]]);
+    const line = (d: { text: string; at: string } | undefined, concepts: unknown[] = [], started: Array<{ job: string; runId: string }> = []) =>
+      workingLine({ concepts: concepts as never, jobs: started, ...(d ? { doing: d } : {}) }, jobs as never);
+    assert.equal(line(doing("Searching the web", "01")), "Searching the web", "a tool call alone");
+    assert.equal(line(doing("Searching the web", "01"), [page("Billing", "02")]), "Reading Billing", "a page read after the call");
+    assert.equal(line(doing("Reading a web page", "03"), [page("Billing", "02")]), "Reading a web page", "a call after the page");
+    assert.equal(line(doing("Searching the web", "01"), [], [{ job: "j1", runId: "r1" }]), "Started a job: Fix the login bug", "a job started after the call");
+    assert.equal(line(doing("Writing the reply", "07"), [page("Billing", "02")], [{ job: "j1", runId: "r1" }]), "Writing the reply", "the reply, after the page and the job");
+    assert.equal(line(doing("Writing the reply", "07"), [], [{ job: "j2", runId: "r2" }]), "Started a job", "a job just appeared is newest");
+    assert.equal(line(undefined, [page("Billing", "02")]), "Reading Billing", "no doing: as before");
+  });
+
   it("planConcepts: each read under the plan step under way then; read before any plan, before it", () => {
     const c = (name: string, step?: string, uses = ["opened"]) => ({ ref_id: `c-${name}`, name, uses, at: "t", ...(step ? { step } : {}) });
     const items = [

@@ -678,6 +678,10 @@ export interface ReplyTap {
  * stream, the forced turn) starts with `reset: true`. A `final_answer` that
  * starts after another in the same model step was refused is passed over:
  * that step answers nothing (`finalAnswerOf`).
+ *
+ * `startsOnly` (the step's `stream` off): each answer's start alone, as one
+ * `reply.delta` with no text when its `text` begins, never the text: what
+ * tells a page the reply is being written (src/turn-doing.ts).
  */
 export function createReplyTap(opts: {
   emit: (e: Record<string, unknown>) => Promise<void>;
@@ -686,8 +690,10 @@ export function createReplyTap(opts: {
   parsePartialJson: (t: string) => Promise<{ value: unknown }>;
   /** How long text is buffered before it is written; REPLY_DELTA_MS. */
   batchMs?: number;
+  /** Mark each answer's start with an empty delta, and write no text. */
+  startsOnly?: boolean;
 }): ReplyTap {
-  const { emit, path, mode } = opts;
+  const { emit, path, mode, startsOnly } = opts;
   const batchMs = opts.batchMs ?? REPLY_DELTA_MS;
   let call: string | undefined; // the call being streamed
   let raw = ""; // its input JSON so far
@@ -702,6 +708,7 @@ export function createReplyTap(opts: {
   let bufReset = false;
   let timer: NodeJS.Timeout | undefined;
   let chain: Promise<void> = Promise.resolve();
+  let marked: string | undefined; // `startsOnly`: the call already marked
 
   const write = () => {
     timer = undefined;
@@ -712,6 +719,13 @@ export function createReplyTap(opts: {
     chain = chain.then(() => emit(event)).catch(() => {});
   };
   const push = (c: string, text: string) => {
+    if (startsOnly) {
+      if (c === marked) return;
+      marked = c;
+      const event = { type: "reply.delta", path, call: c, text: "" };
+      chain = chain.then(() => emit(event)).catch(() => {});
+      return;
+    }
     if (c !== bufCall && buf) write();
     bufCall = c;
     if (resetNext) {
@@ -731,6 +745,7 @@ export function createReplyTap(opts: {
   };
   /** More of the answer's JSON: pass on what is new of its `text`. */
   const take = async (c: string, more: string) => {
+    if (startsOnly && c === marked) return;
     raw += more;
     const { value } = await opts.parsePartialJson(raw);
     const t = (value as { text?: unknown } | undefined)?.text;
@@ -1449,7 +1464,7 @@ const agentStep = defineStep({
       .boolean()
       .default(false)
       .describe(
-        "emit the reply as it is written: `reply.delta` run events { path, call, text, reset? } (batched ~50 ms, kept in the run log, never sent by the events sink). Schema mode streams the `text` field of the structured answer (put it first in the schema); with no schema and no finalAnswer, the assistant text. Off: a log holds no deltas.",
+        "emit the reply as it is written: `reply.delta` run events { path, call, text, reset? } (batched ~50 ms, kept in the run log, never sent by the events sink). Schema mode streams the `text` field of the structured answer (put it first in the schema); with no schema and no finalAnswer, the assistant text. Off: one `reply.delta` with empty `text` as each answer's text begins (the step's own, not a sub-agent's), so a page can say the reply is being written.",
       ),
     returnMessages: z
       .boolean()
@@ -2271,13 +2286,16 @@ const agentStep = defineStep({
       // reject, so an unguarded read throws away every tool call the session
       // already made. Resume instead — replay the banked conversation and let the
       // model carry on. Only connection faults qualify; see isTransientStreamError.
+      // Off, the reply's start alone (`startsOnly`), on the turn's own step:
+      // a sub-agent's reply is its parent's tool call.
       const replyTap =
-        cfg.stream && ctx?.path
+        ctx?.path && typeof ctx.emit === "function" && (cfg.stream || !ctx.agentTool)
           ? createReplyTap({
               emit: ctx.emit as unknown as (e: Record<string, unknown>) => Promise<void>,
               path: ctx.path,
               mode: useSchema ? "schema" : cfg.finalAnswer ? "none" : "text",
               parsePartialJson: parsePartialJson as any,
+              ...(cfg.stream ? {} : { startsOnly: true }),
             })
           : undefined;
       let streamErrorContinuations = 0;

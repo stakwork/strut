@@ -479,7 +479,7 @@ One object per line of the run's append-only log. Common fields:
 | `step.replayed`   | on resume: a finished step's journaled `output`, not re-executed |
 | `step.parked`     | the step PARKED (§6.3): `on` is what it waits for. Not an error and not an end — a wake runs the step again, a new attempt. A container a parked step stopped (subflow, foreach, loop) parks too, `on` holding everything under it |
 | `run.waiting`     | not terminal: every branch ended or parked, and some parked; `on` lists what the run waits for. The summary says `waiting`. A wake resumes the run: `run.resumed` with `woken: true` |
-| `reply.delta`     | an `agent` step with `stream: true`: `{ path, call, text, reset? }`, a piece of the reply as the model writes it (schema mode: the answer's `text` field, from the `final_answer` call or the forced final-answer turn; no schema/finalAnswer: the assistant text), batched ~50 ms, `reset: true` when a new answer starts over what was said (a `final_answer` that starts after another in the same model step was refused is not an answer, and is not sent). Kept in the log; the events sink never sends it; UI panels and folds skip it. The SSE tail delivers an appended event within milliseconds. A consumer's rule: if a run ends with no `reply.delta` for the reply, use `output.text` |
+| `reply.delta`     | an `agent` step with `stream: true`: `{ path, call, text, reset? }`, a piece of the reply as the model writes it (schema mode: the answer's `text` field, from the `final_answer` call or the forced final-answer turn; no schema/finalAnswer: the assistant text), batched ~50 ms, `reset: true` when a new answer starts over what was said (a `final_answer` that starts after another in the same model step was refused is not an answer, and is not sent). Kept in the log; the events sink never sends it; UI panels and folds skip it. The SSE tail delivers an appended event within milliseconds. A consumer's rule: if a run ends with no `reply.delta` for the reply, use `output.text`. With `stream` off, an agent step that is not a sub-agent writes one delta with empty `text` as each answer's text begins, and never the text: the mark that the reply is being written (a turn's `doing`, `conversation/get`) |
 
 `step.start.stepVersion: { version, hash }` records a pinned custom step's
 version; `step.start.subflow: { workflow, version?, hash? }` the child a
@@ -1515,6 +1515,7 @@ interface ConversationTurn {
   proposals: ProposalBrief[]; // as run.end carries them (§12): every card made in this conversation, whoever's ask made it, for whoever reads it; who decides one is proposal/get's viewer.decides
   jobs: Array<{ job: string; runId: string; workflow?: string }>; // what it started (job/start) or continued; `workflow` the run's (job, builder), absent on a continue logged before job/continue returned it
   concepts?: RunConcept[];  // the Concepts its run read or was given, in the order first read (src/run-concepts.ts)
+  doing?: { text: string; at: string }; // while it runs: its newest tool call, or its reply as it begins, in a person's words ("Searching the web", "Writing the reply") and when it started (src/turn-doing.ts); absent before either and once it ended
 }
 
 interface RunConcept {

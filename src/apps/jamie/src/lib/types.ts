@@ -287,6 +287,10 @@ export interface ConversationTurn {
   details?: TurnDetails;
   /** The Concepts its run read or was given, in the order it first did. */
   concepts?: RunConcept[];
+  /** While it runs: its newest tool call, or its reply as it begins, in a
+   *  person's words ("Searching the web", "Writing the reply") and when it
+   *  started (strut's src/turn-doing.ts). */
+  doing?: { text: string; at: string };
 }
 
 /** How a run touched a Concept, strongest first (strut's `ConceptUse`,

@@ -207,12 +207,27 @@ describe("agent step: stream: true", () => {
     }
   });
 
-  it("off by default: no reply.delta in the log", async () => {
-    const s = await serve([toolPieces("toolu_1", "final_answer", [JSON.stringify({ text: "hello" })])]);
+  it("off by default: the reply's start alone, one reply.delta with no text, never the text", async () => {
+    const json = JSON.stringify({ text: "hello there" });
+    const s = await serve([toolPieces("toolu_1", "final_answer", [json.slice(0, 12), json.slice(12)])]);
     try {
       const { out, deltas } = await run({ schema });
-      assert.equal(out.object.text, "hello");
-      assert.deepEqual(deltas, []);
+      assert.equal(out.object.text, "hello there");
+      assert.deepEqual(deltas.map((d) => [d.path, d.call, d.text, d.reset ?? false]), [["wf/turn", "toolu_1", "", false]]);
+    } finally {
+      s.close();
+    }
+  });
+
+  it("off, as a sub-agent (a tool call of its parent): no reply.delta at all", async () => {
+    const s = await serve([toolPieces("toolu_1", "final_answer", [JSON.stringify({ text: "hello" })])]);
+    try {
+      const events: any[] = [];
+      await agent.run(
+        (agent.input as any).parse({ cwd, system: "s", prompt: "hi", model: "claude-sonnet-4-5", toolFilter: ["none"], reasoning: "provider-default", schema }),
+        { runId: "r1", path: "wf/turn/001-agent", scope: {}, input: undefined, emit: async (e: any) => void events.push(e), services: {}, registry: {}, agentTool: true } as any,
+      );
+      assert.deepEqual(events.filter(isDelta), []);
     } finally {
       s.close();
     }
@@ -285,6 +300,16 @@ describe("the reply tap", () => {
     const other = tapOf("schema");
     await streamFailure(stream([{ type: "start-step" }, refused("t", "bash"), start("a"), delta("a", '{"text":"fine"}')]), other.tap);
     assert.deepEqual(other.events.map((e) => e.text), ["fine"]);
+  });
+
+  it("startsOnly: one empty delta per answer as its text begins, a refused answer's next included; nothing for another tool", async () => {
+    const events: any[] = [];
+    const tap = createReplyTap({ emit: async (e) => void events.push(e), path: "wf/turn", mode: "schema", parsePartialJson: parsePartialJson as any, startsOnly: true });
+    await streamFailure(
+      stream([start("t", "job_start"), delta("t", '{"text":"x"}'), start("a"), delta("a", '{"te'), delta("a", 'xt":"fi'), delta("a", 'rst"}'), start("b"), delta("b", '{"text":"second"}')]),
+      tap,
+    );
+    assert.deepEqual(events.map((e) => [e.type, e.call, e.text, e.reset ?? false]), [["reply.delta", "a", "", false], ["reply.delta", "b", "", false]]);
   });
 
   it("other tools' input and model chatter are not the reply (schema mode)", async () => {
