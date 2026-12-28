@@ -1,5 +1,8 @@
+import { realpathSync } from "node:fs";
+import { sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { AcpError, AUTH_REQUIRED } from "./_client.js";
-import { onPath } from "./_path.js";
+import { folderOnPath, onPath } from "./_path.js";
 
 /**
  * An agent the person is not signed in to (ACP's `auth_required`, -32000,
@@ -25,6 +28,10 @@ const CLI_SIGN_IN: Record<string, string[]> = {
   claude: ["claude", "auth", "login"],
   codex: ["codex", "login"],
 };
+
+/** strut's own folder. A desktop app can carry Node and npx in it (Jamie's
+ *  `node/bin`), for a Mac that has none. */
+const STRUT_DIR = fileURLToPath(new URL("../../../../", import.meta.url));
 
 /** One of the agent's ACP auth methods (`initialize` → `authMethods`). A
  *  `terminal` one is the agent's own command line plus `args`, with `env`,
@@ -72,10 +79,12 @@ export function signInMessage(title: string, methods: readonly SignInMethod[], c
 
 /** What the person runs for each method, and the one command to show.
  *  `line`: the agent's command line, as strut starts it; none in a sandbox,
- *  where nothing the person runs signs the agent in. `path`: its PATH. */
-export function signInRequired(opts: { agent: string; title: string; line?: readonly string[]; methods: readonly AuthMethod[]; path?: string }): SignInRequired {
+ *  where nothing the person runs signs the agent in. `path`: its PATH.
+ *  `strutDir`: strut's own folder (a test's). */
+export function signInRequired(opts: { agent: string; title: string; line?: readonly string[]; methods: readonly AuthMethod[]; path?: string; strutDir?: string }): SignInRequired {
+  const carried = opts.line && carriedFolder(opts.line[0]!, opts.path, opts.strutDir ?? STRUT_DIR);
   const methods: SignInMethod[] = opts.methods.map((m) => {
-    const command = opts.line && m.type === "terminal" ? terminalCommand(opts.line, m) : undefined;
+    const command = opts.line && m.type === "terminal" ? terminalCommand(opts.line, m, carried) : undefined;
     return { id: m.id, name: m.name, ...(command ? { command } : {}) };
   });
   const cli = opts.line && Object.hasOwn(CLI_SIGN_IN, opts.agent.trim()) ? CLI_SIGN_IN[opts.agent.trim()] : undefined;
@@ -83,13 +92,22 @@ export function signInRequired(opts: { agent: string; title: string; line?: read
   return new SignInRequired(opts.agent, opts.title, methods, command);
 }
 
+/** The folder `cmd` runs from, when that is in strut's own: the person's
+ *  terminal does not have it. */
+function carriedFolder(cmd: string, path: string | undefined, strutDir: string): string | undefined {
+  const dir = folderOnPath(cmd, path);
+  return dir && (realpathSync(dir) + sep).startsWith(realpathSync(strutDir) + sep) ? dir : undefined;
+}
+
 /** A terminal method as one line for a shell: its `env`, the agent's own
- *  command line, its `args`. */
-export function terminalCommand(line: readonly string[], m: Pick<AuthMethod, "args" | "env">): string {
+ *  command line, its `args`. `carried` goes last on that line's PATH, not in
+ *  front of the program: what npx starts looks for `node` on PATH too. */
+export function terminalCommand(line: readonly string[], m: Pick<AuthMethod, "args" | "env">, carried?: string): string {
   const env = Object.entries(m.env ?? {})
     .filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && typeof v === "string")
     .map(([k, v]) => `${k}=${shellWord(v)}`);
-  return [...env, ...[...line, ...(m.args ?? [])].map(shellWord)].join(" ");
+  const path = carried ? [`PATH="$PATH":${shellWord(carried)}`] : [];
+  return [...path, ...env, ...[...line, ...(m.args ?? [])].map(shellWord)].join(" ");
 }
 
 function shellWord(s: string): string {
