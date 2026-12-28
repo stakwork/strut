@@ -1184,7 +1184,7 @@ export class ClaimsReader {
    * the version it recorded; it has no branch.
    * Every parameter is set, never null (Ladybug types a null as a boolean).
    */
-  private scoped(claimId: string, subject: SubjectRef, opts: { checks?: readonly string[]; side?: ClaimScope; includeSealed?: boolean } = {}): { match: string; params: Record<string, unknown> } {
+  private scoped(claimId: string, subject: SubjectRef, opts: { checks?: readonly string[]; side?: ClaimScope; includeSealed?: boolean; runs?: true } = {}): { match: string; params: Record<string, unknown> } {
     const d = this.d;
     const n = nodeOf(subject.kind, subjectName(subject));
     const params: Record<string, unknown> = { claimNs: this.claimNamespaces(opts.includeSealed), id: claimId, name: n.value };
@@ -1208,9 +1208,10 @@ export class ClaimsReader {
     } else if (subject.kind === "node" && opts.side) {
       match += `, (e)-[hs:\`${CLAIM_EDGES.HAS_SOURCE}\`]->(src)`;
       where.push(d.edgeLive("hs"), `hs.context CONTAINS '"version":'`);
-    } else if ((subject.kind === "workflow" || subject.kind === "step") && opts.side) {
-      // A workflow's or a step's side (a compare of two branches): the
-      // verdicts of runs on it, as a Concept's are read.
+    } else if ((subject.kind === "workflow" || subject.kind === "step") && opts.side && opts.runs) {
+      // A workflow's or a step's side in a compare (`runs`): the verdicts of
+      // runs on it, as a Concept's are read. A status read needs none of
+      // this: `measured` sorts its evidence by side, sourced or not.
       match += `, (e)-[hs:\`${CLAIM_EDGES.HAS_SOURCE}\`]->(src)`;
       where.push(d.edgeLive("hs"));
       if (opts.side.branch) {
@@ -1549,7 +1550,7 @@ export class ClaimsReader {
   ): Promise<ClaimSide> {
     const ids = checks.map((k) => k.id);
     const sealed = includeSealed ? { includeSealed: true } : {};
-    const { match, params } = this.scoped(claim.id, subject, { checks: ids, side, ...sealed });
+    const { match, params } = this.scoped(claim.id, subject, { checks: ids, side, ...sealed, runs: true });
     const counted = `${match} AND e.evidence_status = 'collected' AND eb.strength <> 0`;
     const current = activeVersion === null ? null : this.onVersion(subject, activeVersion, scope);
     const [evidence, tally, newest, rawCaseVerdicts] = await Promise.all([
