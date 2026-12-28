@@ -208,7 +208,7 @@ import type { AppRelease, Upstream } from "./workspace.js";
 import type { CassetteMode } from "./cassette.js";
 // Type-only: the graph backend stays a lazy, opt-in dependency.
 import type { GraphBackend } from "./graph/backend.js";
-import { BranchError, branchNameProblem, createBranches, type BranchesCapability } from "./branches.js";
+import { BranchError, branchNameProblem, createBranches, overridesOn, type BranchesCapability, type BranchParams } from "./branches.js";
 import { createTrials, SEED_SPEAKER, type TrialsCapability } from "./trials.js";
 import type { PageClaim } from "./claims-schemas.js";
 import { MergeConflict, MergeRefused } from "./branch-merge.js";
@@ -3356,6 +3356,58 @@ export async function createStrut<TServices = unknown>(
         }
         return run(workflow, input, o);
       },
+      // A case with `start` runs each sample FRESH (specs/EVAL_SPEC.md §3): a
+      // throwaway strut of its own with this server's steps and model access,
+      // its run kept here and its checks run there.
+      fresh: async ({ workflow: name, start, branch }, o) => {
+        const { openThrowaway, runKept, FRESH_FEATURES } = await import("./throwaway.js");
+        // The case's workflow and those it reaches, at the versions this
+        // server runs; one this server lacks is a start package's to bring.
+        const { takeLock } = await import("./apps/releases.js");
+        const lock = await takeLock({ grants: { workflows: [name] } } as unknown as Parameters<typeof takeLock>[0], workspace);
+        const workflows: Array<{ name: string; yaml: string }> = [];
+        for (const [w, at] of Object.entries(lock.workflows)) workflows.push({ name: w, yaml: await workspace.getWorkflowSource(w, at.version) });
+        // On a branch: what its runs read that main's do not, and its params
+        // (src/branches.ts). The fresh strut has no branches: it holds the
+        // branch's wording as its pages, and its runs take the params.
+        const on = branch ? await branchesCap?.get(branch) : undefined;
+        if (branch && !on) throw new Error(`no branch "${branch}" here`);
+        const pages = branch ? await branchesCap!.changes(branch) : [];
+        const t = await openThrowaway(
+          {
+            registry,
+            admin: o.actor ?? "strut",
+            ...(opts.kit ? { kit: opts.kit } : {}),
+            webDist,
+            label: "fresh sample",
+            on: FRESH_FEATURES,
+            models: { ...(secretsCap ? { secrets: secretsCap } : {}), ...(opts.llmAuth ? { llmAuth: opts.llmAuth } : {}) },
+            ...(pages.length ? { pages } : {}),
+          },
+          { workflows, packages: start.packages.map((ref) => ({ ref })) },
+        );
+        return {
+          run: async (workflow, input, { branch: onBranch, ...ro }) => {
+            if (onBranch && onBranch !== branch) throw new Error(`this fresh strut holds the branch "${branch ?? "main"}", not "${onBranch}"`);
+            if (ro.params && Object.keys(ro.params).length) {
+              const widened = grantWidenedBy(await t.strut.workspace.getWorkflow(workflow), ro.params, registry);
+              if (widened) throw new Error(`params may not widen what the workflow "${workflow}" allows — more tools, or fewer approvals: ${widened}`);
+            }
+            const jobs = (services as { jobs?: Pick<JobsCapability, "recordCost"> }).jobs;
+            const paramOverrides = overridesOn(on?.params, (ro as { paramOverrides?: BranchParams }).paramOverrides);
+            return runKept(
+              t,
+              { store, dataDir, ...(jobs?.recordCost ? { spent: (job, runId, usd) => jobs.recordCost!(job, runId, usd) } : {}) },
+              workflow,
+              input,
+              { ...ro, ...(paramOverrides ? { paramOverrides } : {}) },
+              branch ? { branch } : {},
+            );
+          },
+          services: t.strut.services,
+          close: t.close,
+        };
+      },
       // A job's case runs as a job of its own, closed as `DELETE /jobs/:id` closes one once it is judged.
       jobs: {
         workflows: JOB_WORKFLOWS,
@@ -5368,8 +5420,14 @@ export async function createStrut<TServices = unknown>(
   });
 
   // The Claims panel's HTTP door (plans/claims.md §2 "UI", §4.2). Before
-  // the `/:version` catch-all below: it serves `/workflows/:name/evidence`.
-  claimsRoutes(app, { claims: claimsAuthoring, verifier, isAdmin: async (c) => carriesApiKey(c) && (await scopeOf(c)) === "full" });
+  // the `/:version` catch-all below: it serves `/workflows/:name/evidence`
+  // and `/workflows/:name/samples`.
+  claimsRoutes(app, {
+    claims: claimsAuthoring,
+    verifier,
+    trials: ((services as Record<string, unknown>)["trials"] as TrialsCapability | undefined) ?? null,
+    isAdmin: async (c) => carriesApiKey(c) && (await scopeOf(c)) === "full",
+  });
 
   app.get("/workflows/:name/:version", async (c) => {
     const { name, version } = c.req.param();
@@ -12763,11 +12821,32 @@ export async function createStrut<TServices = unknown>(
     if (refused) return refused;
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body || typeof body["name"] !== "string" || (body["from"] !== undefined && body["from"] !== "main" && body["from"] !== "empty")) {
-      return c.json({ error: 'body must be { name, from?: "main" | "empty" }' }, 400);
+      return c.json({ error: 'body must be { name, from?: "main" | "empty", params?: { <workflow>: { <param>: value } } }' }, 400);
+    }
+    // A branch's params (specs/EVAL_SPEC.md §4): each a workflow here, and
+    // each narrows what it may do, never widens it, as a case's params.
+    const params = body["params"];
+    if (params !== undefined) {
+      const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+      if (!isMap(params) || !Object.values(params).every(isMap)) return c.json({ error: "params is { <workflow>: { <param>: value } }" }, 400);
+      for (const [name, knobs] of Object.entries(params)) {
+        const flow = await workspace.getWorkflow(name).catch(() => null);
+        if (!flow) return c.json({ error: `params name the workflow "${name}", which is not here` }, 400);
+        const widened = grantWidenedBy(flow, knobs as Record<string, unknown>, registry);
+        if (widened) return c.json({ error: `params may not widen what the workflow "${name}" allows — more tools, or fewer approvals: ${widened}` }, 400);
+      }
     }
     try {
       const by = await resolveActor(c);
-      return c.json(await branchesCap!.create({ name: body["name"], ...(body["from"] ? { from: body["from"] as "main" | "empty" } : {}), ...(by ? { by } : {}) }), 201);
+      return c.json(
+        await branchesCap!.create({
+          name: body["name"],
+          ...(body["from"] ? { from: body["from"] as "main" | "empty" } : {}),
+          ...(by ? { by } : {}),
+          ...(params ? { params: params as Record<string, Record<string, unknown>> } : {}),
+        }),
+        201,
+      );
     } catch (err) {
       return branchError(c, err);
     }
@@ -12821,10 +12900,17 @@ export async function createStrut<TServices = unknown>(
       if (!carriesApiKey(c)) return unauthorized(c);
       if ((await scopeOf(c)) !== "full") return c.json({ error: "forbidden: includeSealed requires admin (full) scope" }, 403);
     }
+    // Read against another branch (`against`), and a workflow's or a step's claims.
+    const against = c.req.query("against");
+    const workflow = c.req.query("workflow");
+    const step = c.req.query("step");
     const out = await knowledge.compare({
       branch: name,
+      ...(against ? { against } : {}),
       ...(concept ? { concept } : {}),
       ...(tree ? { tree } : {}),
+      ...(workflow ? { workflow } : {}),
+      ...(step ? { step } : {}),
       ...(rawScope ? { scope: rawScope } : {}),
       ...(works ? { works: Number(works) } : {}),
       ...(includeSealed ? { includeSealed: true } : {}),

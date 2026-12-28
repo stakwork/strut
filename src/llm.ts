@@ -217,9 +217,13 @@ export async function resolveModel(opts: ResolveModelOptions = {}): Promise<Reso
   // The hook needs the provider before the model is built (the gateway path
   // is per provider), and aieo only resolves it inside resolveModel — so ask
   // the keyless placement first. Same errors as the resolve below.
-  const records = await providerRecords(secrets);
+  let records = await providerRecords(secrets);
   const named = aieo.findProviderRecord(records, opts.model, opts.provider);
   const placed = await modelProvider(opts.model, opts.provider, secrets, records);
+  // A record that asks for it names the run on each call: this call's copy
+  // of the record carries the headers (`runHeaders`).
+  const naming = named && (named.record as StrutRecord).nameRun ? runHeaders(opts.ctx) : {};
+  if (Object.keys(naming).length) records = records.map((r) => (r === named!.record ? { ...r, headers: { ...r.headers, ...naming } } : r));
   // Every provider is the hook's to route, Maple's, Numes' and Token
   // Factory's included: with a grant the call goes through the gateway,
   // billed and capped per person; without one they go to their own
@@ -832,11 +836,13 @@ export async function canonicalModelName(model?: string, provider?: string): Pro
  *  through the secrets boundary, so a host changes them at run time. One
  *  that does not parse is ignored with a warning (once per value), as
  *  `STRUT_MODELS` is: every other provider keeps working. */
-async function providerRecords(secrets?: SecretsCapability): Promise<ProviderRecord[]> {
+async function providerRecords(secrets?: SecretsCapability): Promise<StrutRecord[]> {
   const raw = await deploymentSetting("STRUT_PROVIDERS", secrets);
   if (raw === undefined) return [];
   try {
-    return (await loadAieo()).parseProviderRecords(raw);
+    const records = (await loadAieo()).parseProviderRecords(raw);
+    const naming = namingRun(raw);
+    return naming.size ? records.map((r) => (naming.has(r.id) ? { ...r, nameRun: true as const } : r)) : records;
   } catch (err) {
     if (raw !== warnedProviders) console.warn(`[llm] STRUT_PROVIDERS ignored: ${(err as Error).message}`);
     warnedProviders = raw;
@@ -844,6 +850,26 @@ async function providerRecords(secrets?: SecretsCapability): Promise<ProviderRec
   }
 }
 let warnedProviders: string | undefined;
+
+/** A record strut reads: aieo's, and whether its calls name their run. */
+type StrutRecord = ProviderRecord & { nameRun?: true };
+
+/** The ids of the records with `nameRun: true` (specs/EVAL_SPEC.md §9): a
+ *  field strut keeps beside aieo's, which aieo's parse drops. Each call on
+ *  such a provider carries the run that makes it and the step's path
+ *  (`runHeaders`), so the endpoint (a trainer's proxy) can join the call to
+ *  what judged its run. Off unless the record asks. */
+function namingRun(raw: string): Set<string> {
+  const list: unknown = JSON.parse(raw);
+  if (!Array.isArray(list)) return new Set();
+  return new Set(list.filter((r) => r && (r as { nameRun?: unknown }).nameRun === true && typeof (r as { id?: unknown }).id === "string").map((r) => (r as { id: string }).id));
+}
+
+/** What a call on a `nameRun` record sends: the run and the step making it. */
+export function runHeaders(ctx: Pick<StepContext<unknown>, "runId" | "path"> | undefined): Record<string, string> {
+  if (!ctx?.runId) return {};
+  return { "x-strut-run": ctx.runId, ...(ctx.path ? { "x-strut-step": ctx.path } : {}) };
+}
 
 /**
  * Keyless: the provider a model name runs on. A provider record's
