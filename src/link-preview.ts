@@ -7,7 +7,7 @@
  * only, never loopback / private / link-local / metadata addresses), follows
  * at most 5 redirects, aborts on a tight timeout, and caps the bytes read so
  * a large file never buffers in memory. Results are cached in memory with a
- * short TTL so chat threads and sidebar opens stay fast.
+ * short TTL so opening a page again stays fast.
  */
 
 import { withoutCredentials, type HostLookup } from "./guarded-http.js";

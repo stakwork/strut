@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import * as api from "../api";
-import { appToolInput, frameableHold, frameableWebUrl, holdAddress, holdNavigation, namesApp, pageOpen, panelAppTabAddress, panelTarget, webNavigation, type PanelTarget } from "../app-links";
+import { appToolInput, frameableHold, frameableWebUrl, holdAddress, holdNavigation, namesApp, pageOpen, panelAppTabAddress, panelOpens, panelTarget, webNavigation, type PanelTarget } from "../app-links";
 import { STATE_LABEL, appVersionRows, isHeld, isSeeded, liveRelease, modeChange, panelChip, panelKey, rowChange, when, type LiveChange } from "../app-versions";
 import { errorMessage } from "../helpers";
 import { ArrowLeftIcon, ArrowRightIcon, CloseIcon, ExternalIcon, ReloadIcon } from "../icons";
@@ -30,7 +30,9 @@ import { WidthResizer } from "./FlyoutResizer";
 // pod's app): the panel reads the address from the job (`GET
 // /jobs/:id/urls`), never from the link, and frames it under a browser's
 // bar that never shows the address's token and loads nothing in the frame
-// off the address's own origin.
+// off the address's own origin. A fourth is a web page (`?url=https://…`),
+// only just after the person's click (`panelOpens`): the app wrote the
+// address, and loading it sends the address to its site.
 // Everything else — a link to the app on screen, an app asked for as the
 // page (`open=page`), a workflow, a run, a job — goes to the
 // caller's `onNavigate` as before. The panel's own app links the same way:
@@ -51,10 +53,14 @@ export function AppWithPanel(props: AppHostProps) {
   const splitRef = useRef<HTMLDivElement>(null);
   if (props.visitor) return <AppHost {...props} />;
   const outer = props.onNavigate;
+  /** What an app's link asks for, the panel's own app's too. A web page nobody clicked for is dropped. */
+  const open = (target: PanelTarget) => {
+    if (panelOpens(target, navigator.userActivation)) setPanel(target);
+  };
   const onNavigate = (params: Record<string, string>) => {
     const target = panelTarget(params, [props.app]);
     if (target) {
-      setPanel(target);
+      open(target);
       return true;
     }
     return outer ? outer(params) : false;
@@ -85,7 +91,7 @@ export function AppWithPanel(props: AppHostProps) {
                 target={panel}
                 beside={props.app}
                 theme={props.theme}
-                onTarget={setPanel}
+                onTarget={open}
                 onNavigate={outer}
                 onClose={() => setPanel(null)}
               />}
@@ -361,7 +367,7 @@ function PanelWeb(props: { url: string; onClose: () => void }) {
             title={preview.title || host}
             sandbox={HOLD_SANDBOX}
             referrerpolicy="no-referrer"
-            allow="clipboard-read; clipboard-write; fullscreen"
+            allow="clipboard-write; fullscreen"
             onLoad={() => setLoading(false)}
           />
         ) : (

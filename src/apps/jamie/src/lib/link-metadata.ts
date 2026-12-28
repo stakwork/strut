@@ -17,8 +17,8 @@ export function displayHost(url: URL): string {
   return url.hostname || url.href;
 }
 
-/** Shortened path (and query, if present) used as a fallback label before a
- *  page title arrives or when a site has none. Null for a bare root `/`. */
+/** Shortened path (and query, if present) shown for a link with no label of
+ *  its own. Null for a bare root `/`. */
 export function fallbackPath(url: URL, limit = 36): string | null {
   let combined = url.pathname || "";
   if (url.search) combined += url.search;
@@ -44,8 +44,8 @@ export function shortenedTitle(text: string, limit = 44): string {
 }
 
 /** True when a markdown link's visible text is just the URL itself (e.g. a
- *  remark-gfm autolink), so we should show the fetched title or fallback path
- *  instead of repeating the raw URL. */
+ *  remark-gfm autolink), so we should show the fallback path instead of
+ *  repeating the raw URL. */
 export function isRawUrlLabel(label: string, href: string): boolean {
   const a = label.trim().replace(/\/+$/, "");
   const b = href.trim().replace(/\/+$/, "");

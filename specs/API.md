@@ -3028,7 +3028,7 @@ or a PDF cannot show inside it, and a run's video over about 3.7 MB does
 not fit one `run/files` answer. The page hands such a thing to its host
 with `ui/open-link`, and
 strut's UI — in the canvas area and alone (`&solo=1`, which is how Hive
-and Peel frame an app, so the panel is inside that one page) — opens two
+and Peel frame an app, so the panel is inside that one page) — opens these
 deep links in a panel BESIDE the page, which stays on screen with its
 state:
 
@@ -3036,6 +3036,7 @@ state:
 |---|---|
 | `?artifact=<path>` | the file through the artifact viewer, as "One file alone" below reads it: `path` must be a served file (`isServedFilePath`: `/jobs/<job>/files/…`, `/artifacts/<runId>/…`, either behind `/peers/<id>` hops), else the link is not the panel's. A page this strut serves runs its scripts under its file token (`?t=`, the one credential a file URL carries; a strut with no secret to sign one falls back to `?key=`, as the viewer does everywhere); a peer's is read with the UI's credential and shown from its bytes, scripts off, no credential in any URL. |
 | `?app=<key>&input=…` | another app (`@<peer>/<name>` a peer's, a key may pin `@vN`) under a bar with its title, opened with `input`. A link to the page on screen is not the panel's: its input goes to it in place, as before. An app of this strut with more than one version, or held at a release, gets a chip on that bar (`v3 · draft`, `v1 · live · 2 drafts`) listing its versions (`GET /apps/:name/versions`): a click shows that one in the panel. For anyone but a member's session (`GET /auth/session`'s `role`), the list also holds the app's mode (Hold at vN / Follow latest) and each version's Make live or Restore, each confirmed first, over `PUT /apps/:name/active`; then the panel shows what is live. A member's list is for viewing only (the route refuses a member). |
+| `?url=<address>` | a web page (`http(s)`, never this page's own origin), framed when the site allows it, else a card with its title and Open in new tab. `GET /link-preview?url=` reads which, from the server: `{ url, host, title, description, favicon, frameable }`. The app wrote the address, so the link is followed only just after the person's click (`navigator.userActivation` on strut's page) and dropped otherwise. |
 
 A new link replaces what the panel shows (a link to the app already in it
 is its new input, in place); ✕ closes it; its left edge drags its width,

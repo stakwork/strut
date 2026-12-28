@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { appKey, appMessage, appPageAddress, appToolInput, artifactDownload, artifactSoloAddress, frameableHold, frameableWebUrl, holdAddress, holdNavigation, isPreviewVersion, isWithdrawal, namesApp, pageOpen, panelAppTabAddress, panelTarget, parseAppKey, parseArtifactGallery, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink, tabOpen, uiBaseAddress, webNavigation } from "./app-links";
+import { readFile } from "node:fs/promises";
+import { appKey, appMessage, appPageAddress, appToolInput, artifactDownload, artifactSoloAddress, frameableHold, frameableWebUrl, holdAddress, holdNavigation, isPreviewVersion, isWithdrawal, namesApp, pageOpen, panelAppTabAddress, panelOpens, panelTarget, parseAppKey, parseArtifactGallery, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink, tabOpen, uiBaseAddress, webNavigation } from "./app-links";
 import { workerSteps } from "../../kit/src/folds/worker-steps";
 import { appLink } from "../../kit/src/links";
 
@@ -337,5 +338,21 @@ describe("the app host", () => {
     assert.equal(webNavigation("github.com/stakwork/strut"), "https://github.com/stakwork/strut");
     assert.equal(webNavigation("javascript:alert(1)"), null);
     assert.deepEqual(peerAppLink({ url: "https://example.com/page" }, "acme"), { url: "https://example.com/page" });
+  });
+
+  it("the side panel opens a web page only just after the person's click; what this strut serves opens as before", () => {
+    const web = panelTarget({ url: "https://example.com/?note=private" }, [])!;
+    assert.equal(panelOpens(web, { isActive: true }), true);
+    assert.equal(panelOpens(web, { isActive: false }), false, "an app's own idea");
+    assert.equal(panelOpens(web, undefined), false, "a browser that cannot say");
+    for (const params of [{ artifact: "/jobs/j1/files/a.html" }, { app: "strut/views" }, { job: "j1", hold: "pod" }]) {
+      assert.equal(panelOpens(panelTarget(params as Record<string, string>, [])!, { isActive: false }), true, JSON.stringify(params));
+    }
+  });
+
+  it("a web page in the side panel cannot read the clipboard", async () => {
+    const source = await readFile(new URL("./components/AppWithPanel.tsx", import.meta.url), "utf-8");
+    const panelWeb = source.slice(source.indexOf("function PanelWeb("), source.indexOf("function PanelApp("));
+    assert.deepEqual([...panelWeb.matchAll(/ allow="([^"]*)"/g)].map((m) => m[1]), ["clipboard-write; fullscreen"]);
   });
 });

@@ -132,7 +132,8 @@ index. A change in this area updates this file, not AGENTS.md.
   allow-forms"`, ext-apps'
   `AppBridge` over the MCP SDK's client at `/mcp` with the UI's credential,
   `ui/message` → the builder chat, `ui/open-link` → the SPA (a file or
-  another app in the side panel beside the page; another app with
+  another app in the side panel beside the page, and a web page,
+  `?url=https://…`, only just after the person's click; another app with
   `&open=page`, the kit's `appLink(name, input, { open: "page" })`, as the
   page itself — framed alone, the host is posted `strut:open`; specs/API.md
   §14.3; with `&open=tab`, `{ open: "tab" }`, alone in a NEW BROWSER TAB —

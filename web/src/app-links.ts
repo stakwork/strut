@@ -198,6 +198,15 @@ export function panelTarget(params: Record<string, string>, onScreen: { name: st
   return { app, ...(params["input"] ? { input: params["input"] } : {}) };
 }
 
+/** Whether the side panel opens `target` now. The app writes a web address,
+ *  query and all, and opening it sends that to its site, so one opens only
+ *  just after the person's click (`person`: this page's
+ *  `navigator.userActivation`, which a click inside the app's sandboxed frame
+ *  sets too). A file, an app or a job's hold only names something here. */
+export function panelOpens(target: PanelTarget, person: { isActive: boolean } | undefined): boolean {
+  return !("url" in target) || !!person?.isActive;
+}
+
 /** An external web URL suitable for the side panel: `http:` or `https:` only,
  *  and — when `origin` is given — never this page's own origin. */
 export function frameableWebUrl(url: string | undefined, origin?: string): string | null {
