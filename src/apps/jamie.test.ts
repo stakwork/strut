@@ -41,7 +41,7 @@ import { pullRequestAt } from "../git-hosts.js";
 import { acceptLook, applyDraftToEditable, conceptGraphConfig, conceptProposalTarget, inlineDocsField, isUnifiedDiffText, mergeInlineEdits, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { nodeLabel, nodesOnce } from "./jamie/src/lib/about.js";
-import { ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, pickDefaultReplayRun, planConcepts, runErrors } from "./jamie/src/lib/trace.js";
+import { ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, pickDefaultReplayRun, planConcepts, runErrors, workingLine } from "./jamie/src/lib/trace.js";
 import { GAP_HEADER_MS, actorDisplayName, calendarDaysBetween, formatClockTime, formatDayDivider, formatDuration, formatExactDate, formatExactDateTime, hasUserMessage, isTurnVisible, localDayKey, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "./jamie/src/lib/time.js";
 import { FOR_YOU_INITIAL_CAP, NEW_CHAT_PLACEHOLDER, buildForYouItems, candidateInboxPrs, deliverableVisualKind, firstNameOf, greetingLine, greetingParts, nextTriageSelection, prRowDetail, pruneSuppressed, timeOfDayGreeting } from "./jamie/src/lib/inbox.js";
 
@@ -210,6 +210,18 @@ describe("strut/jamie — the pure parts", () => {
     const concepts = [c("c-job", "Job", ["injected"]), c("c-code", "Code Change", ["opened", "searched"]), c("c-hit", "Email", ["searched"]), c("c-pod", "Pod", ["proposed"]), c("c-orch", "Orchestrator", ["neighbors", "injected"])];
     assert.deepEqual(conceptsReadBy(concepts as never).map((x) => x.name), ["Code Change", "Pod", "Orchestrator"]);
     assert.deepEqual(conceptsReadBy(undefined), []);
+  });
+
+  it("workingLine: the newest page read or job started, in the working card's words", () => {
+    const page = (name: string, at: string, uses = ["opened"]) => ({ ref_id: name, name, uses, at: `2026-12-28T10:00:${at}Z` });
+    const jobs = new Map([["j1", { job: "j1", title: "Fix the login bug", runs: [{ workflow: "job", runId: "r1", status: "running", at: "2026-12-28T10:00:05Z" }] }]]);
+    const line = (concepts: unknown[], started: Array<{ job: string; runId: string }> = []) => workingLine({ concepts: concepts as never, jobs: started }, jobs as never);
+    assert.equal(line([]), null, "nothing yet: the card keeps its own words");
+    assert.equal(line([page("Orchestrator", "00", ["injected"]), page("Email", "01", ["searched"])]), null, "a page it was only given or saw in a search is not a read");
+    assert.equal(line([page("Billing", "01"), page("Refund policy", "02")]), "Reading Refund policy");
+    assert.equal(line([page("Billing", "01")], [{ job: "j1", runId: "r1" }]), "Started a job: Fix the login bug");
+    assert.equal(line([page("Billing", "09")], [{ job: "j1", runId: "r1" }]), "Reading Billing", "a page read after the job started");
+    assert.equal(line([page("Billing", "09")], [{ job: "j2", runId: "r2" }]), "Started a job", "a job whose view has not loaded: just appeared, no title yet");
   });
 
   it("planConcepts: each read under the plan step under way then; read before any plan, before it", () => {
