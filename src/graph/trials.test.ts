@@ -22,7 +22,7 @@ import { testBackends } from "./test-util.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
 import type { AuthoringCapability } from "../authoring.js";
 import { createStrut, type Strut } from "../createStrut.js";
-import { defineStep, flow, step, withUsage, type AnyStepDef, type StepContext } from "../core.js";
+import { defineStep, flow, step, withMessages, withUsage, type AnyStepDef, type StepContext } from "../core.js";
 import { jobRoot, readJobRecord, type JobsCapability } from "../jobs.js";
 import { ORCHESTRATOR_PAGE, ORCHESTRATOR_WORKFLOW, orchestratorRules } from "../orchestrator-seed.js";
 import { createRegistry } from "../steps/registry.js";
@@ -629,6 +629,79 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     const vsMain = (await knowledge.compare!({ branch: "hushed", workflow: "knob" })) as import("../knowledge.js").KnowledgeCompare;
     const same = vsMain.claims.find((c) => c.id === claim)!;
     assert.deepEqual([same.branch.count.judged, same.main.count.judged, same.outcome], [4, 4, "same"]);
+  });
+
+  it("a workflow's samples are rows a trainer reads: each run's case, branch, verdicts and work, its agent turns, fresh ones' too, by branch and by page", async () => {
+    // A step that records a turn, as the agent step does.
+    const talk = defineStep({
+      type: "test/talk",
+      input: z.object({ word: z.string() }),
+      output: z.object({ word: z.string() }),
+      run: async ({ word }) =>
+        withMessages({ word }, [
+          { role: "system", content: "Answer in one word." },
+          { role: "user", content: word },
+          { role: "assistant", content: [{ type: "text", text: word.toUpperCase() }] },
+        ]),
+    });
+    const greets = defineStep({
+      type: "test/greets",
+      input: z.object({ word: z.string().default("") }),
+      output: z.any(),
+      run: async ({ word }) => ({ supports: word === "hi", content: `said "${word}"` }),
+    });
+    const strut = await boot([talk, greets] as AnyStepDef[]);
+    const trials = trialsOf(strut);
+    await strut.workspace.publishWorkflowByContent("chat", ["name: chat", "steps:", "  - id: talk", "    type: test/talk", '    config: { word: "{{ input.word }}" }', ""].join("\n"));
+    const made = await strut.app.request("/branches", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "terse" }) });
+    assert.equal(made.status, 201);
+    const { buildClaimsAuthoring } = await import("../claims-authoring.js");
+    const claims = buildClaimsAuthoring({ graph: backend, workspace: strut.workspace, getRegistry: async () => strut.getRegistry() });
+    const added = await claims.addClaim(
+      { subjects: [{ kind: "workflow", name: "chat" }], text: "It greets", checks: [{ type: "test/greets", config: { word: "{{ input.output.word }}" }, policy: "manual" }] },
+      { publisher: "ada", scoped: false },
+    );
+    assert.ok("ok" in added, JSON.stringify(added));
+    const cases = ok(await trials.setCases({ claim: added.id, cases: [{ workflow: "chat", input: { word: "hi" } }, { workflow: "chat", input: { word: "yo" }, start: { packages: [] } }] })).cases;
+    for (const branch of [undefined, "terse"]) {
+      const t = ok(await trials.trial({ claim: added.id, n: 1, by: "ada", ...(branch ? { branch } : {}) }));
+      for (const end = Date.now() + 60_000; t.batch.done < t.batch.total; ) {
+        if (Date.now() > end) throw new Error(`the samples never finished: ${JSON.stringify(t.batch)}`);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.deepEqual(t.batch.errors, []);
+    }
+    await projectionsSettled(backend);
+
+    const read = async (query = "") => {
+      const res = await strut.app.request(`/workflows/chat/samples${query}`);
+      assert.equal(res.status, 200, await res.clone().text());
+      return (await res.json()) as { samples: import("../trials.js").SampleRow[]; next?: string };
+    };
+    const { samples } = await read("?transcripts=1");
+    assert.equal(samples.length, 4, "two cases, here and fresh, on main and on the branch");
+    for (const row of samples) {
+      const word = (row.case as { input: { word: string } }).input.word;
+      assert.deepEqual(row.verdicts.map((v) => [v.claim, v.text, v.supports, v.content]), [[added.id, "It greets", word === "hi", `said "${word}"`]]);
+      assert.equal(row.trial, true);
+      assert.equal(row.status, "success");
+      assert.equal(typeof row.cost, "number");
+      assert.deepEqual(row.runs[0], { workflow: "chat", runId: row.run }, "the work's root first");
+      // Every turn comes home, a fresh sample's too.
+      assert.deepEqual(row.transcripts?.map((t) => [t.runId, t.step, t.messages.length]), [[row.run, "chat/talk", 3]], JSON.stringify(row));
+      assert.ok(cases.some((c) => c.id === (row.case as { id: string }).id), "the case as it is kept");
+    }
+    assert.deepEqual(samples.map((r) => r.branch ?? "main").sort(), ["main", "main", "terse", "terse"]);
+    assert.ok(samples.every((r, i) => i === 0 || Number(samples[i - 1]!.run) > Number(r.run)), "newest first");
+
+    // By branch, without the turns, and by page.
+    assert.deepEqual((await read("?branch=terse")).samples.map((r) => [r.branch, r.transcripts]), [["terse", undefined], ["terse", undefined]]);
+    assert.equal((await read("?branch=main")).samples.length, 2);
+    const first = await read("?limit=3");
+    assert.deepEqual([first.samples.length, first.next], [3, samples[2]!.run]);
+    const rest = await read(`?limit=3&before=${first.next}`);
+    assert.deepEqual([rest.samples.map((r) => r.run), rest.next], [[samples[3]!.run], undefined]);
+    assert.equal((await strut.app.request("/workflows/chat/samples?limit=0")).status, 400);
   });
 
   it("the check on the assistant's one question is on Orchestrator, which every turn opens: the page under it carries none, and a boot retires the one it had", async () => {

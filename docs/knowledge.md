@@ -757,13 +757,22 @@ index. A change in this area updates this file, not AGENTS.md.
   Concept's says "never opened the concept" on the page. Its verdicts are
   read where the subject's are (`GET /workflows/:name/evidence`, one per
   sample's run); each one's case is on its source's context (`sampleOf`).
+  THE EXPORT (specs/EVAL_SPEC.md §9): `GET /workflows/:name/samples`
+  (`trials.samples`) reads the same verdicts as rows, one per judged run
+  (`SampleRow`): its case (`testCasesByIds`, whole while it is kept), its
+  branch, every claim's verdict, its time and cost from its summary, the
+  runs of its work (`membersOf`) and, with `transcripts`, every agent turn
+  those runs recorded (`step.end.messages`, which a fresh sample's kept log
+  carries home). Admin only: it is everything the model saw. A training
+  loop's reward is its own function of the verdicts; strut holds none.
   A CASE THAT STARTS FRESH (specs/EVAL_SPEC.md §3): `start: { packages }`
   (install refs, `file:<dir>` or a git URL) on the case (`TestCase`
   `case_start`, JSON, and in its id) runs each sample in a throwaway strut of
   its own (`TrialsDeps.fresh`, createStrut's over src/throwaway.ts): the
   case's workflow and those it reaches at the versions this server runs
   (`takeLock`), then the packages, this server's steps, its model keys alone
-  and its gateway, and the seeded features a server runs but claims, page
+  (`STRUT_PROVIDERS` included, so a branch whose params name a record's model
+  runs there too) and its gateway, and the seeded features a server runs but claims, page
   history and speech (`FRESH_FEATURES`). `runKept` runs the case there and,
   once its work is done, copies each of its runs home (log, summary, what
   caused it) with its job's directory (no `node_modules`), and records each
@@ -1600,7 +1609,7 @@ the ledger (plans/claims.md §5): buildLedger (claims per subject with computed 
 
 ### `src/claims-routes.ts`
 
-the Claims panel's HTTP door: GET /claims?kind=&name=&branch= (contract + computed status + latest evidence + open slots; with `branch`, a Concept's status on that Concept branch; `{ enabled: false }` on a filesystem workspace), GET /workflows/:name/evidence (the run view: every verdict on a workflow's runs — its claims and its steps' — keyed by the run, `limit` counts runs; mounted before the `/:version` catch-all), POST/PATCH/DELETE /claims[/:id], /claims/:id/{attach,detach,checks,evidence}, PATCH/DELETE /checks/:id. Mutations behind requireApiKey; the actor is a PERSON (unscoped, stamped `person`; evidence `asserted`, `by: person`)
+the Claims panel's HTTP door: GET /claims?kind=&name=&branch= (contract + computed status + latest evidence + open slots; with `branch`, a Concept's status on that Concept branch; `{ enabled: false }` on a filesystem workspace), GET /workflows/:name/evidence (the run view: every verdict on a workflow's runs — its claims and its steps' — keyed by the run, `limit` counts runs; mounted before the `/:version` catch-all), GET /workflows/:name/samples (the same runs as rows for a training loop, `trials.samples`; admin only), POST/PATCH/DELETE /claims[/:id], /claims/:id/{attach,detach,checks,evidence}, PATCH/DELETE /checks/:id. Mutations behind requireApiKey; the actor is a PERSON (unscoped, stamped `person`; evidence `asserted`, `by: person`)
 
 ### `src/history.ts`
 

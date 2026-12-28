@@ -367,6 +367,7 @@ graph's `StrutRun` holds it blanked. A `step.end` names such fields in
 | GET    | `/workflows/:name/runs/:runId/transcripts/<step path>` | one agent session as a bare array of AI SDK model messages; 404 if that step recorded none. For a step that continued a `session` (§9) this is its system prompt + THAT TURN; `?full=1` is the thread up to and including it (404 once the session is deleted). An app reads the same through `run/transcript` (§14.2) |
 | GET    | `/workflows/:name/runs/:runId/artifacts`               | `{ workflow, runId, job?, artifacts: [{ id, kind, title, label?, summary?, url? \| content? \| error?, peer?, job?, path? }] }` — the deliverables the run's output declared, resolved as the run callback resolves them (`CALLBACKS.md` §4) — one tagged `peer` (another strut's, `strut/run-workflow`) as it came, its `path` in that peer's `job`, resolved by the reader against the peer; 404 until the run has a summary |
 | GET    | `/workflows/:name/evidence[?runId=&limit=&before=]`   | what the checks said about the workflow's runs (§5.4) |
+| GET    | `/workflows/:name/samples[?limit=&before=&branch=&transcripts=1&includeSealed=true]` | the workflow's judged runs, a row each, as a training loop reads them (§5.4a); admin key only |
 | GET    | `/artifacts/:runId`                                    | `{ runId, files: ["report.md", …], token? }` — what the run's steps wrote, and the run's **file token** (present when there is a secret to sign it: `STRUT_API_KEY`, else `STRUT_SECRET_KEY`): a `GET` of this listing or of any file under it with `?t=<token>` needs no key — the link form, worth this run's files and nothing else (an HMAC of the run id under the secret: no store, rotates with it). A `?t=` strut cannot vouch for is a 401 even on an open strut, so a host's gate may hand token-bearing reads through; 501 when the deployment has no artifact store |
 | GET    | `/artifacts/:runId/<path>`                             | the file, content-typed by extension (unknown → `application/octet-stream`), with `X-Content-Type-Options: nosniff` and `Access-Control-Allow-Origin: *`; 404 for a path that is not a file (a directory: the listing is what names what is in it). Streamed, so a file of any size is served: `Content-Length`, `Accept-Ranges: bytes` and an `ETag`; `Range: bytes=<first>-<last>` (one range) answers 206 with `Content-Range`, 416 past the end, and the whole file when `If-Range` names another `ETag` (a run's file that left for the archive bucket is read whole, with none of these). A step wrote it, so everything but `video/*` and `audio/*` also carries `Content-Security-Policy: sandbox`: opened in a browser it has no origin, and only `text/html` read by its file token runs script (`sandbox allow-scripts`) — a page an agent built runs, and the one thing in its URL is that token; read with the key, or through a host's gate, it runs none. A host that frames or proxies artifacts must keep these headers |
 | GET    | `/jobs?q=&workflow=&about=&limit=`                     | `{ jobs: [{ job, title?, createdBy?, actors?, createdAt?, usedAt, busy?, repos?, workflow?, runs, holds, spentUsd?, budget?, about? }], searchedSince?, actor? }` — `about` on a row: the graph nodes the job is linked to (§9.1, "Work about a node"), and `about=<ref_id>` lists only the jobs linked to that node, read off its index and never every record; — `repos` the repositories its working copies are of, `host/owner/name`; — `workflow` is the one the job's newest TURN ran, `job` or `builder` (`JOB_WORKFLOWS`, `plans/builder-job.md` §2): what the job is, what `job/continue` launches next; — every job, newest-used first (`plans/job-index.md` §2), at most `limit`: the server reads records newest first and stops once it has `limit` (a filter reads further back to fill it, every record when nothing matches): `runs` and `holds` are counts, `busy` the run working in its directory now, `actors` everyone who launched a run under it (first seen first; `createdBy` is the head). `q` is the workflows' matcher (§2): every word must hit the title (the id, without one) or the title or summary of a current deliverable; with `limit`, the newest `limit` matches, title hits first. A search stops reading after 5 s (`JOB_SEARCH_BUDGET_MS`, src/job-index.ts) and answers with what it found: `searchedSince` is then the `usedAt` of the oldest job it read, and jobs used before it were not searched. `workflow` keeps the jobs with a recorded run of that workflow (a job from before its runs were recorded on it never matches). `mine=1` keeps the jobs whose `actors` include the request's actor — `actor` in the response is who the server took the request to be from (`resolveActor`); absent, `mine` lists nothing |
@@ -531,6 +532,57 @@ first and by step path within a run:
   reworded later still shows the text its check tested.
 - On a workspace without claims (the filesystem backend, `STRUT_CLAIMS=0`)
   the response is `{ "enabled": false, "evidence": [] }`.
+
+### 5.4a Samples (`SampleRow`, `src/trials.ts`)
+
+The same runs as rows a training loop reads (`specs/EVAL_SPEC.md` §9): one
+per run a check judged, newest first, with what ran it, every claim's
+verdict, its time and cost, and the runs of its work. `GET
+/workflows/:name/samples` needs the admin (full-scope) key always: with
+`transcripts=1` it is everything the model saw.
+
+```json
+{
+  "enabled": true,
+  "workflow": "job",
+  "samples": [
+    {
+      "run": "1798420547164",
+      "workflow": "job",
+      "status": "success",
+      "branch": "haiku",
+      "case": { "id": "…", "workflow": "job", "input": { "prompt": "…", "kind": "Workflow Builder" }, "start": { "packages": [] } },
+      "trial": true,
+      "at": 1798420690,
+      "ms": 141022,
+      "cost": 0.041,
+      "verdicts": [
+        { "claim": "…", "text": "The app it builds keeps what a person saved", "check": "…", "supports": true, "content": "Every step held." }
+      ],
+      "runs": [{ "workflow": "job", "runId": "1798420547164" }],
+      "transcripts": [
+        { "workflow": "job", "runId": "1798420547164", "step": "job/work", "messages": [{ "role": "system", "content": "…" }] }
+      ]
+    }
+  ],
+  "next": "1798420547164"
+}
+```
+
+- `limit` counts runs, as on §5.4 (default 50, 1–200; out of range is a
+  400), and `next` pages the same way. `branch` keeps one branch's runs
+  (`main`: those on none), so a page may hold fewer rows than `limit`:
+  follow `next` until it is absent.
+- `case` is the `TestCase` a trial ran (`trial: true`), whole while it is
+  still kept, else `{ id }`; a run nobody's trial started has neither.
+- `verdicts` holds one per claim a check judged the run on; an open
+  question is none. Sealed claims' are there with `includeSealed=true`.
+- `runs` is the work, its root first: every run the judged run caused
+  (src/work.ts). `transcripts` (with `transcripts=1`) is each agent turn
+  those runs recorded, by step path: the step's `messages` (§9), a fresh
+  sample's included.
+- `ms` and `cost` are the run's summary's `durationMs` and `totals.cost`.
+- 401 without the admin key, 403 with a key that is not full scope.
 
 ### 5.5 A job's claims (`LedgerClaim`, `src/ledger.ts`; `plans/job-claims.md`)
 
@@ -865,7 +917,8 @@ take it from strut's admin page or a step of a workflow `sealed: true` (a
 harness), and a `claims:` block only in such a workflow's own YAML — never from
 an agent's tool call, a trial's run, an ordinary workflow, a package's files or
 the meta surface's tools. The same callers read them: `GET /claims`,
-`GET /workflows/:name/evidence`, `GET /branches/:name/compare` and
+`GET /workflows/:name/evidence`, `GET /workflows/:name/samples`, `GET
+/branches/:name/compare` and
 `POST /nodes/:type/:name/verify` with `?includeSealed=true` and a full-scope key,
 and `knowledge/{checks,compare,claims}` and `node/verify` for the admin page or a
 sealed harness; every other caller's answer leaves them out (a verify still runs

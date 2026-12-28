@@ -272,6 +272,13 @@ grant's spend is outside the run's own cap. Tests: `src/mothership.test.ts`
   built-in's calls off the gateway. A value that does not parse is
   ignored whole with a warning, as `STRUT_MODELS` is, and every other
   provider keeps working.
+  A record with `nameRun: true` (strut's field, kept beside aieo's by
+  `namingRun`) names the run on each call a step makes: `x-strut-run` (the
+  run id) and `x-strut-step` (the step's event path), on that call's copy
+  of the record (`runHeaders`). A trainer's proxy joins the tokens it served
+  to the run's verdicts that way (specs/EVAL_SPEC.md §9, `GET
+  /workflows/:name/samples`). Off by default, and never on a built-in
+  provider, so calls through the Mothership and the gateway are unchanged.
 
 - **`image` core step** (`src/steps/core/image.ts`, specs/SPEC.md §4.1.6a).
   ONE image from a prompt with any image model, through the AI SDK's

@@ -49,7 +49,7 @@ import type { RunResult, RunTrial, StepContext } from "./core.js";
 import { bootEnv } from "./env.js";
 import type { GraphBackend } from "./graph/backend.js";
 import { cutSql, graphCutOf } from "./graph/cut.js";
-import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, canonicalParams, subjectName, testCaseId, type ConceptVersionScope, type EvidenceRow, type SubjectRef } from "./graph/claims.js";
+import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, canonicalParams, subjectName, testCaseId, type ConceptVersionScope, type EvidenceRow, type SubjectRef, type TestCaseRow } from "./graph/claims.js";
 import { conceptVersionOf, readConceptTreeVersion, readConceptVersion } from "./graph/concept-version.js";
 import { BRANCH_NAMESPACE_PREFIX } from "./graph/search.js";
 import { budgetSpentMessage, jobRoot, readJobRecord, trialJobId, type JobBudget } from "./jobs.js";
@@ -60,6 +60,7 @@ import { pathInside } from "./links.js";
 import { isAdminPage, sealedCaller } from "./sealed.js";
 import { listProposals, proposalsRoot, type Proposal } from "./proposals.js";
 import type { RunStore } from "./store.js";
+import { membersOf, type RunRef } from "./work.js";
 
 const CONCEPT = "Concept";
 const PARENT_OF = "PARENT_OF";
@@ -106,6 +107,35 @@ export interface Sample {
 /** A case as a claim lists it: the `TestCase`'s id, the workflow and its input. */
 export interface TestCase extends Case {
   id: string;
+}
+
+/** One run the checks judged, as a training loop reads it
+ *  (specs/EVAL_SPEC.md §9): what ran, on which branch, from which case,
+ *  every claim's verdict, its time and cost, the runs of its work, and,
+ *  when asked, each agent turn those runs recorded. A trainer's reward is
+ *  its own function of `verdicts`; strut holds none. */
+export interface SampleRow {
+  /** The run judged: its work's root. */
+  run: string;
+  workflow: string;
+  status?: string;
+  /** The branch it ran on; absent: main. */
+  branch?: string;
+  /** A trial's: the case it ran, whole while the case is still kept, else its id. */
+  case?: TestCase | { id: string };
+  trial?: true;
+  /** Its newest verdict, epoch seconds. */
+  at?: number;
+  /** How long it took (ms) and what its model calls cost ($), from its summary. */
+  ms?: number;
+  cost?: number;
+  /** One per claim a check judged it on (an open question is none). */
+  verdicts: Array<{ claim: string; text: string; check: string; supports: boolean; content?: string }>;
+  /** Every run of its work, the root first (src/work.ts). */
+  runs: RunRef[];
+  /** Each agent turn those runs recorded (`step.end.messages`: the system
+   *  prompt, the task and every message after), with `transcripts`. */
+  transcripts?: Array<RunRef & { step: string; messages: unknown[] }>;
 }
 
 /** A claim on the page as its keeper reads it (its status, who wrote it:
@@ -320,6 +350,13 @@ export interface TrialsCapability {
   use(input: { test: string; by?: string; proposer?: Proposal["by"] }): Promise<{ ok: true; landed?: true; proposed?: ProposedCheckout; proposals?: ProposedCheckout[] } | Fail>;
   /** A trial run's message, reply, and retained artifact files (if any); null when the run was no trial. */
   sample(input: { workflow: string; run: string }): Promise<{ status: string; input: unknown; output?: unknown; error?: string; files?: string[] } | null>;
+  /** The runs of `workflow` the checks judged, newest first, a row each
+   *  (`SampleRow`): `limit` runs a page (1–200, default 50; `next` pages past
+   *  the last), only those on `branch` (`main`: on none) when given, sealed
+   *  claims' verdicts with `includeSealed`, each agent turn with
+   *  `transcripts`. A page may hold fewer rows than `limit` when `branch`
+   *  leaves some out: follow `next` until there is none. */
+  samples(workflow: string, opts?: { before?: string; limit?: number; branch?: string; includeSealed?: boolean; transcripts?: boolean }): Promise<{ samples: SampleRow[]; next?: string }>;
   /** The claims and cases a seeded Concept's file carries, recorded, so the Concept's checks match its file: a sentence
    *  the file no longer carries is retired, when `speaker` wrote it (never a person's or the dream's); a new one is
    *  written with the checks it names, or the standard check; cases are only added. `speaker` is strut for its own
@@ -676,8 +713,9 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
 
   /** The cases a claim is tested by, first written first, with their `TESTS` edges. */
   const linkedTo = (claim: string) => reader.testCasesFor(claim, { includeSealed: true });
-  const casesOf = async (claim: string): Promise<TestCase[]> =>
-    (await linkedTo(claim)).map(({ id, workflow, input, params, cut, pages, read, start }) => ({ id, workflow, input, ...(params ? { params } : {}), ...(cut ? { cut } : {}), ...(pages ? { pages } : {}), ...(read ? { read } : {}), ...(start ? { start } : {}) }));
+  const caseOfRow = ({ id, workflow, input, params, cut, pages, read, start }: Omit<TestCaseRow, "edge_ref_id">): TestCase =>
+    ({ id, workflow, input, ...(params ? { params } : {}), ...(cut ? { cut } : {}), ...(pages ? { pages } : {}), ...(read ? { read } : {}), ...(start ? { start } : {}) });
+  const casesOf = async (claim: string): Promise<TestCase[]> => (await linkedTo(claim)).map(caseOfRow);
   const caseNode = (c: Case) => {
     const p = canonicalParams(c.params);
     return {
@@ -2218,6 +2256,59 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         ...(s.error?.message ? { error: s.error.message } : {}),
         ...(files.length ? { files } : {}),
       };
+    },
+
+    async samples(workflow, o = {}) {
+      const limit = Math.max(1, Math.min(200, Math.trunc(o.limit ?? 50)));
+      const rows = await reader.evidenceForRuns(workflow, { ...(o.before ? { before: o.before } : {}), limit, ...(o.includeSealed ? { includeSealed: true } : {}) });
+      // The page is `limit` runs with any verdict, newest first: the last
+      // row's run is where the next page starts.
+      const paged = new Set(rows.map((e) => e.source?.run_id).filter(Boolean));
+      const next = paged.size === limit ? rows.at(-1)?.source?.run_id : undefined;
+      const byRun = new Map<string, Omit<SampleRow, "run" | "workflow" | "runs"> & { caseId?: string }>();
+      for (const e of rows) {
+        const s = sampleOf(e);
+        if (!s) continue;
+        const r = byRun.get(s.run) ?? { verdicts: [] };
+        r.verdicts.push({ claim: e.claim_id, text: e.claim_text, check: e.check_id!, supports: s.supports, ...(s.content ? { content: s.content } : {}) });
+        if (s.at !== undefined && (r.at === undefined || s.at > r.at)) r.at = s.at;
+        r.caseId ??= s.case;
+        r.branch ??= s.branch;
+        if (s.trial) r.trial = true;
+        byRun.set(s.run, r);
+      }
+      const kept = [...byRun].filter(([, r]) => !o.branch || (o.branch === "main" ? !r.branch : r.branch === o.branch));
+      const cases = await reader.testCasesByIds(kept.map(([, r]) => r.caseId).filter((id): id is string => !!id));
+      const samples: SampleRow[] = [];
+      for (const [run, { caseId, ...r }] of kept) {
+        const summary = await deps.store.getRunSummary(workflow, run).catch(() => null);
+        const runs = await membersOf(deps.dataDir, { workflow, runId: run });
+        const known = caseId ? cases.get(caseId) : undefined;
+        const row: SampleRow = {
+          run,
+          workflow,
+          ...(summary?.status ? { status: summary.status } : {}),
+          ...((r.branch ?? summary?.branch) ? { branch: r.branch ?? summary!.branch! } : {}),
+          ...(caseId ? { case: known ? caseOfRow(known) : { id: caseId } } : {}),
+          ...(r.trial ? { trial: true as const } : {}),
+          ...(r.at !== undefined ? { at: r.at } : {}),
+          ...(typeof summary?.durationMs === "number" ? { ms: summary.durationMs } : {}),
+          ...(summary ? { cost: summary.totals?.cost ?? 0 } : {}),
+          verdicts: r.verdicts,
+          runs,
+        };
+        if (o.transcripts && deps.store.getRunEvents) {
+          row.transcripts = [];
+          for (const m of runs) {
+            for (const e of await deps.store.getRunEvents(m.workflow, m.runId).catch(() => [])) {
+              const messages = (e as { messages?: unknown }).messages;
+              if (e.type === "step.end" && Array.isArray(messages)) row.transcripts.push({ ...m, step: e.path, messages });
+            }
+          }
+        }
+        samples.push(row);
+      }
+      return { samples, ...(next ? { next } : {}) };
     },
 
     async seed(pages, speaker) {

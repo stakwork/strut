@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { pagesOver } from "./throwaway.js";
 import type { ConceptFilePage, ConceptFiles } from "./concept-seed.js";
+import { MODEL_SECRET } from "./journeys/recorded.js";
 
 describe("a branch's pages over the ones strut ships", () => {
   const job: ConceptFilePage = { ref_id: "file:Job.md", name: "Job", attributes: { description: "What a job is" }, docs: "Shipped wording.", parents: [], children: [{ ref_id: "file:App.md", name: "App" }] };
@@ -14,5 +15,12 @@ describe("a branch's pages over the ones strut ships", () => {
     assert.deepEqual(await over.get("brand new"), { ref_id: "file:branch/brandnew", name: "Brand New", attributes: {}, docs: "Only here.", parents: [], children: [] });
     assert.equal(await over.get("Nowhere"), undefined);
     assert.equal((await pagesOver(shipped, []).get("Job"))?.docs, "Shipped wording.");
+  });
+});
+
+describe("what a throwaway strut's model calls may read", () => {
+  it("model keys, the default model and the host's provider records; nothing else", () => {
+    for (const name of ["ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "STRUT_LLM_MODEL", "STRUT_PROVIDERS"]) assert.ok(MODEL_SECRET.test(name), name);
+    for (const name of ["STRUT_API_KEY", "GITHUB_TOKEN", "STRUT_PROVIDERS_X", "X_STRUT_PROVIDERS"]) assert.ok(!MODEL_SECRET.test(name), name);
   });
 });

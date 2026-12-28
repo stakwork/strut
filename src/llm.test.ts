@@ -8,6 +8,7 @@ import { MemorySecretStore } from "./secret-store.js";
 import { zodToFields } from "./ai/schemaHelpers.js";
 import agent, { streamError } from "./steps/core/agent.js";
 import llm from "./steps/core/llm.js";
+import type { StepContext } from "./core.js";
 
 /**
  * The strut glue over aieo's resolver. OFFLINE: aieo's getModel only
@@ -124,6 +125,38 @@ describe("llm: model resolution through the secrets boundary", () => {
     assert.equal(r.maxOutputTokens, 12_288);
     assert.deepEqual(asked, [], "the person's own provider is not the gateway's to bill");
     assert.deepEqual(await modelProvider("mistral/x", undefined, secrets), { provider: "mistral", gatewayOnly: false });
+  });
+
+  it("a record with nameRun names the run and the step on each call a step makes; others, and calls with no run, send nothing", async () => {
+    const { createServer } = await import("node:http");
+    const seen: Array<{ run?: string; step?: string }> = [];
+    const server = createServer((req, res) => {
+      seen.push({ run: req.headers["x-strut-run"] as string | undefined, step: req.headers["x-strut-step"] as string | undefined });
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "recorded", type: "invalid_request_error" } }));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
+    try {
+      const { generateText } = await import("ai");
+      const secrets = await withStore({
+        STRUT_PROVIDERS: JSON.stringify([
+          { id: "trainer", apiStyle: "openai", baseUrl, apiKey: "k", nameRun: true },
+          { id: "plain", apiStyle: "openai", baseUrl, apiKey: "k" },
+        ]),
+      });
+      const ctx = { runId: "1798420547164", path: "job/work" } as unknown as StepContext<unknown>;
+      const call = async (model: string, c?: StepContext<unknown>) => {
+        const r = await resolveModel({ model, secrets, ...(c ? { ctx: c } : {}) });
+        await assert.rejects(() => generateText({ model: r.model, prompt: "hi", maxRetries: 0 }), /recorded/);
+      };
+      await call("trainer/policy", ctx);
+      await call("trainer/policy");
+      await call("plain/policy", ctx);
+      assert.deepEqual(seen, [{ run: "1798420547164", step: "job/work" }, { run: undefined, step: undefined }, { run: undefined, step: undefined }]);
+    } finally {
+      server.close();
+    }
   });
 
   it("a STRUT_PROVIDERS that does not parse is ignored with a warning: every other provider keeps working", async (t) => {

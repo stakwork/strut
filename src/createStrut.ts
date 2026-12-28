@@ -5420,8 +5420,14 @@ export async function createStrut<TServices = unknown>(
   });
 
   // The Claims panel's HTTP door (plans/claims.md §2 "UI", §4.2). Before
-  // the `/:version` catch-all below: it serves `/workflows/:name/evidence`.
-  claimsRoutes(app, { claims: claimsAuthoring, verifier, isAdmin: async (c) => carriesApiKey(c) && (await scopeOf(c)) === "full" });
+  // the `/:version` catch-all below: it serves `/workflows/:name/evidence`
+  // and `/workflows/:name/samples`.
+  claimsRoutes(app, {
+    claims: claimsAuthoring,
+    verifier,
+    trials: ((services as Record<string, unknown>)["trials"] as TrialsCapability | undefined) ?? null,
+    isAdmin: async (c) => carriesApiKey(c) && (await scopeOf(c)) === "full",
+  });
 
   app.get("/workflows/:name/:version", async (c) => {
     const { name, version } = c.req.param();
