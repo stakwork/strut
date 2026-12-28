@@ -1,26 +1,16 @@
 // Tinted link object block for web URLs in chat messages (mirroring Peel's
-// LinkObjectBlock): favicon (with globe fallback), honest hostname, shortened
-// page title or path, copy link button, open-in-sidebar button, and open-in-tab
-// button.
+// LinkObjectBlock): globe, honest hostname, the link's label or its shortened
+// path, copy link button, open-in-sidebar button, and open-in-tab button.
+// Drawn from the link alone: a model wrote the address, so nothing asks its
+// site for a title or an icon before the person clicks.
 import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, Check, Copy, Globe, PanelRight } from "lucide-react";
-import { useHost, useStrutClient } from "@strut/kit";
+import { useHost } from "@strut/kit";
 import { displayHost, fallbackPath, shortenedTitle, sidebarLinkHref } from "../lib/link-metadata";
 import { copyText } from "./bits";
 
-interface LinkPreviewResult {
-  url: string;
-  host: string;
-  title: string | null;
-  description: string | null;
-  favicon: string | null;
-  frameable: boolean;
-}
-
 export function LinkObjectBlock({ url, customLabel }: { url: URL; customLabel?: string | null }) {
   const host = useHost();
-  const client = useStrutClient();
   const href = url.href;
   const hostname = displayHost(url);
   const [copied, setCopied] = useState(false);
@@ -29,25 +19,7 @@ export function LinkObjectBlock({ url, customLabel }: { url: URL; customLabel?: 
     setCopied(false);
   }, [href]);
 
-  const { data } = useQuery({
-    queryKey: ["jamie", "link-preview", href] as const,
-    queryFn: async (): Promise<LinkPreviewResult | null> => {
-      try {
-        return await client.run<LinkPreviewResult>("http/link-preview", { url: href });
-      } catch {
-        return null;
-      }
-    },
-    staleTime: Infinity,
-    gcTime: 30 * 60 * 1000,
-    retry: false,
-    refetchOnWindowFocus: false,
-  });
-
-  const rawTitle = customLabel || data?.title || fallbackPath(url);
-  const shownTitle = rawTitle ? shortenedTitle(rawTitle, 44) : null;
-  const isFallbackPath = !customLabel && !data?.title && !!shownTitle;
-  const favicon = data?.favicon && data.favicon.startsWith("data:image/") ? data.favicon : null;
+  const shownTitle = customLabel ? shortenedTitle(customLabel, 44) : fallbackPath(url);
   const tooltip = shownTitle ? `${hostname} — ${shownTitle}` : hostname;
 
   const openSidebar = () => {
@@ -75,20 +47,12 @@ export function LinkObjectBlock({ url, customLabel }: { url: URL; customLabel?: 
         aria-label={`Open ${hostname} in sidebar`}
         onClick={openSidebar}
       >
-        {favicon ? (
-          <img
-            src={favicon}
-            alt=""
-            className="size-3.5 shrink-0 rounded-[3px] object-contain"
-          />
-        ) : (
-          <Globe className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        )}
+        <Globe className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <span className="jamie-link-block-host">{hostname}</span>
         {shownTitle && (
           <>
             <span className="text-muted-foreground/60" aria-hidden>·</span>
-            <span className={isFallbackPath ? "jamie-link-block-title is-fallback" : "jamie-link-block-title"}>
+            <span className={customLabel ? "jamie-link-block-title" : "jamie-link-block-title is-fallback"}>
               {shownTitle}
             </span>
           </>

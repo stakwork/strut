@@ -20,6 +20,7 @@ import type { StepRegistry } from "../core.js";
 import type { KitLocation } from "./kit.js";
 import { STEP_RUN_TOOL, buildAppTools } from "./tools.js";
 import { JAMIE_APP, JAMIE_DIR, RETIRED_APP, seedJamieApp } from "./jamie-seed.js";
+import { readManifest } from "./manifest.js";
 import { VIEWS_APP } from "./views-seed.js";
 import modelsStep from "../steps/lib/llm/models.js";
 import verifyStep from "../steps/lib/job/verify.js";
@@ -2985,5 +2986,13 @@ describe("link-metadata: web URL cards in chat messages", () => {
     assert.equal(isRawUrlLabel("github.com/stakwork/strut", "https://github.com/stakwork/strut"), true);
     assert.equal(isRawUrlLabel("Job Concept", "https://github.com/stakwork/strut/blob/main/src/concepts/Job.md"), false);
     assert.equal(sidebarLinkHref("https://example.com/a?b=1"), "?url=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1");
+  });
+
+  it("a link in a reply asks nothing of its site until it is clicked", async () => {
+    const read = await readManifest(JAMIE_DIR);
+    assert.ok(read.ok);
+    assert.deepEqual(read.manifest.grants.steps.filter((s) => /^(http\/|\*)/.test(s)), [], "no step that fetches an address the page names");
+    const block = await readFile(join(JAMIE_DIR, "src", "components", "LinkObjectBlock.tsx"), "utf-8");
+    assert.doesNotMatch(block, /useQuery|useStrutClient|useStep|fetch\(|<img/, "drawn from the link alone");
   });
 });
