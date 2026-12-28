@@ -553,7 +553,7 @@ describe("the orchestrator, end to end", () => {
     assert.equal(first.output.session.id, session);
     assert.ok(lastUser(seen.orch[0]).includes("Thu 16 Oct 14:02, Europe/London. When is Kate's birthday?"), "the host's line heads the prompt; no peers, no list");
     const system = JSON.stringify(seen.orch[0].system);
-    assert.ok(system.includes("Start a JOB"), "strut's prompt");
+    assert.ok(system.includes("# Starting & Routing Jobs"), "strut's prompt");
     assert.ok(system.includes("HOSTSECTION"), "the host's section after it");
     const tools = seen.orch[0].tools.map((t: any) => t.name);
     assert.ok(tools.includes("job_start") && tools.includes("job_continue"), tools.join(","));
