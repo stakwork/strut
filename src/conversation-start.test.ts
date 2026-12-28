@@ -216,7 +216,7 @@ describe("conversation/start: a package starts a chat with the assistant", () =>
     assert.equal(call.input.text, "On it.");
     assert.deepEqual(call.input.start, { brief: "Bake a pod for stakwork: with the seed data", title: "Set up stakwork", kind: "Pod Setup" });
     assert.ok(JSON.stringify(wakeCall.messages[2]).includes("tool_result"), "its result, as a model's call has");
-    assert.match(JSON.stringify(wakeCall.system), /person's assistant/, "the system prompt the prepared turn froze is the orchestrator's own");
+    assert.match(JSON.stringify(wakeCall.system), /user's assistant/, "the system prompt the prepared turn froze is the orchestrator's own");
   });
 
   it("the package's words cannot close the markers they sit between", async () => {

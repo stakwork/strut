@@ -49,7 +49,7 @@ const toolUse = (id: string, name: string, input: unknown) =>
   sse({ type: "message_stop" });
 
 /** The line of the rules the stand-in model answers by. */
-const REACH = "What a job can do, you can do.";
+const REACH = "When asked what you can do, answer based on full job capabilities";
 const POLITE = "The reply is polite";
 
 for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.name}`, { skip: tb.skip }, () => {
