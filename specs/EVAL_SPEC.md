@@ -26,10 +26,10 @@ rule every change here is held to.
 | **Claim** | A sentence about a subject (a step, a workflow, a Concept, an app, a node, a job), with one or more checks. Its status (supported, refuted, stale, unknown) is computed on read from its evidence, never stored | built |
 | **Check** | Any step or workflow that judges work and answers supports or refutes. Its policy (`always`, `on_change`, `sample`, `manual`) says when it fires. A journey is one kind of check (`app/journey`) | built |
 | **Evidence** | One verdict: about one version of one subject, from one run, observed by code or asserted by a model or a person | built |
-| **Case** | What to run: a workflow, its input, optional `params`, and what it starts from | built, except what it starts from (§3) |
-| **Branch** | A candidate: the Concept pages and the `params` that differ from main | built for pages; `params` to build (§4) |
-| **Trial** | Run cases on a branch `n` times; every claim a case tests judges each sample | built for claims on Concepts (§5) |
-| **Compare** | The verdicts on two branches, with each side's pass rate and a p-value | built as a test of page changes (§5) |
+| **Case** | What to run: a workflow, its input, optional `params`, and what it starts from | built |
+| **Branch** | A candidate: the Concept pages and the `params` that differ from main | built |
+| **Trial** | Run cases on a branch `n` times; every claim a case tests judges each sample | built |
+| **Compare** | The verdicts on two branches, with each side's pass rate and a p-value | built |
 
 There are no other nouns. A dataset is a claim's cases. A rubric is its
 claims. A grader is a check. A benchmark run is a trial.
@@ -64,7 +64,7 @@ Where a sample runs:
 - **Here** (the default). In this strut. A case whose workflow is a job's
   (`job`, `builder`) runs as a job of its own, closed once it is judged,
   with its deliverables kept.
-- **Fresh** (to build). A case with `start: { packages: [...] }` runs in
+- **Fresh**. A case with `start: { packages: [...] }` runs in
   a throwaway strut holding those packages, and its checks run there too.
   The verdicts come home and the strut is dropped. This is the throwaway
   strut journeys already play in (`src/journeys/copy.ts`), moved out of
@@ -83,7 +83,7 @@ nowhere else. The rest of the graph is the live one. Every run it starts
 is on the same branch, a conversation stays on the branch its first turn
 ran on, and a branch never crosses to another strut.
 
-**Params** (to build). A branch may also hold overrides of workflows'
+**Params**. A branch may also hold overrides of workflows'
 `params`, keyed by workflow name, applied to every run on it as that
 run's `paramOverrides` (docs/engine.md). For example `{ builder: {
 model: "tinker/inkling-2-small" } }` makes a branch whose only
@@ -98,8 +98,7 @@ measured as itself, or work that runs in a fresh strut (§3).
 
 **Verdicts count where they were made.** A branch's evidence counts on
 that branch, and main's on main, so a bad sample on a branch never
-changes main's status. Built for claims on Concepts; to build for every
-claim.
+changes main's status.
 
 ---
 
@@ -108,8 +107,7 @@ claim.
 **A trial** (`knowledge/trial`) runs each of a claim's cases `n` times.
 At most 20 samples a case and 20 cases a claim, or 100 of each on a job
 with budget left. Each sample records its verdicts, how long it took and
-what its model calls cost. Today a trial takes only a claim on a
-Concept; to build: any claim a case tests.
+what its model calls cost. It takes any claim a case tests.
 
 **A compare** is a test today (`knowledge/test`): main against a branch
 made for the change (`test-<id>`). The claims' cases run `n` times on
@@ -117,9 +115,9 @@ the change (those whose runs read a changed page, and every case written
 by hand), and main is topped up to as many. Each side's count
 carries a one-sided 95% Clopper–Pearson lower bound, and the two sides a
 two-sided Fisher exact p. `knowledge/use` lands the winner on main, as a
-proposal where a page comes from git. Today the change is page text; to
-build: a compare of any two branches, so a change of `params` (a model)
-is tested like a change of pages.
+proposal where a page comes from git. Any two branches compare the same
+way (`GET /branches/:name/compare?against=`), so a change of `params` (a
+model) is tested like a change of pages.
 
 ---
 
@@ -131,7 +129,7 @@ by a person on an admin page or by a sealed workflow (`src/sealed.ts`).
 A run's log names only the open claims that judge it, and a job that
 works on evals has raw graph queries turned off.
 
-**Hidden journeys** (to build). A journey check plays files in the app's
+**Hidden journeys**. A journey check plays files in the app's
 own `journeys/`, which the model under test can read. A sealed claim's
 journey check takes the journey in its config instead.
 
@@ -170,13 +168,13 @@ needs no training code for it:
   model.
 - A rollout is a trial sample. Its reward is the trainer's function of
   that sample's verdicts.
-- **Export** (to build): a trial's samples as rows (run, branch, case,
+- **Export** (`GET /workflows/:name/samples`): a trial's samples as rows (run, branch, case,
   each claim's verdict, time, cost, transcript), read by the trainer.
 - **Exact tokens.** Strut's own agent loop calls an OpenAI-compatible
   proxy the trainer runs over its sampler, which keeps the tokens it
   sampled and their probabilities. What is trained is then what is
-  served: the same loop, tools and pages. (To build:) a provider record
-  (`STRUT_PROVIDERS`) may ask that each model call name its run, so the
+  served: the same loop, tools and pages. A provider record
+  (`STRUT_PROVIDERS`, `nameRun: true`) may ask that each model call name its run, so the
   proxy joins tokens to verdicts. Off by default, so calls through the
   Mothership and the gateway do not change.
 
