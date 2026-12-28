@@ -608,7 +608,8 @@ export interface ClaimStatusInput {
   activeVersion: string | null;
   /** A status is read where its verdicts were made (specs/EVAL_SPEC.md
    *  §4): main (absent) counts only evidence whose source ran on main, a
-   *  branch only its own (`SourceContext.branch`), whatever the subject. */
+   *  branch only its own (`SourceContext.branch`), for a Concept, a
+   *  workflow or a step (`PER_BRANCH`). The other kinds ignore it. */
   branch?: string;
   /** On a branch: when it was made, epoch ms. Evidence whose source run
    *  started before (run ids are ms start times) is an earlier branch's of
@@ -620,6 +621,12 @@ export interface ClaimStatusInput {
 }
 
 const NO_CHECK = "";
+
+/** The subjects whose status is read per branch: what a run does (a page it
+ *  reads, a workflow or a step it runs), which a branch's pages and params
+ *  change. A job, an app and a node are things that exist, each its own,
+ *  counted wherever it was judged. */
+const PER_BRANCH: ReadonlySet<SubjectRef["kind"]> = new Set(["concept", "workflow", "step"]);
 
 /** The Concept branch an evidence's source run was on; undefined: main. */
 export function evidenceBranch(e: Pick<EvidenceRow, "source">): string | undefined {
@@ -688,7 +695,7 @@ export function newestFirst(a: EvidenceRow, b: EvidenceRow): number {
  * §4): only the evidence of works run where it is read counts — main's on
  * main, a branch's on that branch (`evidenceOn`) — and a Concept's active
  * version is that side's page. One bad trial on a branch never marks main's
- * claim refuted, whatever the claim is about.
+ * claim refuted, on a page, a workflow or a step (`PER_BRANCH`).
  */
 export function claimStatus(input: ClaimStatusInput): ClaimStatus {
   const { subject, activeVersion } = input;
@@ -750,7 +757,7 @@ function measured(input: ClaimStatusInput): { active: Set<string>; mine: Evidenc
       e.claim_id === claim.id &&
       isVersionOf(e.about, subject) &&
       (e.check_id === undefined || active.has(e.check_id)) &&
-      evidenceOn(e, input),
+      (!PER_BRANCH.has(subject.kind) || evidenceOn(e, input)),
   );
   const counted = mine.filter((e) => e.evidence_status === "collected" && typeof e.strength === "number" && e.strength !== 0);
   return { active, mine, counted };
@@ -1201,7 +1208,7 @@ export class ClaimsReader {
     } else if (subject.kind === "node" && opts.side) {
       match += `, (e)-[hs:\`${CLAIM_EDGES.HAS_SOURCE}\`]->(src)`;
       where.push(d.edgeLive("hs"), `hs.context CONTAINS '"version":'`);
-    } else if (opts.side) {
+    } else if ((subject.kind === "workflow" || subject.kind === "step") && opts.side) {
       // A workflow's or a step's side (a compare of two branches): the
       // verdicts of runs on it, as a Concept's are read.
       match += `, (e)-[hs:\`${CLAIM_EDGES.HAS_SOURCE}\`]->(src)`;

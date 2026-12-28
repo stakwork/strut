@@ -678,13 +678,17 @@ for any other scope, and a 404 on a strut with no graph workspace.
 | Method | Path               | Body | Response |
 | ------ | ------------------ | ---- | -------- |
 | GET    | `/branches`        | — | 200 `{ branches: ConceptBranch[] }`, by name |
-| POST   | `/branches`        | `{ name, from?: "main" \| "empty" }` | 201 `ConceptBranch` |
+| POST   | `/branches`        | `{ name, from?: "main" \| "empty", params?: { <workflow>: { <param>: value } } }` | 201 `ConceptBranch` |
 | DELETE | `/branches/:name`  | — | 200 `{ name, pages, kept? }` |
-| GET    | `/branches/:name/compare?concept=\|tree=&scope=node\|tree&works=&includeSealed=` | — | 200 `KnowledgeCompare` |
+| GET    | `/branches/:name/compare?against=&concept=\|tree=\|workflow=\|step=&scope=node\|tree&works=&includeSealed=` | — | 200 `KnowledgeCompare` |
 | POST   | `/branches/:name/merge` | `{ dryRun?: boolean }` | 200 `MergeResult` |
 
 `ConceptBranch` is `{ name, namespace, createdAt, createdBy?, from, pages,
-links, fork? }`: `from: "main"` (the default) copies every live Concept of the
+links, fork?, params? }`: `params` are overrides of workflows' `params`, by
+workflow name, set when it is made and fixed from then on; every run on the
+branch gets them under its own `paramOverrides` (a run's, and an entry
+run's `params`, win). Each names a workflow here and may narrow what it
+allows, never widen it (400 otherwise, the reason in `error`). `from: "main"` (the default) copies every live Concept of the
 graph's own namespace and the `PARENT_OF` edges among them — `pages` and
 `links` count them — and `"empty"` copies nothing. A copy carries the
 page's attributes and docs, never its source stamp (`unique_source_id`):
@@ -717,15 +721,20 @@ carries claims; `scope` (`node | tree`, default `node`) selects each
 Concept's own `version` vs the whole subtree's `treeVersion` — an eval's
 measure, which trial runs record; `works` (1–50, default 10) is the most works
 listed on each side of a claim; `includeSealed=true` (admin auth required)
-includes sealed Claims. `KnowledgeCompare` is `{ branch, concept?, tree?,
-scope, claims, totals, cases, suite }`. Each of `claims` is `{ concept, id,
+includes sealed Claims. `KnowledgeCompare` is `{ branch, against?, concept?, tree?,
+workflow?, step?, scope, claims, totals, cases, suite }`. Each of `claims` is `{ concept?, subject?, id,
 text, sealed?, changed, main, branch, outcome, p, shareDelta }`: `changed`
 when the branch's version differs from main's; `main` and `branch` are each
 `{ version?, status, supports, refutes, count: { passed, judged, low },
 works }` (`low` is the one-sided 95% Clopper–Pearson lower bound, `null`
 when `judged === 0`); `outcome` is `better | worse` only when two-sided
 Fisher exact `p < 0.05`, `same` when both sides are measured and `p >= 0.05`,
-`unmeasured` while a side has none. `totals` is `{ better, worse, same,
+`unmeasured` while a side has none. With `against=<branch>` the branch is
+read against that branch instead of main: each claim's `main` is that side,
+and the answer carries `against`. With `workflow=` or `step=` it reads that
+workflow's or step's claims (what a run does, the same version on both
+sides): each row carries `subject: { kind, name }` in place of `concept`.
+Every claim's status counts the verdicts of runs on its side alone. `totals` is `{ better, worse, same,
 unmeasured, main: { supports, refutes }, branch: { supports, refutes } }`.
 `cases` reports per-`TestCase` fractional `pass_rate` (`{ caseId, workflow,
 name?, main: { runs, passed, judged, mean_pass_rate }, branch: { … } }`)
