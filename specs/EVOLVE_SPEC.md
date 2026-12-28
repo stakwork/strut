@@ -3,8 +3,8 @@
 What a workflow can change about itself, and how each kind of change gets
 proposed, measured, and kept.
 
-Builds on `EVAL_SPEC.md` (the **measurement** substrate: run target → collect
-→ score → a number). This doc is the layer above it: **what varies** between
+Builds on `EVAL_SPEC.md` (the **measurement**: cases run on a branch, and
+claims judge every sample). This doc is the layer above it: **what varies** between
 one measured run and the next. The guiding idea:
 
 > A workflow's behavior is determined by three things: the **prompts** it
@@ -74,7 +74,7 @@ Every layer runs the same four beats. Only the artifact differs.
   a chat transcript instead of becoming an input.
 - **Propose** — an LLM (or plain code) reads the aggregate and emits a
   candidate. Must see the **aggregate across the dataset**, never one
-  example, or it overfits (EVAL_SPEC §4/§7 — the wrong-insight problem).
+  example, or it overfits (EVAL_SPEC §8 — the wrong-insight problem).
 - **Evaluate** — run the candidate through the harness. One number, plus the
   per-example detail the next proposal needs.
 - **Promote** — write the winner somewhere durable and diffable. Never leave
@@ -230,9 +230,9 @@ system python, which carries the pinned `docx-mcp` / `mcp<2.0.0` resolution.
 ## 5. Layer 3 — structure
 
 **Partial.** The candidate is the *shape* of the pipeline: new steps, new
-tools, new data sources, different wiring, different budgets. EVAL_SPEC §4
-already frames a structural variant as "just a new workflow version," which
-versioning captures and the eval scores. What's missing is the ability for a
+tools, new data sources, different wiring, different budgets. A structural
+variant is just a new workflow version, which versioning captures and a
+trial measures (EVAL_SPEC §4). What's missing is the ability for a
 workflow to author one **from inside a run**.
 
 ### 5.1 The gap (now closed)
@@ -241,8 +241,8 @@ workflow to author one **from inside a run**.
 tools — `create_step`, `edit_step`, `create_workflow`, `edit_workflow`,
 `run_workflow` — were bespoke AI SDK tools in `strut/src/ai/tools.ts`, bound to
 the workspace. They are not registry steps, so an in-workflow agent could not
-reach them. That's why EVAL_SPEC §7 says structural evolution "stays
-agent-interactive for now." §5.2 closes this.
+reach them. That's why structural evolution stayed agent-interactive. §5.2
+closes this.
 
 ### 5.2 The fix: `meta/*` steps — **built**
 

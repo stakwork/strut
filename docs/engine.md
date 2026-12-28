@@ -524,8 +524,17 @@ edited and run again in real sandboxes, as uid 1000).
   override. Subflows use their own `params`; the parent override does
   not propagate — a `subflow` step's own `params` config overrides the
   child's defaults for that call (a run's keyed `paramOverrides[child]`
-  still wins). This is what lets overnight experiments sweep 100
-  prompt variants as 100 **runs** (logged in `run.json`) rather than
+  still wins). **`paramOverrides`** (`POST /run { paramOverrides }`,
+  `RunOptions.paramOverrides`) are a run's overrides keyed by workflow
+  name, applied at every level of the run's tree, so a run reaches a
+  knob in a subflow two levels down where flat `params` reach only the
+  entry flow. For each flow its `params` defaults lose to
+  `paramOverrides[flow.name]`, which also beat a `subflow` step's own
+  `params`; only the entry run's own `params` beat them (runner.ts
+  `executeFlow`). A branch's `params` would be applied this way
+  (specs/EVAL_SPEC.md §4, not built). This is what lets overnight
+  experiments sweep 100 prompt variants as 100 **runs** (logged in
+  `run.json`) rather than
   100 workflow versions — promote a winner by editing the `params`
   default and publishing one new version.
 
@@ -688,7 +697,10 @@ edited and run again in real sandboxes, as uid 1000).
   newest page and keeps the older ones below it.
 
 - **Runs launch detached; viewing is reattach-by-tail** (the
-  background-job model, `EVAL_SPEC.md` §8). `POST /workflows/:name/run`
+  background-job model: a run that takes hours, such as a trial batch or
+  a chat turn, must outlive the request that started it, a closed
+  browser and a proxy timeout; chat turns use the same model,
+  src/chat-store.ts). `POST /workflows/:name/run`
   (and `/:version/run`) does **not** stream — it kicks off
   `runWorkflow` **without awaiting it in the request** (`launchDetached`
   in `createStrut.ts`) and returns `{ runId }` (202) immediately. The
@@ -706,7 +718,10 @@ edited and run again in real sandboxes, as uid 1000).
   RunResult. Because the append-only log is the ordered source of
   truth, the history→live join is **race-free** (read to EOF, follow
   from EOF — no sequence numbers, no dedupe), and **one code path
-  serves completed and in-flight runs**. Pass an `AbortSignal` (wired
+  serves completed and in-flight runs**. It survives a restart and needs
+  no process of its own; an in-memory pub/sub would be quicker to tell a
+  watcher, but is one process's and loses the live tail on a restart.
+  Pass an `AbortSignal` (wired
   to `stream.onAbort` on client disconnect) to stop the tail early.
   `?skip=N` (`TailOpts.skip`) leaves out the first N events — what the
   client already read from `GET …/events`, one gzipped response. SSE is
