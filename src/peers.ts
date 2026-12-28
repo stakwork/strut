@@ -45,7 +45,7 @@
 
 import { Agent, fetch as undiciFetch } from "undici";
 import { coerceJsonArg, type RunEvent, type RunResult } from "./core.js";
-import type { SecretStore } from "./secret-store.js";
+import { UnreadableSecretError, type SecretStore } from "./secret-store.js";
 
 /** The peers file, beside `secrets.json` under `dataDir`. */
 export const PEERS_FILE = "peers.json";
@@ -256,8 +256,15 @@ const personKey = (id: string, actor: string): string => `${peopleOf(id)}${hex(a
 
 /** A peer store over any `SecretStore` (one encrypted file, or memory). */
 export function peerStore(secrets: SecretStore): PeerStore {
+  /** A record stored under another `STRUT_SECRET_KEY` counts as not there:
+   *  its token is lost either way, and one such record must not fail the
+   *  list of all, which a host reads before it puts the record again. */
   const read = async (id: string): Promise<Peer | undefined> => {
-    const raw = await secrets.get(keyFor(id));
+    const raw = await secrets.get(keyFor(id)).catch((err) => {
+      if (!(err instanceof UnreadableSecretError)) throw err;
+      console.warn(`[strut] peer "${id}" was stored with another STRUT_SECRET_KEY; put it again`);
+      return undefined;
+    });
     if (!raw) return undefined;
     const v = JSON.parse(raw) as Omit<Peer, "id">;
     return { id, ...v };
