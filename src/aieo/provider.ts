@@ -185,7 +185,7 @@ type ModelId = string;
 export const MODELS: Record<Provider, Partial<Record<ModelName, ModelId>>> = {
   anthropic: {
     sonnet: "claude-sonnet-5-5",
-    opus: "claude-opus-5-5",
+    opus: "claude-opus-5-6",
     haiku: "claude-haiku-4-5",
   },
   google: {
@@ -666,8 +666,10 @@ export function getProviderForModel(modelName?: ModelName | string): Provider {
     // Full model IDs
     case "claude-sonnet-5-5":
     case "claude-sonnet-5":
+    case "claude-opus-5-6":
     case "claude-opus-5-5":
     case "claude-opus-5":
+    case "claude-fable-5-2":
     case "claude-opus-4-6":
     case "claude-haiku-4-5":
       return "anthropic";
@@ -1543,8 +1545,10 @@ const MODEL_CONTEXT_LIMITS: Record<string, number> = {
   // Anthropic — 1M is the default and the max on the 5-series; Haiku 4.5 is 200k.
   "claude-sonnet-5-5": 1_000_000,
   "claude-sonnet-5": 1_000_000,
+  "claude-opus-5-6": 1_000_000,
   "claude-opus-5-5": 1_000_000,
   "claude-opus-5": 1_000_000,
+  "claude-fable-5-2": 1_000_000,
   "claude-opus-4-6": 1_000_000,
   "claude-haiku-4-5": 200_000,
   // Google — Gemini's "1M" is 2^20.
@@ -1563,6 +1567,7 @@ const MODEL_CONTEXT_LIMITS: Record<string, number> = {
   // OpenRouter — values from the OpenRouter model catalog
   // (https://openrouter.ai/api/v1/models, context_length).
   "stealth/ox-alpha": 1_048_576,
+  "anthropic/claude-opus-5.6": 1_000_000,
   "anthropic/claude-opus-5.5": 1_000_000,
   "anthropic/claude-opus-5": 1_000_000,
   "anthropic/claude-sonnet-5.5": 1_000_000,
@@ -1981,13 +1986,13 @@ function anthropicSupportsAdaptiveThinking(modelName?: string): boolean {
   return major >= 5 || (major === 4 && minor >= 6);
 }
 
-// Anthropic models where thinking cannot be turned off (Opus 5.5, Sonnet 5.5,
+// Anthropic models where thinking cannot be turned off (Opus 5.5 and 5.6, Sonnet 5.5,
 // the Fable line): `{ type: "disabled" }` is rejected with a 400 at every
 // effort level.
 function anthropicRejectsDisabledThinking(modelName?: string): boolean {
   if (!modelName) return false;
   const m = modelName.toLowerCase();
-  return m.includes("opus-5-5") || m.includes("sonnet-5-5") || m.includes("fable");
+  return m.includes("opus-5-5") || m.includes("opus-5-6") || m.includes("sonnet-5-5") || m.includes("fable");
 }
 
 // The model id getModel() builds for this name: no name is the provider
