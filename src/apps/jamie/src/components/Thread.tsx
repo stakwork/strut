@@ -744,7 +744,7 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
                 pinnedRef.current = atBottom;
                 setPinned(atBottom);
               }}
-              className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4", isEmptyMode && "hidden")}
+              className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-4 pb-12", isEmptyMode && "hidden")}
               data-testid="thread"
             >
               <div ref={threadBody} className="mx-auto flex w-full max-w-3xl flex-col gap-3">
@@ -806,8 +806,9 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
               </div>
             </div>
 
-            <div ref={dockRef} className="jamie-composer-dock">
-              <div className="space-y-2">
+            <div className="jamie-composer-dock-wrap">
+              <div ref={dockRef} className="jamie-composer-dock">
+                <div className="space-y-2">
                 {rename.isError && <Notice tone="error">{errorText(rename.error)}</Notice>}
                 {stop.isError && <Notice tone="error">{errorText(stop.error)}</Notice>}
                 {refusal && <Notice tone={refusal.kind === "error" ? "error" : "warn"}>{refusal.text}</Notice>}
@@ -861,6 +862,7 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
                   />
                   </>
                 )}
+              </div>
               </div>
             </div>
 
