@@ -318,8 +318,9 @@ index. A change in this area updates this file, not AGENTS.md.
   `journeys/play`, `journeys/check`, through `resolveAppPath`), and a
   `docx/*` step reading another job's file by its link. Files brought back
   stay a day (`RESTORED_KEEP_MS`), then go again; so do files this process
-  opened (in memory), so what reads or writes after an open, outside the
-  lock, never finds the folder gone. A bucket that cannot give them
+  opened (in memory, forgotten when the last strut over the folder closes,
+  `src/folder-maps.ts`), so what reads or writes after an open, outside
+  the lock, never finds the folder gone. A bucket that cannot give them
   back fails the open with `job_files:` (the run ends in that error; the
   file route answers 503): a reader must not find the folder empty, nor a
   writer write where a later restore lands. A listing brings nothing back:
@@ -385,7 +386,9 @@ index. A change in this area updates this file, not AGENTS.md.
   cannot be called** (`plans/live-feeds.md`; `src/live-feed.ts`,
   `src/graph-writes.ts`). A host hears a job on its `jobCallback`; an app's
   page can open no connection and has none. So every `job.update` is also
-  KEPT (per job, the newest state of each thing, in memory) and read with a
+  KEPT (per job, the newest state of each thing, in memory: at most 1 000
+  jobs' feeds, one untouched for an hour let go, and a closed strut's at
+  once, `src/folder-maps.ts`) and read with a
   cursor that may WAIT — `job/updates` / `GET /jobs/:id/updates`, kit
   `useJobUpdates` — and every graph write a run makes through strut's
   writers is HEARD: `bindGraph` wraps the run's `services.graph` writers,
