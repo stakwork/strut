@@ -360,7 +360,7 @@ describe("concept files (pure)", () => {
       assert.ok(page.docs?.trim(), name);
     }
     // The rules themselves stay one page every turn reads in full: these are listed after them, name + description.
-    assert.match((await read("Orchestrator.md")).docs!, /Those are listed right after these rules; when one applies, open it and\s+follow it\./);
+    assert.match((await read("Orchestrator.md")).docs!, /listed immediately after these rules\. On every turn, when one applies according to its description, open that Concept \(`graph\/graph-get`\) and follow it\./);
   });
 
   it("ships Dream as a root with a page per kind of source under it: the dream's rules, general, none of them naming a kind of task", async () => {
@@ -538,12 +538,12 @@ describe("concept files (pure)", () => {
     assert.ok(out.text.includes('graph_graph_get({ node_type: "Concept", name: "<name>"'), "opened with the same tool");
     assert.equal(accessedNodesOf(out)?.length ?? 0, 0, "no node was read");
     const rules = await run({ name: "Orchestrator", frame: false, max: 20000 });
-    assert.match(rules.text, /^You are a person's assistant, in one long conversation with them\./, "an agent's rules, as they are");
+    assert.match(rules.text, /^# Role & Persona\nYou are the user's assistant in one continuous conversation\./, "an agent's rules, as they are");
     // A brief carries the person's words, not a design of the assistant's: asked to make book status
     // "generic", Jamie wrote a plan job a spec of its own (a lifecycle each type configures, pay holds,
     // idle hints, a migration), and the plan and the PR built all of it (2026-11-25, strut#906).
-    assert.match(rules.text, /the request in full, in the\s+person's words/);
-    assert.match(rules.text, /What they did not ask for stays out/);
+    assert.match(rules.text, /The user's full request in their own words/);
+    assert.match(rules.text, /Leave out anything the user did not ask for\./);
     assert.deepEqual(await run({ name: "Nope" }), { text: "" }, "a name strut does not ship: nothing, and no connection attempt");
     assert.deepEqual(await run({ name: "Job" }, {}), { text: "" }, "no files either: nothing");
   });
@@ -1295,9 +1295,9 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
     const res = await strut.run("orchestrator", { prompt: "hi", session: "s-1" });
     assert.equal(res.status, "success", JSON.stringify(res.error));
     const system = systems.at(-1)!;
-    assert.ok(system.startsWith("You are a person's assistant"), "the rules first, as they are");
+    assert.ok(system.startsWith("# Role & Persona\nYou are the user's assistant"), "the rules first, as they are");
     const at = system.indexOf('Knowledge on this server — the "Orchestrator" Concept');
-    assert.ok(at > 0 && system.slice(0, at).includes("Those are listed right after these rules"), "after the rules that say so");
+    assert.ok(at > 0 && system.slice(0, at).includes("listed immediately after these rules"), "after the rules that say so");
     assert.ok(system.slice(at).includes("- Short replies — Always: a sentence or two, unless the person asks for more."), system.slice(at));
     assert.ok(at < system.indexOf('the "Job" Concept'), "before the kinds of job");
     await strut.close();
