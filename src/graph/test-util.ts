@@ -123,6 +123,7 @@ export function testBackends(): TestBackend[] {
       async clear(b) {
         if (b.kind !== "ladybug") return;
         await b.lbug.exclusive((w) => w("MATCH (n:Node) WHERE n.node_type <> 'Schema' DETACH DELETE n"));
+        b.nodes.mutated.tell({ op: "clear", ref_id: "" });
       },
       async close(b) {
         await b.close();
@@ -145,6 +146,7 @@ export function testBackends(): TestBackend[] {
     async clear(b) {
       if (b.kind !== "neo4j") return;
       await b.bolt.run(`MATCH (n:Data_Bank) DETACH DELETE n`);
+      b.nodes.mutated.tell({ op: "clear", ref_id: "" });
     },
     close: (b) => b.close(),
   });

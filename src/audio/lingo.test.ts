@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
-  assess, fillers, heardOnly, lexiconFrom, mishearings, questions, recall, retraction, rewrite, saidAlike, soundsAlike,
+  applyEdits, assess, compileLingoMatcher, fillers, heardOnly, lexiconFrom, mishearings, questions, recall, retraction, rewrite, saidAlike, soundsAlike,
   type Fixer, type JudgeQuestion, type Lexicon, type NameQuestion, type Retraction, type ScoreSentence,
 } from "./lingo.js";
 
@@ -440,5 +440,75 @@ describe("lingo: strut's memory steps", () => {
     assert.equal(read.mishearing, "heard_as");
     assert.equal(lexiconFrom({ ...reply, person_type: "Person" }).personType, "Person");
     assert.equal(heardOnly("a bit coin", read).text, "a Bitcoin");
+  });
+});
+
+describe("lingo: compileLingoMatcher", () => {
+  const matcher = compileLingoMatcher([
+    { heard: "stadium", written: "Stadeum" },
+    { heard: "stret", written: "Strut" },
+    { heard: "stack work", written: "Stakwork" },
+    { heard: "stack", written: "Stak" },
+    { heard: "&", written: "ignored" },
+  ]);
+
+  it("matches single-word and multi-word pairs longest-first, whole words, case-insensitive, never across punctuation", () => {
+    assert.deepEqual(
+      matcher.match("Check Stadium and the Stack Work team, plus a stack. Work on stret."),
+      [{ from: "Stack Work", to: "Stakwork", at: 22 }],
+      "default omits single-word pairs",
+    );
+    const text = "Check Stadium and the Stack Work team, plus a stack. Work on stret and Stadeum.";
+    const edits = matcher.match(text, { oneWord: true });
+    assert.equal(
+      applyEdits(text, edits, false),
+      "Check Stadeum and the Stakwork team, plus a Stak. Work on Strut and Stadeum.",
+    );
+  });
+
+  it("skips fenced code blocks, inline code, URLs, and slash-separated paths when skipCodeAndUrls is set", () => {
+    const text = [
+      "Open stadium and `stadium` and ``stack work`` in the app.",
+      "```ts",
+      "const host = 'stadium';",
+      "const org = 'stack work';",
+      "```",
+      "~~~bash",
+      "echo stret",
+      "~~~",
+      "See https://stadium.example.com/stack and http://example.com/stret and www.stadium.org and mailto:stadium@example.com.",
+      "Check /stadium, ./stadium, ../stack, src/stadium/index.ts, and stadium/ too.",
+      "Then ask stack work about stret.",
+    ].join("\n");
+
+    const edits = matcher.match(text, { oneWord: true, skipCodeAndUrls: true });
+    const out = applyEdits(text, edits, false);
+    assert.deepEqual(edits.map((e) => [e.from, e.to]), [
+      ["stadium", "Stadeum"],
+      ["stack work", "Stakwork"],
+      ["stret", "Strut"],
+    ]);
+    assert.ok(out.includes("Open Stadeum and `stadium` and ``stack work`` in the app."));
+    assert.ok(out.includes("const host = 'stadium';"));
+    assert.ok(out.includes("const org = 'stack work';"));
+    assert.ok(out.includes("echo stret"));
+    assert.ok(out.includes("https://stadium.example.com/stack"));
+    assert.ok(out.includes("www.stadium.org"));
+    assert.ok(out.includes("mailto:stadium@example.com"));
+    assert.ok(out.includes("Check /stadium, ./stadium, ../stack, src/stadium/index.ts, and stadium/ too."));
+    assert.ok(out.includes("Then ask Stakwork about Strut."));
+  });
+
+  it("never matches a multi-word phrase partially inside inline code or a slash path", () => {
+    const text = "run `stack` work or /stack work or stack /work, then stack work";
+    const edits = matcher.match(text, { oneWord: false, skipCodeAndUrls: true });
+    assert.deepEqual(edits.map((e) => [e.from, e.to]), [["stack work", "Stakwork"]]);
+    assert.equal(applyEdits(text, edits, false), "run `stack` work or /stack work or stack /work, then Stakwork");
+  });
+
+  it("handles unclosed fenced code blocks without matching inside them", () => {
+    const text = "Fix stadium first:\n```js\nconst x = 'stadium';";
+    const edits = matcher.match(text, { oneWord: true, skipCodeAndUrls: true });
+    assert.equal(applyEdits(text, edits, false), "Fix Stadeum first:\n```js\nconst x = 'stadium';");
   });
 });

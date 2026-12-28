@@ -3,12 +3,17 @@ import assert from "node:assert/strict";
 import type { StepContext } from "../../../core.js";
 import { heardOnly } from "../../../audio/lingo.js";
 import type { GraphBackend } from "../../../graph/backend.js";
+import { mergeNodes } from "../../../graph/merge.js";
 import { seedStrutDomain } from "../../../graph/schema-seed.js";
-import { testBackends } from "../../../graph/test-util.js";
+import { graphView } from "../../../graph/scope.js";
+import { MISHEARING_TYPE } from "../../../graph/seed-types.js";
+import { seedConceptSchema, testBackends } from "../../../graph/test-util.js";
 import { createRegistry } from "../../registry.js";
 import add from "../dictation/add.js";
+import { LINGO_CACHE_TTL_MS, graphLingoMatcher, invalidateLingoCache } from "../dictation/_graph.js";
 import { readLexicon } from "../dictation/_shared.js";
 import enable from "../dictation/enable.js";
+import remove from "../dictation/remove.js";
 import lexiconStep from "../memory/lexicon.js";
 import correct from "./correct.js";
 
@@ -38,6 +43,7 @@ for (const tb of testBackends()) {
         await tb.wipe(b);
         await seedStrutDomain(b);
       }
+      await seedConceptSchema(b);
       ctx = ctxOf({ graph: b });
     });
     after(async () => {
@@ -135,5 +141,140 @@ for (const tb of testBackends()) {
       assert.equal(heardOnly(text, await readLexicon(ctx)).text, "onto stadium with the Stakwork team", "dictation's default: two words or more");
       assert.equal((await correctLines([{ text }])).lines[0].text, "onto Stadeum with the Stakwork team");
     });
+
+    it("skips fenced code blocks, inline code, URLs, and slash-separated paths", async () => {
+      await vocabulary();
+      const text = "Check stadium, `stadium`, https://stadium.example.com/stack, /stadium, and:\n```\nstack work\n```\nthen stack work.";
+      const out = await correctLines([{ text }]);
+      assert.equal(
+        out.lines[0].text,
+        "Check Stadeum, `stadium`, https://stadium.example.com/stack, /stadium, and:\n```\nstack work\n```\nthen Stakwork.",
+      );
+      assert.deepEqual(out.changes.map((c: any) => [c.heard, c.written]), [
+        ["stadium", "Stadeum"],
+        ["stack work", "Stakwork"],
+      ]);
+    });
+
+    it("caches the compiled matcher in memory and skips graph queries on cache hits", async () => {
+      await vocabulary();
+      invalidateLingoCache(b);
+      let queries = 0;
+      const counting: GraphBackend = {
+        ...b,
+        query: (...args) => {
+          queries++;
+          return b.query(...args);
+        },
+      };
+
+      const first = await graphLingoMatcher(counting);
+      assert.ok(queries > 0, "cold load queries the graph");
+      const afterFirst = queries;
+
+      const second = await graphLingoMatcher(counting);
+      assert.equal(queries, afterFirst, "warm hit issues zero graph queries");
+      assert.equal(second.matcher, first.matcher, "returns the same compiled matcher instance");
+
+      // Unrelated Concept write must not evict the Lingo cache.
+      await b.nodes.write({ type: "Concept", data: { name: "Unrelated Page", description: "not an entity" } });
+      const third = await graphLingoMatcher(counting);
+      assert.equal(queries, afterFirst, "non-entity write keeps the cache warm");
+      assert.equal(third.matcher, first.matcher);
+    });
+
+    it("invalidates automatically on dictation/add, dictation/remove, dictation/enable, and direct NodeWriter edits", async () => {
+      await vocabulary();
+      assert.equal((await correctLines([{ text: "onto stadium" }])).lines[0].text, "onto Stadeum");
+
+      // dictation/add invalidates immediately
+      await run(add, { heard: "stret", written: "Strut" }, ctx);
+      assert.equal((await correctLines([{ text: "use stret" }])).lines[0].text, "use Strut");
+
+      // Direct NodeWriter update (Knowledge app / Infinite Canvas renaming a Lingo node)
+      const lex1 = await run(lexiconStep, {}, ctx);
+      const strut = lex1.entities.find((e: any) => e.name === "Strut");
+      await b.nodes.update(strut.ref_id, { set: { name: "Strut Engine" } });
+      assert.equal((await correctLines([{ text: "use stret" }])).lines[0].text, "use Strut Engine");
+
+      // dictation/enable (dictation_off) invalidates immediately
+      await run(enable, { ref_id: strut.ref_id, on: false }, ctx);
+      assert.equal((await correctLines([{ text: "use stret" }])).lines[0].text, "use stret");
+      await run(enable, { ref_id: strut.ref_id, on: true }, ctx);
+      assert.equal((await correctLines([{ text: "use stret" }])).lines[0].text, "use Strut Engine");
+
+      // Direct NodeWriter deleteNode of a Mishearing invalidates immediately
+      const mishearingId = strut.heard[0].ref_id;
+      await b.nodes.deleteNode(mishearingId);
+      assert.equal((await correctLines([{ text: "use stret" }])).lines[0].text, "use stret");
+
+      // On Ladybug, restoreNode brings it back and invalidates immediately
+      if (b.kind === "ladybug") {
+        await b.nodes.restoreNode(mishearingId);
+        assert.equal((await correctLines([{ text: "use stret" }])).lines[0].text, "use Strut Engine");
+      }
+
+      // dictation/remove invalidates immediately
+      const stadeum = lex1.entities.find((e: any) => e.name === "Stadeum");
+      await run(remove, { ref_id: stadeum.heard[0].ref_id }, ctx);
+      assert.equal((await correctLines([{ text: "onto stadium" }])).lines[0].text, "onto stadium");
+    });
+
+    it("refreshes after the 60-second safety TTL expires", async () => {
+      await vocabulary();
+      let now = 1_000_000;
+      const first = await graphLingoMatcher(b, { now: () => now });
+      const second = await graphLingoMatcher(b, { now: () => now + LINGO_CACHE_TTL_MS - 1 });
+      assert.equal(second.matcher, first.matcher, "still cached before TTL");
+
+      const third = await graphLingoMatcher(b, { now: () => now + LINGO_CACHE_TTL_MS });
+      assert.notEqual(third.matcher, first.matcher, "reloaded after TTL expiry");
+    });
+
+    it("isolates namespaces and keeps another namespace's cache warm on writes", async () => {
+      await vocabulary();
+      const otherNs = "lingo_other_ns";
+      if (b.kind === "neo4j") {
+        // Register the other namespace on Neo4j so NodeWriter can write to it.
+        await b.query(`MERGE (:Namespace {name: $ns})`, { ns: otherNs });
+      }
+      const otherLingo = await b.nodes.write({ type: "Lingo", data: { name: "SecretWord" } }, "create", { namespace: otherNs });
+      await b.nodes.write(
+        { type: MISHEARING_TYPE, data: { entity_ref_id: otherLingo.ref_id, value: "seekrit" } },
+        "create",
+        { namespace: otherNs },
+      );
+
+      // Default namespace must not see otherNs's mishearing.
+      const defaultOut = await correctLines([{ text: "onto stadium and seekrit" }]);
+      assert.equal(defaultOut.lines[0].text, "onto Stadeum and seekrit");
+      assert.ok(!defaultOut.words.includes("SecretWord"));
+
+      // Scoped view reading only otherNs sees otherNs's mishearing and not default's.
+      const scopedOther = graphView(b, { jobs: { namespaces: [otherNs] } }, "jobs");
+      const otherOut = await run(correct, { lines: [{ text: "onto stadium and seekrit" }] }, ctxOf({ graph: scopedOther }));
+      assert.equal(otherOut.lines[0].text, "onto stadium and SecretWord");
+      assert.deepEqual(otherOut.words, ["SecretWord"]);
+
+      // Mutating otherNs does not evict default namespace's cached matcher.
+      const cachedDefault = await graphLingoMatcher(b);
+      await b.nodes.write({ type: "Lingo", data: { name: "OtherTerm" } }, "create", { namespace: otherNs });
+      const afterOtherWrite = await graphLingoMatcher(b);
+      assert.equal(afterOtherWrite.matcher, cachedDefault.matcher);
+    });
+
+    if (tb.kind === "ladybug") {
+      it("invalidates on Ladybug merge and follows the kept entity's name", async () => {
+        const dup = await b.nodes.write({ type: "Lingo", data: { name: "Stadeum Old" } });
+        const kept = await b.nodes.write({ type: "Lingo", data: { name: "Stadeum" } });
+        await b.nodes.write({ type: MISHEARING_TYPE, data: { entity_ref_id: dup.ref_id, value: "stadium" } });
+
+        // Warm cache before merge.
+        assert.equal((await correctLines([{ text: "onto stadium" }])).lines[0].text, "onto Stadeum Old");
+
+        await mergeNodes(b, { keep: kept.ref_id, duplicate: dup.ref_id });
+        assert.equal((await correctLines([{ text: "onto stadium" }])).lines[0].text, "onto Stadeum");
+      });
+    }
   });
 }
