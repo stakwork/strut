@@ -1,4 +1,4 @@
-import { describe, it, beforeEach, afterEach } from "node:test";
+import { describe, it, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -6,6 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import yaml from "js-yaml";
 import { z } from "zod";
+import { defineStep, type RunEvent, type StepContext } from "./core.js";
+import { runWorkflow } from "./runner.js";
+import type { GraphBackend } from "./graph/backend.js";
+import { seedStrutDomain } from "./graph/schema-seed.js";
+import { seedConceptSchema, testBackends } from "./graph/test-util.js";
+import dictationAdd from "./steps/lib/dictation/add.js";
 import { contentHash } from "./version.js";
 import { createRegistry } from "./steps/registry.js";
 import { validateWorkflowYaml } from "./validate.js";
@@ -42,7 +48,7 @@ describe("the orchestrator workflow strut ships", () => {
     assert.equal(v.ok, true, JSON.stringify(v.errors, null, 2));
 
     const flow = flowFromYaml(ORCHESTRATOR_WORKFLOW, "v1", text);
-    assert.deepEqual(flow.steps.map((s) => s.type), ["job/dir", "context/concept", "context/concept", "context/concept", "strut/list-peers", "proposal/standing", "context/recent", "context/memory", "if", "pack", "agent", "if", "job/start", "pack"]);
+    assert.deepEqual(flow.steps.map((s) => s.type), ["job/dir", "context/concept", "context/concept", "context/concept", "strut/list-peers", "proposal/standing", "context/recent", "context/memory", "if", "pack", "if", "lingo/correct", "agent", "if", "job/start", "pack"]);
     // The rules are a Concept page (plans/claim-trials.md §1): read as it
     // is, so the turn opens it and its claims judge the turn. The workflow
     // carries no copy of it: where no graph holds the page, the step reads
@@ -98,14 +104,21 @@ describe("the orchestrator workflow strut ships", () => {
     // when strut's records say they are an admin: a member, a person token
     // (Peel, the daemon: a person, never a role) and a host's launch with the
     // key (Hive, voice) add nothing, so every other host reads as before.
-    // `scripted` is in every run's scope: undefined but on a prepared turn.
-    const message = (standing: { admin?: boolean }, scripted?: { prompt: string }, recent = { text: "", hash: "" }, memory = { text: "", hash: "" }) =>
-      resolveTemplate(turn["prompt"] as string, { input: { prompt: "make it public", context: { line: "Tue 17 Nov 11:34. " } }, peers: { peers: [] }, standing, scripted, recent, memory });
+    // `scripted` and `lingo` are in every run's scope: undefined when skipped.
+    const message = (standing: { admin?: boolean }, scripted?: { prompt: string }, recent = { text: "", hash: "" }, memory = { text: "", hash: "" }, lingo?: { lines: Array<{ text?: string }> }) =>
+      resolveTemplate(turn["prompt"] as string, { input: { prompt: "make it public", context: { line: "Tue 17 Nov 11:34. " } }, peers: { peers: [] }, standing, scripted, recent, memory, lingo });
     assert.equal(message({ admin: true }), "Tue 17 Nov 11:34. The person is an admin of this server: what needs an admin to approve, they approve themself. make it public");
     assert.equal(message({ admin: false }), "Tue 17 Nov 11:34. make it public");
     assert.equal(message({}), "Tue 17 Nov 11:34. make it public");
     // A prepared turn's message is the package's, fenced (plans/package-seams.md §7).
     assert.equal(message({}, { prompt: "started for the person by x: <<<message\nhi\n>>>" }), "Tue 17 Nov 11:34. started for the person by x: <<<message\nhi\n>>>");
+    // Lingo rewrites human turns in place when matched; verbatim stays in `message`.
+    assert.equal(message({}, undefined, { text: "", hash: "" }, { text: "", hash: "" }, { lines: [{ text: "make Stadeum public" }] }), "Tue 17 Nov 11:34. make Stadeum public");
+    assert.equal(turn["message"], "{{ input.prompt }}");
+    // `human` runs in parallel and skips `$prepared` and `$wake` turns.
+    const humanCfg = flow.steps.find((st) => st.id === "human")!.config as { cond: string };
+    const isHuman = ($prepared?: unknown, $wake?: unknown) => resolveTemplate(humanCfg.cond, { $prepared, $wake });
+    assert.deepEqual([isHuman(), isHuman({ brief: "b" }), isHuman(undefined, { runId: "r-1" })], [true, false, false]);
     // What the person most likely means (plans/recent-work.md) heads the
     // message when it changed, and the turn keeps its hash on its line.
     assert.equal(message({}, undefined, { text: "RECENT\n\n", hash: "h" }), "RECENT\n\nTue 17 Nov 11:34. make it public");
@@ -118,9 +131,9 @@ describe("the orchestrator workflow strut ships", () => {
     // Off for a run that says so, and on a prepared turn, which calls no model.
     const picks = (memoryPicked: boolean, $prepared?: unknown) => resolveTemplate(memoryCfg["picked"] as string, { params: { memoryPicked }, $prepared });
     assert.deepEqual([picks(true), picks(false), picks(true, { brief: "b" })], [true, false, false]);
-    // Neither needs anything before it, so they run beside the rest; the turn waits for both.
-    for (const id of ["recent", "memory"]) assert.deepEqual(flow.steps.find((st) => st.id === id)!.depends, []);
-    assert.deepEqual(flow.steps.find((st) => st.id === "turn")!.depends, ["standing", "recent", "memory", "scripted"]);
+    // Neither needs anything before it, so they run beside the rest; the turn waits for all of them.
+    for (const id of ["recent", "memory", "human"]) assert.deepEqual(flow.steps.find((st) => st.id === id)!.depends, []);
+    assert.deepEqual(flow.steps.find((st) => st.id === "turn")!.depends, ["standing", "recent", "memory", "scripted", "lingo"]);
     assert.deepEqual(turn["tags"], { memory: "{{ memory.hash }}", lists: "{{ memory.lists || '' }}", picked: "{{ memory.ids }}", recent: "{{ recent.hash }}" });
     assert.deepEqual(turn["carry"], ["{{ memory.carry }}", "{{ recent.carry }}"], "a compaction drops neither");
     // Recent Work's lists come from the memory, or from their own step when that one is given its name.
@@ -753,3 +766,123 @@ describe("the orchestrator, end to end", () => {
     );
   });
 });
+
+for (const tb of testBackends()) {
+  describe(`orchestrator Lingo lookup (${tb.name})`, { skip: tb.skip }, () => {
+    let b: GraphBackend;
+    let workDir = "";
+
+    before(async () => {
+      b = await tb.open();
+      if (b.kind === "neo4j") {
+        await tb.wipe(b);
+        await seedStrutDomain(b);
+      }
+      await seedConceptSchema(b);
+      workDir = await mkdtemp(join(tmpdir(), "orch-lingo-"));
+    });
+    after(async () => {
+      await tb.close(b);
+      await rm(workDir, { recursive: true, force: true });
+    });
+    beforeEach(async () => {
+      await tb.clear(b);
+      const ctx = { runId: "seed", path: "seed/add", workflow: "seed", scope: {}, input: undefined, emit: async () => {}, services: { graph: b } } as unknown as StepContext;
+      await dictationAdd.run(dictationAdd.input.parse({ heard: "stadium", written: "Stadeum" }), ctx);
+      await dictationAdd.run(dictationAdd.input.parse({ heard: "stret", written: "Strut" }), ctx);
+      await dictationAdd.run(dictationAdd.input.parse({ heard: "stack work", written: "Stakwork" }), ctx);
+    });
+
+    const runOrchestratorTurn = async (
+      prompt: string,
+      opts: { prepared?: { brief: string; title: string; from?: string }; wake?: { runId: string; job?: string }; graph?: GraphBackend | null } = {},
+    ) => {
+      const flow = flowFromYaml(ORCHESTRATOR_WORKFLOW, "v1", await orchestratorWorkflowYaml());
+      const base = await createRegistry([]);
+      const captured: Array<{ prompt: string; message: string; reply?: unknown }> = [];
+      const agentStub = defineStep({
+        type: "agent",
+        input: z.any(),
+        output: z.any(),
+        async run(cfg: any) {
+          captured.push({ prompt: cfg.prompt, message: cfg.message, reply: cfg.reply });
+          return { text: "ok", object: { text: "ok", artifacts: [] }, cost: 0, session: { id: cfg.session ?? "s" } };
+        },
+      });
+      const events: RunEvent[] = [];
+      const services = {
+        ...(opts.graph === null ? {} : { graph: opts.graph ?? b }),
+        artifacts: { dir: async () => workDir },
+      };
+      const res = await runWorkflow(
+        flow,
+        { prompt, session: "s-lingo", context: { line: "Mon 28 Dec 10:00. " } },
+        { ...base, agent: agentStub },
+        {
+          services: services as never,
+          ...(opts.prepared ? { prepared: opts.prepared } : {}),
+          ...(opts.wake ? { wake: opts.wake } : {}),
+          onEvent: (e) => void events.push(e),
+        },
+      );
+      assert.equal(res.status, "success", JSON.stringify(res.error));
+      const lingoEvent = events.find((e) => e.type === "step.end" && e.path.endsWith("/lingo"));
+      return { res, turn: captured[0]!, lingoEvent };
+    };
+
+    it("rewrites single-word and multi-word Lingo pairs in place with zero model calls while preserving verbatim input in message", async () => {
+      const original = "Ask stack work about stadium and stret deployments.";
+      const { turn, lingoEvent } = await runOrchestratorTurn(original);
+      assert.equal(turn.prompt, "Mon 28 Dec 10:00. Ask Stakwork about Stadeum and Strut deployments.");
+      assert.equal(turn.message, original);
+      assert.ok(lingoEvent && lingoEvent.type === "step.end");
+      const out = lingoEvent.output as { lines: Array<{ text: string }>; changes: Array<{ heard: string; written: string }>; words: string[] };
+      assert.equal(out.lines[0]?.text, "Ask Stakwork about Stadeum and Strut deployments.");
+      assert.deepEqual(out.changes.map((c) => [c.heard, c.written]), [
+        ["stack work", "Stakwork"],
+        ["stadium", "Stadeum"],
+        ["stret", "Strut"],
+      ]);
+      assert.deepEqual(out.words, ["Stadeum", "Stakwork", "Strut"]);
+    });
+
+    it("leaves fenced code blocks, inline code, URLs, and slash-separated paths untouched", async () => {
+      const original = "Fix stadium in `stadium/config` and https://stadium.example.com/stret/app plus:\n```\nconst x = 'stack work stadium';\n```";
+      const { turn } = await runOrchestratorTurn(original);
+      assert.equal(
+        turn.prompt,
+        "Mon 28 Dec 10:00. Fix Stadeum in `stadium/config` and https://stadium.example.com/stret/app plus:\n```\nconst x = 'stack work stadium';\n```",
+      );
+      assert.equal(turn.message, original);
+    });
+
+    it("skips lingo/correct on $prepared workflow-started turns", async () => {
+      const original = "Check stadium and stack work.";
+      const { turn, lingoEvent } = await runOrchestratorTurn(original, {
+        prepared: { brief: "Do the work", title: "Work", from: "pkg/flow" },
+      });
+      assert.equal(lingoEvent, undefined, "lingo step is skipped on $prepared turns");
+      assert.ok(turn.prompt.includes("<<<message\nCheck stadium and stack work.\n>>>"), turn.prompt);
+      assert.ok(!turn.prompt.includes("Stadeum"), "prepared message is not rewritten");
+      assert.equal(turn.message, original);
+    });
+
+    it("skips lingo/correct on job $wake turns", async () => {
+      const wakeMsg = "You were invoked because job `j-1` (\"Check stadium\") has finished its turn.\n<<<job reply\nLooked at stadium and stack work.\n>>>";
+      const { turn, lingoEvent } = await runOrchestratorTurn(wakeMsg, {
+        wake: { runId: "r-job-1", job: "j-1" },
+      });
+      assert.equal(lingoEvent, undefined, "lingo step is skipped on $wake turns");
+      assert.equal(turn.prompt, `Mon 28 Dec 10:00. ${wakeMsg}`);
+      assert.equal(turn.message, wakeMsg);
+    });
+
+    it("passes the original prompt through cleanly when no graph is attached", async () => {
+      const original = "Ask stack work about stadium.";
+      const { turn, lingoEvent } = await runOrchestratorTurn(original, { graph: null });
+      assert.equal(turn.prompt, `Mon 28 Dec 10:00. ${original}`);
+      assert.equal(turn.message, original);
+      assert.ok(lingoEvent && lingoEvent.type === "step.end");
+    });
+  });
+}

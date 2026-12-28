@@ -1243,9 +1243,10 @@ async function executeFlow(
   // subflow inherits its caller's, which win over the child's own per key, as
   // a subflow step's `params` win over the child's defaults.
   const settings = inheritedSettings ? { ...(workflow.settings ?? {}), ...inheritedSettings } : workflow.settings;
-  // `$prepared` = a prepared turn's job (`RunOptions.prepared`), a key on
-  // every run like `$job`, undefined but on that one.
-  const scope: Record<string, unknown> = { input, params, $runId: exec.runId, $job: exec.job, $settings: settings, $prepared: exec.prepared };
+  // `$prepared` = a prepared turn's job (`RunOptions.prepared`), and `$wake` =
+  // a wake turn's mark (`RunOptions.wake`), keys on every run like `$job`,
+  // undefined but on those turns.
+  const scope: Record<string, unknown> = { input, params, $runId: exec.runId, $job: exec.job, $settings: settings, $prepared: exec.prepared, $wake: exec.wake };
   const steps = workflow.steps;
 
   if (steps.length === 0) return undefined;
