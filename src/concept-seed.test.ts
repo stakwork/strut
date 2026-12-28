@@ -173,6 +173,9 @@ describe("concept files (pure)", () => {
     // (context/concept): what a `human` step needs moved to Worker Tasks,
     // which the package holding the Workers app ships (2026-12).
     assert.ok(wb.docs!.length < 6000, `Workflow Builder is read whole as a job's kind: ${wb.docs!.length}`);
+    // A request for a page or a game once came back as a loose index.html
+    // with no app made: the page says what such a request is (2026-12).
+    assert.ok(wb.docs!.includes("is an App: read the App\npage first, make it with `app/init` and publish it"), wb.docs);
     assert.ok(wb.docs!.includes("Before you write one, open the `Worker Tasks` Concept under this one, where"), "and says where they went");
     // `{{ input.urls.pod }}` is strut's own: the address a job's check
     // reaches what the job holds at (browser/verify's description has it).
