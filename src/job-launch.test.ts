@@ -167,7 +167,7 @@ describe("job/start and job/continue", () => {
   });
   const pack = { id: "result", type: "pack", config: { text: "{{ work.object.text }}", artifacts: "{{ work.object.artifacts }}" } };
 
-  const boot = async (opts: { builder?: boolean; self?: { id: string; label?: string } } = {}) => {
+  const boot = async (opts: { builder?: boolean; self?: { id: string; label?: string }; orchModel?: string } = {}) => {
     const store = new MemoryRunStore();
     const strut = await createStrut({
       workspace: new WorkspaceManager(dir),
@@ -212,7 +212,7 @@ describe("job/start and job/continue", () => {
         { id: "dir", type: "job/dir", config: {} },
         { id: "note", type: "test/write", config: { path: "{{ dir.path }}/note.md", text: "noted" } },
         // A conversation when the launch names one, as strut's own orchestrator.
-        agent("ORCH", { agentTools: ["job/start", "job/continue"], session: "{{ input.session }}" }),
+        agent("ORCH", { agentTools: ["job/start", "job/continue"], session: "{{ input.session }}", ...(opts.orchModel ? { model: opts.orchModel } : {}) }),
         pack,
       ],
     });
@@ -437,8 +437,9 @@ describe("job/start and job/continue", () => {
     assert.deepEqual(await sent({ prompt: "build it", kind: "Code Change" }), { prompt: "build it", kind: "Code Change", agent: "claude", model: "opus" }, "a kind it names replaces the job's");
   });
 
-  it("model: a job runs on the model its turn picked — start and continue alike, a new pick reaching the job's next turn; a turn with no pick leaves the job on its own", async () => {
-    const { launch, settle, until, toolOutput, store } = await boot();
+  it("model: a job runs on the model its turn picked — start and continue alike, a new pick reaching the job's next turn; a turn with no pick puts the job on the model the turn ran on, never the job's own", async () => {
+    // The orchestrator's agent on another model than the job's own default.
+    const { launch, settle, until, toolOutput, store } = await boot({ orchModel: "claude-haiku-4-5" });
     const ends = async (n: number) =>
       until(() => {
         const e = posts.filter((p) => p.workflow === "job");
@@ -469,7 +470,7 @@ describe("job/start and job/continue", () => {
     await settle("orch", third);
     const plain = await toolOutput(third);
     await ends(3);
-    assert.deepEqual(await ran(2, plain.runId), { model: "claude-sonnet-4-5", params: undefined }, "no pick: the job's own model");
+    assert.deepEqual(await ran(2, plain.runId), { model: "claude-haiku-4-5", params: { model: "anthropic/claude-haiku-4-5" } }, "no pick: the model the turn ran on");
   });
 
   it("start { peer }: a build on another server is the builder workflow's turn, with the peer; the job says which it is; continue names only the job and follows the record, peer included; peer is refused on a code job, repos on a build there, and a kind on a builder job's continue", async () => {
@@ -860,6 +861,22 @@ describe("job/start and job/continue on a resume", () => {
     named.ctx.acpAgent = "claude";
     await assert.rejects(jobStart.run({ prompt: "p", title: "t", model: "opus" } as any, named.ctx), /model: a tool call names no model/);
     assert.equal(named.launched.length, 0);
+  });
+
+  it("strut's own agent's turn (ctx.turnModel) hands its model to the jobs it starts and continues, beside the launch, never in the input; an ACP turn's tools have none", async () => {
+    const start = ctxFor("orch/work/001-job_start", true);
+    start.ctx.turnModel = "google/gemini-4-neon";
+    await jobStart.run({ prompt: "p", title: "t" } as any, start.ctx);
+    assert.equal(start.launched[0]!.model, "google/gemini-4-neon");
+    assert.equal(start.launched[0]!.input["model"], undefined, "strut's own job runs on params.model, which the launcher sets");
+    const cont = ctxFor("orch/work/001-job_continue", true);
+    cont.ctx.turnModel = "google/gemini-4-neon";
+    await jobContinue.run({ job: "j1", prompt: "p" } as any, cont.ctx);
+    assert.equal(cont.launched[0]!.model, "google/gemini-4-neon");
+    const acp = ctxFor("orch/work/001-job_start", true);
+    acp.ctx.acpAgent = "claude";
+    await jobStart.run({ prompt: "p", title: "t" } as any, acp.ctx);
+    assert.equal("model" in acp.launched[0]!, false);
   });
 
   it("a turn an APP launched starts its jobs in the app's namespace and continues only those", async () => {

@@ -506,6 +506,12 @@ export interface StepContext<TServices = unknown> {
    *  Absent when the turn named none: the job runs on the agent's own
    *  default, as the turn did. */
   acpModel?: string;
+  /** The model strut's own agent turn runs on (canonical `provider/id`),
+   *  set by the `agent` step on the context its tools get, so a job its
+   *  job/start or job/continue launches runs on it when the person picked
+   *  none: the turn's own default (the deployment's connected model, or
+   *  its workflow's), not the job workflow's. Absent on an ACP turn's tools. */
+  turnModel?: string;
   /** The run's own cost cap in dollars, when it has one below its
    *  workflow's (a public run's, plans/paid-runs.md §7): `stepAuth` hands it
    *  to `llmAuth`, and the Mothership's run link carries the smaller of the
