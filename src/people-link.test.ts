@@ -17,8 +17,6 @@ import { createStrut } from "./createStrut.js";
 import { MemoryRunStore } from "./store.js";
 import { WorkspaceManager } from "./workspace.js";
 import { LINK_CHALLENGE_MS, LINKED_TOKEN_DAYS, linkChallenge, personToken, readLinkChallenge, verifyPersonToken } from "./auth.js";
-import { openGraphBackend, type GraphBackend } from "./graph/backend.js";
-import { seedStrutDomain } from "./graph/schema-seed.js";
 import { PEEL_LINK, PHOTO_URL_MAX } from "./people.js";
 import { lnSign, setEnv } from "./test-util/public-door.js";
 
@@ -536,7 +534,6 @@ describe("Jamie's Connect with STRUT_JAMIE_CONNECT=0", () => {
 describe("Synced Peel profile pictures (POST /people/link photoUrl & PUT /people/photo)", () => {
   let dir: string;
   let restoreEnv: () => void;
-  let graph: GraphBackend;
   let strut: Awaited<ReturnType<typeof createStrut>>;
   const req = (path: string, init: RequestInit = {}) => strut.app.request(`http://${BOX}${path}`, init);
   const post = (path: string, body: unknown) => req(path, { method: "POST", headers: json, body: JSON.stringify(body) });
@@ -546,23 +543,12 @@ describe("Synced Peel profile pictures (POST /people/link photoUrl & PUT /people
   const as = (actor?: string): Record<string, string> => ({ authorization: `Bearer ${KEY}`, ...(actor ? { "x-strut-actor": actor } : {}) });
   const offer = (actor: string, name?: string) => linkChallenge({ host: BOX, actor, ...(name ? { name } : {}) })!.challenge;
 
-  async function personImageUrl(actor: string): Promise<string | null | undefined> {
-    const [row] = await graph.query(
-      `MATCH ${graph.dialect.node("p", "Person", { namespace: "$ns", actor: "$actor" })} WHERE ${graph.dialect.live("p")} RETURN p.image_url AS image_url LIMIT 1`,
-      { ns: graph.namespace, actor },
-    );
-    return row ? ((row["image_url"] as string | null | undefined) ?? null) : undefined;
-  }
-
   before(async () => {
     dir = await mkdtemp(join(tmpdir(), "strut-people-photo-"));
     restoreEnv = setEnv({ STRUT_API_KEY: KEY, STRUT_PUBLIC_URL: undefined, STRUT_HOST_KEYS: undefined });
-    graph = await openGraphBackend({ kind: "ladybug", path: join(dir, "graph.lbug") });
-    await seedStrutDomain(graph);
     strut = await createStrut({
       workspace: new WorkspaceManager(join(dir, "ws")),
       store: new MemoryRunStore(),
-      graph,
       serveUi: false,
       scheduler: false,
       autoResume: false,
@@ -573,12 +559,11 @@ describe("Synced Peel profile pictures (POST /people/link photoUrl & PUT /people
 
   after(async () => {
     await strut?.close?.().catch(() => {});
-    await graph?.close?.().catch(() => {});
     restoreEnv?.();
     await rm(dir, { recursive: true, force: true });
   });
 
-  it("POST /people/link stores optional HTTPS photoUrl on people.db, Person.image_url, and account reads", async () => {
+  it("POST /people/link stores optional HTTPS photoUrl on people.db and account reads", async () => {
     const ada = peel();
     const photoUrl = "https://memes.sphinx.chat/public/ada-avatar.jpg";
     const res = await post("/people/link", ada.signed(offer("ada-photo", "Ada"), { name: "Ada", photoUrl }));
@@ -586,7 +571,6 @@ describe("Synced Peel profile pictures (POST /people/link photoUrl & PUT /people
 
     const link = await strut.people.linkOf({ kind: "sphinx", key: ada.key });
     assert.equal(link?.photoUrl, photoUrl);
-    assert.equal(await personImageUrl("ada-photo"), photoUrl);
 
     const accountsRes = await req("/people/accounts", { headers: as("ada-photo") });
     assert.equal(accountsRes.status, 200);
@@ -637,7 +621,7 @@ describe("Synced Peel profile pictures (POST /people/link photoUrl & PUT /people
     assert.equal(link?.photoUrl, undefined);
   });
 
-  it("PUT /people/photo sets and clears photoUrl (null and empty string) on people.db and Person.image_url", async () => {
+  it("PUT /people/photo sets and clears photoUrl (null and empty string) on people.db", async () => {
     const cat = peel();
     const linked = await post("/people/link", cat.signed(offer("cat-photo"), { name: "Cat" }));
     assert.equal(linked.status, 200);
@@ -648,7 +632,6 @@ describe("Synced Peel profile pictures (POST /people/link photoUrl & PUT /people
     assert.equal(set1.status, 200, await set1.clone().text());
     assert.deepEqual(await set1.json(), { ok: true, photoUrl: firstUrl });
     assert.equal((await strut.people.linkOf({ kind: "sphinx", key: cat.key }))?.photoUrl, firstUrl);
-    assert.equal(await personImageUrl("cat-photo"), firstUrl);
 
     // Subdomains of stadeum.ai and apex stadeum.ai are allowed.
     for (const stadeumUrl of ["https://cdn.stadeum.ai/avatars/cat.jpg", "https://media.box.stadeum.ai/cat.jpg", "https://stadeum.ai/cat.jpg"]) {
@@ -662,7 +645,6 @@ describe("Synced Peel profile pictures (POST /people/link photoUrl & PUT /people
     assert.equal(clearedNull.status, 200, await clearedNull.clone().text());
     assert.deepEqual(await clearedNull.json(), { ok: true, photoUrl: null });
     assert.equal((await strut.people.linkOf({ kind: "sphinx", key: cat.key }))?.photoUrl, undefined);
-    assert.equal(await personImageUrl("cat-photo"), null);
 
     // Omitted from GET /people/accounts and GET /people/accounts/lookup when cleared.
     const accountsRes = await req("/people/accounts", { headers: as("cat-photo") });
@@ -675,16 +657,15 @@ describe("Synced Peel profile pictures (POST /people/link photoUrl & PUT /people
     // Set again, then clear with "".
     const secondUrl = "https://memes.sphinx.chat/public/cat-2.jpg";
     assert.equal((await putPhoto({ photoUrl: secondUrl }, bearer(token))).status, 200);
-    assert.equal(await personImageUrl("cat-photo"), secondUrl);
+    assert.equal((await strut.people.linkOf({ kind: "sphinx", key: cat.key }))?.photoUrl, secondUrl);
 
     const clearedEmpty = await putPhoto({ photoUrl: "" }, bearer(token));
     assert.equal(clearedEmpty.status, 200, await clearedEmpty.clone().text());
     assert.deepEqual(await clearedEmpty.json(), { ok: true, photoUrl: null });
     assert.equal((await strut.people.linkOf({ kind: "sphinx", key: cat.key }))?.photoUrl, undefined);
-    assert.equal(await personImageUrl("cat-photo"), null);
   });
 
-  it("PUT /people/photo rejects invalid/disallowed URLs with 400, invalid/expired tokens with 401, and unlinked with 403", async () => {
+  it("PUT /people/photo rejects invalid/disallowed URLs with 400, invalid/expired or unlinked tokens with 401, and a token naming no account with 403", async () => {
     const dan = peel();
     const linked = await post("/people/link", dan.signed(offer("dan-photo"), { name: "Dan" }));
     assert.equal(linked.status, 200);
@@ -709,23 +690,24 @@ describe("Synced Peel profile pictures (POST /people/link photoUrl & PUT /people
       assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(body)}`);
     }
 
-    // 401 on missing, invalid, or expired token.
+    // 401 on a missing, invalid or expired token.
     const valid = { photoUrl: "https://memes.sphinx.chat/public/dan.jpg" };
     assert.equal((await putPhoto(valid)).status, 401);
     assert.equal((await putPhoto(valid, bearer("strut-person.invalid"))).status, 401);
     const expired = personToken("dan-photo", -1, { account: `sphinx:${dan.key}` })!.token;
     assert.equal((await putPhoto(valid, bearer(expired))).status, 401);
 
-    // 403 on plain person token without linked account, or deployment key.
+    // 403 on a person token that names no account, or the deployment key.
     const plain = personToken("dan-photo", 60_000)!.token;
     assert.equal((await putPhoto(valid, bearer(plain))).status, 403);
     assert.equal((await putPhoto(valid, bearer(KEY))).status, 403);
 
-    // 403 when the account has been unlinked.
+    // 401 once the account is unlinked, as on every route: Peel renews, and
+    // the renewal's 403 not_linked tells it the link is gone.
     assert.equal(await strut.people.unlink({ kind: "sphinx", key: dan.key }, "dan-photo"), true);
     const unlinked = await putPhoto(valid, bearer(token));
-    assert.equal(unlinked.status, 403);
-    assert.match(((await unlinked.json()) as { error: string }).error, /^not_linked: /);
+    assert.equal(unlinked.status, 401);
+    assert.match(((await unlinked.json()) as { error: string }).error, /no longer linked/);
   });
 
   it("STRUT_PHOTO_HOSTS adds comma-separated exact hosts and *.domain patterns to the allowlist", async () => {

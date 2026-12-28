@@ -215,7 +215,7 @@ import { graphFor, graphView, mayQueryRaw, sealedHeldBy, readerFor, listFor, typ
 import { isStrutType } from "./graph/strut-schemas.js";
 import { createUsagePass } from "./usage.js";
 import { CRASH_KEY, noteChecks, noteCrash, noteUse, type ChecksRead } from "./graph/errors.js";
-import { backfillPeople, jobNodeRef, projectChatOnce, projectProposalOnce, projectRunOnce, setPersonPhoto, type ConversationReader } from "./graph/projector.js";
+import { backfillPeople, jobNodeRef, projectChatOnce, projectProposalOnce, projectRunOnce, type ConversationReader } from "./graph/projector.js";
 import { createGraphChangeFeed, GRAPH_FEED_READ_MAX, type NodeValues, type OnWrites, type WriteBy } from "./graph-writes.js";
 import { bindNodeFiles, nodeFilesCapability, nodeFileStore } from "./node-files.js";
 // No runtime graph dependency in here either (type-only imports inside).
@@ -3753,9 +3753,6 @@ export async function createStrut<TServices = unknown>(
       const account = parseAccount(person.account);
       const link = account ? await people.linkOf(account) : undefined;
       if (link?.actor !== person.actor) {
-        if (c.req.method === "PUT" && path === "/people/photo") {
-          return c.json({ error: `not_linked: ${person.account} is no longer linked to ${person.actor} here — link Peel again` }, 403);
-        }
         return c.json({ error: `unauthorized: ${person.account} is no longer linked to ${person.actor} here — link Peel again` }, 401);
       }
       if (link.role === "admin") linkedAdmins.add(c.req.raw);
@@ -6779,11 +6776,6 @@ export async function createStrut<TServices = unknown>(
     return body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : c.json({ error: "the body is JSON: { challenge, key, sig, … }" }, 400);
   };
 
-  const syncPersonPhoto = async (actor: string, photoUrl: string | null): Promise<void> => {
-    if (!graph) return;
-    await setPersonPhoto(graph, actor, photoUrl, people).catch((err) => console.error(`[people] ${actor}'s Person image_url was not updated:`, err));
-  };
-
   app.post("/people/link", peelBody, async (c) => {
     const over = overVisitorBudget(c);
     if (over) return over;
@@ -6811,7 +6803,6 @@ export async function createStrut<TServices = unknown>(
       return c.json({ error: `linked_elsewhere: ${accountText(account)} is linked to another person here — they remove it from their settings first (Jamie's Connect on a strut with no host settings)` }, 409);
     }
     await people.link(account, claims.actor, { name: body["name"], address: body["address"], ...(photoUrl ? { photoUrl } : {}), ...(claims.role ? { role: claims.role } : {}) });
-    if (photoUrl) await syncPersonPhoto(claims.actor, photoUrl);
     return peelToken(c, claims.actor, account);
   });
 
@@ -6840,7 +6831,6 @@ export async function createStrut<TServices = unknown>(
     if (!updated) {
       return c.json({ error: `not_linked: ${person.account} is no longer linked to ${person.actor} here — link Peel again` }, 403);
     }
-    await syncPersonPhoto(person.actor, photoUrl);
     return c.json({ ok: true, photoUrl });
   });
 
