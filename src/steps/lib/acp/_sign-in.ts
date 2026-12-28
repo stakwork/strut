@@ -20,6 +20,9 @@ import { folderOnPath, onPath } from "./_path.js";
  *   `authenticate` it opens the browser itself), no terminal one; its
  *   session/new answers -32000. Its own `login` runs `codex`, so the
  *   command is Codex's CLI's.
+ * - Antigravity (`agy acp` 1.6.2, checked 2026-12-28) lists three sign-ins
+ *   and a terminal one (`agy acp --login`, which has the person paste a
+ *   code); its session/new answers -32000. `agy login` opens the browser.
  */
 
 /** A preset's own sign-in in a terminal, as its makers document it: the
@@ -27,6 +30,7 @@ import { folderOnPath, onPath } from "./_path.js";
 const CLI_SIGN_IN: Record<string, string[]> = {
   claude: ["claude", "auth", "login"],
   codex: ["codex", "login"],
+  antigravity: ["agy", "login"],
 };
 
 /** strut's own folder. A desktop app can carry Node and npx in it (Jamie's

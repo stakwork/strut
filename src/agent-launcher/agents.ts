@@ -26,7 +26,7 @@ export interface AgentPin {
 
 /** Checked 2026-12-25 (claude 0.119.2): each starts in strut's image as the sandbox's user
  *  and answers ACP's `initialize`, with an HTTP MCP server among what it
- *  takes. goose is not on npm, so no sandbox has it. */
+ *  takes. goose and Antigravity are not on npm, so no sandbox has them. */
 export const AGENT_PINS = {
   claude: { package: "@agentclientprotocol/claude-agent-acp", version: "0.119.2", bin: "claude-agent-acp", args: [] },
   codex: { package: "@agentclientprotocol/codex-acp", version: "2.2.2", bin: "codex-acp", args: [] },

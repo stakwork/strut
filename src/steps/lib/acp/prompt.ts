@@ -22,9 +22,9 @@ import { isAuthRequired, signInRequired, type AuthMethod } from "./_sign-in.js";
 
 /**
  * One turn of a LOCAL coding agent over the Agent Client Protocol — Claude
- * Code, Codex, goose, Gemini CLI, opencode, or any command that speaks ACP
- * on stdio. The agent brings its own model, login and tools; strut hands it
- * a folder and a prompt and records what it did.
+ * Code, Codex, goose, Gemini CLI, Antigravity, opencode, or any command that
+ * speaks ACP on stdio. The agent brings its own model, login and tools;
+ * strut hands it a folder and a prompt and records what it did.
  *
  * - `agent`: a preset name (ACP_PRESETS) or a command line.
  * - `session`: strut's name for the thread. The agent mints its own session
@@ -96,6 +96,7 @@ export const ACP_PRESETS: Record<string, string[]> = {
   codex: npx(AGENT_PINS.codex),
   goose: ["goose", "acp"],
   gemini: ["gemini", "--acp"],
+  antigravity: ["agy", "acp"],
   opencode: ["opencode", "acp"],
 };
 
@@ -105,6 +106,7 @@ export const AGENT_TITLES: Record<string, string> = {
   codex: "Codex",
   goose: "Goose",
   gemini: "Gemini CLI",
+  antigravity: "Google Antigravity",
   opencode: "opencode",
 };
 
@@ -249,7 +251,7 @@ const EXAMPLE = `- id: work
 export default defineStep({
   type: "acp/prompt",
   description:
-    "Hand one turn to a LOCAL coding agent over ACP (Agent Client Protocol) and return its reply: Claude Code, Codex, goose, Gemini CLI, opencode, or any command that speaks ACP. " +
+    "Hand one turn to a LOCAL coding agent over ACP (Agent Client Protocol) and return its reply: Claude Code, Codex, goose, Gemini CLI, Antigravity, opencode, or any command that speaks ACP. " +
     "The agent uses its own login, model and tools in `cwd`. `session` continues a thread across turns. `mode`: plan = look only, edit = edit files (commands only inside the agent's own sandbox), auto = anything; " +
     "what the mode refuses comes back in `denied` with an `ask`. An agent the person is not signed in to fails the turn `sign_in:` with the command that signs them in. `agentTools` and `approve` give it strut's tools as the agent step's do, over MCP for the turn; with `schema` it answers through `final_answer`, returned as `object`. The run's files go on the prompt (`attachments`) as links, an image shown too when the agent takes images. " +
     "Output: { text, object?, session?, stopReason, artifacts (files it changed), denied, ask?, toolCalls, cost?, model? (what the turn ran on, as the agent said: { id, name }) }\n\n" +
