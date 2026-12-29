@@ -32,6 +32,7 @@ input:
   peer: { type: string, required: false }
 params:
   model: anthropic/claude-sonnet-5-5
+  reasoning: medium
   wake: "wake"
 steps:
   - id: is_continue
@@ -61,12 +62,13 @@ steps:
     depends: [cont, started]
     config:
       orchestratorModel: "{{ params.model }}"
+      orchestratorReasoning: "{{ params.reasoning }}"
       job: "{{ cont?.job || started?.job }}"
       jobRunId: "{{ cont?.runId || started?.runId }}"
       jobWorkflow: "{{ cont?.workflow || started?.workflow }}"
 `;
 
-/** Stand-in `job` that echoes its resolved `params.model` and `input.kind`. */
+/** Stand-in `job` that echoes its resolved `params.model`, `params.reasoning`, and `input.kind`. */
 const JOB_YAML = `
 name: job
 input:
@@ -77,17 +79,19 @@ input:
   model: { type: string, required: false }
 params:
   model: anthropic/claude-sonnet-5-5
+  reasoning: medium
 steps:
   - id: out
     type: pack
     config:
       model: "{{ params.model }}"
+      reasoning: "{{ params.reasoning }}"
       kind: "{{ input.kind }}"
       text: "done"
       artifacts: []
 `;
 
-/** Stand-in `builder` that echoes its resolved `params.model`. */
+/** Stand-in `builder` that echoes its resolved `params.model` and `params.reasoning`. */
 const BUILDER_YAML = `
 name: builder
 input:
@@ -96,11 +100,13 @@ input:
   peer: { type: string, required: false }
 params:
   model: anthropic/claude-sonnet-5-5
+  reasoning: medium
 steps:
   - id: out
     type: pack
     config:
       model: "{{ params.model }}"
+      reasoning: "{{ params.reasoning }}"
       text: "built"
       artifacts: []
 `;
@@ -218,76 +224,192 @@ describe("Workflow Builder opt-in internal Tinker model routing", () => {
   it("opt-in ON: orchestrator and non-Workflow-Builder jobs stay on user's model while Workflow Builder jobs (start + continue) route to STRUT_WORKFLOW_BUILDER_MODEL", async () => {
     const { strut, store, secrets } = await setup({ STRUT_WORKFLOW_BUILDER_MODEL: TINKER_CKPT });
 
-    // 1. Workflow Builder job started from orchestrator → routes to Tinker checkpoint; orchestrator stays on USER_MODEL.
+    // 1. Workflow Builder job started from orchestrator → routes to Tinker checkpoint at high effort; orchestrator stays on USER_MODEL and medium effort.
     const wbStart = await launch(strut, "orchestrator", {
       input: { prompt: "create a daily digest workflow", kind: BUILD_KIND },
-      params: { model: USER_MODEL, useWorkflowBuilderModel: true },
+      params: { model: USER_MODEL, reasoning: "medium", useWorkflowBuilderModel: true },
     });
     const wbOrch = await waitRun(store, "orchestrator", wbStart.runId);
     assert.equal(wbOrch.status, "success");
-    const wbOut = wbOrch.output as { orchestratorModel: string; job: string; jobRunId: string; jobWorkflow: string };
+    const wbOut = wbOrch.output as { orchestratorModel: string; orchestratorReasoning: string; job: string; jobRunId: string; jobWorkflow: string };
     assert.equal(wbOut.orchestratorModel, USER_MODEL, "orchestrator stays on user's selected model");
+    assert.equal(wbOut.orchestratorReasoning, "medium", "orchestrator keeps user's selected effort");
     const wbJob = await waitRun(store, wbOut.jobWorkflow, wbOut.jobRunId);
     assert.equal(wbJob.status, "success");
     assert.equal((wbJob.output as { model: string }).model, TINKER_CKPT, "Workflow Builder job routes to active Tinker checkpoint");
+    assert.equal((wbJob.output as { reasoning: string }).reasoning, "high", "Tinker Workflow Builder job forces high effort");
 
     // 2. Swapping the active checkpoint in server settings takes effect immediately on the next turn (job/continue) with no restart.
     await secrets.set("STRUT_WORKFLOW_BUILDER_MODEL", TINKER_CKPT_V2);
     const wbCont = await launch(strut, "orchestrator", {
       input: { prompt: "add a Slack step", continueJob: wbOut.job },
-      params: { model: USER_MODEL, useWorkflowBuilderModel: true },
+      params: { model: USER_MODEL, reasoning: "low", useWorkflowBuilderModel: true },
     });
     const wbContOrch = await waitRun(store, "orchestrator", wbCont.runId);
-    const wbContOut = wbContOrch.output as { orchestratorModel: string; jobRunId: string; jobWorkflow: string };
+    const wbContOut = wbContOrch.output as { orchestratorModel: string; orchestratorReasoning: string; jobRunId: string; jobWorkflow: string };
     assert.equal(wbContOut.orchestratorModel, USER_MODEL);
+    assert.equal(wbContOut.orchestratorReasoning, "low");
     const wbContJob = await waitRun(store, wbContOut.jobWorkflow, wbContOut.jobRunId);
     assert.equal((wbContJob.output as { model: string }).model, TINKER_CKPT_V2, "continued Workflow Builder job picks up swapped checkpoint");
+    assert.equal((wbContJob.output as { reasoning: string }).reasoning, "high", "continued Tinker Workflow Builder job forces high effort");
 
-    // 3. Non-Workflow-Builder jobs (Code Change, Canvas Planning, general job) stay on USER_MODEL.
+    // 3. Non-Workflow-Builder jobs (Code Change, Canvas Planning, general job) stay on USER_MODEL and keep caller's effort.
     for (const kind of ["Code Change", "Canvas Planning", undefined]) {
       const other = await launch(strut, "orchestrator", {
         input: { prompt: "do other work", ...(kind ? { kind } : {}) },
-        params: { model: USER_MODEL, useWorkflowBuilderModel: true },
+        params: { model: USER_MODEL, reasoning: "medium", useWorkflowBuilderModel: true },
       });
       const otherOrch = await waitRun(store, "orchestrator", other.runId);
       const otherOut = otherOrch.output as { orchestratorModel: string; jobRunId: string; jobWorkflow: string };
       assert.equal(otherOut.orchestratorModel, USER_MODEL);
       const otherJob = await waitRun(store, otherOut.jobWorkflow, otherOut.jobRunId);
       assert.equal((otherJob.output as { model: string }).model, USER_MODEL, `${kind ?? "general"} job stays on user's model`);
+      assert.equal((otherJob.output as { reasoning: string }).reasoning, "medium", `${kind ?? "general"} job keeps caller's effort`);
     }
   });
 
-  it("direct launches of `job` (Workflow Builder) and `builder` respect opt-in and fall back gracefully when unset", async () => {
+  it("direct launches of `job` (Workflow Builder) and `builder` respect opt-in, force high effort for Tinker, and fall back gracefully when unset", async () => {
     const { strut, store, secrets } = await setup({ STRUT_WORKFLOW_BUILDER_MODEL: TINKER_CKPT });
 
-    // Direct `builder` with opt-in ON -> Tinker checkpoint.
+    // Direct `builder` with opt-in ON + medium effort -> Tinker checkpoint at high effort.
     const b1 = await launch(strut, "builder", {
       input: { prompt: "make a workflow" },
-      params: { model: USER_MODEL, useWorkflowBuilderModel: true },
+      params: { model: USER_MODEL, reasoning: "medium", useWorkflowBuilderModel: true },
     });
-    assert.equal(((await waitRun(store, "builder", b1.runId)).output as { model: string }).model, TINKER_CKPT);
+    const b1Out = (await waitRun(store, "builder", b1.runId)).output as { model: string; reasoning: string };
+    assert.equal(b1Out.model, TINKER_CKPT);
+    assert.equal(b1Out.reasoning, "high");
 
-    // Direct `job` with kind Workflow Builder + opt-in ON -> Tinker checkpoint.
+    // Direct `job` with kind Workflow Builder + opt-in ON + omitted effort (defaults to medium) -> Tinker checkpoint at high effort.
     const j1 = await launch(strut, "job", {
       input: { prompt: "make a workflow", kind: BUILD_KIND },
       params: { model: USER_MODEL, useWorkflowBuilderModel: true },
     });
-    assert.equal(((await waitRun(store, "job", j1.runId)).output as { model: string }).model, TINKER_CKPT);
+    const j1Out = (await waitRun(store, "job", j1.runId)).output as { model: string; reasoning: string };
+    assert.equal(j1Out.model, TINKER_CKPT);
+    assert.equal(j1Out.reasoning, "high");
 
-    // Direct `job` with kind Code Change + opt-in ON -> stays on user's model.
+    // Direct `job` naming a Tinker model directly + medium effort -> high effort even without opt-in toggle.
+    const jDirectTinker = await launch(strut, "job", {
+      input: { prompt: "run directly" },
+      params: { model: TINKER_CKPT, reasoning: "medium" },
+    });
+    const jDirectTinkerOut = (await waitRun(store, "job", jDirectTinker.runId)).output as { model: string; reasoning: string };
+    assert.equal(jDirectTinkerOut.model, TINKER_CKPT);
+    assert.equal(jDirectTinkerOut.reasoning, "high");
+
+    // Direct `job` with kind Code Change + opt-in ON -> stays on user's model and effort.
     const j2 = await launch(strut, "job", {
       input: { prompt: "fix bug", kind: "Code Change" },
-      params: { model: USER_MODEL, useWorkflowBuilderModel: true },
+      params: { model: USER_MODEL, reasoning: "medium", useWorkflowBuilderModel: true },
     });
-    assert.equal(((await waitRun(store, "job", j2.runId)).output as { model: string }).model, USER_MODEL);
+    const j2Out = (await waitRun(store, "job", j2.runId)).output as { model: string; reasoning: string };
+    assert.equal(j2Out.model, USER_MODEL);
+    assert.equal(j2Out.reasoning, "medium");
 
-    // When STRUT_WORKFLOW_BUILDER_MODEL is unset, opt-in falls back cleanly to user's model.
+    // When STRUT_WORKFLOW_BUILDER_MODEL is unset, opt-in falls back cleanly to user's model and effort.
     await secrets.delete("STRUT_WORKFLOW_BUILDER_MODEL");
     const j3 = await launch(strut, "job", {
       input: { prompt: "make a workflow", kind: BUILD_KIND },
-      params: { model: USER_MODEL, useWorkflowBuilderModel: true },
+      params: { model: USER_MODEL, reasoning: "medium", useWorkflowBuilderModel: true },
     });
-    assert.equal(((await waitRun(store, "job", j3.runId)).output as { model: string }).model, USER_MODEL);
+    const j3Out = (await waitRun(store, "job", j3.runId)).output as { model: string; reasoning: string };
+    assert.equal(j3Out.model, USER_MODEL);
+    assert.equal(j3Out.reasoning, "medium");
+  });
+
+  it("conversation on medium effort + Internal builder ON sends Tinker Workflow Builder jobs at high effort while keeping conversation effort at medium", async () => {
+    const { strut, store } = await setup({ STRUT_WORKFLOW_BUILDER_MODEL: TINKER_CKPT });
+    const conv = "alice/tinker-effort-test";
+    const first = await launch(strut, "orchestrator", {
+      conversation: conv,
+      input: { prompt: "build a workflow", kind: BUILD_KIND },
+      params: { model: USER_MODEL, reasoning: "medium", useWorkflowBuilderModel: true },
+    });
+    const orch = await waitRun(store, "orchestrator", first.runId);
+    assert.equal(orch.status, "success");
+    const out = orch.output as { orchestratorModel: string; orchestratorReasoning: string; jobRunId: string; jobWorkflow: string };
+    assert.equal(out.orchestratorModel, USER_MODEL);
+    assert.equal(out.orchestratorReasoning, "medium");
+    const wbJob = await waitRun(store, out.jobWorkflow, out.jobRunId);
+    assert.equal(wbJob.status, "success");
+    assert.equal((wbJob.output as { model: string }).model, TINKER_CKPT);
+    assert.equal((wbJob.output as { reasoning: string }).reasoning, "high", "Tinker job overrides conversation's inherited medium effort");
+  });
+
+  it("agent step sends reasoning_effort: 'high' on the wire for tinker even when reasoning: 'medium' is passed, while non-tinker keeps 'medium'", async () => {
+    const { createServer } = await import("node:http");
+    const seen: { model?: string; effort?: unknown }[] = [];
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        const json = JSON.parse(body);
+        seen.push({ model: json.model, effort: json.reasoning_effort });
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        const chunk = (delta: Record<string, unknown>, finish: string | null = null) =>
+          `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: json.model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+        res.write(chunk({ role: "assistant", content: "ok" }));
+        res.write(chunk({}, "stop"));
+        res.write("data: [DONE]\n\n");
+        res.end();
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const root = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    try {
+      const { strut, store } = await setup({
+        TINKER_API_KEY: "tinker-tk",
+        TINKER_BASE_URL: `${root}/prod/oai/api/v1`,
+        TOKENFACTORY_API_KEY: "tf-tk",
+        TOKENFACTORY_BASE_URL: `${root}/v1`,
+      });
+      const AGENT_YAML = `
+name: agent-effort-probe
+input:
+  prompt: { type: string }
+params:
+  model: tokenfactory/glm-5.3
+  reasoning: medium
+steps:
+  - id: work
+    type: agent
+    config:
+      system: "be brief"
+      prompt: "{{ input.prompt }}"
+      model: "{{ params.model }}"
+      reasoning: "{{ params.reasoning }}"
+      maxSteps: 1
+      toolFilter: ["none"]
+`;
+      const pub = await strut.app.request("/workflows", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "agent-effort-probe", yaml: AGENT_YAML }),
+      });
+      assert.equal(pub.status, 201, await pub.text());
+
+      const rTinker = await launch(strut, "agent-effort-probe", {
+        input: { prompt: "say ok" },
+        params: { model: TINKER_CKPT, reasoning: "medium" },
+      });
+      const tinkerSummary = await waitRun(store, "agent-effort-probe", rTinker.runId);
+      assert.equal(tinkerSummary.status, "success", JSON.stringify(tinkerSummary.error));
+
+      const rTf = await launch(strut, "agent-effort-probe", {
+        input: { prompt: "say ok" },
+        params: { model: "tokenfactory/glm-5.3", reasoning: "medium" },
+      });
+      const tfSummary = await waitRun(store, "agent-effort-probe", rTf.runId);
+      assert.equal(tfSummary.status, "success", JSON.stringify(tfSummary.error));
+
+      assert.deepEqual(seen, [
+        { model: TINKER_CKPT.replace(/^tinker\//, ""), effort: "high" },
+        { model: "glm-5.3", effort: "medium" },
+      ]);
+    } finally {
+      server.close();
+    }
   });
 
   it("GET /llm/models exposes workflowBuilderModel only when STRUT_WORKFLOW_BUILDER_MODEL is configured", async () => {

@@ -1558,7 +1558,9 @@ const agentStep = defineStep({
     // What every model call of this step sends beside the conversation — the
     // loop, the nudge, the forced answer and the summarizer alike, so they
     // share one cache (an effort change invalidates the cached messages).
-    const callSettings = { ...(providerOptions ? { providerOptions } : {}), reasoning: cfg.reasoning };
+    // Tinker models always run at high effort (Qwen4 rejects "medium").
+    const reasoning = provider === "tinker" ? "high" : cfg.reasoning;
+    const callSettings = { ...(providerOptions ? { providerOptions } : {}), reasoning };
 
     // ── secretsEnv: resolve named secrets → bash subprocess env ────────────
     // Values are fetched here (in code, via the secrets capability) and go two
