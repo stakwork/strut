@@ -49,6 +49,7 @@ export function ConceptTreePreview({ target, status }: { target: ConceptProposal
         centerBadge={cfg.centerBadge}
         compact
         defaultMultiLayer={false}
+        expandAncestors
         height={240}
         maxNodes={25}
         className="rounded-none border-0"

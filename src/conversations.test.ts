@@ -568,6 +568,36 @@ describe("conversations: reads bounded by what is returned", () => {
     ]);
   });
 
+  it("a turn in flight carries its newest tool call, in a person's words (`doing`); a settled one carries none", async () => {
+    const store = new MemoryRunStore();
+    const c = createConversations({
+      dataDir: dir,
+      store,
+      sessions: { turns: async () => [], list: async () => [] } as never,
+      getWorkflow: async () => ({ params: { wake: "w" } }) as never,
+      running: () => true,
+      liveState: () => "running",
+      artifactRefs: async () => undefined,
+    });
+    await c.launched("alice/w1", { runId: "r-w1", workflow: "orchestrator", actor: "alice", prompt: "ship it" });
+    const ev = (ts: string, e: Partial<RunEvent>) => ({ ts, workflow: "orchestrator", runId: "r-w1", ...e }) as RunEvent;
+    const log: RunEvent[] = [
+      ev("2026-12-28T10:00:00.000Z", { type: "run.start", input: { prompt: "ship it" } }),
+      ev("2026-12-28T10:00:01.000Z", { type: "step.start", path: "o/turn", stepType: "agent" }),
+      ev("2026-12-28T10:00:02.000Z", { type: "step.start", path: "o/turn/001-strut_run_workflow", stepType: "tool:strut_run_workflow", input: { peer: "acme", workflow: "deploy-preview", input: {} } }),
+      ev("2026-12-28T10:00:05.000Z", { type: "step.end", path: "o/turn/001-strut_run_workflow", stepType: "tool:strut_run_workflow", output: "{}" }),
+      // A tool with no words leaves the line as it was.
+      ev("2026-12-28T10:00:06.000Z", { type: "step.start", path: "o/turn/002-strut_list_peers", stepType: "tool:strut_list_peers", input: {} }),
+    ];
+    store.events.set("orchestrator/r-w1", log);
+    const read = async () => (await c.get({ session: "alice/w1" }, { actor: "alice" }))!.turns[0]!;
+    assert.deepEqual((await read()).doing, { text: "Running Deploy preview", at: "2026-12-28T10:00:02.000Z" });
+    log.push(ev("2026-12-28T10:00:07.000Z", { type: "reply.delta", path: "o/turn", call: "toolu_1", text: "" } as never));
+    assert.deepEqual((await read()).doing, { text: "Writing the reply", at: "2026-12-28T10:00:07.000Z" }, "the reply as it begins");
+    log.push(ev("2026-12-28T10:00:08.000Z", { type: "run.end", output: { text: "Done." } }));
+    assert.equal((await read()).doing, undefined, "ended: nothing to say it is doing");
+  });
+
   it("a conversation's coding agent is its first turn's, never a later one's", async () => {
     const c = index();
     const launch = async (id: string, agent: unknown) => (await c.launched(id, { runId: `r-${Math.random()}`, workflow: "orchestrator", actor: "alice", prompt: "hi", agent })).agent;
@@ -793,6 +823,85 @@ describe("conversations: reads bounded by what is returned", () => {
     assert.equal(row.asking?.jobTitle, "Design pass");
     assert.equal(row.deliverable?.title, "Mockup");
     assert.equal(row.deliverable?.url, "/jobs/job-ask/files/index.html");
+  });
+
+  it("surfaces unknownTerms on human turns, filters code/URLs and live Lingo vocabulary (even after settled caching), and omits on wakes", async () => {
+    const store = new MemoryRunStore();
+    const known = new Set<string>(["Stadeum"]);
+    const c = createConversations({
+      dataDir: dir,
+      store,
+      sessions: { turns: async () => [], list: async () => [] } as never,
+      getWorkflow: async () => ({ params: { wake: "w" } }) as never,
+      running: () => false,
+      liveState: () => undefined,
+      artifactRefs: async () => undefined,
+      lingoWords: async () => [...known],
+    });
+    const ev = (runId: string, e: Partial<RunEvent>) => ({ ts: "2026-12-29T10:00:00.000Z", workflow: "orchestrator", runId, ...e }) as RunEvent;
+
+    // Human turn with unknownTerms containing a real unknown word, a known Lingo term,
+    // an inline-code word, and a URL word.
+    const prompt = "Check Zorbex and Stadeum, plus `blarg` at https://qux.example.com/flim.";
+    await c.launched("alice/lingo1", { runId: "r-l1", workflow: "orchestrator", actor: "alice", prompt });
+    const output = {
+      text: "Checked.",
+      unknownTerms: [
+        { word: "Zorbex", suggestion: "Deployment service" },
+        { word: "stadeum", suggestion: "Already known" },
+        { word: "blarg", suggestion: "In inline code" },
+        { word: "qux", suggestion: "In URL" },
+      ],
+    };
+    store.events.set("orchestrator/r-l1", [
+      ev("r-l1", { type: "run.start", input: { prompt } }),
+      ev("r-l1", { type: "run.end", output }),
+    ]);
+    await store.finalize("orchestrator", "r-l1", {
+      runId: "r-l1",
+      workflow: "orchestrator",
+      startedAt: "2026-12-29T10:00:00.000Z",
+      finishedAt: "2026-12-29T10:00:01.000Z",
+      durationMs: 1000,
+      status: "success",
+      input: { prompt },
+      output,
+      stepCounts: {},
+    });
+    await c.ended("alice/lingo1", "r-l1", "success");
+
+    // Wake turn should never surface unknownTerms even if output has them.
+    await c.launched("alice/lingo1", { runId: "r-w1", workflow: "orchestrator", actor: "alice", wake: true });
+    const wakeOutput = { text: "Job done.", unknownTerms: [{ word: "Zorbex" }] };
+    store.events.set("orchestrator/r-w1", [
+      ev("r-w1", { type: "run.start", input: { prompt: "Wake Zorbex" }, wake: { runId: "rj-1", job: "j-1" } }),
+      ev("r-w1", { type: "run.end", output: wakeOutput }),
+    ]);
+    await store.finalize("orchestrator", "r-w1", {
+      runId: "r-w1",
+      workflow: "orchestrator",
+      startedAt: "2026-12-29T10:01:00.000Z",
+      finishedAt: "2026-12-29T10:01:01.000Z",
+      durationMs: 1000,
+      status: "success",
+      input: { prompt: "Wake Zorbex" },
+      output: wakeOutput,
+      stepCounts: {},
+    });
+    await c.ended("alice/lingo1", "r-w1", "success");
+
+    const view1 = await c.get({ session: "alice/lingo1" }, { actor: "alice" });
+    assert.ok(view1);
+    const wakeTurn = view1.turns[0]!;
+    const humanTurn = view1.turns[1]!;
+    assert.equal(wakeTurn.unknownTerms, undefined, "wake turn omits unknownTerms");
+    assert.deepEqual(humanTurn.unknownTerms, [{ word: "Zorbex", suggestion: "Deployment service" }]);
+
+    // After saving Zorbex to the live Lingo vocabulary, re-reading the settled
+    // turn immediately filters Zorbex out (no stale cache).
+    known.add("Zorbex");
+    const view2 = await c.get({ session: "alice/lingo1" }, { actor: "alice" });
+    assert.equal(view2?.turns[1]?.unknownTerms, undefined);
   });
 });
 

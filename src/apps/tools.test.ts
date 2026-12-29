@@ -19,8 +19,9 @@ import { createUsagePass } from "../usage.js";
 import type { KitLocation } from "./kit.js";
 import { buildTools } from "../ai/tools.js";
 import { APP_TOOL_META, STEP_RUN_TOOL, appJobId, buildAppTools, grantRefusal, keptFromApp, knowledgeAdminPage, scopeAppJobs, usesApp } from "./tools.js";
-import { jobRoot, saveJobUpload } from "../jobs.js";
-import { runStep } from "../run-step.js";
+import { JOB_FILE_PART_BYTES, jobRoot, saveJobUpload } from "../jobs.js";
+import { UPLOAD_PART_BYTES } from "../ai/attachments.js";
+import { runSingleStep, runStep } from "../run-step.js";
 import { manifestSchema, parseManifest } from "./manifest.js";
 import type { AppCall, AppUsage } from "./monitor.js";
 
@@ -139,7 +140,7 @@ const MANIFESTS: Record<string, string> = {
     "title: Bench",
     "grants:",
     "  workflows: [score-wf, slow-wf, echo-app, agentish, grader-run, talk-wf, read-upload, hold-upload, attach-wf, assistant]",
-    "  steps: [graph/*, app/get, whoami, big, run/launch, job/upload, job/delete-upload, job/get, job/list, job/read]",
+    "  steps: [graph/*, app/get, whoami, big, run/launch, job/upload, job/delete-upload, job/get, job/list, job/read, job/file]",
     "",
   ].join("\n"),
   strict: "title: Strict\ngrants:\n  workflows: [score-wf]\n",
@@ -603,6 +604,45 @@ describe("step_run — the app door", () => {
     const file = await ok({ type: "run/files", config: { workflow: "attach-wf", runId: one.runId, path: "attachments/a.txt" }, app: identity });
     assert.equal(file.text, "hi");
     await refused({ type: "run/launch", config: { workflow: "attach-wf", attachments: [{ name: "big.png", data: Buffer.alloc(6 * 1024 * 1024).toString("base64") }] }, app: identity }, /big\.png is 6\.0 MB; the limit is 5\.0 MB/);
+  });
+
+  it("job/file: a file of any size and kind out of the app's job in parts, each within one answer; never another job's, and never an agent's", async () => {
+    // A recording sent in parts, as the kit sends one, and read back the same way.
+    const film = Buffer.alloc(2 * JOB_FILE_PART_BYTES + 12_345).map((_, i) => (i * 7) % 251);
+    let upload: string | undefined;
+    for (let at = 0; at < film.length; at += UPLOAD_PART_BYTES) {
+      upload = (await ok({ type: "app/upload", config: { ...(upload ? { upload } : {}), at, data: film.subarray(at, at + UPLOAD_PART_BYTES).toString("base64") }, app: identity })).upload;
+    }
+    const { path } = await ok({ type: "job/upload", config: { job: "films", name: "take.mov", mediaType: "video/quicktime", upload }, app: identity });
+    const parts: Buffer[] = [];
+    const versions = new Set<string>();
+    for (let at = 0; at < film.length; ) {
+      const part = await ok({ type: "job/file", config: { job: "films", path, at }, app: identity });
+      assert.deepEqual([part.path, part.mediaType, part.size, part.at], ["uploads/take.mov", "video/quicktime", film.length, at]);
+      versions.add(part.version);
+      parts.push(Buffer.from(part.data, "base64"));
+      at += parts.at(-1)!.length;
+    }
+    assert.deepEqual(parts.map((p) => p.length), [JOB_FILE_PART_BYTES, JOB_FILE_PART_BYTES, 12_345]);
+    assert.ok(Buffer.concat(parts).equals(film), "the same bytes");
+    assert.equal(versions.size, 1);
+    assert.deepEqual(await store.listRuns("step:job/file"), [], "a read is never kept");
+
+    // Written again: another version, so a page never joins two files.
+    await writeFile(join(jobRoot(dataDir, "app/bench/films"), path), "short");
+    const again = await ok({ type: "job/file", config: { job: "films", path }, app: identity });
+    assert.deepEqual([again.size, Buffer.from(again.data, "base64").toString(), versions.has(again.version)], [5, "short", false]);
+    assert.equal((await ok({ type: "job/file", config: { job: "films", path, at: 5 }, app: identity })).data, "", "the end");
+    await refused({ type: "job/file", config: { job: "films", path, at: 6 }, app: identity }, /is 5 bytes, and this part starts at 6/);
+
+    await saveJobUpload(jobRoot(dataDir, "elsewhere"), "elsewhere", { name: "theirs.mov", bytes: Buffer.from("no") });
+    await refused({ type: "job/file", config: { job: "elsewhere", path: "uploads/theirs.mov" }, app: identity }, /No file "uploads\/theirs.mov" in job "app\/bench\/elsewhere"/);
+    await refused({ type: "job/file", config: { job: "films", path: "../elsewhere/uploads/theirs.mov" }, app: identity }, /escapes/);
+    await refused({ type: "job/file", config: { job: "films", path: "uploads" }, app: identity }, /No file "uploads"/);
+    await refused({ type: "job/file", config: { job: "films", path }, app: appIdentity("strict", "v1") }, /step "job\/file" is not granted/);
+    // Megabytes of base64 are nothing for a model: only a page's own call.
+    const agents = await runSingleStep("job/file", registry, strut.services, { config: { job: "app/bench/films", path } });
+    assert.match(agents.error!.message, /only from an app's page/);
   });
 
   it("app/report-error is always granted and kept; app/get reads the app's errors back", async () => {

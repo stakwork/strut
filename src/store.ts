@@ -58,7 +58,8 @@ function parseJsonlLine<T>(line: string, file: string): T | undefined {
  * start of the file (history), then follow appends (live) until `isTerminal`
  * returns true for a line, at which point the generator returns. This is the
  * shared engine behind `FileRunStore.tailEvents` (runs) and `FileChatStore`
- * (chat turns) — the background-job reattach model (EVAL_SPEC §8).
+ * (chat turns) — the background-job reattach model (docs/engine.md, "Runs
+ * launch detached").
  *
  * The append-only log is the ordered source of truth, so the history→live
  * join is race-free: read from a byte offset to EOF, then keep re-reading

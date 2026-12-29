@@ -10,6 +10,7 @@ import { Check, ChevronRight, Lightbulb, Loader2, Pencil, RotateCcw, ShieldCheck
 import { useStrutClient } from "@strut/kit";
 import { ConceptNodeIcon } from "strut/views";
 import { Markdown } from "./Markdown";
+import { useJamieSlots } from "./embed-slots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -17,10 +18,10 @@ import { cn } from "@/lib/utils";
 import type { Tone } from "../lib/jobs";
 import type { CardField, EditableField, Proposal, ProposalBrief, ProposalStatus } from "../lib/types";
 import { ADMIN_MUST_APPROVE, acceptLook, applyDraftToEditable, conceptProposalTarget, inlineDocsField, isUnifiedDiffText, mergeInlineEdits, stepLabel, waitingFor } from "../lib/proposals";
-import { useReadOnly } from "../viewer";
+import { useOpenInJamie, useReadOnly } from "../viewer";
 import { ConceptTreePreview } from "./ConceptTreePreview";
 import { DiffPreview } from "./DiffPreview";
-import { Notice, Pill, errorText } from "./bits";
+import { Notice, OpenInJamie, Pill, errorText } from "./bits";
 
 export { stepLabel };
 
@@ -172,6 +173,8 @@ export function ProposalCard({
   const client = useStrutClient();
   const qc = useQueryClient();
   const readOnly = useReadOnly();
+  const openInJamie = useOpenInJamie();
+  const { onProposalExpand } = useJamieSlots();
   const key = ["assistant", "proposal", brief.id] as const;
   const live = useQuery({
     queryKey: key,
@@ -195,7 +198,8 @@ export function ProposalCard({
   const dangers = card?.fields.filter((f) => f.danger) ?? [];
   const diffs = card?.fields.filter((f) => !f.danger && f.kind === "diff") ?? [];
   const others = p?.viewer?.decides === false;
-  const canDecide = !readOnly && !others && (status === "pending" || status === "failed");
+  const undecided = !readOnly && !others && (status === "pending" || status === "failed");
+  const canDecide = undecided && !openInJamie;
   const accept = acceptLook(p?.approver ?? brief.approver, p?.viewer ?? (isAdmin ? { admin: true } : undefined));
   const editable = card?.editable;
   const canEdit = canDecide && accept === "accept" && !!editable?.length;
@@ -313,14 +317,17 @@ export function ProposalCard({
                   {accept === "admin" ? ADMIN_MUST_APPROVE : waitingFor(p?.by?.actor)}
                 </p>
               )}
-              {(hasDetails || canDecide) && (
+              {(hasDetails || undecided) && (
                 <div className="flex flex-wrap items-center gap-1 pt-0.5">
                   {hasDetails && (
                     <button
                       type="button"
                       className="-ml-0.5 flex items-center gap-0.5 rounded text-xs text-muted-foreground hover:text-foreground"
                       aria-expanded={open}
-                      onClick={() => setOpen((o) => !o)}
+                      onClick={() => {
+                        setOpen(!open);
+                        onProposalExpand?.(brief, !open);
+                      }}
                       data-testid="proposal-details-toggle"
                     >
                       <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} />
@@ -331,6 +338,11 @@ export function ProposalCard({
                     <span className="ml-2 flex items-center gap-1 text-xs text-muted-foreground" data-testid="proposal-admin-only">
                       <ShieldCheck className="size-3.5" />
                       {ADMIN_MUST_APPROVE}
+                    </span>
+                  )}
+                  {undecided && openInJamie && (
+                    <span className="ml-auto">
+                      <OpenInJamie onOpen={openInJamie} />
                     </span>
                   )}
                   {canDecide && (

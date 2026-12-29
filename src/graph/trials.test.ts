@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -22,13 +22,13 @@ import { testBackends } from "./test-util.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
 import type { AuthoringCapability } from "../authoring.js";
 import { createStrut, type Strut } from "../createStrut.js";
-import { defineStep, flow, step, withUsage, type AnyStepDef, type StepContext } from "../core.js";
+import { defineStep, flow, step, withMessages, withUsage, type AnyStepDef, type StepContext } from "../core.js";
 import { jobRoot, readJobRecord, type JobsCapability } from "../jobs.js";
 import { ORCHESTRATOR_PAGE, ORCHESTRATOR_WORKFLOW, orchestratorRules } from "../orchestrator-seed.js";
 import { createRegistry } from "../steps/registry.js";
 import { emptyUsage } from "../pricing.js";
 import { MemoryRunStore, type RunStore } from "../store.js";
-import { SEED_SPEAKER, createTrials, unjudgedLine, type ChecksView, type TrialsCapability } from "../trials.js";
+import { SEED_SPEAKER, caseRefusal, createTrials, unjudgedLine, type ChecksView, type TrialsCapability } from "../trials.js";
 import type { ConceptSources, PageSource } from "../concept-sources.js";
 
 /** Strut's own Knowledge page shown to an admin: who adds a check as a person (`trials.addCheck`'s caller). */
@@ -49,7 +49,7 @@ const toolUse = (id: string, name: string, input: unknown) =>
   sse({ type: "message_stop" });
 
 /** The line of the rules the stand-in model answers by. */
-const REACH = "What a job can do, you can do.";
+const REACH = "When asked what you can do, answer based on full job capabilities";
 const POLITE = "The reply is polite";
 
 for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.name}`, { skip: tb.skip }, () => {
@@ -415,6 +415,293 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     const next = await settled(strut, "Tone");
     assert.equal(next.problem, undefined);
     assert.equal(next.unopened, undefined);
+  });
+
+  it("a claim on a workflow is tested by cases too: a manual check judges every sample of a trial and no ordinary run, and a run that never ran the workflow has no verdict", async () => {
+    const shout = defineStep({
+      type: "test/shout",
+      input: z.object({ text: z.string() }),
+      output: z.object({ text: z.string() }),
+      run: async ({ text }) => ({ text: text.toUpperCase() }),
+    });
+    const loud = defineStep({
+      type: "test/loud",
+      input: z.object({ text: z.string().default("") }),
+      output: z.any(),
+      run: async ({ text }) => ({ supports: text.length > 0 && text === text.toUpperCase(), content: text ? `answered "${text}"` : "answered nothing" }),
+    });
+    const strut = await boot([shout, loud] as AnyStepDef[]);
+    const trials = trialsOf(strut);
+    await strut.workspace.publishWorkflowByContent("shout", ["name: shout", "steps:", "  - id: up", "    type: test/shout", '    config: { text: "{{ input.text }}" }', ""].join("\n"));
+    await strut.workspace.publishWorkflowByContent("quiet", ["name: quiet", "steps:", "  - id: result", "    type: pack", '    config: { text: "hi" }', ""].join("\n"));
+    const { buildClaimsAuthoring } = await import("../claims-authoring.js");
+    const claims = buildClaimsAuthoring({ graph: backend, workspace: strut.workspace, getRegistry: async () => strut.getRegistry() });
+    const added = await claims.addClaim(
+      { subjects: [{ kind: "workflow", name: "shout" }], text: "Its answer is in capitals", checks: [{ type: "test/loud", config: { text: "{{ input.output.text }}" }, policy: "manual" }] },
+      { publisher: "ada", scoped: false },
+    );
+    assert.ok("ok" in added, JSON.stringify(added));
+    const claim = added.id;
+
+    const set = ok(
+      await trials.setCases({ claim, cases: [{ workflow: "shout", input: { text: "hi" } }, { workflow: "shout", input: { text: "" } }, { workflow: "quiet", input: {} }] }),
+    ).cases;
+    const caseOf = (workflow: string, text?: string) => set.find((c) => c.workflow === workflow && (text === undefined || c.input["text"] === text));
+    const [hi, empty, other] = [caseOf("shout", "hi"), caseOf("shout", ""), caseOf("quiet")];
+    assert.ok(hi && empty && other, JSON.stringify(set));
+    assert.match((await trials.trial({ claim, n: 1, root: "Orchestrator" }) as { error: string }).error, /not on a Concept/, "a root observes a tree of Concepts");
+
+    const started = ok(await trials.trial({ claim, n: 2, by: "ada" }));
+    assert.equal(started.batch.total, 6, "three cases, two samples each");
+    assert.equal(started.batch.concept, undefined, "a batch on a workflow's claim names no Concept");
+    for (const end = Date.now() + 60_000; started.batch.done < started.batch.total; ) {
+      if (Date.now() > end) throw new Error(`the samples never finished: ${JSON.stringify(started.batch)}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    await projectionsSettled(backend);
+
+    // Each sample of the workflow is judged, by its case; the one that never ran it, not at all.
+    const { sampleOf } = await import("../trials.js");
+    const samples = (await strut.claims!.evidenceFor(claim, undefined, { includeSealed: true })).map(sampleOf).filter((s) => s !== null);
+    assert.equal(samples.length, 4, JSON.stringify(samples));
+    assert.ok(samples.every((s) => s.trial && s.workflow === "shout"), JSON.stringify(samples));
+    assert.deepEqual(samples.filter((s) => s.case === hi.id).map((s) => s.supports), [true, true]);
+    assert.deepEqual(samples.filter((s) => s.case === empty.id).map((s) => s.supports), [false, false]);
+    assert.ok(samples.every((s) => s.case !== other.id), "a run of another workflow is not judged on this one's claim");
+    // The same verdicts, where a workflow's runs' evidence is read.
+    const res = await strut.app.request("/workflows/shout/evidence?limit=50");
+    const listed = ((await res.json()) as { evidence: Array<{ claim: { id: string }; verdict: string; run: { runId?: string } }> }).evidence.filter((e) => e.claim.id === claim);
+    assert.deepEqual(listed.map((e) => e.verdict).sort(), ["refutes", "refutes", "supports", "supports"]);
+    assert.equal(new Set(listed.map((e) => e.run.runId)).size, 4, "one verdict a sample");
+
+    // An ordinary run is no trial: its manual check does not fire.
+    const plain = await strut.run("shout", { text: "hi" });
+    assert.equal(plain.status, "success");
+    await strut.verifier!.verifyRun("shout", plain.runId);
+    await projectionsSettled(backend);
+    assert.equal((await strut.claims!.evidenceFor(claim, undefined, { includeSealed: true })).filter((e) => e.source?.run_id === plain.runId).length, 0);
+  });
+
+  it("a case with `start` runs each sample in a fresh strut of its own: its run is kept here, its checks run there, and the strut is dropped", async () => {
+    // A mark in the data folder of the strut it runs in: one there already means the strut is not fresh.
+    const mark = defineStep({
+      type: "test/mark",
+      input: z.object({ text: z.string() }),
+      output: z.object({ dir: z.string() }),
+      run: async ({ text }, ctx: StepContext) => {
+        const dir = join((ctx.services as { dataDir: string }).dataDir, "marks");
+        if (existsSync(join(dir, text))) throw new Error("marked already: this strut is not fresh");
+        await mkdir(dir, { recursive: true });
+        await writeFile(join(dir, text), "1");
+        return { dir };
+      },
+    });
+    const marked = defineStep({
+      type: "test/marked",
+      input: z.object({ text: z.string().default("") }),
+      output: z.any(),
+      run: async ({ text }, ctx: StepContext) => {
+        const at = join((ctx.services as { dataDir: string }).dataDir, "marks", text);
+        return { supports: !!text && existsSync(at), content: existsSync(at) ? "marked where it ran" : "no mark where the check ran" };
+      },
+    });
+    const strut = await boot([mark, marked] as AnyStepDef[]);
+    const trials = trialsOf(strut);
+    await strut.workspace.publishWorkflowByContent("mark", ["name: mark", "steps:", "  - id: put", "    type: test/mark", '    config: { text: "{{ input.text }}" }', ""].join("\n"));
+    const { buildClaimsAuthoring } = await import("../claims-authoring.js");
+    const claims = buildClaimsAuthoring({ graph: backend, workspace: strut.workspace, getRegistry: async () => strut.getRegistry() });
+    const added = await claims.addClaim(
+      { subjects: [{ kind: "workflow", name: "mark" }], text: "It leaves its mark", checks: [{ type: "test/marked", config: { text: "{{ input.input.text }}" }, policy: "manual" }] },
+      { publisher: "ada", scoped: false },
+    );
+    assert.ok("ok" in added, JSON.stringify(added));
+    const claim = added.id;
+    const [fresh] = ok(await trials.setCases({ claim, cases: [{ workflow: "mark", input: { text: "hi" }, start: { packages: [] } }] })).cases;
+    assert.deepEqual(fresh!.start, { packages: [] }, "the case keeps what it starts from");
+    const here = ok(await trials.setCases({ claim, cases: [{ workflow: "mark", input: { text: "hi" } }] })).cases[0]!;
+    assert.notEqual(here.id, fresh!.id, "the same case run here is another case");
+    ok(await trials.setCases({ claim, cases: [{ workflow: "mark", input: { text: "hi" }, start: { packages: [] } }] }));
+
+    // Two samples of one case, the same mark: each in a strut of its own, or the second would fail.
+    const started = ok(await trials.trial({ claim, n: 2, by: "ada" }));
+    for (const end = Date.now() + 60_000; started.batch.done < started.batch.total; ) {
+      if (Date.now() > end) throw new Error(`the samples never finished: ${JSON.stringify(started.batch)}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    await projectionsSettled(backend);
+    assert.deepEqual(started.batch.errors, []);
+    const { sampleOf } = await import("../trials.js");
+    const samples = (await strut.claims!.evidenceFor(claim, undefined, { includeSealed: true })).map(sampleOf).filter((x) => x !== null);
+    assert.deepEqual(samples.map((x) => x.supports), [true, true], "each check ran where its run left the mark");
+    assert.ok(samples.every((x) => x.case === fresh!.id));
+
+    // Kept here: each run's log, and the work it is the root of; nothing it wrote.
+    const runs = await strut.store.listRuns("mark");
+    assert.equal(runs.length, 2);
+    for (const id of runs) {
+      const summary = await strut.store.getRunSummary("mark", id);
+      assert.equal(summary?.status, "success");
+      const dir = (summary?.output as { dir?: string } | undefined)?.dir;
+      assert.ok(dir && !dir.startsWith(strut.dataDir), "it ran in a strut of its own");
+      assert.equal(existsSync(dir), false, "and that strut is gone");
+    }
+    assert.equal(existsSync(join(strut.dataDir, "marks")), false, "nothing was marked here");
+    assert.equal((await trials.sample({ workflow: "mark", run: runs[0]! }))?.status, "success", "a sample reads as one of this server's runs");
+  });
+
+  it("a branch's params reach every run on it, here and fresh; trials run on a branch, its verdicts count there alone, and a compare reads any two branches over a workflow's claims", async () => {
+    // A word the run was given: its branch's, else the workflow's own.
+    const say = defineStep({
+      type: "test/say",
+      input: z.object({ word: z.string() }),
+      output: z.object({ word: z.string() }),
+      run: async ({ word }) => ({ word }),
+    });
+    const shouts = defineStep({
+      type: "test/shouts",
+      input: z.object({ word: z.string().default("") }),
+      output: z.any(),
+      run: async ({ word }) => ({ supports: word === "LOUD", content: `said "${word}"` }),
+    });
+    const strut = await boot([say, shouts] as AnyStepDef[]);
+    const trials = trialsOf(strut);
+    await strut.workspace.publishWorkflowByContent("knob", ["name: knob", "params:", "  word: plain", "steps:", "  - id: out", "    type: test/say", '    config: { word: "{{ params.word }}" }', ""].join("\n"));
+    const made = async (name: string, params?: unknown) =>
+      strut.app.request("/branches", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, ...(params ? { params } : {}) }) });
+    assert.equal((await made("loud", { knob: { word: "LOUD" } })).status, 201);
+    assert.equal((await made("hushed", { knob: { word: "hush" } })).status, 201);
+    const unknown = await made("nowhere", { nope: { word: "x" } });
+    assert.equal(unknown.status, 400, "params name a workflow that is here");
+    assert.match(((await unknown.json()) as { error: string }).error, /"nope", which is not here/);
+
+    // An ordinary run on the branch takes its params; the run's own still win.
+    assert.equal(((await strut.run("knob", {}, { branch: "loud" })).output as { word: string }).word, "LOUD");
+    assert.equal(((await strut.run("knob", {}, { branch: "loud", params: { word: "mine" } })).output as { word: string }).word, "mine");
+    assert.equal(((await strut.run("knob", {})).output as { word: string }).word, "plain", "main has none");
+
+    const { buildClaimsAuthoring } = await import("../claims-authoring.js");
+    const claims = buildClaimsAuthoring({ graph: backend, workspace: strut.workspace, getRegistry: async () => strut.getRegistry() });
+    const added = await claims.addClaim(
+      { subjects: [{ kind: "workflow", name: "knob" }], text: "It shouts", checks: [{ type: "test/shouts", config: { word: "{{ input.output.word }}" }, policy: "manual" }] },
+      { publisher: "ada", scoped: false },
+    );
+    assert.ok("ok" in added, JSON.stringify(added));
+    const claim = added.id;
+    ok(await trials.setCases({ claim, cases: [{ workflow: "knob", input: {} }, { workflow: "knob", input: { fresh: true }, start: { packages: [] } }] }));
+    assert.match(((await trials.trial({ claim, n: 1, branch: "gone" })) as { error: string }).error, /no branch "gone"/);
+
+    const finish = async (batch: { done: number; total: number; errors: string[] }) => {
+      for (const end = Date.now() + 60_000; batch.done < batch.total; ) {
+        if (Date.now() > end) throw new Error(`the samples never finished: ${JSON.stringify(batch)}`);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.deepEqual(batch.errors, []);
+    };
+    // Two samples of each case (here and fresh) on each side.
+    for (const branch of ["loud", "hushed", undefined]) {
+      const t = ok(await trials.trial({ claim, n: 2, by: "ada", ...(branch ? { branch } : {}) }));
+      assert.equal(t.batch.branch, branch);
+      await finish(t.batch);
+    }
+    await projectionsSettled(backend);
+
+    // Each sample's verdict is on its side, fresh ones too (their kept runs say the branch).
+    const { sampleOf } = await import("../trials.js");
+    const all = (await strut.claims!.evidenceFor(claim, undefined, { includeSealed: true })).map((e) => ({ s: sampleOf(e), branch: e.source?.context?.branch as string | undefined })).filter((x) => x.s !== null);
+    assert.equal(all.length, 12, "two cases, two samples, three sides");
+    const on = (b?: string) => all.filter((x) => x.branch === b).map((x) => x.s!.supports);
+    assert.deepEqual(on("loud"), [true, true, true, true]);
+    assert.deepEqual(on("hushed"), [false, false, false, false]);
+    assert.deepEqual(on(undefined), [false, false, false, false]);
+
+    // Main's status counts main's verdicts alone: the loud branch's never make it hold.
+    const listed = (await claims.listClaims({ kind: "workflow", name: "knob" })) as unknown as { claims?: Array<{ id: string; status: string }> };
+    assert.equal(listed.claims?.find((c) => c.id === claim)?.status, "refuted", JSON.stringify(listed).slice(0, 400));
+
+    // A compare of two branches over the workflow's claims, and of one against main.
+    const knowledge = (strut.services as unknown as { knowledge: import("../knowledge.js").KnowledgeCapability }).knowledge;
+    const both = (await knowledge.compare!({ branch: "loud", against: "hushed", workflow: "knob" })) as import("../knowledge.js").KnowledgeCompare;
+    assert.equal(both.against, "hushed");
+    const row = both.claims.find((c) => c.id === claim)!;
+    assert.deepEqual(row.subject, { kind: "workflow", name: "knob" });
+    assert.deepEqual([row.branch.count.passed, row.branch.count.judged, row.main.count.passed, row.main.count.judged], [4, 4, 0, 4]);
+    assert.equal(row.outcome, "better", JSON.stringify(row));
+    const vsMain = (await knowledge.compare!({ branch: "hushed", workflow: "knob" })) as import("../knowledge.js").KnowledgeCompare;
+    const same = vsMain.claims.find((c) => c.id === claim)!;
+    assert.deepEqual([same.branch.count.judged, same.main.count.judged, same.outcome], [4, 4, "same"]);
+  });
+
+  it("a workflow's samples are rows a trainer reads: each run's case, branch, verdicts and work, its agent turns, fresh ones' too, by branch and by page", async () => {
+    // A step that records a turn, as the agent step does.
+    const talk = defineStep({
+      type: "test/talk",
+      input: z.object({ word: z.string() }),
+      output: z.object({ word: z.string() }),
+      run: async ({ word }) =>
+        withMessages({ word }, [
+          { role: "system", content: "Answer in one word." },
+          { role: "user", content: word },
+          { role: "assistant", content: [{ type: "text", text: word.toUpperCase() }] },
+        ]),
+    });
+    const greets = defineStep({
+      type: "test/greets",
+      input: z.object({ word: z.string().default("") }),
+      output: z.any(),
+      run: async ({ word }) => ({ supports: word === "hi", content: `said "${word}"` }),
+    });
+    const strut = await boot([talk, greets] as AnyStepDef[]);
+    const trials = trialsOf(strut);
+    await strut.workspace.publishWorkflowByContent("chat", ["name: chat", "steps:", "  - id: talk", "    type: test/talk", '    config: { word: "{{ input.word }}" }', ""].join("\n"));
+    const made = await strut.app.request("/branches", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "terse" }) });
+    assert.equal(made.status, 201);
+    const { buildClaimsAuthoring } = await import("../claims-authoring.js");
+    const claims = buildClaimsAuthoring({ graph: backend, workspace: strut.workspace, getRegistry: async () => strut.getRegistry() });
+    const added = await claims.addClaim(
+      { subjects: [{ kind: "workflow", name: "chat" }], text: "It greets", checks: [{ type: "test/greets", config: { word: "{{ input.output.word }}" }, policy: "manual" }] },
+      { publisher: "ada", scoped: false },
+    );
+    assert.ok("ok" in added, JSON.stringify(added));
+    const cases = ok(await trials.setCases({ claim: added.id, cases: [{ workflow: "chat", input: { word: "hi" } }, { workflow: "chat", input: { word: "yo" }, start: { packages: [] } }] })).cases;
+    for (const branch of [undefined, "terse"]) {
+      const t = ok(await trials.trial({ claim: added.id, n: 1, by: "ada", ...(branch ? { branch } : {}) }));
+      for (const end = Date.now() + 60_000; t.batch.done < t.batch.total; ) {
+        if (Date.now() > end) throw new Error(`the samples never finished: ${JSON.stringify(t.batch)}`);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.deepEqual(t.batch.errors, []);
+    }
+    await projectionsSettled(backend);
+
+    const read = async (query = "") => {
+      const res = await strut.app.request(`/workflows/chat/samples${query}`);
+      assert.equal(res.status, 200, await res.clone().text());
+      return (await res.json()) as { samples: import("../trials.js").SampleRow[]; next?: string };
+    };
+    const { samples } = await read("?transcripts=1");
+    assert.equal(samples.length, 4, "two cases, here and fresh, on main and on the branch");
+    for (const row of samples) {
+      const word = (row.case as { input: { word: string } }).input.word;
+      assert.deepEqual(row.verdicts.map((v) => [v.claim, v.text, v.supports, v.content]), [[added.id, "It greets", word === "hi", `said "${word}"`]]);
+      assert.equal(row.trial, true);
+      assert.equal(row.status, "success");
+      assert.equal(typeof row.cost, "number");
+      assert.deepEqual(row.runs[0], { workflow: "chat", runId: row.run }, "the work's root first");
+      // Every turn comes home, a fresh sample's too.
+      assert.deepEqual(row.transcripts?.map((t) => [t.runId, t.step, t.messages.length]), [[row.run, "chat/talk", 3]], JSON.stringify(row));
+      assert.ok(cases.some((c) => c.id === (row.case as { id: string }).id), "the case as it is kept");
+    }
+    assert.deepEqual(samples.map((r) => r.branch ?? "main").sort(), ["main", "main", "terse", "terse"]);
+    assert.ok(samples.every((r, i) => i === 0 || Number(samples[i - 1]!.run) > Number(r.run)), "newest first");
+
+    // By branch, without the turns, and by page.
+    assert.deepEqual((await read("?branch=terse")).samples.map((r) => [r.branch, r.transcripts]), [["terse", undefined], ["terse", undefined]]);
+    assert.equal((await read("?branch=main")).samples.length, 2);
+    const first = await read("?limit=3");
+    assert.deepEqual([first.samples.length, first.next], [3, samples[2]!.run]);
+    const rest = await read(`?limit=3&before=${first.next}`);
+    assert.deepEqual([rest.samples.map((r) => r.run), rest.next], [[samples[3]!.run], undefined]);
+    assert.equal((await strut.app.request("/workflows/chat/samples?limit=0")).status, 400);
   });
 
   it("the check on the assistant's one question is on Orchestrator, which every turn opens: the page under it carries none, and a boot retires the one it had", async () => {
@@ -1096,5 +1383,21 @@ describe("what a batch left with no verdict, in a line", () => {
     assert.equal(unjudgedLine({ total: 8, missing: 6, unopened: 4 }), "6 of 8 samples have no verdict: 4 of them never opened the concept; the judge gave none for 2");
     assert.equal(unjudgedLine({ total: 8, missing: 6, unopened: 4, why: "boom" }), "6 of 8 samples have no verdict: 4 of them never opened the concept; 2 more: boom");
     assert.equal(unjudgedLine({ total: 1, missing: 1, unopened: 0, why: "x".repeat(400) }), `1 of 1 samples have no verdict: ${"x".repeat(300)}…`);
+    // A claim on a workflow: the runs that never ran it.
+    assert.equal(unjudgedLine({ total: 6, missing: 2, unopened: 2, touched: 'the workflow "shout"' }), '2 of 6 samples have no verdict: their runs never ran the workflow "shout"');
+  });
+});
+
+describe("which claims cases test", () => {
+  it("what a run does: a claim on a Concept, a workflow or a step, never on an app, a node or a job", () => {
+    assert.equal(caseRefusal("c1", [{ kind: "concept", name: "Tone" }]), null);
+    assert.equal(caseRefusal("c1", [{ kind: "workflow", name: "builder" }, { kind: "step", type: "clip/compute-times" }]), null);
+    assert.equal(caseRefusal("c1", []), 'no claim "c1"');
+    assert.equal(
+      caseRefusal("c1", [{ kind: "app", name: "acme/board" }]),
+      'claim "c1" is about the app "acme/board": cases test a claim on what a run does (a Concept, a workflow, a step); an app\'s claims are checked on the app itself',
+    );
+    assert.match(caseRefusal("c1", [{ kind: "workflow", name: "builder" }, { kind: "job", id: "j1" }]) ?? "", /about the job "j1"/);
+    assert.match(caseRefusal("c1", [{ kind: "node", name: "Workspace/acme" }]) ?? "", /about the node "Workspace\/acme"/);
   });
 });

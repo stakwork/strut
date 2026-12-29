@@ -32,6 +32,7 @@ import type { PackageCache } from "./cache.js";
 import type { PackageChange } from "./pushes.js";
 import { MANIFEST_FILE, PACKAGE_DIGEST, type DeclaredImage } from "./format.js";
 import { packageTypeStamps, type TypeStamp } from "./graph-types.js";
+import { perFolder } from "../folder-maps.js";
 
 /** The stamp prefix of a package's Concepts (`seedConcepts`' set prefix). */
 export const conceptPrefix = (pkg: string): string => `pkg/${pkg}/`;
@@ -241,7 +242,7 @@ export function pathLookup(path: string | undefined): (bin: string) => Promise<b
 
 type ToolsRequired = { binaries: string[]; runtimes: Array<{ name: string }>; images: DeclaredImage[] };
 /** By the `strut.yaml`'s path: a digest's directory never changes. */
-const toolsRead = new Map<string, ToolsRequired>();
+const toolsRead = perFolder("installed.toolsRead", new Map<string, ToolsRequired>());
 
 /** `requires.binaries`, `requires.runtimes` and `requires.images` off the
  *  package's `strut.yaml` in the cache: that file alone, never the tree's hash, read
@@ -290,6 +291,8 @@ export async function imagesOf(cache: PackageCache, digest: string | undefined):
 export interface MissingDeps {
   /** The deployment's secrets capability: its store, then strut's environment. */
   get: ((name: string) => Promise<string | undefined>) | undefined;
+  /** A package's own value (src/package-secrets.ts), which its steps read first. */
+  own?: (pkg: string, name: string) => Promise<string | undefined>;
   /** Where each package's `strut.yaml` is read. */
   cache: PackageCache;
   /** PATH as the server's children see it. */
@@ -320,7 +323,7 @@ export async function withMissing(packages: InstalledPackage[], deps: MissingDep
     }
     const required = p.secrets.filter((s) => !p.optional?.includes(s));
     const secrets: string[] = [];
-    for (const name of required) if (!(await set(name))) secrets.push(name);
+    for (const name of required) if (!hasValue(await deps.own?.(p.package, name).catch(() => undefined)) && !(await set(name))) secrets.push(name);
     const tools = p.digest ? await toolsRequired(deps.cache, p.digest) : undefined;
     const images = tools?.images ?? [];
     const lackedImages = !images.length ? undefined : deps.imagesMissing ? await deps.imagesMissing(images) : images.map((i) => i.name).sort();

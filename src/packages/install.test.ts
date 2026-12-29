@@ -206,6 +206,42 @@ describe("installing a package on a filesystem workspace", () => {
     ]);
   });
 
+  it("two packages that declare one secret each read their own value of it, and no other step does", async () => {
+    const put = (pkg: string, name: string, value: string) => api.req(`/packages/${pkg}/secrets/${name}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ value }) });
+    const tree = (pkg: string) => ({
+      "strut.yaml": `package: ${pkg}\nversion: 1.0.0\nrequires:\n  secrets: [DOOR]\n`,
+      "steps/create-issue.ts": STEP(`${pkg}/create-issue`, "hello"),
+      "workflows/sync.yaml": WORKFLOW(`${pkg}/sync`, `${pkg}/create-issue`),
+    });
+    const read = async (pkg: string) => {
+      const run = await strut.run(`${pkg}/sync`, { secret: "DOOR" });
+      assert.equal(run.status, "success", run.error?.message);
+      return (run.output as { DOOR: string | null }).DOOR;
+    };
+    const missing = async (pkg: string) => (await api.list()).find((p) => p.package === pkg)!.missing!.secrets;
+
+    // Before the install as well as after it.
+    assert.equal((await put("acme/one", "DOOR", "first")).status, 200);
+    assert.deepEqual((await api.install(`file:${await writeTree(tree("acme/one"))}`)).body.missing.secrets, []);
+    assert.deepEqual((await api.install(`file:${await writeTree(tree("acme/two"))}`)).body.missing.secrets, ["DOOR"]);
+    assert.deepEqual([await read("acme/one"), await read("acme/two")], ["first", null], "one with none of its own reads nobody else's");
+    assert.deepEqual([await missing("acme/one"), await missing("acme/two")], [[], ["DOOR"]]);
+
+    assert.equal((await put("acme/two", "DOOR", "second")).status, 200);
+    assert.equal((await api.secret("DOOR", "everybody's")).status, 200);
+    assert.deepEqual([await read("acme/one"), await read("acme/two")], ["first", "second"]);
+    assert.deepEqual(await (await api.req("/packages/acme/one/secrets")).json().then((b) => (b as { secrets: Array<{ name: string }> }).secrets.map((s) => s.name)), ["DOOR"], "names, never a value");
+    const all = (await (await api.req("/secrets")).json()) as { secrets: Array<{ name: string }> };
+    assert.deepEqual(all.secrets.map((s) => s.name), ["DOOR", "GITHUB_TOKEN", "LINEAR_API_KEY"], "not the deployment's");
+
+    assert.equal((await api.req("/packages/acme/one/secrets/DOOR", { method: "DELETE" })).status, 200);
+    assert.equal((await api.req("/packages/acme/one/secrets/DOOR", { method: "DELETE" })).status, 404);
+    assert.deepEqual([await read("acme/one"), await read("acme/two")], ["everybody's", "second"]);
+    assert.equal((await put("acme/one", "bad-name", "x")).status, 400);
+    assert.equal((await put("acme/one", "STRUT_SECRET_KEY", "x")).status, 400);
+    assert.equal((await put("acme/one", "DOOR", "")).status, 400);
+  });
+
   it("fences an installed step to the secrets its package declares — a fork and a pinned version too", async () => {
     // No helper import: a pinned version is loaded from the version archive, where a relative import does not resolve.
     await api.install(`file:${await writeTree({ ...PACKAGE, "steps/create-issue.ts": STEP("acme/linear/create-issue", "hello") })}`);

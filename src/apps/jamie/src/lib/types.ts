@@ -26,6 +26,9 @@ export interface ConversationListItem {
   /** A host's conversation (a Sphinx tribe's, `host/sphinx/…`): the host's
    *  name. Read-only here: continued where the host is, or forked. */
   host?: string;
+  /** Another app's own chat with the viewer (./components/JamieEmbed): the
+   *  app's name. Continued there alone, or forked, as a host's is. */
+  app?: string;
   /** Its effort (`params.reasoning`), chosen by its first message: absent
    *  on one from before efforts, which runs at medium. */
   reasoning?: string;
@@ -258,6 +261,11 @@ export interface Delivery {
   artifacts: ArtifactRef[];
 }
 
+export interface UnknownTerm {
+  word: string;
+  suggestion?: string;
+}
+
 export interface ConversationTurn {
   turn: number;
   runId: string;
@@ -284,6 +292,12 @@ export interface ConversationTurn {
   details?: TurnDetails;
   /** The Concepts its run read or was given, in the order it first did. */
   concepts?: RunConcept[];
+  /** Unfamiliar or out-of-context words flagged on a human turn for inline Lingo approval. */
+  unknownTerms?: UnknownTerm[];
+  /** While it runs: its newest tool call, or its reply as it begins, in a
+   *  person's words ("Searching the web", "Writing the reply") and when it
+   *  started (strut's src/turn-doing.ts). */
+  doing?: { text: string; at: string };
 }
 
 /** How a run touched a Concept, strongest first (strut's `ConceptUse`,

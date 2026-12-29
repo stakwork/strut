@@ -1,4 +1,4 @@
-import { describe, it, beforeEach, afterEach } from "node:test";
+import { describe, it, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -6,6 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import yaml from "js-yaml";
 import { z } from "zod";
+import { defineStep, type RunEvent, type StepContext } from "./core.js";
+import { runWorkflow } from "./runner.js";
+import type { GraphBackend } from "./graph/backend.js";
+import { seedStrutDomain } from "./graph/schema-seed.js";
+import { seedConceptSchema, testBackends } from "./graph/test-util.js";
+import dictationAdd from "./steps/lib/dictation/add.js";
 import { contentHash } from "./version.js";
 import { createRegistry } from "./steps/registry.js";
 import { validateWorkflowYaml } from "./validate.js";
@@ -42,7 +48,7 @@ describe("the orchestrator workflow strut ships", () => {
     assert.equal(v.ok, true, JSON.stringify(v.errors, null, 2));
 
     const flow = flowFromYaml(ORCHESTRATOR_WORKFLOW, "v1", text);
-    assert.deepEqual(flow.steps.map((s) => s.type), ["job/dir", "context/concept", "context/concept", "context/concept", "strut/list-peers", "proposal/standing", "context/recent", "context/memory", "if", "pack", "agent", "if", "job/start", "pack"]);
+    assert.deepEqual(flow.steps.map((s) => s.type), ["job/dir", "context/concept", "context/concept", "context/concept", "strut/list-peers", "proposal/standing", "context/recent", "context/memory", "if", "pack", "if", "lingo/correct", "agent", "if", "job/start", "pack"]);
     // The rules are a Concept page (plans/claim-trials.md §1): read as it
     // is, so the turn opens it and its claims judge the turn. The workflow
     // carries no copy of it: where no graph holds the page, the step reads
@@ -50,7 +56,7 @@ describe("the orchestrator workflow strut ships", () => {
     assert.deepEqual(flow.steps.find((st) => st.id === "rules")!.config, { name: "{{ params.rules }}", frame: false, max: 20000 });
     assert.equal(paramsOf(text).rules, ORCHESTRATOR_PAGE);
     assert.equal(paramsOf(text).rulesText, undefined, "no copy of the page in the workflow");
-    assert.match(RULES, /^You are a person's assistant, in one long conversation with them\./);
+    assert.match(RULES, /^# Role & Persona\nYou are the user's assistant in one continuous conversation\./);
     assert.ok(RULES.length < 20000, "the page fits the step's max");
     const memoryOf = (t: string) => (yaml.load(t) as { params: { memoryConcept?: string } }).params.memoryConcept;
     assert.equal(memoryOf(text), "", "no memory unless the host keeps a root");
@@ -65,7 +71,7 @@ describe("the orchestrator workflow strut ships", () => {
     assert.deepEqual(flow.steps.find((st) => st.id === "concepts")!.config, { name: "{{ params.concept }}", docs: false, tool: "graph_graph_get" });
     assert.deepEqual(flow.steps.find((st) => st.id === "builds")!.config, { name: "{{ params.buildConcept }}", docs: false, tool: "graph_graph_get" });
     assert.ok(paramsOf(text).tools.includes("graph/graph-get"), "the tool the lists name is granted");
-    assert.match(promptOf(text), /open one yourself when you need what it says to talk with\s+the person/);
+    assert.match(promptOf(text), /Open a kind's Concept yourself \(`graph\/graph-get`\) only when you need to check what the user must decide before work starts\./);
     // The question is shown separately from `text`: the reply never asks it too.
     assert.match(promptOf(text), /put\s+the question in `ask`\. It\s+is shown separately from `text`, so `text` leads up to it and never\s+asks it too: what you need from the person — a decision, names, a\s+yes — is said once, in `ask`\./);
     // Generic orchestrator prompts never assume a host renders items "under your reply" (Peel, tribes, voice do not).
@@ -75,8 +81,8 @@ describe("the orchestrator workflow strut ships", () => {
     assert.match(people, /open its Concept in the second list \(`Worker Tasks`, where\s+this server has one\)/, "work by people: the page the person's decisions are on, before the build");
     // Where a package keeps that work, "the work" asked about is that work, read by the steps its page names, in the turn (plans/admin-asks-assistant.md).
     assert.match(people, /is about THAT work, never your jobs, unless it names one: open\s+that package's Concept in the second list before you answer, and read\s+with the steps it names, in the turn\./);
-    assert.match(promptOf(text), /the\s+`Work for People` Concept under these rules/, "the rules point to it");
-    assert.match(promptOf(text), /run the step by name\s+\(meta\/run-step; meta\/get-step reads a step's fields, meta\/search-steps\s+finds one\), in the turn\./);
+    assert.match(promptOf(text), /under the `Work for People` Concept/, "the rules point to it");
+    assert.match(promptOf(text), /Find or inspect the step if needed \(`meta\/search-steps`, `meta\/get-step`\)[^]*Run the named step \(`meta\/run-step`\)/);
     // A host that grants it too (stakgraph's lab, Peel) does not list it twice.
     const hosted = paramsOf(await orchestratorWorkflowYaml({ tools: ["graph/graph-get", "graph/graph-search"] })).tools;
     assert.equal(hosted.filter((t) => t === "graph/graph-get").length, 1);
@@ -98,14 +104,21 @@ describe("the orchestrator workflow strut ships", () => {
     // when strut's records say they are an admin: a member, a person token
     // (Peel, the daemon: a person, never a role) and a host's launch with the
     // key (Hive, voice) add nothing, so every other host reads as before.
-    // `scripted` is in every run's scope: undefined but on a prepared turn.
-    const message = (standing: { admin?: boolean }, scripted?: { prompt: string }, recent = { text: "", hash: "" }, memory = { text: "", hash: "" }) =>
-      resolveTemplate(turn["prompt"] as string, { input: { prompt: "make it public", context: { line: "Tue 17 Nov 11:34. " } }, peers: { peers: [] }, standing, scripted, recent, memory });
+    // `scripted` and `lingo` are in every run's scope: undefined when skipped.
+    const message = (standing: { admin?: boolean }, scripted?: { prompt: string }, recent = { text: "", hash: "" }, memory = { text: "", hash: "" }, lingo?: { lines: Array<{ text?: string }> }) =>
+      resolveTemplate(turn["prompt"] as string, { input: { prompt: "make it public", context: { line: "Tue 17 Nov 11:34. " } }, peers: { peers: [] }, standing, scripted, recent, memory, lingo });
     assert.equal(message({ admin: true }), "Tue 17 Nov 11:34. The person is an admin of this server: what needs an admin to approve, they approve themself. make it public");
     assert.equal(message({ admin: false }), "Tue 17 Nov 11:34. make it public");
     assert.equal(message({}), "Tue 17 Nov 11:34. make it public");
     // A prepared turn's message is the package's, fenced (plans/package-seams.md §7).
     assert.equal(message({}, { prompt: "started for the person by x: <<<message\nhi\n>>>" }), "Tue 17 Nov 11:34. started for the person by x: <<<message\nhi\n>>>");
+    // Lingo rewrites human turns in place when matched; verbatim stays in `message`.
+    assert.equal(message({}, undefined, { text: "", hash: "" }, { text: "", hash: "" }, { lines: [{ text: "make Stadeum public" }] }), "Tue 17 Nov 11:34. make Stadeum public");
+    assert.equal(turn["message"], "{{ input.prompt }}");
+    // `human` runs in parallel and skips `$prepared` and `$wake` turns.
+    const humanCfg = flow.steps.find((st) => st.id === "human")!.config as { cond: string };
+    const isHuman = ($prepared?: unknown, $wake?: unknown) => resolveTemplate(humanCfg.cond, { $prepared, $wake });
+    assert.deepEqual([isHuman(), isHuman({ brief: "b" }), isHuman(undefined, { runId: "r-1" })], [true, false, false]);
     // What the person most likely means (plans/recent-work.md) heads the
     // message when it changed, and the turn keeps its hash on its line.
     assert.equal(message({}, undefined, { text: "RECENT\n\n", hash: "h" }), "RECENT\n\nTue 17 Nov 11:34. make it public");
@@ -118,9 +131,9 @@ describe("the orchestrator workflow strut ships", () => {
     // Off for a run that says so, and on a prepared turn, which calls no model.
     const picks = (memoryPicked: boolean, $prepared?: unknown) => resolveTemplate(memoryCfg["picked"] as string, { params: { memoryPicked }, $prepared });
     assert.deepEqual([picks(true), picks(false), picks(true, { brief: "b" })], [true, false, false]);
-    // Neither needs anything before it, so they run beside the rest; the turn waits for both.
-    for (const id of ["recent", "memory"]) assert.deepEqual(flow.steps.find((st) => st.id === id)!.depends, []);
-    assert.deepEqual(flow.steps.find((st) => st.id === "turn")!.depends, ["standing", "recent", "memory", "scripted"]);
+    // Neither needs anything before it, so they run beside the rest; the turn waits for all of them.
+    for (const id of ["recent", "memory", "human"]) assert.deepEqual(flow.steps.find((st) => st.id === id)!.depends, []);
+    assert.deepEqual(flow.steps.find((st) => st.id === "turn")!.depends, ["standing", "recent", "memory", "scripted", "lingo"]);
     assert.deepEqual(turn["tags"], { memory: "{{ memory.hash }}", lists: "{{ memory.lists || '' }}", picked: "{{ memory.ids }}", recent: "{{ recent.hash }}" });
     assert.deepEqual(turn["carry"], ["{{ memory.carry }}", "{{ recent.carry }}"], "a compaction drops neither");
     // Recent Work's lists come from the memory, or from their own step when that one is given its name.
@@ -168,22 +181,23 @@ describe("the orchestrator workflow strut ships", () => {
     // tells the agent to talk in the person's words.
     const system = promptOf(text).replace(/\s+/g, " ");
     assert.ok(
-      system.includes("To build, change, test or debug a workflow, or an app published here or on a peer, start the job with kind `Workflow Builder`, where it is published (`peer` when that is not here: the build happens there)."),
+      system.includes("Workflows & Published Apps** (building, changing, testing, or debugging a workflow or an app published here or on a peer, or matching an entry under the `Workflow Builder` list): - Set `kind` to `Workflow Builder`."),
       system,
     );
-    assert.ok(system.includes("When it is one under `Workflow Builder`, the kind is `Workflow Builder`, and you name the one under it in the job's prompt."), system);
+    assert.ok(system.includes("If it matches a specific entry under `Workflow Builder`, name that entry in the job's brief."), system);
     assert.doesNotMatch(system, /workflow: builder/, "the orchestrator no longer picks a workflow");
     // Anything of a package installed or opened here is changed here (§7;
     // the Packages page), even when the person names its repository.
-    assert.ok(system.includes("The one exception is anything of a PACKAGE installed or opened here (Recent Packages, an item's line saying `package …` or `repo …, opened here`, `package/recent`): it is changed on this server, in place, even when the person names its repository or says *fork*."), system);
-    assert.ok(system.includes("Start it as kind `Workflow Builder` with \"follow the Packages Concept\" in the brief, and never with that repository in `repos`."), system);
+    assert.ok(system.includes("Installed or Opened Package** (listed in `Recent Packages` or `package/recent` with `package …` or `repo …, opened here`): - Changed in place on this server, even when the user names its git repository or asks to fork it."), system);
+    assert.ok(system.includes("Set `kind` to `Workflow Builder`. - Include `\"follow the Packages Concept\"` in the brief. - **Never** pass that package's repository in `repos`."), system);
     // Code in a repository is a code job's, whatever the person calls it
     // and whichever peer holds it: "an interface for peel" (a phone app)
     // once went to a builder on the peer that lists Peel's repositories.
-    assert.ok(system.includes("Code in a repository is a code change, even when the person calls it an app"), system);
+    assert.ok(system.includes("Repository Code Changes** (any code in a git repository, even when the user calls it a phone, desktop, or web app, service, or library)"), system);
     // Changing a page of knowledge is the turn's own, a proposal like its others: never a job's.
     assert.ok(
-      system.includes("A Concept — this server's knowledge: what you and the jobs here are told — is yours to change in the turn, when the person asks for the change: knowledge/edit-page for a Concept that exists, knowledge/add-page for a new one under its parent, each found with graph/graph-get. Each is a card the person accepts; say in a line what it will change."),
+      system.includes("A Concept is this server's knowledge: what you and the jobs here are told.") &&
+        system.includes("Each Concept change creates a card for the user to accept. State in one line what the card will change."),
       system,
     );
     // How the tree is built, the dream's own rule (Dream.md, "Where a
@@ -191,14 +205,15 @@ describe("the orchestrator workflow strut ships", () => {
     // what applies on every turn is a page directly under the root, whose
     // description the job's list always shows.
     assert.ok(
-      system.includes("The tree grows under its roots: a root (`Job`, `Workflow Builder`) is a short Concept that stays as it is, so a new kind of work is a new Concept under it, never more text on it, and a rule for every job is a Concept directly under `Job` whose description says when it applies. On any other Concept, change the lines the request is about and leave the rest as it was."),
+      system.includes("Root Concepts (`Job`, `Workflow Builder`, `Orchestrator`) stay as they are. Never add text to them or edit them directly.") &&
+        system.includes("Rule for every job: add a new Concept (`knowledge/add-page`) directly under `Job` whose description states when it applies."),
       system,
     );
     // "Remember that…" is a change to the tree, not this conversation's
     // memory: told to remember a rule for every job, the assistant called
     // no tool and said it would pass it on (a real model, 2026-11-25).
     assert.ok(
-      system.includes('What the person tells you to remember for work to come ("from now on", "always", "every job should") is such a change: what this conversation remembers reaches no other conversation and no job, and a Concept does.'),
+      system.includes('What this conversation remembers reaches no other conversation and no job, while a Concept reaches all of them. Whenever the user asks to change a Concept or tells you to remember a rule for future work ("from now on", "always", "every job should"), propose a Concept change in the turn:'),
       system,
     );
     // A page from git: asked to change `Plan`, the assistant offered a pull
@@ -208,19 +223,20 @@ describe("the orchestrator workflow strut ships", () => {
     // a person who can change that repository; for anyone else, on a page
     // under it.
     assert.ok(
-      system.includes("A Concept whose text comes from git (one this server ships, or a package's) is put back on every start, so knowledge/edit-page skips a change to it and names the repository it comes from. When the person can change that repository (git/repositories lists it), the change is a code change there; otherwise put it on a new Concept under it, made for this server, with a description that says when to open it."),
+      system.includes("A Concept whose text comes from git (shipped by this server or a package) is reset on every startup, so `knowledge/edit-page` skips changes to it and names its source repository.") &&
+        system.includes("When the user can change that repository (it is one of their repositories here), make the change as a code change in that repository via a job."),
       system,
     );
     // Every reply matches the person's tone: technical only with a technical person, and brief.
     assert.ok(
-      system.includes("Match the person's tone. With someone who talks in technical terms you can be technical; with someone who doesn't, leave the technical terms out. Either way, keep replies as brief and simple as still sounds natural."),
+      system.includes("Match the user's technical level. Use technical terms only if the user does. Keep replies brief, natural, and conversational, like a chat message rather than a report."),
       system,
     );
     // Its own rules come from git too, so a rule for the assistant on this
     // server is a page under `Orchestrator`, which context/concept lists
     // right after them (`frame: false`).
     assert.ok(
-      system.includes("These rules are such a Concept, `Orchestrator`: a rule for how you work in every conversation here is a Concept directly under it, whose description says when it applies. Those are listed right after these rules; when one applies, open it and follow it."),
+      system.includes("These rules are the `Orchestrator` Concept. Any rule for how you work across every conversation here is a Concept directly under `Orchestrator`, listed immediately after these rules. On every turn, when one applies according to its description, open that Concept (`graph/graph-get`) and follow it."),
       system,
     );
     for (const t of ["knowledge/edit-page", "knowledge/add-page"]) {
@@ -229,8 +245,8 @@ describe("the orchestrator workflow strut ships", () => {
     }
     assert.ok((await ruleUnder("Peers and Lookups")).docs!.replace(/\s+/g, " ").includes("a change to a peer's code is still a job here, with its repositories"));
     assert.doesNotMatch(system, /builder job/i, "no internal noun for the person to repeat");
-    assert.ok(system.includes("under `Workflow Builder`, the kinds of workflow built here, and the apps over them"), "the second list says what it is");
-    assert.ok(system.includes("Talk to the person in their words, not this prompt's"), "a posture for every reply, not a renaming table");
+    assert.ok(system.includes("(kinds under `Job`, and kinds under `Workflow Builder`)"), "the second list says what it is");
+    assert.ok(system.includes("Talk in the user's words"), "a posture for every reply, not a renaming table");
     const start = z.toJSONSchema(registry["job/start"]!.input) as { properties: Record<string, { enum?: string[]; description?: string }> };
     // job/start still reads `workflow` from a caller that sends it, a closed
     // set, and tells a model to leave it out: `kind` says what the work is,
@@ -550,7 +566,7 @@ describe("the orchestrator, end to end", () => {
     assert.equal(first.output.session.id, session);
     assert.ok(lastUser(seen.orch[0]).includes("Thu 16 Oct 14:02, Europe/London. When is Kate's birthday?"), "the host's line heads the prompt; no peers, no list");
     const system = JSON.stringify(seen.orch[0].system);
-    assert.ok(system.includes("Start a JOB"), "strut's prompt");
+    assert.ok(system.includes("# Starting & Routing Jobs"), "strut's prompt");
     assert.ok(system.includes("HOSTSECTION"), "the host's section after it");
     const tools = seen.orch[0].tools.map((t: any) => t.name);
     assert.ok(tools.includes("job_start") && tools.includes("job_continue"), tools.join(","));
@@ -753,3 +769,151 @@ describe("the orchestrator, end to end", () => {
     );
   });
 });
+
+for (const tb of testBackends()) {
+  describe(`orchestrator Lingo lookup (${tb.name})`, { skip: tb.skip }, () => {
+    let b: GraphBackend;
+    let workDir = "";
+
+    before(async () => {
+      b = await tb.open();
+      if (b.kind === "neo4j") {
+        await tb.wipe(b);
+        await seedStrutDomain(b);
+      }
+      await seedConceptSchema(b);
+      workDir = await mkdtemp(join(tmpdir(), "orch-lingo-"));
+    });
+    after(async () => {
+      await tb.close(b);
+      await rm(workDir, { recursive: true, force: true });
+    });
+    beforeEach(async () => {
+      await tb.clear(b);
+      const ctx = { runId: "seed", path: "seed/add", workflow: "seed", scope: {}, input: undefined, emit: async () => {}, services: { graph: b } } as unknown as StepContext;
+      await dictationAdd.run(dictationAdd.input.parse({ heard: "stadium", written: "Stadeum" }), ctx);
+      await dictationAdd.run(dictationAdd.input.parse({ heard: "stret", written: "Strut" }), ctx);
+      await dictationAdd.run(dictationAdd.input.parse({ heard: "stack work", written: "Stakwork" }), ctx);
+    });
+
+    const runOrchestratorTurn = async (
+      prompt: string,
+      opts: {
+        prepared?: { brief: string; title: string; from?: string };
+        wake?: { runId: string; job?: string };
+        graph?: GraphBackend | null;
+        unknownTerms?: Array<{ word: string; suggestion?: string }>;
+      } = {},
+    ) => {
+      const flow = flowFromYaml(ORCHESTRATOR_WORKFLOW, "v1", await orchestratorWorkflowYaml());
+      const base = await createRegistry([]);
+      const captured: Array<{ prompt: string; message: string; reply?: unknown; schema?: any }> = [];
+      const agentStub = defineStep({
+        type: "agent",
+        input: z.any(),
+        output: z.any(),
+        async run(cfg: any) {
+          captured.push({ prompt: cfg.prompt, message: cfg.message, reply: cfg.reply, schema: cfg.schema });
+          return {
+            text: "ok",
+            object: {
+              text: "ok",
+              artifacts: [],
+              ...(opts.unknownTerms ? { unknownTerms: opts.unknownTerms } : {}),
+            },
+            cost: 0,
+            session: { id: cfg.session ?? "s" },
+          };
+        },
+      });
+      const events: RunEvent[] = [];
+      const services = {
+        ...(opts.graph === null ? {} : { graph: opts.graph ?? b }),
+        artifacts: { dir: async () => workDir },
+      };
+      const res = await runWorkflow(
+        flow,
+        { prompt, session: "s-lingo", context: { line: "Mon 28 Dec 10:00. " } },
+        { ...base, agent: agentStub },
+        {
+          services: services as never,
+          ...(opts.prepared ? { prepared: opts.prepared } : {}),
+          ...(opts.wake ? { wake: opts.wake } : {}),
+          onEvent: (e) => void events.push(e),
+        },
+      );
+      assert.equal(res.status, "success", JSON.stringify(res.error));
+      const lingoEvent = events.find((e) => e.type === "step.end" && e.path.endsWith("/lingo"));
+      return { res, turn: captured[0]!, lingoEvent };
+    };
+
+    it("rewrites single-word and multi-word Lingo pairs with autocorrection footnotes and zero model calls while preserving verbatim input in message", async () => {
+      const original = "Ask stack work about stadium and stret deployments.";
+      const { turn, lingoEvent } = await runOrchestratorTurn(original);
+      const expected =
+        "Ask Stakwork (autocorrection, user originally typed: stack work) about Stadeum (autocorrection, user originally typed: stadium) and Strut (autocorrection, user originally typed: stret) deployments.";
+      assert.equal(turn.prompt, `Mon 28 Dec 10:00. ${expected}`);
+      assert.equal(turn.message, original);
+      assert.ok(lingoEvent && lingoEvent.type === "step.end");
+      const out = lingoEvent.output as { lines: Array<{ text: string }>; changes: Array<{ heard: string; written: string }>; words: string[] };
+      assert.equal(out.lines[0]?.text, expected);
+      assert.deepEqual(out.changes.map((c) => [c.heard, c.written]), [
+        ["stack work", "Stakwork"],
+        ["stadium", "Stadeum"],
+        ["stret", "Strut"],
+      ]);
+      assert.deepEqual(out.words, ["Stadeum", "Stakwork", "Strut"]);
+    });
+
+    it("leaves fenced code blocks, inline code, URLs, and slash-separated paths untouched", async () => {
+      const original = "Fix stadium in `stadium/config` and https://stadium.example.com/stret/app plus:\n```\nconst x = 'stack work stadium';\n```";
+      const { turn } = await runOrchestratorTurn(original);
+      assert.equal(
+        turn.prompt,
+        "Mon 28 Dec 10:00. Fix Stadeum (autocorrection, user originally typed: stadium) in `stadium/config` and https://stadium.example.com/stret/app plus:\n```\nconst x = 'stack work stadium';\n```",
+      );
+      assert.equal(turn.message, original);
+    });
+
+    it("skips lingo/correct on $prepared workflow-started turns", async () => {
+      const original = "Check stadium and stack work.";
+      const { turn, lingoEvent } = await runOrchestratorTurn(original, {
+        prepared: { brief: "Do the work", title: "Work", from: "pkg/flow" },
+      });
+      assert.equal(lingoEvent, undefined, "lingo step is skipped on $prepared turns");
+      assert.ok(turn.prompt.includes("<<<message\nCheck stadium and stack work.\n>>>"), turn.prompt);
+      assert.ok(!turn.prompt.includes("Stadeum"), "prepared message is not rewritten");
+      assert.equal(turn.message, original);
+    });
+
+    it("skips lingo/correct on job $wake turns", async () => {
+      const wakeMsg = "You were invoked because job `j-1` (\"Check stadium\") has finished its turn.\n<<<job reply\nLooked at stadium and stack work.\n>>>";
+      const { turn, lingoEvent } = await runOrchestratorTurn(wakeMsg, {
+        wake: { runId: "r-job-1", job: "j-1" },
+      });
+      assert.equal(lingoEvent, undefined, "lingo step is skipped on $wake turns");
+      assert.equal(turn.prompt, `Mon 28 Dec 10:00. ${wakeMsg}`);
+      assert.equal(turn.message, wakeMsg);
+    });
+
+    it("passes the original prompt through cleanly when no graph is attached", async () => {
+      const original = "Ask stack work about stadium.";
+      const { turn, lingoEvent } = await runOrchestratorTurn(original, { graph: null });
+      assert.equal(turn.prompt, `Mon 28 Dec 10:00. ${original}`);
+      assert.equal(turn.message, original);
+      assert.ok(lingoEvent && lingoEvent.type === "step.end");
+    });
+
+    it("declares optional unknownTerms on turn schema and passes it through the result pack", async () => {
+      const flagged = [{ word: "Zorbex", suggestion: "Internal deployment tool" }];
+      const { res, turn } = await runOrchestratorTurn("Check Zorbex status", { unknownTerms: flagged });
+      const props = turn.schema?.properties;
+      assert.ok(props?.unknownTerms, "turn schema declares unknownTerms");
+      assert.ok(!turn.schema?.required?.includes("unknownTerms"), "unknownTerms is optional");
+      assert.deepEqual((res.output as { unknownTerms?: unknown })?.unknownTerms, flagged);
+
+      const { res: resNone } = await runOrchestratorTurn("Check status");
+      assert.equal((resNone.output as { unknownTerms?: unknown })?.unknownTerms, undefined);
+    });
+  });
+}

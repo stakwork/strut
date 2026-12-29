@@ -248,6 +248,10 @@ in the graph job) is to be split, since a shard lasts as long as its longest
 file: `dream-readers.test.ts` runs `dream.test.ts`'s suite in its second
 setting.
 
+A pull request that changes only the seeded Concept pages (`src/concepts/`)
+runs neither job's shards: CI's `concepts` job runs the files that read those
+pages, one job per database, each in full.
+
 ### Previewing an app against a live strut (`scripts/preview-app.mjs`)
 
 To try a change to `strut/views`, the kit or an app on a swarm's real runs

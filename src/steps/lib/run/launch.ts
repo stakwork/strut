@@ -14,7 +14,7 @@ export default defineStep({
     "`params` may narrow what the workflow's agents are granted, never widen it. `job` launches under a job (`title` names it). " +
     "`key` dedupes in flight: a run of this workflow launched under the same key and still running is returned as { runId, existing: true } instead of a second launch — a double click, a re-mounted component, a retried request all land on one run. " +
     `\`attachments\` are files for the run, as POST …/run takes them (at most ${MAX_ATTACHMENTS}, ${formatBytes(MAX_ATTACHMENT_BYTES)} each, ${formatBytes(MAX_IMAGE_BYTES)} an image, ${formatBytes(MAX_ATTACHMENTS_TOTAL_BYTES)} together; one over 10 MB sent in parts first, app/upload, and named by its \`upload\`): saved under the run's artifacts as attachments/<name>, put on each agent step's prompt, never in \`input\`. ` +
-    "`conversation` (strut's own app only) names the viewer's conversation a job turn belongs to, so strut wakes it when the turn ends. " +
+    "`conversation` (a page's call only) names the viewer's conversation a job turn belongs to, so strut wakes it when the turn ends. " +
     "`about` (a page's first turn of a new chat) links the chat to a graph node.",
   input: z.object({
     workflow: z.string().describe("The workflow name."),
@@ -30,7 +30,7 @@ export default defineStep({
     conversation: z
       .string()
       .optional()
-      .describe("For a job turn (`job`, `builder`): the conversation it belongs to, which strut wakes when it ends. Strut's own app only, a conversation the viewer may continue (their own, one they took a turn in, a shared one)."),
+      .describe("For a job turn (`job`, `builder`): the conversation it belongs to, which strut wakes when it ends. In strut's own app, one the viewer may continue (their own, one they took a turn in, a shared one); in a package's, one of that app's own chats with them."),
     about: z
       .string()
       .trim()
@@ -38,6 +38,10 @@ export default defineStep({
       .max(ABOUT_NODE_MAX)
       .optional()
       .describe("A new chat's first turn, from a page: the graph node (its ref_id) the chat is about, linked as the viewer. A chat already on file keeps its links (about/link changes them)."),
+    wake: z
+      .boolean()
+      .optional()
+      .describe("A page's chat turn: when a job it starts ends, strut runs one more turn of the chat with what came of it, which this page did not launch (read it with conversation/get { scope: \"app\", wait }). Strut's own app always gets it."),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {

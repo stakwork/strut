@@ -195,6 +195,8 @@ export function grantRefusal(
   registry: StepRegistry,
   /** The step types granted: the page's (`grants.steps`), or a host's (`hosts.<name>.steps`). */
   steps: readonly string[] = manifest.grants.steps,
+  /** The calling app (lets strut's first-party Knowledge page call `graph/count`). */
+  app?: AppRef,
 ): string | null {
   if (ALWAYS_GRANTED.has(type)) return null;
   if (PAID_OR_SHELL.includes(type) || PAID_OR_SHELL.some((p) => p.endsWith("/*") && type.startsWith(p.slice(0, -1)))) {
@@ -204,7 +206,9 @@ export function grantRefusal(
   // `automation/*`: `grants.automations` is the grant (./automations.ts), not `grants.steps`.
   if (isAppAutomationType(type)) return automationRefusal(type, config, manifest);
   const never = NOT_A_PAGES[type];
-  if (never) return `"${type}" is not a thing a page does: ${never}`;
+  if (never && !(type === "graph/count" && app?.name === KNOWLEDGE_APP)) {
+    return `"${type}" is not a thing a page does: ${never}`;
+  }
   const job = config["job"];
   if (job !== undefined && (typeof job !== "string" || hasTemplate(job))) return `${type}: \`job\` must be a literal job id, not a template`;
   // `grants.sqlite` is the grant; the step reaches `ctx.app`'s file alone.
@@ -615,7 +619,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
       if (deps.look && deps.admin) return refuse(`step_run refused: a look at an admin's app only reads, and ${base} does not declare that it does`);
       return refuse(`step_run refused: ${app.name} is an admin's app: its tools answer an admin of this server alone`);
     }
-    const refused = deps.host ? hostRefusal(base, cfg, manifest, deps.host.ref, deps.registry) : grantRefusal(base, cfg, manifest, deps.registry);
+    const refused = deps.host ? hostRefusal(base, cfg, manifest, deps.host.ref, deps.registry) : grantRefusal(base, cfg, manifest, deps.registry, manifest.grants.steps, app);
     if (refused) return refuse(`step_run refused: ${refused}`);
     const closed = deps.visitor ? await deps.visitor.refusal(app, base, cfg, manifest) : null;
     if (closed) return typeof closed === "string" ? refuse(`step_run refused: ${closed}`) : refuse(`step_run refused: ${closed.error}`, closed.budget);

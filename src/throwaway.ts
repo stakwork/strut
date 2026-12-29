@@ -1,0 +1,311 @@
+/**
+ * A THROWAWAY STRUT (specs/EVAL_SPEC.md §3): `createStrut` on a temp
+ * directory, holding the workflows, packages and apps it is handed and
+ * nothing of the server's live data, asked in process as its admin, and
+ * dropped whole. A journey plays on one (src/journeys/copy.ts), and so does
+ * a case that starts fresh: its run is kept home (`runKept`) and its checks
+ * run on the throwaway before it is dropped (src/trials.ts).
+ *
+ * - Its WORKSPACE is its own: plain files, or a LadybugDB file of its own
+ *   (`graph`) when a package it installs keeps graph types. Never the
+ *   server's graph, which is live data.
+ * - Its DATA FOLDER is also its steps' data root (`ctx.dataRoot`,
+ *   `STRUT_DATA_ROOT`): what a step keeps there is gone with it. Its runs
+ *   are in memory.
+ * - It holds no secret of the server's, nor of its environment's, except
+ *   the model keys and gateway when `models` hands them over: a run that
+ *   calls a model is billed as the server's own would be.
+ * - Its STEPS are the caller's `registry`, which is the server's own steps
+ *   run in this process: whoever opens one first refuses a step that keeps
+ *   data at a fixed path (src/journeys/guard.ts), since that path is live.
+ * - Nothing runs in the background: no scheduler, resume, polls or package
+ *   indexes, and every seeded feature (the orchestrator, the builder, jobs,
+ *   Jamie, claims, voice) is off unless `on` names it.
+ *
+ * What it is handed is published in this order, each as its admin:
+ * workflows (an app's grants must name ones that exist), packages, each
+ * installed from its files (an install publishes the package's own apps),
+ * then the other apps from their files.
+ */
+import { existsSync } from "node:fs";
+import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { inProcessRequest } from "./auth.js";
+import type { KitLocation } from "./apps/kit.js";
+import type { StrutFetch } from "./browser/service.js";
+import type { RunEvent, RunResult, StepRegistry } from "./core.js";
+import type { Strut, StrutRunOptions } from "./createStrut.js";
+import type { SecretsCapability } from "./capabilities.js";
+import { conceptFiles, hostConcepts, type ConceptFiles } from "./concept-seed.js";
+import { jobRoot } from "./jobs.js";
+import { MODEL_SECRET } from "./journeys/recorded.js";
+import type { LlmAuth } from "./llm.js";
+import type { RunStore } from "./store.js";
+import { membersOf, recordCaused, workDone, type RunRef } from "./work.js";
+import type { Upstream, WorkspaceStore } from "./workspace.js";
+
+/** The seeded features, each off in a throwaway unless `on` names it. */
+const OFF = {
+  claims: false,
+  history: false,
+  voice: false,
+  stt: false,
+  tts: false,
+  job: false,
+  orchestrator: false,
+  builder: false,
+  jamie: false,
+  knowledge: false,
+  browserWorkflows: false,
+  journeyWorkflows: false,
+  mediaWorkflows: false,
+} as const;
+export type ThrowawayFeature = keyof typeof OFF;
+
+/** A fresh sample's strut (specs/EVAL_SPEC.md §3) runs what a server runs
+ *  by default, but claims (they are kept home), page history and speech. */
+export const FRESH_FEATURES: readonly ThrowawayFeature[] = ["job", "orchestrator", "builder", "jamie", "knowledge", "browserWorkflows", "journeyWorkflows", "mediaWorkflows"];
+
+export interface ThrowawayOptions {
+  /** The steps it runs. */
+  registry: StepRegistry;
+  /** The actor its admin requests are made as. */
+  admin: string;
+  /** A graph of its own (a LadybugDB file), for packages that keep graph types. */
+  graph?: boolean;
+  kit?: KitLocation;
+  webDist?: string;
+  /** Names it in errors and its temp folder: `journey copy` → `strut-journey-`. */
+  label?: string;
+  /** The seeded features it runs, as a server does by default (`jamie`); the rest are off. */
+  on?: readonly ThrowawayFeature[];
+  /** The server's model access, for runs there that call a model: its
+   *  secrets answer the model keys alone (`MODEL_SECRET`), and its gateway. */
+  models?: { secrets?: SecretsCapability; llmAuth?: LlmAuth };
+  /** Concept pages its runs read in place of those strut ships, by name: a
+   *  branch's changes (src/branches.ts `changes`), so a case run fresh on a
+   *  branch reads the branch's wording. A page strut does not ship is new. */
+  pages?: ReadonlyArray<{ name: string; docs: string }>;
+}
+
+export interface ThrowawayContents {
+  /** Published first, in order, at these sources. */
+  workflows?: ReadonlyArray<{ name: string; yaml: string }>;
+  /** Installed before the apps, each from a ref `package/install` takes
+   *  (`file:<dir>`, a git URL); `package`, its name when known, keeps its
+   *  apps from being published again below. */
+  packages?: ReadonlyArray<{ ref: string; package?: string }>;
+  /** Published from these files. One a package installed is left to it. */
+  apps?: ReadonlyArray<{ name: string; from: string; upstream?: Upstream }>;
+}
+
+export interface Throwaway {
+  /** The throwaway strut itself. */
+  strut: Strut;
+  dataDir: string;
+  /** A request to it, in process, as its admin. */
+  request(path: string, init?: RequestInit): Promise<Response>;
+  /** The same, its JSON answer; a status that is not ok throws. */
+  call(method: string, path: string, body?: unknown): Promise<Record<string, unknown>>;
+  /** Its UI and API as the browser asks them (`hostApp`): its admin with full access, anyone else as a member. */
+  fetch: StrutFetch;
+  /** A workflow run on it as its admin: the run's output; an end that is not success throws. */
+  run(workflow: string, input?: Record<string, unknown>): Promise<unknown>;
+  /** A step run on it as its admin: the step's output; a failure throws. */
+  step(type: string, config?: Record<string, unknown>, input?: Record<string, unknown>): Promise<unknown>;
+  /** Drop it: the strut, its graph and its folder. */
+  close(): Promise<void>;
+}
+
+/** Make a throwaway strut holding `contents`. On any failure nothing is left behind. */
+export async function openThrowaway(o: ThrowawayOptions, contents: ThrowawayContents = {}): Promise<Throwaway> {
+  const label = o.label ?? "throwaway strut";
+  const root = await mkdtemp(join(tmpdir(), `strut-${label.split(" ")[0]}-`));
+  const { createStrut } = await import("./createStrut.js");
+  const { MemoryRunStore } = await import("./store.js");
+  let strut: Strut | undefined;
+  /** Its own graph, when it has one. */
+  let graph: { close(): Promise<void> } | undefined;
+  const drop = async () => {
+    await strut?.close().catch(() => undefined);
+    await graph?.close().catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  };
+  try {
+    const packages = contents.packages ?? [];
+    const made = await createStrut<unknown>({
+      workspace: await workspaceOf(root, o.graph, (g) => (graph = g)),
+      dataDir: join(root, "data"),
+      store: new MemoryRunStore(),
+      services: {
+        secrets: {
+          get: async (name: string) => (MODEL_SECRET.test(name) ? o.models?.secrets?.get(name) : undefined),
+          git: async () => undefined,
+        },
+        ...(o.pages?.length ? { conceptFiles: pagesOver(conceptFiles(hostConcepts(undefined).sets), o.pages) } : {}),
+      },
+      ...(o.models?.llmAuth ? { llmAuth: o.models.llmAuth } : {}),
+      registry: o.registry,
+      // The caller's registry holds the steps of the packages it installs.
+      ...(packages.length ? { registryHoldsPackages: true } : {}),
+      ...(o.kit ? { kit: o.kit } : {}),
+      ...(o.webDist ? { webDist: o.webDist } : {}),
+      serveUi: true,
+      enableMcp: true,
+      enableChat: false,
+      scheduler: false,
+      autoResume: false,
+      wakeDelayMs: 0,
+      packageIndexes: [],
+      serve: false,
+      servePoll: false,
+      subscriptionPoll: false,
+      ...Object.fromEntries(Object.entries(OFF).filter(([f]) => !o.on?.includes(f as ThrowawayFeature))),
+    });
+    strut = made;
+    const request = async (path: string, init: RequestInit = {}) =>
+      made.app.fetch(inProcessRequest(new Request(`http://throwaway.local${path}`, { ...init, headers: { "content-type": "application/json", ...(init.headers as Record<string, string> | undefined) } }), o.admin));
+    const call = async (method: string, path: string, body?: unknown) => {
+      const res = await request(path, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+      const text = await res.text();
+      if (!res.ok) throw new Error(`${label}: ${method} ${path}: ${res.status} ${text.slice(0, 300)}`);
+      return text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    };
+
+    // ── Workflows first: an app's grants must name ones that exist. Each is
+    // published by the admin, so a task type can start it where every run
+    // needs someone to bill (STRUT_MOTHERSHIP_REQUIRED, read from this process).
+    for (const w of contents.workflows ?? []) await made.workspace.publishWorkflowByContent(w.name, w.yaml, undefined, undefined, "journey", { actor: o.admin });
+
+    // ── The packages, before the apps: an app on a package's work is checked
+    // against it. An install publishes the package's own apps.
+    for (const p of packages) await call("POST", "/packages/install", { ref: p.ref });
+    const theirs = (name: string) => packages.some((p) => !!p.package && name.startsWith(`${p.package}/`));
+
+    // ── The apps.
+    for (const app of contents.apps ?? []) {
+      if (theirs(app.name)) continue;
+      const dir = join(root, "apps", app.name);
+      await mkdir(dirname(dir), { recursive: true });
+      // Not its `journeys/`: they are played from where they are, and one
+      // naming an app not yet published here would fail this build
+      // (app/build checks journey files).
+      const tests = join(app.from, "journeys");
+      await cp(app.from, dir, { recursive: true, filter: (f) => f !== tests && !/(^|\/)(node_modules|\.state|\.usage|data\.db.*)$/.test(f) });
+      const published = await made.apps.publish(dir, app.name, {
+        surface: "person",
+        actor: o.admin,
+        source: "seed",
+        ...(app.upstream ? { upstream: app.upstream } : {}),
+      });
+      if (!published.ok) throw new Error(`${label}: ${app.name} did not build: ${published.errors.join("; ")}`);
+    }
+
+    return {
+      strut: made,
+      dataDir: made.dataDir,
+      request,
+      call,
+      fetch: async (req, actor) => made.app.fetch(inProcessRequest(req, actor, actor === o.admin ? "full" : "member")),
+      async run(workflow, input = {}) {
+        const r = await made.run(workflow, input, { actor: o.admin, principal: o.admin });
+        if (r.status !== "success") throw new Error(`${workflow} ended ${r.status}${r.error ? `: ${r.error.message}` : ""}`);
+        return r.output;
+      },
+      async step(type, config = {}, input = {}) {
+        const r = (await call("POST", `/steps/${type}/run`, { config, input })) as { status?: string; output?: unknown; error?: unknown };
+        if (r.status && r.status !== "success") throw new Error(`${type} failed: ${JSON.stringify(r.error).slice(0, 300)}`);
+        return r.output;
+      },
+      close: drop,
+    };
+  } catch (err) {
+    await drop();
+    throw err;
+  }
+}
+
+/** Its workspace: files, or a LadybugDB file of its own under `root`. */
+async function workspaceOf(root: string, withGraph: boolean | undefined, opened: (g: { close(): Promise<void> }) => void): Promise<WorkspaceStore> {
+  const { WorkspaceManager } = await import("./workspace.js");
+  if (!withGraph) return new WorkspaceManager(join(root, "ws"));
+  // Lazily: the native addon loads only for a throwaway that needs a graph.
+  const { openGraphBackend } = await import("./graph/backend.js");
+  const { GraphWorkspaceStore } = await import("./graph/workspace-store.js");
+  const { ladybugConfigFromEnv } = await import("./graph/wiring.js");
+  const { appsRoot } = await import("./apps/files.js");
+  const { bootEnv } = await import("./env.js");
+  const cfg = { ...ladybugConfigFromEnv(bootEnv(), join(root, "graph")), path: join(root, "graph", "journey.lbug") };
+  const backend = await openGraphBackend(cfg, { embeddings: false });
+  opened(backend);
+  return new GraphWorkspaceStore(backend, { materializeDir: join(root, "steps"), appsDir: appsRoot(join(root, "data")) });
+}
+
+/** What a run kept home needs of the server it is kept on. */
+export interface Home {
+  store: RunStore;
+  dataDir: string;
+  /** What a kept run that spends a job's budget here cost (`totals.cost`):
+   *  the throwaway's jobs never heard of that job, so home's records it. */
+  spent?(job: string, runId: string, usd: number): Promise<void>;
+}
+
+/** How long `runKept` waits for the rest of a work once its first run ended. */
+const WORK_WAIT_MS = 30 * 60_000;
+
+/**
+ * A run on a throwaway strut, KEPT HOME (specs/EVAL_SPEC.md §3): it runs
+ * there as `o` says, and once its work is done (the run and every run it
+ * caused, ended) each of those runs is copied into home's store under its
+ * own workflow and id, with what caused it, and its job's directory into
+ * home's jobs, without `node_modules`. Home then reads it as one of its own
+ * runs: its verify pass, its trial's sample, and a budget's spend (each
+ * top-level run's, as a run that settles here records it). The
+ * throwaway's other data stays there and goes with it.
+ */
+export async function runKept(t: Throwaway, home: Home, workflow: string, input: unknown, o: StrutRunOptions<unknown>, kept: { branch?: string } = {}): Promise<RunResult> {
+  const result = await t.strut.run(workflow, input, o);
+  const root: RunRef = { workflow, runId: result.runId };
+  const there = { store: t.strut.store, dataDir: t.dataDir };
+  const until = Date.now() + WORK_WAIT_MS;
+  let members = await membersOf(there.dataDir, root);
+  for (let state = await workDone(there, members, root); !state.done; state = await workDone(there, members, root)) {
+    if (Date.now() > until) throw new Error(`the run's work did not end within ${WORK_WAIT_MS / 60_000} minutes: ${state.why}`);
+    await new Promise((r) => setTimeout(r, 1000));
+    members = await membersOf(there.dataDir, root);
+  }
+  for (const m of members) {
+    if (await home.store.getRunStart(m.workflow, m.runId)) throw new Error(`this server already has the run ${m.workflow}/${m.runId}`);
+    // A run made for a branch says so here, as one run on it would: its
+    // verdicts count on that branch (src/graph/claims.ts `evidenceOn`).
+    const events: RunEvent[] = (await there.store.getRunEvents(m.workflow, m.runId)).map((e) => (kept.branch && e.type === "run.start" ? { ...e, branch: kept.branch } : e));
+    for (const e of events) await home.store.append(m.workflow, m.runId, e);
+    const was = await there.store.getRunSummary(m.workflow, m.runId);
+    const summary = was && kept.branch ? { ...was, branch: kept.branch } : was;
+    if (summary) await home.store.finalize(m.workflow, m.runId, summary);
+    const start = events.find((e) => e.type === "run.start");
+    if (start) await recordCaused(home.dataDir, m.workflow, start);
+    const cost = summary?.totals?.cost;
+    if (start?.budgetJob && !start.parentRunId && typeof cost === "number") await home.spent?.(start.budgetJob, m.runId, cost);
+  }
+  const job = o.job ? jobRoot(t.dataDir, o.job) : undefined;
+  if (job && existsSync(job)) await cp(job, jobRoot(home.dataDir, o.job!), { recursive: true, filter: (f) => !/(^|\/)node_modules$/.test(f) });
+  return result;
+}
+
+/** `pages` read in place of `shipped`'s, by name as a Concept's key is
+ *  (case, spaces and punctuation ignored): a page strut ships keeps its
+ *  place in the tree with the new wording; one it does not is new. */
+export function pagesOver(shipped: ConceptFiles, pages: ReadonlyArray<{ name: string; docs: string }>): ConceptFiles {
+  const keyOf = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const byKey = new Map(pages.map((p) => [keyOf(p.name), p]));
+  return {
+    async get(nameOrRef) {
+      const page = await shipped.get(nameOrRef);
+      const over = byKey.get(keyOf(page?.name ?? nameOrRef));
+      if (!over) return page;
+      return page ? { ...page, docs: over.docs } : { ref_id: `file:branch/${keyOf(over.name)}`, name: over.name, attributes: {}, docs: over.docs, parents: [], children: [] };
+    },
+  };
+}

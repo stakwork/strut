@@ -66,8 +66,8 @@ function TreeRow({ tree, row, selected, lit, focused, onToggle, onSelect }: {
       ) : (
         <span className="size-5 shrink-0" />
       )}
-      {/* Hollow: nothing written here for a reader yet. */}
-      <span className={cn("size-2 shrink-0 rounded-full", hasDocs(c) ? "bg-amber-500" : "border border-amber-500")} />
+      {/* Hollow: nothing written here for a reader yet (when docs wasn't projected, fall back to description). */}
+      <span className={cn("size-2 shrink-0 rounded-full", (c.docs !== null ? hasDocs(c) : Boolean(c.description)) ? "bg-amber-500" : "border border-amber-500")} />
       <span className="min-w-0 flex-1 truncate" title={readableLabel(c.name) || c.id.slice(0, 8)}>{readableLabel(c.name) || c.id.slice(0, 8)}</span>
       <SeededConceptIcon seeded={c.seeded} repository={c.seededRepo} size={12} />
       {row.childCount > 0 && <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{row.childCount}</span>}

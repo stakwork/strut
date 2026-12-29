@@ -18,20 +18,21 @@
 // that admins can read conversations here. A turn its coding agent refused
 // because the person is not signed in to it shows how to sign in, and on the
 // newest turn Try again (./SignInCard).
-import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Eye, Hash, Layers, Loader2, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Square, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useHost, useNames } from "@strut/kit";
+import { appLink, useHost, useNames, useStrutClient } from "@strut/kit";
 import { friendlyError } from "@strut/kit/folds";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { NEW_CHAT, hostPlace, inFlight, mayContinue, modelCachePolicy, newestJobCards, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, resolveEffortState, selectedModelName, sendRefusal, signInOf, silentReply, turnContext, turnEffort, turnPick, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
+import { NEW_CHAT, appPlace, hostPlace, inFlight, mayContinue, modelCachePolicy, newestJobCards, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, resolveEffortState, selectedModelName, sendRefusal, signInOf, silentReply, turnContext, turnEffort, turnPick, wakeCarded, wakeOwnedByCard, whereInApp, withoutAsk, type SendRefusal } from "../lib/chat";
+import { newlySettled, sameChat, type JamieAsk, type placeOf } from "../lib/embed";
 import { NEW_CHAT_PLACEHOLDER, REPLY_PLACEHOLDER, greetingParts } from "../lib/inbox";
 import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib/artifacts";
 import { formatDuration, formatExactDateTime, hasUserMessage, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "../lib/time";
-import { conceptsReadBy, conversationDeliverables, conversationJobIds, conversationLive, conversationRuns, conversationTraceTree } from "../lib/trace";
-import type { ConversationListItem, ConversationTurn, WakeMark } from "../lib/types";
+import { conceptsReadBy, conversationDeliverables, conversationJobIds, conversationLive, conversationRuns, conversationTraceTree, workingLine } from "../lib/trace";
+import type { ConversationListItem, ConversationTurn, JobView, WakeMark } from "../lib/types";
 import { useAgents, useConversation, useConversationJobs, useEffortPick, useFork, useModelPick, useModels, useNow, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type ArtifactGallery, type TurnRuns } from "./ArtifactCard";
 import { ConceptGroup } from "./Concepts";
@@ -48,18 +49,38 @@ import { SecretBox } from "./SecretBox";
 import { SignInCard } from "./SignInCard";
 import { ErrorCard } from "./ErrorCard";
 import { ProposalCard } from "./ProposalCard";
-import { CopyButton, IconButton, Notice, RenameInput, errorText } from "./bits";
+import { CopyButton, IconButton, Notice, PlaceChip, RenameInput, WorkingComet, errorText } from "./bits";
 import { ShareMenu } from "./Share";
 import { DayDivider, GapHeader, Timestamp } from "./Timestamp";
 import { TurnAttachments } from "./Attachments";
 import { TestChanges } from "./TestChanges";
+import { LingoSavedNotice, PromptWithLingo } from "./UnknownTermHighlight";
 import { isPageCard, testChangesPrompt } from "../lib/test-changes";
-import { ReadOnlyContext, useReadOnly, useViewer } from "../viewer";
+import { OpenInJamieContext, ReadOnlyContext, useReadOnly, useViewer } from "../viewer";
+
+/** What the app around a thread gives it (`JamieEmbed`'s own props there). */
+export interface ThreadEmbed {
+  actions: ReactNode;
+  place: ReturnType<typeof placeOf>;
+  context?: string;
+  placeholder?: string;
+  onTurnSettled?: (turn: ConversationTurn, session: string) => void;
+  /** Messages the app sent itself, and the one thread that takes each. */
+  asked: readonly JamieAsk[];
+  take: (ask: JamieAsk) => boolean;
+  /** Not folded away; and whether its composer takes the focus. */
+  open: boolean;
+  focus: boolean;
+  /** Too narrow for the artifacts beside the thread, however wide the page. */
+  narrow: boolean;
+}
 
 export interface ThreadProps {
   /** The conversation, or a new one's id before its first turn (`draft`). */
   session: string | null;
   draft: boolean;
+  /** Inside another app (./JamieEmbed), on that app's own chats. */
+  embed?: ThreadEmbed;
   /** Open conversations from `conversation/list` for the "For you" inbox. */
   conversations?: readonly ConversationListItem[];
   /** Whether the viewer is an admin (for admin-gated proposal approvals). */
@@ -115,12 +136,12 @@ function spawnExitGhost(el: HTMLElement | null, pane: HTMLElement | null, dirCla
   setTimeout(() => ghost.remove(), 300);
 }
 
-export function Thread({ session, draft, conversations = [], isAdmin = false, everyone = false, onReadAsAdmin, solo = false, about, onStarted, onOpen, onTriageChange, onShowList, focusJob }: ThreadProps) {
+export function Thread({ session, draft, embed, conversations = [], isAdmin = false, everyone = false, onReadAsAdmin, solo = false, about, onStarted, onOpen, onTriageChange, onShowList, focusJob }: ThreadProps) {
   const host = useHost();
+  const client = useStrutClient();
   const qc = useQueryClient();
   const viewer = useViewer();
   const viewerNames = useNames(viewer ? [viewer] : undefined);
-  const conv = useConversation(draft ? null : session, everyone);
   const send = useSend();
   const stop = useStop();
   const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
@@ -129,6 +150,8 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
   const stoppedByUser = useRef<string | null>(null);
   const [restore, setRestore] = useState<{ id: string; text: string; force?: boolean } | null>(null);
   const [optimisticFirst, setOptimisticFirst] = useState<{ session: string; prompt: string; title: string } | null>(null);
+  // Its first turn, sent from here: until strut has it, it is the viewer's.
+  const conv = useConversation(draft ? null : session, everyone, !!embed, optimisticFirst?.session === session);
   const [sendGlide, setSendGlide] = useState(false);
   const [triageMotion, setTriageMotion] = useState(false);
   const triageMotionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -148,10 +171,16 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
   const fork = useFork();
   const [refusal, setRefusal] = useState<SendRefusal | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  /** The thread's content, watched for growth: cards and markdown fill in after the turns. */
+  const threadBody = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(true);
+  const pinnedRef = useRef(true);
+  pinnedRef.current = pinned;
   /** The artifacts panel beside the thread, and what it shows. */
   const [panel, setPanel] = useState<PanelView | null>(null);
   const [panelExpanded, setPanelExpanded] = useState(false);
+  /** Unknown Lingo term keys saved or dismissed during this session. */
+  const [resolvedLingoTerms, setResolvedLingoTerms] = useState<Set<string>>(() => new Set());
   const [panelNarrow, setPanelNarrow] = useState(() => typeof window !== "undefined" && window.innerWidth < 1024);
   useEffect(() => {
     const onResize = () => setPanelNarrow(window.innerWidth < 1024);
@@ -167,6 +196,7 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
     stop.reset();
     rename.reset();
     setPanelExpanded(false);
+    setResolvedLingoTerms(new Set());
   }, [session]);
   // Its coding agent: chosen by its first message, then its own.
   const begun = !draft && (conv.view?.conversation.turns ?? 0) > 0;
@@ -294,12 +324,36 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
 
   /** The `focusJob` last shown. */
   const shown = useRef<number | null>(null);
+  const awaitingFocus = !!focusJob && shown.current !== focusJob.at;
+  const awaitingFocusRef = useRef(awaitingFocus);
+  awaitingFocusRef.current = awaitingFocus;
+  // Another chat opens at its newest message, however far up the last one was read.
+  useLayoutEffect(() => {
+    pinnedRef.current = true;
+    setPinned(true);
+    const el = scroller.current;
+    if (el && !awaitingFocusRef.current) el.scrollTop = el.scrollHeight;
+  }, [session]);
   // Follow the bottom unless the person scrolled up (or a job asked for
   // from the list is yet to be shown).
   useEffect(() => {
     const el = scroller.current;
-    if (el && pinned && !(focusJob && shown.current !== focusJob.at)) el.scrollTop = el.scrollHeight;
-  }, [turns.length, newest?.status, pinned]);
+    if (el && pinned && !awaitingFocus) el.scrollTop = el.scrollHeight;
+  }, [turns.length, newest?.status, pinned, embed?.open]);
+  // And as the thread grows or the pane resizes after that: job cards,
+  // markdown and previews render after the turns are in.
+  useEffect(() => {
+    const el = scroller.current;
+    const body = threadBody.current;
+    if (!el || !body || typeof ResizeObserver === "undefined") return;
+    const follow = () => {
+      if (pinnedRef.current && !awaitingFocusRef.current) el.scrollTop = el.scrollHeight;
+    };
+    const ro = new ResizeObserver(follow);
+    ro.observe(body);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // A job asked for from the list: its newest card, once the turns are in.
   useEffect(() => {
@@ -308,24 +362,52 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
     const card = cards[cards.length - 1];
     if (!card) return;
     shown.current = focusJob.at;
+    pinnedRef.current = false;
     setPinned(false);
     card.scrollIntoView({ block: "center" });
     card.animate([{ boxShadow: "0 0 0 2px var(--ring)" }, { boxShadow: "0 0 0 0 transparent" }], { duration: 1600 });
   }, [focusJob, turns]);
 
+  /** The turn's context: inside an app, that app, the place in it, what it
+   *  says of it, and what it says with this message (`more`). */
+  const contextNow = (more?: string) =>
+    embed
+      ? turnContext(new Date(), host.timeZone, whereInApp(client.app?.name ?? "", embed.place?.line, [embed.context, more].filter(Boolean).join(" ")))
+      : turnContext(new Date(), host.timeZone);
+
+  // The app is told of each turn that ends while this page watches: not
+  // those that had ended when the chat was first read, unless sent from here.
+  const sentHere = useRef(new Set<string>());
+  const told = useRef(new Set<string>());
+  const readFirst = useRef<string | null>(null);
+  useEffect(() => {
+    const view = conv.view;
+    if (!embed || !session || !view || !sameChat(view.conversation.id, session)) return;
+    if (readFirst.current !== session) {
+      readFirst.current = session;
+      for (const t of newlySettled(view.turns, sentHere.current)) told.current.add(t.runId);
+    }
+    for (const t of newlySettled(view.turns, told.current).reverse()) {
+      told.current.add(t.runId);
+      embed.onTurnSettled?.(t, session);
+    }
+  }, [session, conv.view]);
+
   // A secret the reply asked for was stored: tell the assistant, in the
   // thread, by name alone (never the value), on the viewer's model.
   const onSecretStored = async (prompt: string, model: string) => {
     if (!session) return;
-    await send.mutateAsync({ session, prompt, context: turnContext(new Date(), host.timeZone), ...(model ? { model } : {}) });
+    await send.mutateAsync({ session, prompt, context: contextNow(), ...(model ? { model } : {}) });
     conv.refresh();
     void qc.invalidateQueries({ queryKey: ["assistant", "list"] });
     setPinned(true);
   };
 
   const showingOptimistic = !!optimisticFirst && optimisticFirst.session === session && turns.length === 0;
-  const isEmptyMode = (!session || draft) && !showingOptimistic;
-  const inbox = useForYouState({ conversations, enabled: isEmptyMode });
+  /** Nothing said in it yet: a draft, or a chat an app named before its first turn. */
+  const unsaid = draft || conv.notFound;
+  const isEmptyMode = (!session || unsaid) && !showingOptimistic;
+  const inbox = useForYouState({ conversations, enabled: !embed && isEmptyMode });
   const greeting = useMemo(
     () => greetingParts(new Date(now), viewer ? viewerNames.data?.[viewer] : undefined, host.timeZone),
     [now, viewer, viewerNames.data, host.timeZone],
@@ -443,14 +525,14 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
     [],
   );
 
-  const onSend = async (text: string, files: File[], pick: string): Promise<boolean> => {
+  const onSend = async (text: string, files: File[], pick: string, asked?: JamieAsk): Promise<boolean> => {
     const agent = pickedAgent(pick);
     const agentModel = pickedAgentModel(pick);
     if (!session) return false;
     setRefusal(null);
     stop.reset();
     const promptText = text || (files.length ? "See the attached files." : "");
-    const isFirstFromEmpty = draft && isEmptyMode;
+    const isFirstFromEmpty = unsaid && isEmptyMode;
     if (isFirstFromEmpty) {
       const rect = dockRef.current?.getBoundingClientRect();
       if (rect && !prefersReducedMotion()) {
@@ -466,18 +548,21 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
       setOptimisticFirst({ session, prompt: promptText, title: promptText.slice(0, 80) || "New conversation" });
     }
     const revBeforeSend = conv.view?.rev;
+    const node = asked?.about ?? about;
     try {
-      await send.mutateAsync({
+      const { runId } = await send.mutateAsync({
         session,
         prompt: promptText,
-        context: turnContext(new Date(), host.timeZone),
+        context: contextNow(asked?.context),
         ...(agent ? { agent, ...(agentModel ? { agentModel } : {}) } : pick ? { model: pick } : {}),
         ...(agent || effortFixed ? {} : { effort }),
-        ...(draft && about ? { about } : {}),
+        ...(unsaid && node ? { about: node } : {}),
+        ...(embed ? { wake: true } : {}),
         files,
       });
+      sentHere.current.add(runId);
       setEffortPick((cur) => (cur ? { value: cur.value, clearAfterRev: revBeforeSend ?? -1 } : null));
-      if (draft) onStarted(session);
+      if (unsaid) onStarted(session);
       conv.refresh();
       void qc.invalidateQueries({ queryKey: ["assistant", "list"] });
       setPinned(true);
@@ -493,14 +578,25 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
     }
   };
 
+  // A message the app sends itself goes once the chat is read and no turn of
+  // it runs. One strut refuses is put in the composer: nothing is lost.
+  const asked = embed?.asked.find((a) => a.session === session);
+  const ready = (unsaid || !!conv.view) && !running && !send.isPending;
+  useEffect(() => {
+    if (!asked || !ready || !embed?.take(asked)) return;
+    void onSend(asked.prompt, [], activePick, asked).then((sent) => {
+      if (!sent) setRestore({ id: `asked:${asked.id}`, text: asked.prompt, force: true });
+    });
+  }, [asked, ready]);
+
   const named = showingOptimistic
     ? optimisticFirst.title
-    : draft
+    : unsaid
       ? ""
       : (conv.view?.conversation.title || (conv.view ? "Untitled" : ""));
   const title = renamed && renamed.session === session && renamed.rev === conv.view?.rev ? renamed.title : named;
   /** A link to a conversation the viewer may not read: nothing to reply to. */
-  const unreadable = !draft && !!conv.error && !conv.view;
+  const unreadable = !unsaid && !!conv.error && !conv.view;
   const refused = unreadable ? readRefusal(errorText(conv.error)) : null;
   // An admin's link to someone else's: read again as a reader, with no
   // "isn't shared with you" on the way.
@@ -508,13 +604,16 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
   useEffect(() => {
     if (asAdmin) onReadAsAdmin?.();
   }, [asAdmin]);
-  const hosted = draft ? undefined : conv.view?.conversation.host;
+  const { host: hostName, app: appName } = (!draft && conv.view?.conversation) || {};
+  /** Where alone it is continued, when not here: a host, or the app whose chat it is. */
+  const hosted = hostName ? hostPlace(hostName) : appName && !embed ? appPlace(appName) : undefined;
   // Someone else's, read from Everyone: the viewer adds nothing to it.
   // Until it is read, it is someone else's: no composer flashes up.
   const reading = everyone && !!session && !hosted && !(conv.view && mayContinue(conv.view, session, viewer));
   // Whose it is (a host's: who started it, beside where it is continued).
   const owner = !conv.view ? "" : hosted ? (conv.view.conversation.startedBy ?? "") : ownerLabel(conv.view.conversation);
-  const canRename = !!session && !draft && !!conv.view && !reading;
+  // strut keeps an app's chat as it is: no name of the person's, no sharing.
+  const canRename = !!session && !draft && !!conv.view && !reading && !appName;
   const onRename = (t: string | null) => {
     setRenaming(false);
     if (!session || !conv.view || t === null || t === title) return;
@@ -544,6 +643,8 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
     await send.mutateAsync({ session: row.id, prompt, context });
     onOpen(row.id);
   };
+  const chatId = conv.view?.conversation.id;
+  const openInJamie = useMemo(() => (embed && chatId ? () => void host.openLink(appLink("strut/jamie", { session: chatId })) : null), [!!embed, chatId, host]);
   return (
     <div
       ref={paneRef}
@@ -584,8 +685,8 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
               ))}
             </div>
           )}
-          {session && !draft && conv.view && !reading && !solo && <ShareMenu session={session} shared={!!conv.view.conversation.shared} onChanged={() => conv.refresh()} />}
-          {hosted && <span className="shrink-0 text-xs text-muted-foreground">In {hostPlace(hosted)}</span>}
+          {session && !draft && conv.view && !reading && !solo && !appName && <ShareMenu session={session} shared={!!conv.view.conversation.shared} onChanged={() => conv.refresh()} />}
+          {hosted && <span className="shrink-0 text-xs text-muted-foreground">In {hosted}</span>}
           {everyone && owner && owner !== viewer && <span className="shrink-0 text-xs text-muted-foreground">{owner}'s chat</span>}
           {turns.length > 0 && (
             /* Hive's ArtifactsToggle: what this chat made, beside it. */
@@ -608,6 +709,7 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
             </button>
           )}
         </div>
+        {embed && <div className="flex shrink-0 items-center gap-1">{embed.actions}</div>}
       </header>
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <div
@@ -642,12 +744,14 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
               ref={scroller}
               onScroll={(e) => {
                 const el = e.currentTarget;
-                setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
+                const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+                pinnedRef.current = atBottom;
+                setPinned(atBottom);
               }}
-              className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4", isEmptyMode && "hidden")}
+              className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-4 pb-12", isEmptyMode && "hidden")}
               data-testid="thread"
             >
-              <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
+              <div ref={threadBody} className="mx-auto flex w-full max-w-3xl flex-col gap-3">
                 {unreadable && !asAdmin && <Notice tone={refused ? "warn" : "error"}>{refused ?? errorText(conv.error)}</Notice>}
                 {showingOptimistic && (
                   <div className="flex flex-col gap-3" data-testid="optimistic-turn">
@@ -658,7 +762,7 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
                       <span className="px-1 text-[11px] text-muted-foreground">Just now</span>
                     </div>
                     <div className="jamie-working-enter flex items-center gap-2 rounded-lg border bg-card px-3 py-2.5" data-testid="working-card">
-                      <Loader2 className="size-3.5 animate-spin text-sky-600" />
+                      <WorkingComet className="size-4.5 text-sky-600" />
                       <span className="text-sm font-medium">Jamie is working on it</span>
                     </div>
                   </div>
@@ -675,6 +779,7 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
                   </button>
                 )}
                 <ReadOnlyContext.Provider value={reading}>
+                  <OpenInJamieContext.Provider value={openInJamie}>
                   <ThreadCards.Provider value={cards}>
                     {turns.map((t, i) => {
                       const marker = markers[i];
@@ -687,34 +792,49 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
                             conversation={session!}
                             carded={carded}
                             jobCards={jobCards}
+                            jobsById={convJobs.jobsById}
                             newest={t.runId === newest?.runId}
                             now={now}
                             timeZone={host.timeZone}
                             stopping={stopping && t.runId === running?.runId}
-                            onSecretStored={reading || hosted ? undefined : onSecretStored}
+                            // An app's chat: set here, and told there, with the person's next message.
+                            onSecretStored={appName && !embed ? async () => {} : reading || hosted ? undefined : onSecretStored}
                             onEditPrompt={reading || hosted || running ? undefined : (prompt) => setRestore({ id: `${t.runId}:${Date.now()}`, text: prompt, force: true })}
                             onRetry={reading || hosted || running ? undefined : (prompt) => onSend(prompt, [], startedAgent ? (pickedAgent(remembered) === startedAgent ? remembered : "") : (pickedAgent(remembered) ? "" : remembered))}
+                            resolvedLingoTerms={resolvedLingoTerms}
+                            onLingoResolved={(keys, savedName) => {
+                              setResolvedLingoTerms((prev) => {
+                                const next = new Set(prev);
+                                for (const k of keys) next.add(k);
+                                return next;
+                              });
+                              if (savedName) {
+                                void qc.invalidateQueries({ queryKey: ["assistant", "conversation"] });
+                              }
+                            }}
                           />
                         </Fragment>
                       );
                     })}
                   </ThreadCards.Provider>
+                  </OpenInJamieContext.Provider>
                 </ReadOnlyContext.Provider>
               </div>
             </div>
 
-            <div ref={dockRef} className="jamie-composer-dock">
-              <div className="space-y-2">
+            <div className="jamie-composer-dock-wrap">
+              <div ref={dockRef} className="jamie-composer-dock">
+                <div className="space-y-2">
                 {rename.isError && <Notice tone="error">{errorText(rename.error)}</Notice>}
                 {stop.isError && <Notice tone="error">{errorText(stop.error)}</Notice>}
                 {refusal && <Notice tone={refusal.kind === "error" ? "error" : "warn"}>{refusal.text}</Notice>}
-                {!unreadable && !hosted && !draft && pageCards > 0 && <TestChanges count={pageCards} onTest={testChanges} />}
+                {!embed && !unreadable && !hosted && !draft && pageCards > 0 && <TestChanges count={pageCards} onTest={testChanges} />}
                 {unreadable ? null : hosted ? (
                   <>
                     {fork.isError && <Notice tone="error">{errorText(fork.error)}</Notice>}
                     <div className="flex items-center gap-3 rounded-lg border bg-muted/40 px-3 py-2.5" data-testid="hosted-bar">
                       <Hash className="size-4 shrink-0 text-muted-foreground" />
-                      <p className="min-w-0 flex-1 text-sm">In {hostPlace(hosted)}: reply there.</p>
+                      <p className="min-w-0 flex-1 text-sm">In {hosted}: reply there.</p>
                       <Button size="sm" variant="outline" onClick={() => void continueHere()} disabled={fork.isPending}>
                         {fork.isPending && <Loader2 className="animate-spin" />}
                         Continue here
@@ -734,12 +854,14 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
                     </div>
                   </>
                 ) : (
-                  <Composer
-                    placeholder={isEmptyMode ? NEW_CHAT_PLACEHOLDER : REPLY_PLACEHOLDER}
+                  <>
+                    {embed?.place && <PlaceChip place={embed.place} />}
+                    <Composer
+                    placeholder={embed?.placeholder ?? (isEmptyMode ? NEW_CHAT_PLACEHOLDER : REPLY_PLACEHOLDER)}
                     variant={isEmptyMode ? "centered" : "docked"}
                     popoverSide={isEmptyMode ? "bottom" : "top"}
                     draft={draft || !session ? NEW_CHAT : session}
-                    focusKey={session}
+                    focusKey={embed && !embed.focus ? null : session}
                     disabled={!session}
                     sending={send.isPending}
                     onSend={onSend}
@@ -754,7 +876,9 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
                     running={running ? { stopping, onStop } : null}
                     restore={restore}
                   />
+                  </>
                 )}
+              </div>
               </div>
             </div>
 
@@ -817,7 +941,7 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
               setPanel(null);
               setPanelExpanded(false);
             }}
-            narrow={panelNarrow}
+            narrow={panelNarrow || !!embed?.narrow}
             conversation={session}
             live={live}
             deliverables={allDeliverables.items}
@@ -856,6 +980,7 @@ function Turn({
   conversation,
   carded,
   jobCards,
+  jobsById,
   newest,
   now,
   timeZone,
@@ -863,12 +988,16 @@ function Turn({
   onSecretStored,
   onEditPrompt,
   onRetry,
+  resolvedLingoTerms,
+  onLingoResolved,
 }: {
   turn: ConversationTurn;
   conversation: string;
   carded: ReadonlySet<string>;
   /** Each job's newest card's run (`newestJobCards`). */
   jobCards: ReadonlyMap<string, string>;
+  /** The conversation's jobs, for the working card's line. */
+  jobsById?: ReadonlyMap<string, JobView>;
   newest: boolean;
   /** Current clock epoch ms for relative timestamps. */
   now: number;
@@ -878,9 +1007,17 @@ function Turn({
   onEditPrompt?: (prompt: string) => void;
   /** Send this turn's message again, on the conversation's agent. */
   onRetry?: (prompt: string) => Promise<unknown>;
+  resolvedLingoTerms: ReadonlySet<string>;
+  onLingoResolved: (keys: string[], savedName?: string) => void;
 }) {
   const viewer = useViewer();
   const readOnly = useReadOnly();
+  const [savedLingo, setSavedLingo] = useState<string | null>(null);
+  useEffect(() => {
+    if (!savedLingo) return;
+    const t = setTimeout(() => setSavedLingo(null), 3500);
+    return () => clearTimeout(t);
+  }, [savedLingo]);
   const working = inFlight(turn.status);
   // Its coding agent is not signed in: how to sign in, and on the newest
   // turn the message again — its words back in the composer when it had files.
@@ -929,7 +1066,18 @@ function Turn({
         <div className="flex flex-col items-end gap-1">
           {turn.prompt && (
             <div data-chat-bubble="you" className="group/you relative max-w-[85%] whitespace-pre-wrap break-words rounded-2xl bg-primary py-2 pl-3 pr-8 text-sm text-primary-foreground shadow-sm">
-              {turn.prompt}
+              <PromptWithLingo
+                prompt={turn.prompt}
+                unknownTerms={turn.unknownTerms}
+                readOnly={readOnly}
+                conversationId={conversation}
+                runId={turn.runId}
+                resolvedTerms={resolvedLingoTerms}
+                onResolved={(keys, savedName) => {
+                  onLingoResolved(keys, savedName);
+                  if (savedName) setSavedLingo(savedName);
+                }}
+              />
               <CopyButton
                 text={turn.prompt}
                 label="Copy message"
@@ -937,6 +1085,7 @@ function Turn({
               />
             </div>
           )}
+          {savedLingo && <LingoSavedNotice name={savedLingo} />}
           {turn.attachments?.length ? <TurnAttachments files={turn.attachments} workflow={turn.workflow} runId={turn.runId} /> : null}
           {userRel && userExact && (
             <div className="flex items-center px-1">
@@ -947,8 +1096,8 @@ function Turn({
       ) : null}
       {working && (
         <div className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2.5" data-testid="working-card">
-          <Loader2 className="size-3.5 animate-spin text-sky-600" />
-          <span className="text-sm font-medium">{stopping || turn.status === "cancelling" ? "Stopping…" : "Jamie is working on it"}</span>
+          <WorkingComet className="size-4.5 text-sky-600" />
+          <span className="min-w-0 truncate text-sm font-medium">{stopping || turn.status === "cancelling" ? "Stopping…" : (workingLine(turn, jobsById) ?? "Jamie is working on it")}</span>
         </div>
       )}
       {/* What the turn read itself, before any job it starts reads its own. */}

@@ -437,13 +437,20 @@ container in the compose (strut and any service that registers steps).
   and `peel://strut/link?url=<strut's base>&challenge=<…>`. Peel signs the
   challenge's bytes with its Sphinx key as a Lightning signed message (the
   `ln-message` verifier `POST /visitors/session` uses) and posts it: `POST
-  /people/link { challenge, key, sig, name?, address? }` checks the HMAC,
+  /people/link { challenge, key, sig, name?, address?, photoUrl? }` checks the HMAC,
   `host` (the host name in strut's address as the request reached it,
   `STRUT_PUBLIC_URL` first), expiry and the signature, spends the challenge
   only then (one someone only saw cannot be burned), links `sphinx:<key>`
   to the challenge's actor (`409 linked_elsewhere:` when the key is another
-  person's; a challenge naming nobody is refused) and answers `{ actor,
-  name?, token, exp }`. The TOKEN is a person token (scope `peer:person`) whose claims also
+  person's; a challenge naming nobody is refused), keeps optional HTTPS
+  `photoUrl` (max 2048 chars, host allowlisted to `memes.sphinx.chat`,
+  `*.stadeum.ai`, and `STRUT_PHOTO_HOSTS`) on the account and answers
+  `{ actor, name?, token, exp }`. `PUT /people/photo` (with a linked
+  `strut-person.` bearer token) updates or clears (`null` or `""`) the
+  account's `photoUrl` in `people.db` (`200 { ok: true, photoUrl }`, `400`
+  invalid URL, `401` invalid, expired or unlinked token as on every route,
+  `403` a token that names no account). Hosts read it from the account
+  (`GET /people/accounts/lookup`); it is not on the `Person` node. The TOKEN is a person token (scope `peer:person`) whose claims also
   name the account (`PersonToken.account`), for `LINKED_TOKEN_DAYS` (7). It
   sends what any person token may, and reads less ("What a link reads",
   below). **The gate checks
@@ -854,6 +861,17 @@ instead of baked into env at deploy time.
   reads the run's. Never listed by `GET /secrets`, the Secrets dialog or
   `list_secrets`. A run's `input` is persisted on `run.start`, so this is
   how a per-user credential reaches a workflow without ever being in it.
+
+- **A package's own value** (`src/package-secrets.ts`). `PUT
+  /packages/:publisher/:name/secrets/:secret { value }` sets a secret for
+  that package's steps alone. The fence reads it before the person's and the
+  deployment's (`secretFor`, src/capabilities.ts), so two packages that
+  declare the same name can each have a value of their own, and a step
+  changes nothing. It counts as set for `missing` and the subscription gate.
+  Peel gives each app the connection to its own server this way. Kept in
+  `actor-secrets.json` as `P_<hex(package)>_<NAME>`; never in `GET /secrets`.
+  An uninstall leaves it, as it leaves the deployment's: whoever set it
+  deletes it.
 
 - **A person's secret that refreshes itself** (`src/actor-secrets.ts`;
   stadeum plans/software.md §5 item 8, plans/gmail.md §2). An OAuth access
@@ -1441,7 +1459,7 @@ so the check and the open are two calls.
 - The artifacts capability (`fileArtifactsCapability`, src/capabilities.ts):
   `read`, `write`, and `list`, which never enters a link. So the artifact
   route, run attachments, `run/files` and every step that reads a run's files.
-- `jobFilePath` (src/jobs.ts): the job file route, `job/read`, `docx/*`,
+- `jobFilePath` (src/jobs.ts): the job file route, `job/read`, `job/file`, `docx/*`,
   `run/files` on a job, a task's files. Job uploads, written and removed.
 - The `agent` step's editor, `textEdit` (and the builder chat's).
 - `exec`: a relative `cwd`, and the script it writes.

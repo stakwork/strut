@@ -22,6 +22,8 @@ for (const k of [
   "NUMES_BASE_URL",
   "TOKENFACTORY_API_KEY",
   "TOKENFACTORY_BASE_URL",
+  "TINKER_API_KEY",
+  "TINKER_BASE_URL",
 ]) {
   delete process.env[k];
 }
@@ -84,13 +86,13 @@ async function test(label: string, fn: () => unknown | Promise<unknown>) {
 
 await test("listModels: one entry per alias, PROVIDERS order, defaults flagged", () => {
   const all = listModels();
-  eq(all.map((m) => m.alias), ["sonnet", "opus", "haiku", "argon", "carbon", "neon", "hydrogen", "gpt", "kimi", "glm", "grok", "maple", "numes", "tokenfactory"], "aliases");
+  eq(all.map((m) => m.alias), ["sonnet", "opus", "haiku", "argon", "carbon", "neon", "hydrogen", "gpt", "kimi", "glm", "grok", "maple", "numes", "tokenfactory", "tinker"], "aliases");
   eq(all.filter((m) => m.default).map((m) => m.provider), PROVIDERS, "exactly one default per provider");
   const sonnet = all.find((m) => m.alias === "sonnet")!;
   eq([sonnet.provider, sonnet.modelId, sonnet.default], ["anthropic", "claude-sonnet-5-5", true], "sonnet");
   eq(all.find((m) => m.alias === "opus")!.default, false, "opus is not the default");
   eq(all.find((m) => m.alias === "kimi")!.modelId, "moonshotai/kimi-k3", "kimi keeps its org/ id");
-  eq(all.find((m) => m.alias === "opus")!.modelId, "claude-opus-5-5", "opus");
+  eq(all.find((m) => m.alias === "opus")!.modelId, "claude-opus-5-6", "opus");
   eq(all.find((m) => m.alias === "grok")!.modelId, "grok-4.7", "grok");
   eq(all.find((m) => m.alias === "gpt")!.modelId, "gpt-5.6-luna", "gpt");
   eq(all.find((m) => m.alias === "argon")!.modelId, "gemini-4-argon", "argon");
@@ -101,11 +103,13 @@ await test("listModels: one entry per alias, PROVIDERS order, defaults flagged",
   eq(all.find((m) => m.alias === "maple")!.modelId, "gemma4-31b", "maple");
   eq(all.find((m) => m.alias === "numes")!.modelId, "z-ai/glm-5.3", "numes");
   eq(all.find((m) => m.alias === "tokenfactory")!.modelId, "glm-5.3", "tokenfactory");
+  eq(all.find((m) => m.alias === "tinker")!.modelId, "Qwen/Qwen4-35B-A3B:peft:262144:serving", "tinker");
 });
 
 await test("API_KEY_ENV covers every provider", () => {
   eq(Object.keys(API_KEY_ENV).sort(), [...PROVIDERS].sort(), "keys");
   eq(API_KEY_ENV.openrouter, "OPENROUTER_API_KEY", "openrouter");
+  eq(API_KEY_ENV.tinker, "TINKER_API_KEY", "tinker");
 });
 
 // ── parseModelName (pure syntax) ────────────────────────────────────────
@@ -139,7 +143,7 @@ const canonCases: [string | undefined, string | undefined, [string, string, stri
   ["openrouter/openai/gpt-5", undefined, ["openrouter", "openai/gpt-5", "openrouter/openai/gpt-5"]],
   ["openai/gpt-5", undefined, ["openai", "gpt-5", "openai/gpt-5"]],
   ["kimi", undefined, ["openrouter", "moonshotai/kimi-k3", "openrouter/moonshotai/kimi-k3"]],
-  ["opus", undefined, ["anthropic", "claude-opus-5-5", "anthropic/claude-opus-5-5"]],
+  ["opus", undefined, ["anthropic", "claude-opus-5-6", "anthropic/claude-opus-5-6"]],
   ["grok", undefined, ["xai", "grok-4.7", "xai/grok-4.7"]],
   ["claude-opus-5", undefined, ["anthropic", "claude-opus-5", "anthropic/claude-opus-5"]],
   ["claude-opus-5-5", undefined, ["anthropic", "claude-opus-5-5", "anthropic/claude-opus-5-5"]],
@@ -175,6 +179,14 @@ const canonCases: [string | undefined, string | undefined, [string, string, stri
   ["tokenfactory", undefined, ["tokenfactory", "glm-5.3", "tokenfactory/glm-5.3"]],               // the provider's own alias
   [undefined, "tokenfactory", ["tokenfactory", "glm-5.3", "tokenfactory/glm-5.3"]],
   ["nemotron-3-ultra", "tokenfactory", ["tokenfactory", "nemotron-3-ultra", "tokenfactory/nemotron-3-ultra"]], // explicit provider
+  ["tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving", undefined, ["tinker", "Qwen/Qwen4-35B-A3B:peft:262144:serving", "tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving"]],
+  ["tinker/thinkingmachines/Inkling-2-Mini:peft:262144:serving", undefined, ["tinker", "thinkingmachines/Inkling-2-Mini:peft:262144:serving", "tinker/thinkingmachines/Inkling-2-Mini:peft:262144:serving"]],
+  ["tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving;tinker://a5f411d9-ff9c-5927-b716-cbcba443238d:train:0/sampler_weights/strut-orchestrator-cycle1-50ex", undefined, ["tinker", "Qwen/Qwen4-35B-A3B:peft:262144:serving;tinker://a5f411d9-ff9c-5927-b716-cbcba443238d:train:0/sampler_weights/strut-orchestrator-cycle1-50ex", "tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving;tinker://a5f411d9-ff9c-5927-b716-cbcba443238d:train:0/sampler_weights/strut-orchestrator-cycle1-50ex"]],
+  ["Qwen/Qwen4-35B-A3B:peft:262144:serving;tinker://a5f411d9-ff9c-5927-b716-cbcba443238d:train:0/sampler_weights/strut-orchestrator-cycle1-50ex", undefined, ["tinker", "Qwen/Qwen4-35B-A3B:peft:262144:serving;tinker://a5f411d9-ff9c-5927-b716-cbcba443238d:train:0/sampler_weights/strut-orchestrator-cycle1-50ex", "tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving;tinker://a5f411d9-ff9c-5927-b716-cbcba443238d:train:0/sampler_weights/strut-orchestrator-cycle1-50ex"]],
+  ["tinker://a5f411d9-ff9c-5927-b716-cbcba443238d:train:0/sampler_weights/strut-orchestrator-cycle1-50ex", undefined, ["tinker", "tinker://a5f411d9-ff9c-5927-b716-cbcba443238d:train:0/sampler_weights/strut-orchestrator-cycle1-50ex", "tinker/tinker://a5f411d9-ff9c-5927-b716-cbcba443238d:train:0/sampler_weights/strut-orchestrator-cycle1-50ex"]],
+  ["tinker", undefined, ["tinker", "Qwen/Qwen4-35B-A3B:peft:262144:serving", "tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving"]],
+  [undefined, "tinker", ["tinker", "Qwen/Qwen4-35B-A3B:peft:262144:serving", "tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving"]],
+  ["Qwen/Qwen4-35B-A3B:peft:262144:serving", "tinker", ["tinker", "Qwen/Qwen4-35B-A3B:peft:262144:serving", "tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving"]],
 ];
 for (const [model, provider, [p, id, name]] of canonCases) {
   await test(`canonicalModelName(${JSON.stringify(model)}, ${JSON.stringify(provider)}) → ${name}`, () => {
@@ -291,6 +303,19 @@ await test("maxOutputTokensFor: Token Factory's per model, under a tenth of the 
   eq(maxOutputTokensFor("tokenfactory", "something-new"), 12_288, "unlisted");
 });
 
+await test("maxOutputTokensFor: Tinker's per base model, including LoRA checkpoint suffixes", () => {
+  eq(maxOutputTokensFor("tinker", "Qwen/Qwen4-35B-A3B:peft:262144:serving"), 24_576, "base model");
+  eq(
+    maxOutputTokensFor(
+      "tinker",
+      "Qwen/Qwen4-35B-A3B:peft:262144:serving;tinker://a5f411d9-ff9c-5927-b716-cbcba443238d:train:0/sampler_weights/strut-orchestrator-cycle1-50ex",
+    ),
+    24_576,
+    "checkpoint inherits base model cap",
+  );
+  eq(maxOutputTokensFor("tinker", "meta-llama/Llama-4-70B:peft:131072:serving"), 12_288, "unlisted");
+});
+
 // ── resolveModel ─────────────────────────────────────────────────────────
 
 await test("resolveModel: alias → concrete model, context limit, output cap", async () => {
@@ -304,7 +329,7 @@ await test("resolveModel: alias → concrete model, context limit, output cap", 
 
 await test("resolveModel: context limits for the alias targets", async () => {
   const limit = async (model: string) => (await resolveModel({ model, apiKey: "k" })).contextLimit;
-  eq(await limit("opus"), 1_000_000, "claude-opus-5-5");
+  eq(await limit("opus"), 1_000_000, "claude-opus-5-6");
   eq(await limit("gpt"), 1_050_000, "gpt-5.6-luna");
   eq(await limit("grok"), 500_000, "grok-4.7");
   eq(await limit("kimi"), 1_048_576, "moonshotai/kimi-k3");
@@ -673,6 +698,114 @@ await test("tokenfactory: no TOKENFACTORY_BASE_URL anywhere → gateway.trytoken
     globalThis.fetch = realFetch;
   }
   eq(urls, ["https://gateway.trytokenfactory.dev/v1/chat/completions"], "default url");
+});
+
+// ── tinker ────────────────────────────────────────────────────────────────
+
+const TINKER_CHECKPOINT =
+  "Qwen/Qwen4-35B-A3B:peft:262144:serving;tinker://a5f411d9-ff9c-5927-b716-cbcba443238d:train:0/sampler_weights/strut-orchestrator-cycle1-50ex";
+
+await test("resolveModel: tinker handles base serving models, LoRA checkpoint ids, and embedded :peft:<ctx>: windows", async () => {
+  const base = await resolveModel({ model: "tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving", apiKey: "k" });
+  const bm = base.model as { modelId?: string; provider?: string };
+  eq([bm.provider, bm.modelId], ["openai.chat", "Qwen/Qwen4-35B-A3B:peft:262144:serving"], "base SDK model");
+  eq([base.contextLimit, base.maxOutputTokens], [262_144, 24_576], "base limits");
+
+  const ckpt = await resolveModel({ model: `tinker/${TINKER_CHECKPOINT}`, apiKey: "k" });
+  const cm = ckpt.model as { modelId?: string; provider?: string };
+  eq([cm.provider, cm.modelId], ["openai.chat", TINKER_CHECKPOINT], "checkpoint SDK model preserves colons, semicolon, and tinker://");
+  eq([ckpt.provider, ckpt.modelId, ckpt.name], ["tinker", TINKER_CHECKPOINT, `tinker/${TINKER_CHECKPOINT}`], "checkpoint ref");
+  eq([ckpt.contextLimit, ckpt.maxOutputTokens], [262_144, 24_576], "checkpoint inherits base limits");
+
+  const unprefixed = await resolveModel({ model: TINKER_CHECKPOINT, apiKey: "k" });
+  const um = unprefixed.model as { modelId?: string; provider?: string };
+  eq([um.provider, um.modelId], ["openai.chat", TINKER_CHECKPOINT], "unprefixed checkpoint routes to tinker");
+  eq([unprefixed.provider, unprefixed.name], ["tinker", `tinker/${TINKER_CHECKPOINT}`], "unprefixed canonicalized");
+
+  const customCtx = await resolveModel({ model: "tinker/meta-llama/Llama-4-70B:peft:131072:serving;tinker://run-1/sampler_weights/w", apiKey: "k" });
+  eq([customCtx.contextLimit, customCtx.maxOutputTokens], [131_072, 12_288], "unlisted checkpoint parses :peft:<ctx>:");
+});
+
+await test("getProviderOptions(tinker): fast is none, thinking is high, else the model's default", () => {
+  eq(getProviderOptions("tinker", "fast", `tinker/${TINKER_CHECKPOINT}`), { openai: { reasoningEffort: "none" } }, "fast");
+  eq(getProviderOptions("tinker", "thinking", "tinker"), { openai: { reasoningEffort: "high" } }, "thinking");
+  eq(getProviderOptions("tinker", undefined, "tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving"), { openai: {} }, "default");
+});
+
+await test("tinker on the wire: TINKER_API_KEY + TINKER_BASE_URL via getSecret, /prod/oai/api/v1/chat/completions, checkpoint id intact", async () => {
+  const seen: { path?: string; auth?: string; effort?: unknown; model?: unknown }[] = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const json = JSON.parse(body);
+      seen.push({ path: req.url, auth: req.headers.authorization, effort: json.reasoning_effort, model: json.model });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        id: "x", object: "chat.completion", created: 0, model: json.model,
+        choices: [{ index: 0, message: { role: "assistant", content: "pong" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 17, completion_tokens: 3, prompt_tokens_details: { cached_tokens: 0 } },
+      }));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const root = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const store = (entries: Record<string, string>) => async (name: string) => entries[name];
+  try {
+    const asked: string[] = [];
+    const ckpt = await resolveModel({
+      model: `tinker/${TINKER_CHECKPOINT}`,
+      getSecret: async (name) => (asked.push(name), ({ TINKER_API_KEY: "tinker-secret", TINKER_BASE_URL: `${root}/prod/oai/api/v1` } as Record<string, string>)[name]),
+    });
+    eq(asked, ["TINKER_API_KEY", "TINKER_BASE_URL"], "asked by name");
+    const r = await generateText({ model: ckpt.model, prompt: "hi", reasoning: "medium", maxRetries: 0 } as any);
+    eq([r.text, r.usage.inputTokens, r.usage.outputTokens], ["pong", 17, 3], "text and usage");
+    // through a gateway (a caller's baseUrl): its OpenAI-compatible route,
+    // the id naming Tinker, TINKER_BASE_URL not used
+    const routed = await resolveModel({
+      model: `tinker/${TINKER_CHECKPOINT}`,
+      baseUrl: root,
+      apiKey: "vk",
+      getSecret: store({ TINKER_BASE_URL: "http://127.0.0.1:1/prod/oai/api/v1" }),
+    });
+    await generateText({ model: routed.model, prompt: "hi", providerOptions: getProviderOptions("tinker", "fast") as any, maxRetries: 0 } as any);
+    // a caller's own endpoint (getModel's `endpoint`; a bare root gets /prod/oai/api/v1)
+    await generateText({ model: getModel("tinker", { modelName: "tinker/thinkingmachines/Inkling-2-Mini:peft:262144:serving", apiKey: "ek", endpoint: root }), prompt: "hi", maxRetries: 0 });
+    // the env-only path (getModel)
+    process.env.TINKER_API_KEY = "env-tinker-key";
+    process.env.TINKER_BASE_URL = `${root}/prod/oai/api/v1`;
+    await generateText({ model: getModel("tinker", { modelName: TINKER_CHECKPOINT }), prompt: "hi", maxRetries: 0 });
+    eq(seen, [
+      { path: "/prod/oai/api/v1/chat/completions", auth: "Bearer tinker-secret", effort: "medium", model: TINKER_CHECKPOINT },
+      { path: "/openai/v1/chat/completions", auth: "Bearer vk", effort: "none", model: `tinker/${TINKER_CHECKPOINT}` },
+      { path: "/prod/oai/api/v1/chat/completions", auth: "Bearer ek", model: "thinkingmachines/Inkling-2-Mini:peft:262144:serving" },
+      { path: "/prod/oai/api/v1/chat/completions", auth: "Bearer env-tinker-key", model: TINKER_CHECKPOINT },
+    ], "requests");
+  } finally {
+    server.close();
+    delete process.env.TINKER_API_KEY;
+    delete process.env.TINKER_BASE_URL;
+  }
+});
+
+await test("tinker: no TINKER_BASE_URL anywhere → serving.thinkingmachines.dev/prod/oai/api/v1", async () => {
+  const urls: string[] = [];
+  const auths: (string | null)[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: RequestInit) => {
+    urls.push(typeof input === "string" ? input : input.url);
+    const h = new Headers(init?.headers);
+    auths.push(h.get("authorization"));
+    throw new Error("recorded");
+  }) as typeof fetch;
+  try {
+    const r = await resolveModel({ model: `tinker/${TINKER_CHECKPOINT}`, apiKey: "tinker-live-key", getSecret: async () => undefined });
+    await throwsWith(() => generateText({ model: r.model, prompt: "hi", maxRetries: 0 }), "recorded", "request");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  eq(urls, ["https://serving.thinkingmachines.dev/prod/oai/api/v1/chat/completions"], "default url");
+  eq(auths, ["Bearer tinker-live-key"], "auth header");
 });
 
 // ── a cost the provider reports ──────────────────────────────────────────

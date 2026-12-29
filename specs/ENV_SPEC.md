@@ -228,7 +228,7 @@ header, not the manifest; never `pip install`, `apt`, or `brew` through
 
 - `run.json` (`RunSummary`, API.md §5.1) gains `env: { version: "v4", lockHash, drift }`.
   The journal / event log need nothing: the version is a run-level fact.
-- EVAL_SPEC batches record `env.version` beside `benchmarkRev` and
+- Trial batches (EVAL_SPEC §5) record `env.version` beside `benchmarkRev` and
   `scorerSha256`. A run whose `env.version` differs from the batch's
   declared one, or that has `drift: true`, is **unattributable** and scored
   as such (flagged, not silently compared).

@@ -538,6 +538,100 @@ describe("NodeGraph multi-layer BFS expansion", () => {
     assert.ok(!res.placed.has("g1"));
   });
 
+  it("walks the full incoming ancestor chain with maxLayers: 1 and maxIncomingLayers: Infinity without pulling in uncles or grandchildren", async () => {
+    // graph/graph-neighbors returns undirected edge counts (e.g. { PARENT_OF: 3 } without "<-").
+    const graph: Record<string, NeighborRecord[]> = {
+      ui: [
+        { ref_id: "design", node_type: "Concept", name: "Product Design", edge_type: "PARENT_OF", direction: "reverse", edges: { PARENT_OF: 3 } },
+        { ref_id: "peer-1", node_type: "Concept", name: "Peer 1", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 2 } },
+        { ref_id: "peer-2", node_type: "Concept", name: "Peer 2", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 1 } },
+      ],
+      design: [
+        { ref_id: "dev", node_type: "Concept", name: "Product Development", edge_type: "PARENT_OF", direction: "reverse", edges: { PARENT_OF: 2 } },
+        { ref_id: "ui", node_type: "Concept", name: "User Interface", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 3 } },
+        { ref_id: "uncle", node_type: "Concept", name: "Brand Guidelines", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 1 } },
+      ],
+      dev: [
+        { ref_id: "org", node_type: "Concept", name: "Organization", edge_type: "PARENT_OF", direction: "reverse", edges: { PARENT_OF: 1 } },
+        { ref_id: "design", node_type: "Concept", name: "Product Design", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 3 } },
+      ],
+      org: [
+        { ref_id: "dev", node_type: "Concept", name: "Product Development", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 2 } },
+      ],
+      "peer-1": [
+        { ref_id: "grandchild", node_type: "Concept", name: "Grandchild", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 1 } },
+      ],
+    };
+    const calls: Array<{ id: string; direction?: "forward" | "reverse" }> = [];
+
+    const res = await expandNeighborhood({
+      root: { ref_id: "ui", node_type: "Concept", name: "User Interface", degree: 3, edges: { "<-PARENT_OF": 1, PARENT_OF: 2 }, col: 0 },
+      fetchNeighbors: async (id, _edges, direction) => {
+        calls.push({ id, direction });
+        const rows = graph[id] ?? [];
+        return direction ? rows.filter((r) => r.direction === direction) : rows;
+      },
+      degreeOf: (e) => Object.values(e ?? {}).reduce((a, b) => a + b, 0),
+      maxLayers: 1,
+      maxIncomingLayers: Infinity,
+    });
+
+    assert.equal(res.placed.get("ui")?.col, 0);
+    assert.equal(res.placed.get("design")?.col, -1);
+    assert.equal(res.placed.get("dev")?.col, -2);
+    assert.equal(res.placed.get("org")?.col, -3);
+    assert.equal(res.placed.get("peer-1")?.col, 1);
+    assert.equal(res.placed.get("peer-2")?.col, 1);
+    assert.ok(!res.placed.has("uncle"), "should not pull in uncles of the target");
+    assert.ok(!res.placed.has("grandchild"), "should not expand grandchildren of peers");
+    assert.deepEqual(
+      calls.filter((c) => c.id !== "ui"),
+      [
+        { id: "design", direction: "reverse" },
+        { id: "dev", direction: "reverse" },
+      ],
+    );
+  });
+
+  it("finishes walking the full ancestor chain even when direct outgoing peers exceed maxNodes", async () => {
+    const peers: NeighborRecord[] = Array.from({ length: 30 }, (_, i) => ({
+      ref_id: `peer-${i}`,
+      node_type: "Concept",
+      name: `Peer ${i}`,
+      edge_type: "PARENT_OF",
+      direction: "forward",
+      edges: { "<-PARENT_OF": 1 },
+    }));
+    const graph: Record<string, NeighborRecord[]> = {
+      ui: [
+        { ref_id: "design", node_type: "Concept", name: "Product Design", edge_type: "PARENT_OF", direction: "reverse", edges: { "<-PARENT_OF": 1, PARENT_OF: 1 } },
+        ...peers,
+      ],
+      design: [
+        { ref_id: "dev", node_type: "Concept", name: "Product Development", edge_type: "PARENT_OF", direction: "reverse", edges: { "<-PARENT_OF": 1, PARENT_OF: 1 } },
+      ],
+      dev: [
+        { ref_id: "org", node_type: "Concept", name: "Organization", edge_type: "PARENT_OF", direction: "reverse", edges: { PARENT_OF: 1 } },
+      ],
+    };
+
+    const res = await expandNeighborhood({
+      root: { ref_id: "ui", node_type: "Concept", name: "User Interface", degree: 31, col: 0 },
+      fetchNeighbors: async (id, _edges, direction) => {
+        const rows = graph[id] ?? [];
+        return direction ? rows.filter((r) => r.direction === direction) : rows;
+      },
+      degreeOf: (e) => Object.values(e ?? {}).reduce((a, b) => a + b, 0),
+      maxNodes: 25,
+      maxLayers: 1,
+      maxIncomingLayers: Infinity,
+    });
+
+    assert.equal(res.placed.get("design")?.col, -1);
+    assert.equal(res.placed.get("dev")?.col, -2);
+    assert.equal(res.placed.get("org")?.col, -3);
+  });
+
   it("keeps all direct neighbours of a hub root and still expands at least 2 layers by default", async () => {
     assert.equal(DEFAULT_MIN_LAYERS, 2);
     const accessed: NeighborRecord[] = Array.from({ length: 50 }, (_, i) => ({

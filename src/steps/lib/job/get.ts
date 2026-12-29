@@ -6,7 +6,7 @@ import type { StrutCapabilities } from "../../../capabilities.js";
 import { errorText } from "../../../run-archive.js";
 import { jobRoot, openJobFiles, type JobsCapability } from "../../../jobs.js";
 import { readAbout } from "../about/_shared.js";
-import { requireJobIndex } from "./_shared.js";
+import { onJobsServer, requireJobIndex } from "./_shared.js";
 
 /**
  * One job read back (plans/job-index.md §5): `GET /jobs/:id`'s view plus
@@ -36,6 +36,12 @@ export default defineStep({
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
+    const there = await onJobsServer(ctx, "job/get", cfg.job, cfg);
+    if (there) {
+      // `dir` is a folder of that server's: nothing here opens it.
+      const { dir: _dir, ...view } = there.output as Record<string, unknown>;
+      return view;
+    }
     const view = await requireJobIndex(ctx.services).get(cfg.job, { threads: cfg.threads, concepts: cfg.concepts });
     if (!view) throw new Error(`No job "${cfg.job}"`);
     const dataDir = (ctx.services as Partial<StrutCapabilities> | undefined)?.dataDir ?? join(tmpdir(), "strut");

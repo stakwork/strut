@@ -178,6 +178,35 @@ describe("peer records", () => {
     }
   });
 
+  it("a record stored under another STRUT_SECRET_KEY is not there: the rest are listed, and it can be put again or deleted", async () => {
+    const dir = join(tmpdir(), `strut-peers-${randomUUID()}`);
+    await mkdir(dir, { recursive: true });
+    const saved = process.env["STRUT_SECRET_KEY"];
+    const openWith = (key: string) => {
+      process.env["STRUT_SECRET_KEY"] = key;
+      return peerStore(new FileSecretStore(dir, "peers.json"));
+    };
+    try {
+      const before = openWith("key-one");
+      await before.set({ id: "dev", baseUrl: "http://dev", token: "old" });
+      await before.set({ id: "gone", baseUrl: "http://gone", token: "old" });
+
+      const store = openWith("key-two");
+      assert.deepEqual(await store.list(), []);
+      assert.equal(await store.get("dev"), undefined);
+      assert.equal(await store.reach("dev"), undefined);
+
+      await store.set({ id: "dev", baseUrl: "http://dev", token: "new" });
+      assert.deepEqual((await store.list()).map((p) => p.id), ["dev"]);
+      assert.equal((await store.reach("dev"))?.token, "new");
+      assert.equal(await store.delete("gone"), true);
+    } finally {
+      if (saved === undefined) delete process.env["STRUT_SECRET_KEY"];
+      else process.env["STRUT_SECRET_KEY"] = saved;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("parses STRUT_PEERS", () => {
     assert.deepEqual(parsePeersEnv(undefined), []);
     assert.deepEqual(parsePeersEnv("  "), []);

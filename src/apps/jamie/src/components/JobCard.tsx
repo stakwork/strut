@@ -19,7 +19,7 @@ import { KeepAsTest } from "./KeepAsTest";
 import type { PlanChartItem } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { answeredSince, askedSecret, askMarkdown, canStopJob, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, nextTurn, runPeer, settledChecklist, sinceWords, tokenBreakdown, type HoldView, type LiveUpdate } from "../lib/jobs";
+import { answeredSince, askedSecret, askMarkdown, canStopJob, cardTurn, conceptLink, followsLive, holdRows, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, nextTurn, runPeer, settledChecklist, sinceWords, tokenBreakdown, type HoldView, type LiveUpdate } from "../lib/jobs";
 import { formatClockTime, formatDuration, formatExactDateTime, relativeTime, relativeTimeLong } from "../lib/time";
 import { planConcepts } from "../lib/trace";
 import { jobViewQuery, useConceptPage, useStop } from "../hooks";
@@ -91,6 +91,7 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
   const run = useRun(workflow ?? "", runId, { live: true });
   const status = run.data?.status ?? (run.isError ? "unreadable" : "running");
   const running = inFlight(status);
+  const live = followsLive(run.data);
   // Once more when the turn ends: what it made in its last seconds (a pod's
   // link), and its plan, which the graph holds a moment after.
   const wasRunning = useRef(running);
@@ -106,7 +107,7 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
   // What it is doing (`job/updates`, live while it runs) and its plan, with
   // the Concepts it read under the step under way then: watched appearing
   // while it runs, kept on the card once it ended.
-  const { updates } = useJobUpdates(job, { live: running });
+  const { updates } = useJobUpdates(job, { live });
   const until = nextTurn(view.data?.runs, runId);
   const strip = liveStrip(updates, runId, view.data?.holds, until);
   const plan = planConcepts(settledChecklist(strip.items, status), view.data?.runs.find((r) => r.runId === runId)?.concepts);
@@ -128,7 +129,7 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
   const asked = typeof out.ask === "string" ? out.ask : (out.ask as { message?: string } | undefined)?.message;
   const ask = asked && !answeredSince(view.data?.runs, runId) ? asked : undefined;
   const waiting = follows && status === "success" && !!ask;
-  useEffect(() => setWatch(running || waiting), [running, waiting]);
+  useEffect(() => setWatch(live || waiting), [live, waiting]);
   const look = run.isError ? { label: "Unreadable", tone: "muted" as const } : jobLook(status, ask);
   const title = view.data?.title ?? (typeof run.data?.["title"] === "string" ? run.data["title"] : job);
   const artifacts = ((run.data?.artifacts ?? []) as ArtifactRef[]).filter(carded);

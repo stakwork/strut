@@ -3,7 +3,12 @@ import { delimiter, join } from "node:path";
 
 /** Is `cmd` an executable file in one of `path`'s folders? */
 export function onPath(cmd: string, path: string | undefined): boolean {
-  return (path ?? "").split(delimiter).some((dir) => dir !== "" && executable(join(dir, cmd)));
+  return folderOnPath(cmd, path) !== undefined;
+}
+
+/** The first of `path`'s folders with `cmd` in it: the one that runs. */
+export function folderOnPath(cmd: string, path: string | undefined): string | undefined {
+  return (path ?? "").split(delimiter).find((dir) => dir !== "" && executable(join(dir, cmd)));
 }
 
 function executable(file: string): boolean {

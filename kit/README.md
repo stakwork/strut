@@ -91,7 +91,11 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   query form, so nothing launches on mount or on a poll (§5.1); `job` is one
   of the app's jobs, `files` the run's attachments — `useUpload(job)` →
   `{ upload(file), remove(path) }` (`job/upload`, `job/delete-upload`: files
-  into the app's job, §12; `fileData` turns a `File` into what a step
+  into the app's job, §12), `useJobFileUrl(job, path)` → `{ url, progress,
+  file, pending, error }` (`job/file`: any file of the app's job as a `blob:`
+  URL, read in parts, so a 200 MB recording plays in a `<video>`;
+  `jobFileBlob(client, job, path, { onProgress, signal })` outside a
+  component; `fileData` turns a `File` into what a step
   takes — given the client, a file over `FILE_PART_BYTES` (10 MB) is sent
   in parts first, `app/upload`, and named by its `upload`; `filesData` for
   one call's files), `useCancel`, `useWorkflow` (`run/workflow`), `useStep(type)` →

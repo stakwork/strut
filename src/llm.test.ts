@@ -1,13 +1,14 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 
-import { MAPLE_MODELS, NUMES_MODELS, TOKENFACTORY_MODELS } from "./aieo/index.js";
+import { MAPLE_MODELS, NUMES_MODELS, TINKER_MODELS, TOKENFACTORY_MODELS } from "./aieo/index.js";
 import { resolveModel, resolveCanonicalModel, listModelOptions, canonicalModelName, createWebTools, defaultModel, modelProvider, gatewayIdleTimeout, GATEWAY_IDLE_TIMEOUT } from "./llm.js";
 import { secretsCapability } from "./capabilities.js";
 import { MemorySecretStore } from "./secret-store.js";
 import { zodToFields } from "./ai/schemaHelpers.js";
 import agent, { streamError } from "./steps/core/agent.js";
 import llm from "./steps/core/llm.js";
+import type { StepContext } from "./core.js";
 
 /**
  * The strut glue over aieo's resolver. OFFLINE: aieo's getModel only
@@ -30,6 +31,8 @@ const ENV = [
   "NUMES_BASE_URL",
   "TOKENFACTORY_API_KEY",
   "TOKENFACTORY_BASE_URL",
+  "TINKER_API_KEY",
+  "TINKER_BASE_URL",
   "EXA_API_KEY",
   "STRUT_MAX_OUTPUT_TOKENS",
   "MAX_OUTPUT_TOKENS",
@@ -126,6 +129,38 @@ describe("llm: model resolution through the secrets boundary", () => {
     assert.deepEqual(await modelProvider("mistral/x", undefined, secrets), { provider: "mistral", gatewayOnly: false });
   });
 
+  it("a record with nameRun names the run and the step on each call a step makes; others, and calls with no run, send nothing", async () => {
+    const { createServer } = await import("node:http");
+    const seen: Array<{ run?: string; step?: string }> = [];
+    const server = createServer((req, res) => {
+      seen.push({ run: req.headers["x-strut-run"] as string | undefined, step: req.headers["x-strut-step"] as string | undefined });
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "recorded", type: "invalid_request_error" } }));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
+    try {
+      const { generateText } = await import("ai");
+      const secrets = await withStore({
+        STRUT_PROVIDERS: JSON.stringify([
+          { id: "trainer", apiStyle: "openai", baseUrl, apiKey: "k", nameRun: true },
+          { id: "plain", apiStyle: "openai", baseUrl, apiKey: "k" },
+        ]),
+      });
+      const ctx = { runId: "1798420547164", path: "job/work" } as unknown as StepContext<unknown>;
+      const call = async (model: string, c?: StepContext<unknown>) => {
+        const r = await resolveModel({ model, secrets, ...(c ? { ctx: c } : {}) });
+        await assert.rejects(() => generateText({ model: r.model, prompt: "hi", maxRetries: 0 }), /recorded/);
+      };
+      await call("trainer/policy", ctx);
+      await call("trainer/policy");
+      await call("plain/policy", ctx);
+      assert.deepEqual(seen, [{ run: "1798420547164", step: "job/work" }, { run: undefined, step: undefined }, { run: undefined, step: undefined }]);
+    } finally {
+      server.close();
+    }
+  });
+
   it("a STRUT_PROVIDERS that does not parse is ignored with a warning: every other provider keeps working", async (t) => {
     const warned = t.mock.method(console, "warn", () => {});
     process.env["ANTHROPIC_API_KEY"] = "k";
@@ -176,6 +211,7 @@ describe("llm: model resolution through the secrets boundary", () => {
     for (const id of Object.keys(MAPLE_MODELS)) assert.ok(names.includes(`maple/${id}`), `maple/${id}`);
     for (const id of Object.keys(NUMES_MODELS)) assert.ok(names.includes(`numes/${id}`), `numes/${id}`);
     for (const id of Object.keys(TOKENFACTORY_MODELS)) assert.ok(names.includes(`tokenfactory/${id}`), `tokenfactory/${id}`);
+    for (const id of Object.keys(TINKER_MODELS)) assert.ok(names.includes(`tinker/${id}`), `tinker/${id}`);
     const at = (name: string) => cat.models.find((m) => m.name === name)!;
     // An aliased model keeps its alias; one without has none.
     assert.equal(at("numes/z-ai/glm-5.3").alias, "numes");
@@ -192,6 +228,10 @@ describe("llm: model resolution through the secrets boundary", () => {
     assert.deepEqual(at("tokenfactory/glm-5.3").pricing, { inputTokenPrice: 0, outputTokenPrice: 0 });
     assert.deepEqual(at("tokenfactory/glm-5.3-flash").pricing, { inputTokenPrice: 0.15, outputTokenPrice: 0.5 });
     assert.equal(at("tokenfactory/qwen3.8-27b").contextLimit, 196_608);
+    assert.equal(at("tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving").alias, "tinker");
+    assert.equal(at("tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving").contextLimit, 262_144);
+    assert.equal(at("tinker/thinkingmachines/Inkling-2-Mini:peft:262144:serving").contextLimit, 262_144);
+    assert.equal(cat.keyNames.tinker, "TINKER_API_KEY");
     assert.equal(at("anthropic/claude-sonnet-5-5").pricing, undefined);
     for (const m of cat.models) {
       assert.ok((m.contextLimit ?? 0) > 0, `${m.name} has a window`);
@@ -598,6 +638,47 @@ describe("llm: the llmAuth seam (plans/mothership-cost-control.md §1)", () => {
       assert.deepEqual(srv.seen, [
         { path: "/openai/v1/chat/completions", auth: "Bearer vk-user", macaroon: "m", model: "tokenfactory/kimi-k3.1-pro" },
         { path: "/v1/chat/completions", auth: "Bearer tk", macaroon: undefined, model: "kimi-k3.1-pro" },
+      ]);
+    } finally {
+      srv.close();
+    }
+  });
+
+  it("a tinker call routes through the gateway as tinker/<id>, or directly to Tinker Serving with TINKER_API_KEY, preserving LoRA checkpoint ids", async () => {
+    const srv = await chatServer();
+    try {
+      const ckpt =
+        "Qwen/Qwen4-35B-A3B:peft:262144:serving;tinker://a5f411d9-ff9c-5927-b716-cbcba443238d:train:0/sampler_weights/strut-orchestrator-cycle1-50ex";
+      const store = new MemorySecretStore();
+      await store.set("TINKER_API_KEY", "tinker-tk");
+      await store.set("TINKER_BASE_URL", `${srv.root}/prod/oai/api/v1`);
+      const secrets = secretsCapability(store, { envFallback: {} });
+      const auth = { kind: "chat" as const, chatId: "c1", principal: "alice" };
+      const { generateText } = await import("ai");
+
+      // Prefixed checkpoint via gateway
+      const routed = await resolveModel({
+        model: `tinker/${ckpt}`,
+        secrets,
+        llmAuth: async () => ({ apiKey: "vk-user", baseUrl: srv.root, headers: { "x-macaroon": "m" } }),
+        auth,
+      });
+      assert.deepEqual([routed.provider, routed.modelId, routed.routed], ["tinker", ckpt, true]);
+      await generateText({ model: routed.model, prompt: "hi", maxRetries: 0 });
+
+      // Unprefixed checkpoint directly to Tinker Serving
+      const direct = await resolveModel({ model: ckpt, secrets, llmAuth: async () => undefined, auth });
+      assert.deepEqual([direct.provider, direct.modelId, direct.name, direct.routed], ["tinker", ckpt, `tinker/${ckpt}`, false]);
+      assert.equal(direct.contextLimit, 262_144);
+      await generateText({ model: direct.model, prompt: "hi", maxRetries: 0 });
+
+      // resolveCanonicalModel preserves checkpoint id cleanly
+      const canon = await resolveCanonicalModel(ckpt, undefined, secrets);
+      assert.deepEqual(canon, { provider: "tinker", modelId: ckpt, name: `tinker/${ckpt}` });
+
+      assert.deepEqual(srv.seen, [
+        { path: "/openai/v1/chat/completions", auth: "Bearer vk-user", macaroon: "m", model: `tinker/${ckpt}` },
+        { path: "/prod/oai/api/v1/chat/completions", auth: "Bearer tinker-tk", macaroon: undefined, model: ckpt },
       ]);
     } finally {
       srv.close();

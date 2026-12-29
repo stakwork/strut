@@ -6,10 +6,12 @@
 
 import type { AccountLinks, AgentList, AgentModelList, ConversationListItem, ConversationTurn, ModelCatalog, PromptCacheMode, PromptCachePolicy, WakeMark } from "./types";
 
+/** What the person sees beside a reply, wherever the thread is. */
+const READ_HERE =
+  "your reply is read in full, and each job you start shows under it as a card the person opens — its reply, what it made, its checks, and any question it stopped on (`Asks:`). When a job stops for the person's answer, its card already shows the question: stay silent with `[silent]` unless you have something new to add beyond its card, and never repeat its question in `ask` or `text`. ";
 /** Where this conversation is read, as the orchestrator's `context.where`
- *  says it (plans/jamie-app.md §1.3): what the person sees beside the reply. */
-export const WHERE =
-  "In the assistant app: your reply is read in full, and each job you start shows under it as a card the person opens — its reply, what it made, its checks, and any question it stopped on (`Asks:`). When a job stops for the person's answer, its card already shows the question: stay silent with `[silent]` unless you have something new to add beyond its card, and never repeat its question in `ask` or `text`. A secret your question names (`ask.secret`) gets a masked box under it. ";
+ *  says it (plans/jamie-app.md §1.3). */
+export const WHERE = `In the assistant app: ${READ_HERE}A secret your question names (\`ask.secret\`) gets a masked box under it. `;
 
 /** "Wed 4 Nov 2026, 14:02, Europe/London. ": the time where the person is,
  *  as Hive writes it (`orchestratorContextLine`) — UTC when the zone is
@@ -61,10 +63,18 @@ export function withoutAsk(text: string, ask: string | undefined): string {
   return out || text;
 }
 
-/** The orchestrator's `input.context` for a turn sent now. */
-export function turnContext(now: Date, timeZone?: string): { line: string; where: string; timeZone?: string } {
+/** The orchestrator's `input.context` for a turn sent now. It is told `line`
+ *  alone on a person's turn, and `where` again on a wake (src/wake.ts). */
+export function turnContext(now: Date, timeZone?: string, where = WHERE): { line: string; where: string; timeZone?: string } {
   const zone = timeZone?.trim();
-  return { line: timeLine(now, zone) + WHERE, where: WHERE, ...(zone ? { timeZone: zone } : {}) };
+  return { line: timeLine(now, zone) + where, where, ...(zone ? { timeZone: zone } : {}) };
+}
+
+/** `WHERE` for a thread inside another app (`JamieEmbed`): the app, the
+ *  place in it the person is at, and what else the app says about it. */
+export function whereInApp(app: string, place?: string, about?: string): string {
+  const said = [place ? `They are at: ${place}.` : "", about?.trim() ?? ""].filter(Boolean).join(" ");
+  return `In the app "${app}", beside what it shows: ${READ_HERE}A secret your question names (\`ask.secret\`) gets a masked box in Jamie, which a button under the question opens. A change that needs their approval is made in Jamie too, not from here. ${said ? `${said} ` : ""}`;
 }
 
 /** A local day's key: the list groups by the viewer's own days. */
@@ -105,6 +115,18 @@ export function newConversationId(viewer: string, random: () => number = Math.ra
   let hex = "";
   for (let i = 0; i < 12; i++) hex += Math.floor(random() * 16).toString(16);
   return `${viewer}/${hex}`;
+}
+
+/** True when `conversation/get` answered that the session has no turns yet. */
+export function isConversationNotFoundError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  return /\bNo conversation\b/.test(msg);
+}
+
+/** A new chat's id inside another app: strut keeps it under
+ *  `app/<app>/<viewer>/`, so it names no viewer. */
+export function newAppSessionId(random: () => number = Math.random): string {
+  return newConversationId("chat", random).replace("/", "-");
 }
 
 /** The composer's unsent text, kept per viewer (`useAppState`; a framed page
@@ -544,6 +566,11 @@ export function effortUnlockedTooltip(mode: PromptCacheMode | undefined): string
  *  tribe for the Sphinx daemon's, else the host's name. */
 export function hostPlace(host: string): string {
   return host === "sphinx" ? "a Sphinx tribe" : host;
+}
+
+/** An app as its chat's place: its name without its publisher's. */
+export function appPlace(app: string): string {
+  return app.slice(app.lastIndexOf("/") + 1);
 }
 
 /** Whether the list offers Connect: once `account/links` has answered, and

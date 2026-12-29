@@ -193,6 +193,15 @@ function encrypt(value: string, salt: Buffer): { iv: string; tag: string; ct: st
   return { iv: iv.toString("base64"), tag: tag.toString("base64"), ct: ct.toString("base64") };
 }
 
+/** A stored value the current `STRUT_SECRET_KEY` doesn't open: it was
+ *  written under another key, or the file was changed. */
+export class UnreadableSecretError extends Error {
+  constructor(name: string, cause: unknown) {
+    super(`secret_unreadable: ${name} was stored with another ${ENV_KEY}; set it again`, { cause });
+    this.name = "UnreadableSecretError";
+  }
+}
+
 function decrypt(enc: EncryptedValue, salt: Buffer): string {
   const key = deriveKey(salt);
   const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(enc.iv, "base64"));
@@ -276,7 +285,11 @@ export class FileSecretStore implements SecretStore {
     const data = await this.load();
     const enc = data.secrets[name];
     if (!enc) return undefined;
-    return decrypt(enc, Buffer.from(data.salt, "base64"));
+    try {
+      return decrypt(enc, Buffer.from(data.salt, "base64"));
+    } catch (err) {
+      throw new UnreadableSecretError(name, err);
+    }
   }
 
   async set(name: string, value: string): Promise<void> {

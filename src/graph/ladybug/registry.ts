@@ -47,7 +47,7 @@ export const MERGE_TYPE = "Merge";
 export const SCHEMA_TYPE = "Schema";
 
 /** The Strut types in the file (plans/ladybug-backend.md §3). */
-export const LADYBUG_STRUT_TYPES: readonly string[] = ["StrutWorkflow", "StrutWorkflowVersion", "StrutWorkflowStep", "StrutStep", "StrutStepVersion", "StrutApp", "StrutAppVersion", "StrutRun", "StrutJob", "StrutArtifact", "StrutProposal"];
+export const LADYBUG_STRUT_TYPES: readonly string[] = ["StrutWorkflow", "StrutWorkflowVersion", "StrutWorkflowStep", "StrutStep", "StrutStepVersion", "StrutApp", "StrutAppVersion", "StrutRun", "StrutJob", "StrutArtifact", "StrutProposal", "StrutArtifactEdit"];
 
 /** Thing's attributes nothing on the desktop reads: not in the table. */
 const THING_VESTIGES = ["weight", "is_muted", "unique_source_id", "image_url"];

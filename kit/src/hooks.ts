@@ -12,6 +12,7 @@ import { hostWalletOf, type DisplayMode, type HostState, type Theme } from "./ho
 import { appLink, pageOf, shareLink, uiOf, type AppLinkInput } from "./links.js";
 import { useStrutClient, useStrutHost } from "./provider.js";
 import { useChannel } from "./channel-hooks.js";
+import { isNetworkError, networkRetryDelay } from "./network-error.js";
 import { foldWorkProducts, type WorkProduct, type WorkProductEvent } from "./folds/work-products.js";
 import { formats, wordsFor, type Formats, type LocalText, type Words } from "./folds/words.js";
 
@@ -307,13 +308,17 @@ export function useRunFile(workflow: string, runId: string | undefined, path: st
  *  is not the file. */
 export function runFileBlob(file: RunFile): Blob {
   if (file.truncated) {
-    throw new Error(`${file.path} is ${(file.bytes / 1024 / 1024).toFixed(1)} MB, too big to read through one call — have the workflow make it smaller, or hand the host a link to it`);
+    throw new Error(`${file.path} is ${(file.bytes / 1024 / 1024).toFixed(1)} MB, too big to read through one call — run the workflow under one of the app's jobs and load the file with useJobFileUrl(job, path), or have the workflow make it smaller`);
   }
   if (file.base64 === undefined) return new Blob([file.text ?? ""], { type: file.mediaType });
-  const bin = atob(file.base64);
+  return new Blob([bytesOf(file.base64)], { type: file.mediaType });
+}
+
+function bytesOf(base64: string): Uint8Array<ArrayBuffer> {
+  const bin = atob(base64);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new Blob([bytes], { type: file.mediaType });
+  return bytes;
 }
 
 export interface UseRunFileUrl {
@@ -336,13 +341,14 @@ export interface UseRunFileUrl {
  */
 export function useRunFileUrl(workflow: string, runId: string | undefined, path: string | undefined, opts: UseRunFileOptions = {}): UseRunFileUrl {
   const q = useRunFile(workflow, runId, path, opts);
-  return useBlobUrl(q.data, q.isLoading, q.error as Error | null, () => void q.refetch());
+  return useBlobUrl(q.data, runFileBlob, q.isLoading, q.error as Error | null, () => void q.refetch());
 }
 
-/** A run file's (or a task file's) `blob:` URL, made when the file is read
- *  and let go of when it changes or the component unmounts. */
-function useBlobUrl(file: RunFile | null | undefined, loading: boolean, readError: Error | null, refetch: () => void): UseRunFileUrl {
-  const [made, setMade] = useState<{ file: RunFile | null | undefined; url: string | null; error: Error | null }>({ file: undefined, url: null, error: null });
+/** A read file's `blob:` URL (a run's, a task's, a job's), made by `blobOf`
+ *  when the file is read and let go of when it changes or the component
+ *  unmounts. */
+function useBlobUrl<F>(file: F | null | undefined, blobOf: (file: F) => Blob, loading: boolean, readError: Error | null, refetch: () => void) {
+  const [made, setMade] = useState<{ file: F | null | undefined; url: string | null; error: Error | null }>({ file: undefined, url: null, error: null });
   useEffect(() => {
     if (!file) {
       setMade({ file, url: null, error: null });
@@ -350,7 +356,7 @@ function useBlobUrl(file: RunFile | null | undefined, loading: boolean, readErro
     }
     let url: string;
     try {
-      url = URL.createObjectURL(runFileBlob(file));
+      url = URL.createObjectURL(blobOf(file));
     } catch (err) {
       setMade({ file, url: null, error: err instanceof Error ? err : new Error(String(err)) });
       return;
@@ -641,8 +647,9 @@ export function useAssistant(opts: UseAssistantOptions = {}): UseAssistant {
   };
 }
 
-/** The job steps the upload hook calls (plans/apps.md §12). */
+/** The job steps the file and update hooks call (plans/apps.md §12). */
 export const JOB_STEPS = {
+  file: "job/file",
   upload: "job/upload",
   deleteUpload: "job/delete-upload",
   updates: "job/updates",
@@ -1779,7 +1786,7 @@ export function useTaskFileUrl(task: Pick<WorkerTask, "lease"> | null | undefine
   });
   const refetch = () => void q.refetch();
   const link = isFileLink(q.data) ? fileLinkUrl((opts.small && q.data.small) || q.data.url) : undefined;
-  const blob = useBlobUrl(link || isFileLink(q.data) ? undefined : (q.data as RunFile | undefined), q.isLoading, q.error as Error | null, refetch);
+  const blob = useBlobUrl(link || isFileLink(q.data) ? undefined : (q.data as RunFile | undefined), runFileBlob, q.isLoading, q.error as Error | null, refetch);
   return link ? { url: link, file: null, pending: false, error: null, refetch } : blob;
 }
 
@@ -1875,6 +1882,92 @@ export function useUpload(job: string): UseUpload {
   const remove = useCallback((path: string) => del.mutateAsync(path), [del.mutateAsync]);
   return { upload, remove, pending: up.isPending || del.isPending, error: up.error ?? del.error, data: up.data, reset: up.reset };
 }
+
+/** One part of a job's file, as `job/file` answers it: `size` is the whole
+ *  file's, and `version` changes when the file is written again. */
+interface JobFilePart {
+  mediaType: string;
+  size: number;
+  version: string;
+  data: string;
+}
+
+/** A file of one of the app's jobs, whole, of any kind and size: read in
+ *  parts (`job/file`) one after another and joined. `onProgress` is told how
+ *  much of it is here, 0 to 1, after each part. A part the network lost is
+ *  asked for again, so a dropped connection costs one part and not the file. */
+export async function jobFileBlob(client: StrutClient, job: string, path: string, opts: { signal?: AbortSignal; onProgress?: (fraction: number) => void } = {}): Promise<Blob> {
+  const part = async (at: number): Promise<JobFilePart> => {
+    for (let failed = 0; ; failed++) {
+      opts.signal?.throwIfAborted();
+      try {
+        return await client.run<JobFilePart>(JOB_STEPS.file, { job, path, at });
+      } catch (err) {
+        if (!isNetworkError(err)) throw err;
+        await new Promise((r) => setTimeout(r, networkRetryDelay(failed)));
+      }
+    }
+  };
+  const first = await part(0);
+  const parts: Blob[] = [];
+  let at = 0;
+  for (let next = first; ; next = await part(at)) {
+    if (next.version !== first.version) throw new Error(`${path} changed while it was read — read it again`);
+    const bytes = bytesOf(next.data);
+    // Each part a Blob of its own: the browser may keep it on disk.
+    parts.push(new Blob([bytes]));
+    at += bytes.length;
+    opts.onProgress?.(first.size ? at / first.size : 1);
+    if (at >= first.size) return new Blob(parts, { type: first.mediaType });
+    if (!bytes.length) throw new Error(`${path} ended at ${at} of ${first.size} bytes`);
+  }
+}
+
+export interface UseJobFileUrl {
+  /** A `blob:` URL of the file, or null — not here yet, or an error. */
+  url: string | null;
+  /** How much of the file is here, 0 to 1. */
+  progress: number;
+  /** The file itself, once it is here. */
+  file: Blob | null | undefined;
+  pending: boolean;
+  error: Error | null;
+  refetch(): void;
+}
+
+/** How long a file read whole is kept after the last component showing it
+ *  goes: coming straight back shows it at once, and a page that shows many
+ *  recordings does not hold them all. */
+const JOB_FILE_KEEP_MS = 60_000;
+
+/**
+ * A file of one of the app's JOBS as a `blob:` URL, whatever its kind and
+ * size — an uploaded screen recording in a `<video>`, what a run under the
+ * job made (`job/file`; grant it). `path` is what `useUpload` returned, or one
+ * of `job/get`'s `files`. The whole file is read before there is a URL, in
+ * parts, `progress` saying how far. The URL is the page's own, so the page
+ * may draw the video's frames on a canvas and read them back.
+ */
+export function useJobFileUrl(job: string | undefined, path: string | undefined, opts: { enabled?: boolean } = {}): UseJobFileUrl {
+  const client = useStrutClient();
+  const qc = useQueryClient();
+  const key = ["strut", "job", "file", job ?? "", path ?? ""];
+  const q = useQuery({
+    queryKey: key,
+    queryFn: ({ signal }) => jobFileBlob(client, job!, path!, { signal, onProgress: (n) => qc.setQueryData([...key, "progress"], n) }),
+    enabled: (opts.enabled ?? true) && !!job && !!path,
+    // The parts retry themselves.
+    retry: false,
+    staleTime: Infinity,
+    gcTime: JOB_FILE_KEEP_MS,
+  });
+  // Beside the file and not in this component: two that show one file share the read.
+  const { data: progress } = useQuery({ queryKey: [...key, "progress"], queryFn: () => 0, enabled: false, initialData: 0 });
+  const made = useBlobUrl(q.data, sameBlob, q.isLoading, q.error as Error | null, () => void q.refetch());
+  return { ...made, progress: q.data ? 1 : progress };
+}
+
+const sameBlob = (file: Blob): Blob => file;
 
 export interface UseCancel {
   cancel: (workflow: string, runId: string) => Promise<unknown>;
