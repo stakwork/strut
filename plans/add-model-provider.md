@@ -1,10 +1,10 @@
 # Add a model provider: Jamie sets one up from a pasted key
 
-Status (2026-12-29): work items 1 to 4 are built. Items 1 (the form's
-fix) and 2 (the route) are stakwork/stadeum#247, open; items 3 (the door)
-and 4 (the step) are `src/gateway-providers.ts` and
-`src/steps/lib/llm/add-provider.ts`, stakwork/strut#1530. Items 5 and 6
-(the Secrets sentence, the live check) are not. Code read at
+Status (2026-12-29): work items 1 to 5 are built. Items 1 (the form's
+fix) and 2 (the route) are stakwork/stadeum#247, open; items 3 (the door),
+4 (the step) and 5 (the Secrets sentence) are `src/gateway-providers.ts`,
+`src/steps/lib/llm/add-provider.ts` and `src/concepts/Secrets.md`,
+stakwork/strut#1530. Item 6 (the live check) is not. Code read at
 strut `main` `8b4d2cfd` and stadeum `main` `3e756d6`, plus what happened on
 the dev box that day (below). §2 and §3 say what was built where it
 differs from what was proposed; open questions 1, 3 and 4 were built at
@@ -234,6 +234,10 @@ One sentence on the `Secrets` page, which already covers asking for keys:
 The mechanics are in the step's description, and the rules are in the step
 and the route, not on the page.
 
+Built as written, and the page's description now also names the case ("or
+they want models from a provider this server cannot call yet"), so the
+page is opened for it.
+
 ### 6. Proof
 
 - **strut:**
@@ -287,7 +291,8 @@ and the route, not on the page.
 4. **strut:** `llm/add-provider`, on both approval lists (`job.yaml`,
    `orchestrator.yaml`), `docs/models.md`, with tests. Built:
    `src/steps/lib/llm/add-provider.ts`, stakwork/strut#1530.
-5. **strut:** the sentence on the `Secrets` page.
+5. **strut:** the sentence on the `Secrets` page. Built:
+   `src/concepts/Secrets.md`, stakwork/strut#1530.
 6. **The live check** (§6).
 
 Items 1 and 2 land in stadeum, the rest in strut. Item 4 works once 2 and 3
