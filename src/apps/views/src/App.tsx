@@ -21,7 +21,7 @@ import { AGENT_WALK_RUN_ID, WALK_JOIN_RUN_ID, WALK_LIVE_RUN_ID, WALK_RUN_ID, WAL
 import { BIG_WALK_RUN_ID } from "./fixtures/walk-large";
 import { LARGE_RUN_HIGHLIGHTS, LARGE_RUN_ID, LARGE_RUN_WORKFLOW } from "./fixtures/run-large";
 import { SPOT_RUN_ID, SPOT_SUBJECTS, SPOT_WORKFLOW } from "./fixtures/provenance";
-import { CAKE_CARD, CANVAS_CAKE_CARD } from "./fixtures/prd";
+import { CAKE_CARD, CANVAS_CAKE_CARD, LEGACY_CAKE_CARD } from "./fixtures/prd";
 import { FORK_PLAN, LINE_PLAN, RUNNING_JOB } from "./fixtures/plan";
 import { HISTORY_COMMITS, HISTORY_FROM, HISTORY_TO, LIVE_PARENTS, PROPOSALS } from "./fixtures/history";
 
@@ -44,23 +44,30 @@ function NodePicker() {
   );
 }
 
-/** The bakery's card, in a chat or on the canvas (with its link there); what Go sent, under it. */
+/** The bakery's card, in a chat, on the canvas (with its link there), or legacy without pros/cons; what Go sent, under it. */
 function PrdDemo() {
   const [sent, setSent] = useState<string>();
   const [round, setRound] = useState(0);
-  const [canvas, setCanvas] = useState(false);
+  const [mode, setMode] = useState<"chat" | "canvas" | "legacy">("chat");
+  const card = mode === "canvas" ? CANVAS_CAKE_CARD : mode === "legacy" ? LEGACY_CAKE_CARD : CAKE_CARD;
   return (
-    <div className="flex max-w-2xl flex-col gap-3">
-      <div className="flex gap-1">
-        {[false, true].map((c) => (
-          <button key={String(c)} type="button" onClick={() => setCanvas(c)} className={cn("rounded-md border px-2.5 py-1 text-xs", canvas === c ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/60")}>
-            {c ? "on the canvas" : "in a chat"}
+    <div className="flex max-w-3xl flex-col gap-3">
+      <div className="flex flex-wrap gap-1">
+        {(
+          [
+            ["chat", "in a chat"],
+            ["canvas", "on the canvas"],
+            ["legacy", "legacy (no pros/cons)"],
+          ] as const
+        ).map(([id, label]) => (
+          <button key={id} type="button" onClick={() => setMode(id)} className={cn("rounded-md border px-2.5 py-1 text-xs", mode === id ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/60")}>
+            {label}
           </button>
         ))}
       </div>
       <PrdCard
-        key={`${canvas}-${round}`}
-        prd={canvas ? CANVAS_CAKE_CARD : CAKE_CARD}
+        key={`${mode}-${round}`}
+        prd={card}
         version={round + 1}
         onGo={(message) => setSent(message)}
         onAnalyzeOption={async ({ option }) => ({

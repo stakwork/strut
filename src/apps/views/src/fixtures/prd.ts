@@ -5,11 +5,60 @@ export const CAKE_CARD = {
   title: "Custom cake orders",
   why: "You take cake orders by phone and messages, and details get lost. Customers should order on your website, and you should hear about each order straight away.",
   requirements: [
-    { id: "r1", text: "Customers order a cake on your website: size, flavour, the words on top, pickup day", status: "accepted", by: "person" },
-    { id: "r2", text: "You get a text within a minute of each order", status: "accepted", by: "person" },
-    { id: "r3", text: "Customers can't pick a day you can't make", status: "proposed", by: "agent" },
-    { id: "r4", text: "Customers get an email confirming their order", status: "proposed", by: "agent" },
-    { id: "r5", text: "You see every upcoming order in one place", status: "proposed", by: "agent" },
+    {
+      id: "r1",
+      text: "Customers order a cake on your website: size, flavour, the words on top, pickup day",
+      status: "proposed",
+      by: "person",
+      signal: "obvious-keep",
+      pro: "Replaces phone/message back-and-forth with one structured order form.",
+      con: "Needs form validation for dates and options before going live.",
+    },
+    {
+      id: "r2",
+      text: "You get a text within a minute of each order",
+      status: "proposed",
+      by: "person",
+      signal: "obvious-keep",
+      pro: "Ensures you never miss a new order during busy baking hours.",
+      con: "Requires SMS wiring and a small per-message cost.",
+    },
+    {
+      id: "r3",
+      text: "Customers can't pick a day you can't make",
+      status: "proposed",
+      by: "agent",
+      signal: "obvious-keep",
+      pro: "Stops impossible rush orders before you have to call customers back.",
+      con: "Requires maintaining your open days or daily lead-time rule.",
+    },
+    {
+      id: "r4",
+      text: "Customers get an email confirming their order",
+      status: "proposed",
+      by: "agent",
+      signal: "decide",
+      pro: "Gives customers peace of mind and cuts 'did you get my order?' texts.",
+      con: "Adds email delivery setup and a confirmation template to maintain.",
+    },
+    {
+      id: "r5",
+      text: "You see every upcoming order in one place",
+      status: "proposed",
+      by: "agent",
+      signal: "decide",
+      pro: "Makes weekly prep planning far faster than scrolling through texts.",
+      con: "Adds a separate staff page and login to protect customer details.",
+    },
+    {
+      id: "r6",
+      text: "Customers can upload an inspiration photo with their order",
+      status: "proposed",
+      by: "agent",
+      signal: "likely-defer",
+      pro: "Helps nail custom decorating styles without follow-up messages.",
+      con: "Adds image upload, storage, and sizing work that can wait for v2.",
+    },
   ],
   decisions: [
     {
@@ -61,4 +110,10 @@ export const CANVAS_CAKE_CARD = {
     refs: { r1: "requirement-r1", d1: "question-d1", "d1.a": "option-d1-a" },
     link: "?app=stadeum%2Fcanvas%2Fcanvas&input=focus%3Dinitiative-cakes",
   },
+};
+
+// Backwards-compatible card without pros, cons, or triage signals.
+export const LEGACY_CAKE_CARD = {
+  ...CAKE_CARD,
+  requirements: CAKE_CARD.requirements.slice(0, 5).map(({ id, text, status, by }) => ({ id, text, status, by })),
 };

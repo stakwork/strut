@@ -17,6 +17,9 @@
 const STATUSES = ["proposed", "accepted", "dropped"] as const;
 export type PrdStatus = (typeof STATUSES)[number];
 
+const SIGNALS = ["obvious-keep", "likely-defer", "decide"] as const;
+export type PrdSignal = (typeof SIGNALS)[number];
+
 export interface PrdRequirement {
   id: string;
   text: string;
@@ -25,6 +28,12 @@ export interface PrdRequirement {
   by?: string;
   /** The story it belongs to (the canvas's; not drawn). */
   story?: string;
+  /** Why keep this requirement (concrete upside). */
+  pro?: string;
+  /** Cost, risk, or trade-off of keeping this requirement. */
+  con?: string;
+  /** Triage hint: obvious keep, likely cut/defer, or judgment call. */
+  signal?: PrdSignal;
 }
 
 export interface PrdOption {
@@ -110,6 +119,41 @@ const idGiver = (...lists: unknown[]) => {
     return id;
   };
 };
+const SIGNAL_ALIASES: Readonly<Record<string, PrdSignal>> = {
+  "obvious-keep": "obvious-keep",
+  "obvious": "obvious-keep",
+  "keep": "obvious-keep",
+  "must": "obvious-keep",
+  "must-have": "obvious-keep",
+  "core": "obvious-keep",
+  "likely-defer": "likely-defer",
+  "likely-cut": "likely-defer",
+  "defer": "likely-defer",
+  "cut": "likely-defer",
+  "later": "likely-defer",
+  "optional": "likely-defer",
+  "nice-to-have": "likely-defer",
+  "decide": "decide",
+  "decision": "decide",
+  "needs-decision": "decide",
+  "judgment": "decide",
+  "judgment-call": "decide",
+  "review": "decide",
+  "tradeoff": "decide",
+};
+
+const parseSignal = (x: unknown): PrdSignal | undefined => {
+  const raw = text(x).trim().toLowerCase().replace(/[\s_/]+/g, "-");
+  return raw ? SIGNAL_ALIASES[raw] : undefined;
+};
+
+const joinPoint = (single: unknown, plural: unknown): string => {
+  const one = text(single);
+  if (one) return one;
+  const many = texts(plural);
+  return many.length ? many.join("; ") : "";
+};
+
 const same = (a: string | undefined, b: string) => a?.trim().toLowerCase() === b;
 
 /**
@@ -174,7 +218,21 @@ export function parsePrd(value: unknown): PrdParse {
     const status = STATUSES.find((s) => same(text(o["status"]), s)) ?? "proposed";
     const by = text(o["by"]);
     const story = text(o["story"]);
-    return [{ id: id(o["id"], i, (n) => `r${n}`), text: words, status, ...(by ? { by } : {}), ...(story ? { story } : {}) }];
+    const pro = joinPoint(o["pro"], o["pros"]);
+    const con = joinPoint(o["con"], o["cons"]);
+    const signal = parseSignal(given(o, "signal", "triage", "priority_signal"));
+    return [
+      {
+        id: id(o["id"], i, (n) => `r${n}`),
+        text: words,
+        status,
+        ...(by ? { by } : {}),
+        ...(story ? { story } : {}),
+        ...(pro ? { pro } : {}),
+        ...(con ? { con } : {}),
+        ...(signal ? { signal } : {}),
+      },
+    ];
   });
 
   const questions: PrdQuestion[] = [];
@@ -280,10 +338,15 @@ export interface PrdPicks {
   values?: Readonly<Record<string, string>>;
 }
 
+/** True when any requirement carries triage metadata (pro, con, or signal). */
+export function prdHasTriage(prd: Prd): boolean {
+  return prd.requirements.some((r) => Boolean(r.pro || r.con || r.signal));
+}
+
 /** The card as it stands: each answer, the person's change or else what the file holds. */
 export interface PrdStanding {
   /** The card's own, in order: kept unless dropped (on the card, or in the file). */
-  requirements: Array<{ id: string; text: string; keep: boolean }>;
+  requirements: Array<{ id: string; text: string; keep: boolean; pro?: string; con?: string; signal?: PrdSignal }>;
   /** The person's own lines, blank ones left out. */
   added: Array<{ text: string; keep: boolean }>;
   /** Each decision (with any person-added choices appended) and its option picked: the person's, else what Go sent, else the suggestion. */
@@ -294,7 +357,14 @@ export interface PrdStanding {
 
 export function prdStanding(prd: Prd, picks: PrdPicks = {}): PrdStanding {
   return {
-    requirements: prd.requirements.map((r) => ({ id: r.id, text: r.text, keep: picks.keep?.[r.id] ?? r.status !== "dropped" })),
+    requirements: prd.requirements.map((r) => ({
+      id: r.id,
+      text: r.text,
+      keep: picks.keep?.[r.id] ?? r.status !== "dropped",
+      ...(r.pro ? { pro: r.pro } : {}),
+      ...(r.con ? { con: r.con } : {}),
+      ...(r.signal ? { signal: r.signal } : {}),
+    })),
     added: (picks.added ?? []).map((a) => ({ text: a.text.trim(), keep: a.keep })).filter((a) => a.text),
     decisions: prd.decisions.map((base) => {
       const seen = new Set(base.options.map((o) => o.id));
