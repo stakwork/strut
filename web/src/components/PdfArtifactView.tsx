@@ -30,10 +30,13 @@ export function PdfArtifactView(props: PdfArtifactViewProps) {
   useEffect(() => {
     let cancelled = false;
     let destroyDoc: (() => Promise<void>) | null = null;
-    setStatus("loading");
-    setPageCount(0);
-    const host = hostRef.current;
-    if (host) host.innerHTML = "";
+    const isRefresh = props.reload > 0 && Boolean(hostRef.current && hostRef.current.childElementCount > 0);
+    if (!isRefresh) {
+      setStatus("loading");
+      setPageCount(0);
+      const host = hostRef.current;
+      if (host) host.innerHTML = "";
+    }
 
     (async () => {
       try {
@@ -61,10 +64,11 @@ export function PdfArtifactView(props: PdfArtifactViewProps) {
         setPageCount(doc.numPages);
         const container = hostRef.current;
         if (!container) return;
-        container.innerHTML = "";
 
         const availWidth = Math.max(320, Math.min(MAX_PAGE_WIDTH, (container.clientWidth || MAX_PAGE_WIDTH) - 8));
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const targetParent: DocumentFragment | HTMLDivElement = isRefresh ? document.createDocumentFragment() : container;
+        if (!isRefresh) container.innerHTML = "";
 
         for (let pageNum = 1; pageNum <= doc.numPages; pageNum++) {
           if (cancelled) return;
@@ -101,7 +105,7 @@ export function PdfArtifactView(props: PdfArtifactViewProps) {
           badge.textContent = `${pageNum} / ${doc.numPages}`;
           wrap.appendChild(badge);
 
-          container.appendChild(wrap);
+          targetParent.appendChild(wrap);
 
           await page.render({ canvas, viewport: renderViewport }).promise;
           if (cancelled) return;
@@ -116,6 +120,9 @@ export function PdfArtifactView(props: PdfArtifactViewProps) {
         }
 
         if (!cancelled) {
+          if (isRefresh) {
+            container.replaceChildren(targetParent);
+          }
           setStatus("ready");
           props.onReady?.();
         }

@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import {
   computePopoverPosition,
   describeSelection,
+  diffChangedRanges,
+  diffTextNodeLists,
+  extractChangedTextSnippets,
   formatEditTime,
   formatPdfSelector,
   hasActiveArtifactEdits,
@@ -10,8 +13,11 @@ import {
   jobArtifactOf,
   LIVE_EDIT_MODE_MESSAGE,
   LIVE_EDIT_SELECT_MESSAGE,
+  LIVE_EDIT_UPDATE_MESSAGE,
+  LIVE_EDIT_UPDATED_MESSAGE,
   newlyAppliedArtifactEdits,
   parseLiveEditSelectMessage,
+  parseLiveEditUpdatedMessage,
   parsePdfPage,
   supportsLiveEdit,
 } from "./live-edit.ts";
@@ -170,5 +176,99 @@ describe("live reload change detection", () => {
     ];
     assert.equal(hasActiveArtifactEdits(allDone), false);
     assert.deepEqual(newlyAppliedArtifactEdits(afterSecond, allDone), []);
+  });
+});
+
+describe("in-place update bridge & diff highlighting", () => {
+  it("tags the injected bridge script and supports update + fallback init messages", () => {
+    const html = "<!DOCTYPE html><html><head><title>Demo</title></head><body><p>Hello</p></body></html>";
+    const out = injectLiveEditBridge(html, "https://example.test/jobs/j1/files/", {
+      textEnabled: true,
+      pickObject: false,
+      initialScroll: { x: 0, y: 420 },
+      initialHighlight: { selector: "#section-2", texts: ["Updated revenue"] },
+    });
+    assert.ok(out.includes('data-strut-live-edit-bridge="1"'));
+    assert.ok(out.includes(LIVE_EDIT_UPDATE_MESSAGE));
+    assert.ok(out.includes(LIVE_EDIT_UPDATED_MESSAGE));
+    assert.ok(out.includes('"y":420'));
+    assert.ok(out.includes('"Updated revenue"'));
+  });
+
+  it("parses valid updated ack messages and rejects unrelated ones", () => {
+    assert.deepEqual(
+      parseLiveEditUpdatedMessage({
+        type: LIVE_EDIT_UPDATED_MESSAGE,
+        editId: "e1",
+        highlightedCount: 2,
+        scrollX: 10,
+        scrollY: 350,
+      }),
+      { editId: "e1", highlightedCount: 2, scrollX: 10, scrollY: 350 },
+    );
+    assert.deepEqual(
+      parseLiveEditUpdatedMessage({
+        type: LIVE_EDIT_UPDATED_MESSAGE,
+        highlightedCount: 0,
+        scrollX: 0,
+        scrollY: 120,
+        needsReload: true,
+      }),
+      { highlightedCount: 0, scrollX: 0, scrollY: 120, needsReload: true },
+    );
+    assert.equal(parseLiveEditUpdatedMessage({ type: "other" }), null);
+    assert.equal(parseLiveEditUpdatedMessage(null), null);
+  });
+
+  it("diffs single-line and multi-line text into changed ranges", () => {
+    const prev = "Revenue grew 20% in Q3.";
+    const next = "Revenue grew 35% in Q3.";
+    const ranges = diffChangedRanges(prev, next);
+    assert.deepEqual(
+      ranges.map(([s, e]) => next.slice(s, e)),
+      ["35%"],
+    );
+
+    const expanded = "Revenue grew 35% in Q3 with strong enterprise demand.";
+    const expRanges = diffChangedRanges(prev, expanded);
+    assert.deepEqual(
+      expRanges.map(([s, e]) => expanded.slice(s, e)),
+      ["35% in Q3 with strong enterprise demand."],
+    );
+
+    const multiPrev = "Line 1\nOld metric: 10\nLine 3";
+    const multiNext = "Line 1\nOld metric: 42\nAdded note\nLine 3";
+    const multiRanges = diffChangedRanges(multiPrev, multiNext);
+    assert.deepEqual(
+      multiRanges.map(([s, e]) => multiNext.slice(s, e)),
+      ["42", "Added note"],
+    );
+
+    assert.deepEqual(diffChangedRanges("same", "same"), []);
+    assert.deepEqual(diffChangedRanges("Hello world", "Hello"), []);
+  });
+
+  it("diffs rendered text node lists without highlighting shifted unchanged nodes", () => {
+    const prev = ["Heading", "Intro paragraph.", "Footer note."];
+    const next = ["Heading", "Intro paragraph.", "Brand new callout.", "Footer note."];
+    const diff = diffTextNodeLists(prev, next);
+    assert.deepEqual([...diff.keys()], [2]);
+    assert.deepEqual(
+      diff.get(2)!.map(([s, e]) => next[2]!.slice(s, e)),
+      ["Brand new callout."],
+    );
+
+    const editedNext = ["Heading", "Updated intro paragraph.", "Footer note."];
+    const editDiff = diffTextNodeLists(prev, editedNext);
+    assert.deepEqual([...editDiff.keys()], [1]);
+    assert.deepEqual(
+      editDiff.get(1)!.map(([s, e]) => editedNext[1]!.slice(s, e)),
+      ["Updated intro"],
+    );
+  });
+
+  it("extracts short changed text snippets for fallback highlights", () => {
+    const snippets = extractChangedTextSnippets("<p>Old value</p>", "<p>New value</p>");
+    assert.deepEqual(snippets, ["New"]);
   });
 });
