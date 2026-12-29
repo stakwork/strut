@@ -1,6 +1,6 @@
 # Scale tests: Jamie hammers a box and fixes what breaks
 
-Status: **plan, 2026-12-16; items 1–5 built 2026-12-17** (see Progress). Written against strut `main` @
+Status: **plan, 2026-12-16; items 1–6 built 2026-12-17** (see Progress). Written against strut `main` @
 c8692ec0. Companion to `app-journeys.md` and `journey-claims.md` (the journey
 file, its runner, its claims), which this reuses.
 
@@ -466,6 +466,96 @@ Where: `src/concepts/`; docs/knowledge.md.
     at all) was not changed: an owner account's charges for a test
     person's answers stand, as any launch's. docs/security.md says so.
   - Item 3's open point stands (test people are visitors).
+- **Item 6, the scale run and the wall: built** (branch
+  `feature/scale-run`). `src/scale/run.ts` (`runScale`: the plan, the
+  test, the recordings, the load, the pulse, the walls), `phone.ts` (a
+  tile's phone), `target.ts` (the box, over the link and at its own
+  address), `walls.ts` (the seconds, the goal, the walls, pure),
+  `live.ts` (the wall, in memory), `scale.ts` (`ctx.services.scale`),
+  `seed.ts`; the steps `app/scale` and `app/scale-wall`; the seeded
+  workflow `scale` (`src/workflows/scale.yaml`) and app `strut/scale`
+  (`src/apps/scale/`); BrowserService's scale pages (`holdScalePage`,
+  `SCALE_PAGES_MAX` 24), `screencast` and `hostApp { visitor }`. Docs:
+  docs/apps.md "SCALE RUN" and `src/apps/scale/`, docs/browser.md
+  "Scale pages". Tests: `src/scale/run.test.ts` (two struts in one
+  process, the target over HTTP on 127.0.0.1, peered), `walls.test.ts`,
+  `live.test.ts`. Different from the plan or the brief:
+  - `ramp` and `hold` are seconds. The answer adds `stopped` (why it
+    ended early), each journey's `version`, `recording` (`target`, `kept`
+    or `played`), `plays`, `calls`, `phone` and `failed`, the `test` (its
+    id, and `deleted`, `kept` or the DELETE's error) and `wall`, the page
+    as a job hands it on (`{ kind: "app", app: "strut/scale", input:
+    { run } }`). No test can be handed in: the run always makes its own.
+  - Every play, a phone's and a copy's, is new test people (a copy plays
+    again at about the recorded pace until the hold ends): the same person
+    playing again would meet what they did the first time.
+  - Starts are JITTERED: copy k of n at a random point in its slot of the
+    ramp, each repeat up to a tenth of its pace early or late, the phones
+    within the first 5 s. Evenly spaced and on the recorded clock, every
+    journey's copies started together and stayed in lockstep: bursts no
+    real crowd makes.
+  - A tile clicked is FOCUSED: full height on the left of the grid,
+    clicked again it is not, another clicked takes its place. The page
+    says so in its reads (`viewer`, `focus`), and the tile's phone streams
+    at full size while any page reading has it focused (`resize` on the
+    screencast), so the big one is sharp, not a half-size frame blown up.
+  - The wall is on the JOB's card from the moment the test is up: a run
+    under a job sends it `job.update { kind: "app" }` with the wall's app
+    and input, and Jamie's card draws a live page as a row that opens it.
+    The run's answer lists the wall among its deliverables (`artifacts`),
+    so the card keeps it once the run has ended. It is code, not item 7's
+    page: opening the wall is not something Jamie should have to
+    remember. With no job, the wall opens with the run's id (`input:
+    { run }`), known when the run starts.
+  - Scale runs are OFF by default (`STRUT_SCALE=1`, `createStrut({ scale
+    })`), and desktop.js turns them on: the ruling's "start local". A box
+    seeds neither the workflow nor the wall, and `app/scale` refuses
+    there. The box under test needs none of it: what it answers (the test
+    pass, the pulse, its public view and claims) is already on every box.
+    A box that should run them later sets the variable.
+  - Member personas are `admin` and `reviewer` (the copy's box people);
+    a journey of an app not in the target's public view, or that opens
+    one, is refused too. The view's apps are read from `GET /public-view`
+    over the link: `/public/*` counts against the address's budget, which
+    the run's own load spends, and the plan step hit it in the tests.
+  - A play on a throwaway copy is a MEMBER's page (`/mcp`), so its
+    `calls.json` is never replayable by visitors: in practice the first
+    scale run of a journey records it on the target. That recording is
+    kept HERE (`<dataDir>/scale/recordings/<host>/<app>/<version>/
+    <journey>/`), since the target keeps only its own plays; the next run
+    on the same version uses it (`kept`). The target's newest play is
+    still read first, for when a box's plays are visitors'.
+  - The phone hosts the TARGET's own UI (its document and assets), every
+    request of the page sent there by `targetFetch`, rather than this
+    strut's UI with `from=`: the page's calls then go through the fetch
+    the recorder wraps, as a copy's do, and carry the token. The
+    visitor's session is put in the page's storage before the UI loads.
+  - A journey's `seed:` is not applied on the target: a scale run plays
+    the box's real data.
+  - The tiles reach the wall through `app/scale-wall`, a read that waits
+    for a newer frame, not a socket: an app's page connects nowhere
+    (`connect-src data: blob:`). The frames are the screencast's at half
+    the phone's size, at most 5 a second at the source (`frameThrottle`,
+    which a look that streams now shares).
+  - The estimate's `cost` is plays × each journey's last play's `cost`, a
+    new field of `calls.json` (`Recorder.appCost`: the apps' model calls
+    in the play, real in full mode or as recorded in free mode). A play on
+    the target counts none (the model calls are the box's), so a journey
+    only ever recorded there is listed under `cost.unknown`.
+  - A cancelled run stops its load, deletes its test and ends cancelled
+    (`ctx.control`). The pulse is read for 30 s after the load
+    (`COOL_MS`) so memory that does not come back down is seen.
+  - A live suite plays a phone in a real Chrome (`npm run test:scale`,
+    `src/scale/scale.live.test.ts`: the target's own UI through the
+    route, recorded there, copies past a 30-a-minute budget under the
+    pass, the tile's frames on the wall). It caught two things the
+    stand-in could not: Chrome sends a screencast frame only when the
+    page paints, and a short journey's page closes before it paints
+    again, so a cast now sends the page as it is when it starts and its
+    last look when it closes; and a fresh browser-key visitor gets the
+    host's first-visit card ("Saved on this browser only") over the app,
+    where a journey's steps look, so a phone's person has it dismissed in
+    the page's storage, as a returning visitor would.
 
 ## Not in v1
 

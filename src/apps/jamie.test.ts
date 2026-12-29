@@ -28,7 +28,7 @@ import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, composerEnterKeyHint, draftKey, draftOf, draftText, effortLockedTooltip, effortUnlockedTooltip, enterSends, modelCachePolicy, resolveEffortState, selectedModelName, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, newestJobCards } from "./jamie/src/lib/chat.js";
 import { appKey, artifactDownloadLink, artifactLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, galleryPosition, inlineKind, openable, placeArtifact, placementOf, servedFile, servedPathOf, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, followsLive, holdRows, isJobRunning, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
+import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, followsLive, holdRows, isJobRunning, jobLook, jobRunWorkflow, jobTag, jobUsage, liveApp, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
 import { CLEAR_P, SHIFT_WORDS, fisherP, headlineOf, shareText, shiftOf, testTotals } from "./jamie/src/lib/test-result.js";
 import { keepPages, keptLine, rulePage } from "./jamie/src/lib/keep.js";
 import { amountOf, isPageCard, testChangesLabel, testChangesPrompt } from "./jamie/src/lib/test-changes.js";
@@ -1649,6 +1649,21 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(nextTurn(runs, "1797114200000"), undefined);
     const later = [...updates, { kind: "image", at, runId: "1797114200500", url: "/jobs/j/files/shots/009.png" }];
     assert.equal(liveStrip(later, turn, undefined, nextTurn(runs, turn)).shot?.url, "/jobs/j/files/walkthroughs/002/walkthrough.json");
+  });
+
+  it("the live strip carries a live page a run the turn started put on the card (a scale run's wall), opened as the app with its input", () => {
+    const at = "2026-12-17T20:00:00Z";
+    const turn = "1797114169000";
+    const updates = [
+      { kind: "status", at, runId: turn, title: "Load-testing the box" },
+      { kind: "app", at, runId: "1797114170000", id: "scale:1797114170000", title: "Scale run", state: "live", detail: { app: "strut/scale", input: { run: "1797114170000" } } },
+    ];
+    const strip = liveStrip(updates, turn);
+    assert.deepEqual(strip.app, { title: "Scale run", href: `?app=${encodeURIComponent("strut/scale")}&input=${encodeURIComponent("run=1797114170000")}` });
+    assert.deepEqual(strip.tally, [], "a page is not counted");
+    assert.equal(liveStrip(updates, "1797114200000").app, undefined, "a later turn's card has none");
+    assert.equal(liveApp({ kind: "app", at, detail: {} }), null, "no app, no link");
+    assert.equal(liveApp({ kind: "image", at, url: "/jobs/j/files/a.png" }), null);
   });
 
   it("the live strip's tile: a shot is its own picture, a recording its newest frame; only the job's own files", () => {

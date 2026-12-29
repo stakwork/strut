@@ -26,8 +26,15 @@ export interface DriverOptions {
   key: string;
   strut: StrutFetch;
   viewport: Viewport;
-  /** The host's fakes (./fakes.ts `hostFakesScript`). */
-  init: string;
+  /** The host's fakes (./fakes.ts `hostFakesScript`); a function gives
+   *  each person's page its own (a scale run's phone: its visitor's session). */
+  init: string | ((actor: string) => string);
+  /** The app as the public view serves it, each persona a visitor (`&public=1`):
+   *  a scale run's phone (src/scale/phone.ts). */
+  visitor?: boolean;
+  /** Told each page's session key once it shows the app: a scale run
+   *  starts that page's screencast. */
+  onOpen?: (key: string) => void | Promise<void>;
   /** The fake camera's photos, in order, as files. */
   photos: string[];
   timeoutMs?: number;
@@ -63,12 +70,14 @@ export function journeyDriver(o: DriverOptions): JourneyDriver & { close(): Prom
       const { app, input } = openOf(arg);
       const s = session();
       o.calls?.start();
+      const first = !s.opened;
       const r = await o.browser.hostApp(
         key(),
-        { strut: o.calls ? o.calls.wrap(o.strut, current!, s.actor) : o.strut, init: o.init, network: () => s.network },
-        { name: app, actor: s.actor, viewport: o.viewport, ...(input ? { link: input } : {}), timeoutMs: ms * 3 },
+        { strut: o.calls ? o.calls.wrap(o.strut, current!, s.actor) : o.strut, init: typeof o.init === "function" ? o.init(s.actor) : o.init, network: () => s.network },
+        { name: app, actor: s.actor, viewport: o.viewport, ...(input ? { link: input } : {}), timeoutMs: ms * 3, ...(o.visitor ? { visitor: true } : {}) },
       );
       s.opened = true;
+      if (first) await o.onOpen?.(key());
       if (r.hostError) throw new Error(`the host could not open ${app}: ${r.hostError}`);
       if (!r.rendered) throw new Error(`${app} drew nothing`);
     },

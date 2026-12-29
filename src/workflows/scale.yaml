@@ -1,0 +1,35 @@
+name: scale
+# A scale run (plans/scale-tests.md item 6): many test people on a box at
+# once, before it goes live. Each journey is a tile: a phone playing it on
+# the box at phone size again and again, and its copies replaying its
+# recorded calls behind it, every play as new test people (visitors the box
+# never pays, cleared after). The box's pulse is read every second, and the
+# run stops early once the goal is clearly broken. The output is the walls
+# it hit, each lined up with the pulse and the slowest calls; `wall` is the
+# live page (`strut/scale`) to hand on.
+#
+# Input:  { peer, journeys: [{ app, journey, copies }], ramp, hold, goal?, keep?, estimate? }
+#         peer: the admin's own peer link to the box under test;
+#         ramp, hold: seconds; goal: { p95Ms, errors };
+#         estimate: true says what would run and starts nothing.
+# Output: app/scale's { held, stopped?, peak, journeys, walls, pulse, cost, test, wall },
+#         or with estimate { estimate, people, journeys, cost, minutes }.
+input:
+  peer: { type: string, description: "the admin's own peer link to the box under test" }
+  journeys: { type: json, description: "[{ app, journey, copies }]: at most 24, copies at most 40" }
+  ramp: { type: number, default: 60, description: "seconds the copies' starts are spread over" }
+  hold: { type: number, default: 300, description: "seconds the full load holds" }
+  goal: { type: json, required: false, description: "{ p95Ms, errors }: stop early once clearly broken" }
+  keep: { type: boolean, default: false, description: "keep the test and its people after the run" }
+  estimate: { type: boolean, default: false, description: "say what would run; start nothing" }
+steps:
+  - id: scale
+    type: app/scale
+    config:
+      peer: "{{ input.peer }}"
+      journeys: "{{ input.journeys }}"
+      ramp: "{{ input.ramp }}"
+      hold: "{{ input.hold }}"
+      goal: "{{ input.goal }}"
+      keep: "{{ input.keep }}"
+      estimate: "{{ input.estimate }}"

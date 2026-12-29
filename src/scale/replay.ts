@@ -61,6 +61,23 @@ export interface ReplayOptions {
   /** Copies start spread across this many ms (0: all at once). */
   rampMs?: number;
   timeoutMs?: number;
+  /** Told of each call and sign-up as it ends, so a scale run (item 6)
+   *  counts it at once, not when the play is over. */
+  onCall?: (c: CallEnded) => void;
+}
+
+/** A call (or a sign-up) as it ended, for `onCall`. */
+export interface CallEnded {
+  copy: number;
+  as: string;
+  /** `step_run`'s type; absent for the sign-up. */
+  type?: string;
+  /** When it was sent, epoch ms. */
+  sent: number;
+  ms: number;
+  end: End;
+  refused?: string;
+  error?: string;
 }
 
 /** One call as it went. `t` is when the recording made it, `at` when this
@@ -243,12 +260,16 @@ export function createReplay(o: ReplayOptions): Replayer {
   async function playCopy(calls: JourneyCall[], personas: string[], copy: number, at: number, started: number, blob: BlobReader): Promise<PersonResult[]> {
     await sleepUntil(at);
     const t0 = Date.now();
-    const signed = new Map(personas.map((as) => [as, signUp()] as const));
+    const tell = (as: string, type: string | undefined, sent: number, r: { ms?: number; end: End; refused?: string; error?: string }) =>
+      o.onCall?.({ copy, as, ...(type ? { type } : {}), sent, ms: r.ms ?? 0, end: r.end, ...(r.refused ? { refused: r.refused } : {}), ...(r.error ? { error: r.error } : {}) });
+    const signed = new Map(
+      personas.map((as) => [as, signUp().then((got) => (tell(as, undefined, t0, "end" in got ? got : { ms: got.ms, end: "ok" }), got))] as const),
+    );
     const visits = new Map(personas.map((as) => [as, randomBytes(24).toString("base64url")] as const));
     const fresh = new Map(personas.map((as) => [as, new Map<string, string>()] as const));
     // Each call waits for its moment and for the answers it carries, never for the calls before it.
     const answers: Array<Promise<unknown>> = [];
-    const results = calls.map(async (c, i): Promise<{ r: CallResult; answer?: unknown }> => {
+    const one = async (c: JourneyCall, i: number): Promise<{ r: CallResult; answer?: unknown }> => {
       const head = { i, type: c.type, t: c.t };
       const skipped = (error: string) => ({ r: { ...head, at: Date.now() - t0, ms: 0, end: "skipped" as const, error } });
       const who = await signed.get(c.as)!;
@@ -278,7 +299,8 @@ export function createReplay(o: ReplayOptions): Replayer {
       if ("end" in got) return { r: { ...head, at, ...tidy(got) } };
       const sorted = sortHttp(got.res);
       return { r: { ...head, at, ...tidy(sorted), ms: got.ms }, ...(sorted.end === "ok" ? { answer: sorted.answer ?? null } : {}) };
-    });
+    };
+    const results = calls.map((c, i) => one(c, i).then((x) => (tell(c.as, c.type, t0 + x.r.at, x.r), x)));
     // A call's answer, for the calls that carry it (undefined: none came).
     results.forEach((p, i) => (answers[i] = p.then((x) => x.answer)));
     const [done, signedUp] = await Promise.all([Promise.all(results), Promise.all(personas.map((as) => signed.get(as)!))]);
