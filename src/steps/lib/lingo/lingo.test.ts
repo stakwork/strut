@@ -343,10 +343,11 @@ for (const tb of testBackends()) {
 
       // Verify stored properties directly on the graph node (including created_by & timestamps).
       const d = b.dialect;
+      const createdCol = d.kind === "neo4j" ? "n.date_added_to_graph" : "n.created_at";
       const rows = await b.query(
         `MATCH ${d.node("n", "Lingo")} WHERE n.ref_id = $id
          RETURN n.name AS name, n.description AS description, n.created_by AS created_by,
-                n.created_at AS created_at, n.updated_at AS updated_at,
+                ${createdCol} AS created_at, n.updated_at AS updated_at,
                 n.source AS source, n.source_conversation_id AS source_conversation_id,
                 n.source_run_id AS source_run_id, n.source_quote AS source_quote`,
         { id: saved.ref_id },

@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildLingoSavePayload, segmentPromptWithUnknownTerms, unknownTermKey } from "./lingo.js";
+import { buildLingoSavePayload, segmentPromptWithUnknownTerms, unknownTermKey } from "./jamie/src/lib/lingo.js";
 
 describe("jamie inline lingo highlighting", () => {
   it("matches flagged terms whole-word and case-insensitively, preserving original casing", () => {

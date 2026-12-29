@@ -7,14 +7,14 @@ export type PromptSegment =
   | { kind: "text"; text: string }
   | { kind: "term"; text: string; term: UnknownTerm };
 
-export interface LingoSavePayload {
+export type LingoSavePayload = {
   name: string;
   description?: string;
   source: "jamie-chat";
   conversationId?: string;
   runId?: string;
   quote?: string;
-}
+};
 
 const URL_RE = /(?:https?|ftp|file):\/\/\S+|mailto:\S+|www\.\S+/gi;
 const SLASH_PATH_RE = /\S*\/\S*/g;
