@@ -429,7 +429,7 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
 
             {!history && !parents && !editing && concept && n.name && <ChecksSection id={id} name={n.name} admin={admin} wide={wide} onWide={onWide} />}
 
-            {!history && !parents && !editing && concept && n.name && <ConceptCycles name={n.name} tree={tree} />}
+            {!history && !parents && !editing && concept && n.name && <ConceptCycles name={n.name} tree={tree} wide={wide} />}
 
             {wide && !history && !parents && !editing && (t.docs || concept) && (
               <section className="space-y-2">

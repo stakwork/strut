@@ -57,6 +57,8 @@ export interface FindInput {
   cursor?: string;
   /** Also count every match (`total`). */
   count?: boolean;
+  /** Only return these fields in `properties` (omitted: every field). */
+  fields?: string[];
   namespace?: string;
 }
 
@@ -202,9 +204,21 @@ export async function findNodes(b: GraphBackend, input: FindInput): Promise<Find
   const order = field(input.orderBy ? canonicalField(input.orderBy) : stamp, "orderBy");
   const dir = (input.orderBy ? input.desc : input.desc ?? true) ? "DESC" : "ASC";
 
+  let selected: Set<string> | null = null;
+  if (input.fields !== undefined) {
+    selected = new Set<string>();
+    for (const rawField of input.fields) {
+      const name = canonicalField(String(rawField));
+      field(name, "fields");
+      selected.add(name);
+    }
+  }
+  const titleFields = (schema.title_key?.match(/\{(\w+)\}/g)?.map((m) => m.slice(1, -1)) ?? [schema.title_key ?? "name"]).filter((f) => f in fields);
+  const projected = selected ? [...new Set(["ref_id", "title", ...selected, ...titleFields])] : [...new Set([...known, "title"])];
+
   const rows = await query(
     `${match}
-     RETURN {${[...new Set([...known, "title"])].map((f) => `\`${f}\`: ${col(f)}`).join(", ")}} AS props
+     RETURN {${projected.map((f) => `\`${f}\`: ${col(f)}`).join(", ")}} AS props
      ORDER BY ${order} ${dir}, n.\`ref_id\`
      SKIP ${offset} LIMIT ${limit + 1}`,
     params,
@@ -220,6 +234,12 @@ export async function findNodes(b: GraphBackend, input: FindInput): Promise<Find
     const name = nodeTitle(props, schema.title_key) || props["name"];
     // The core title is the node's `name` here; `properties` are the type's fields.
     if (!("title" in fields)) delete props["title"];
+    if (selected) {
+      for (const k of Object.keys(props)) {
+        if (k === "date_added_to_graph" && stamp === "created_at" && selected.has("created_at")) continue;
+        if (!selected.has(k)) delete props[k];
+      }
+    }
     return { ref_id, node_type: type, ...(typeof name === "string" && name ? { name } : {}), properties: props };
   });
 

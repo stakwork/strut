@@ -20,6 +20,7 @@ csp:
 grants:
   workflows: []
   steps:
+    - graph/count
     - graph/create-node
     - graph/delete-node
     - graph/edit-node

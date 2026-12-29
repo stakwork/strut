@@ -1407,20 +1407,43 @@ export class ClaimsReader {
     }
     const each = (ref: string, fn: (row: RunEvidenceRow) => void) => byRef.get(ref)?.forEach(fn);
 
-    const checks = await this.graph.query(
-      `MATCH ${d.node("e", EVIDENCE_TYPE)}-[pb:\`${CLAIM_EDGES.PRODUCED_BY}\`]->${d.node("k", CHECK_TYPE)}
-       WHERE e.ref_id IN $ids AND ${d.edgeLive("pb")} RETURN e.ref_id AS e, k.id AS check_id`,
-      { ids },
-    );
+    // On Neo4j, `ref_id` is indexed on `:Data_Bank(ref_id)` (not `:Evidence(ref_id)`),
+    // so anchoring on `:Data_Bank:Evidence` avoids a full label scan over all Evidence nodes.
+    const evNode = d.kind === "neo4j" ? `(e:Data_Bank:\`${EVIDENCE_TYPE}\`)` : d.node("e", EVIDENCE_TYPE);
+
+    const [checks, sources, typedAbout, nodes] = await Promise.all([
+      this.graph.query(
+        `MATCH ${evNode}-[pb:\`${CLAIM_EDGES.PRODUCED_BY}\`]->${d.node("k", CHECK_TYPE)}
+         WHERE e.ref_id IN $ids AND ${d.edgeLive("pb")} RETURN e.ref_id AS e, k.id AS check_id`,
+        { ids },
+      ),
+      this.graph.query(
+        `MATCH ${evNode}-[hs:\`${CLAIM_EDGES.HAS_SOURCE}\`]->(src)
+         WHERE e.ref_id IN $ids AND ${d.edgeLive("hs")}
+         RETURN e.ref_id AS e, src.ref_id AS src_ref, ${d.typeOf("src")} AS src_type, src.run_id AS src_run_id, src.workflow_name AS src_run_key,
+                hs.context AS hs_context, hs.start_time AS hs_start, hs.end_time AS hs_end, hs.post_url AS hs_url`,
+        { ids },
+      ),
+      Promise.all(
+        TYPED_KINDS.map(async (kind) => {
+          const n = SUBJECT_NODE[kind];
+          const about = await this.graph.query(
+            `MATCH ${evNode}-[ab:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("v", n.version)}
+             WHERE e.ref_id IN $ids AND ${d.edgeLive("ab")} RETURN e.ref_id AS e, v.\`${n.versionKey}\` AS name${n.versionHash ? `, v.\`${n.versionHash}\` AS hash` : ""}`,
+            { ids },
+          );
+          return { kind, n, about };
+        }),
+      ),
+      this.graph.query(
+        `MATCH ${evNode}-[ab:\`${CLAIM_EDGES.ABOUT}\`]->(v)
+         WHERE e.ref_id IN $ids AND ${d.edgeLive("ab")} RETURN e.ref_id AS e, ${d.typeOf("v")} AS type, v.name AS name`,
+        { ids },
+      ),
+    ]);
+
     for (const r of checks) each(String(r["e"]), (row) => (row.check_id ??= typeof r["check_id"] === "string" ? r["check_id"] : undefined));
 
-    const sources = await this.graph.query(
-      `MATCH ${d.node("e", EVIDENCE_TYPE)}-[hs:\`${CLAIM_EDGES.HAS_SOURCE}\`]->(src)
-       WHERE e.ref_id IN $ids AND ${d.edgeLive("hs")}
-       RETURN e.ref_id AS e, src.ref_id AS src_ref, ${d.typeOf("src")} AS src_type, src.run_id AS src_run_id, src.workflow_name AS src_run_key,
-              hs.context AS hs_context, hs.start_time AS hs_start, hs.end_time AS hs_end, hs.post_url AS hs_url`,
-      { ids },
-    );
     for (const r of sources) {
       if (typeof r["src_ref"] !== "string") continue;
       each(String(r["e"]), (row) => {
@@ -1442,13 +1465,7 @@ export class ClaimsReader {
     // job is nobody's version. A Concept's is ABOUT the Concept, and the
     // version is the one its source recorded (read above); none, no version.
     // So is a package's node's, about a type none of strut's (below).
-    for (const kind of TYPED_KINDS) {
-      const n = SUBJECT_NODE[kind];
-      const about = await this.graph.query(
-        `MATCH ${d.node("e", EVIDENCE_TYPE)}-[ab:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("v", n.version)}
-         WHERE e.ref_id IN $ids AND ${d.edgeLive("ab")} RETURN e.ref_id AS e, v.\`${n.versionKey}\` AS name${n.versionHash ? `, v.\`${n.versionHash}\` AS hash` : ""}`,
-        { ids },
-      );
+    for (const { kind, n, about } of typedAbout) {
       for (const r of about) {
         if (typeof r["name"] !== "string") continue;
         each(String(r["e"]), (row) => {
@@ -1457,11 +1474,6 @@ export class ClaimsReader {
         });
       }
     }
-    const nodes = await this.graph.query(
-      `MATCH ${d.node("e", EVIDENCE_TYPE)}-[ab:\`${CLAIM_EDGES.ABOUT}\`]->(v)
-       WHERE e.ref_id IN $ids AND ${d.edgeLive("ab")} RETURN e.ref_id AS e, ${d.typeOf("v")} AS type, v.name AS name`,
-      { ids },
-    );
     for (const r of nodes) {
       const type = typeValue(r["type"]);
       if (!type || !isPackageType(type) || typeof r["name"] !== "string" || !r["name"]) continue;

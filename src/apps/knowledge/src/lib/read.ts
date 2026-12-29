@@ -74,12 +74,29 @@ export interface OntologyData {
   schemas: TypeSchema[];
 }
 
-/** The ontology: every type `graph/get-ontology` names (with attributes and edges), counted with `graph/find`. */
+/** Node counts by type in one call (`graph/count`); null if unavailable so callers can fall back. */
+async function readNodeCounts(client: StrutClient): Promise<Map<string, number> | null> {
+  try {
+    const r = await client.run("graph/count", {});
+    if (typeof r === "string" || !r || typeof r !== "object") return null;
+    const byType = (r as { nodes?: { by_type?: Record<string, number> } }).nodes?.by_type;
+    if (!byType || typeof byType !== "object") return null;
+    return new Map(Object.entries(byType).map(([k, v]) => [k, Number(v) || 0]));
+  } catch {
+    return null;
+  }
+}
+
+/** The ontology: every type `graph/get-ontology` names (with attributes and edges), counted in one `graph/count` call. */
 export async function readOntology(client: StrutClient): Promise<OntologyData> {
+  const [rawOntology, counts] = await Promise.all([
+    client.run("graph/get-ontology", { include_attributes: true, include_edges: true }),
+    readNodeCounts(client),
+  ]);
   const o = answer<{
     node_types?: Record<string, Array<{ type: string; description?: string; attributes?: Record<string, string>; inherited_attributes?: Record<string, string>; kept_by?: string }>>;
     edges?: Array<{ edge_type: string; source_type: string; target_type: string }>;
-  }>("graph/get-ontology", await client.run("graph/get-ontology", { include_attributes: true, include_edges: true }));
+  }>("graph/get-ontology", rawOntology);
   const seen = new Set<string>();
   const raw = Object.values(o.node_types ?? {})
     .flat()
@@ -104,16 +121,18 @@ export async function readOntology(client: StrutClient): Promise<OntologyData> {
       };
     })
     .sort((a, b) => (a.type === TREE_TYPE ? -1 : b.type === TREE_TYPE ? 1 : a.type.localeCompare(b.type)));
-  const counted = await Promise.all(
-    raw.map(async (t) => {
-      try {
-        const r = await client.run(FIND, { node_type: t.type, limit: 1, count: true });
-        return { type: t.type, description: typeDescription(t.description), count: typeof r === "string" ? 0 : ((r as { total?: number }).total ?? 0) };
-      } catch {
-        return { type: t.type, description: typeDescription(t.description), count: 0 };
-      }
-    }),
-  );
+  const counted = counts
+    ? raw.map((t) => ({ type: t.type, description: typeDescription(t.description), count: counts.get(t.type) ?? 0 }))
+    : await Promise.all(
+        raw.map(async (t) => {
+          try {
+            const r = await client.run(FIND, { node_type: t.type, limit: 1, count: true });
+            return { type: t.type, description: typeDescription(t.description), count: typeof r === "string" ? 0 : ((r as { total?: number }).total ?? 0) };
+          } catch {
+            return { type: t.type, description: typeDescription(t.description), count: 0 };
+          }
+        }),
+      );
   return { types: orderTypes(counted), edgeTypes: groupEdgeTypes(o.edges ?? []), schemas };
 }
 
@@ -124,26 +143,29 @@ export function useOntology() {
 
 /** The unfiltered ontology: every Schema node and edge stored in the graph (including system, empty, deleted, Thing), with raw properties and node counts. */
 export async function readRawOntology(client: StrutClient): Promise<RawOntologyData> {
-  const o = answer<GetOntologyRawPayload>(
-    "graph/get-ontology",
-    await client.run("graph/get-ontology", { include_edges: true, include_attributes: true, include_raw: true }),
-  );
+  const [rawOntology, counted] = await Promise.all([
+    client.run("graph/get-ontology", { include_edges: true, include_attributes: true, include_raw: true }),
+    readNodeCounts(client),
+  ]);
+  const o = answer<GetOntologyRawPayload>("graph/get-ontology", rawOntology);
   const allTypes = Object.values(o.node_types ?? {})
     .flat()
     .filter((t) => t?.type && !t.is_deleted);
-  const counts = new Map<string, number>();
-  await Promise.all(
-    allTypes.map(async (t) => {
-      try {
-        const r = await client.run(FIND, { node_type: t.type, limit: 1, count: true });
-        if (typeof r !== "string" && typeof (r as { total?: number }).total === "number") {
-          counts.set(t.type, (r as { total: number }).total);
+  const counts = counted ?? new Map<string, number>();
+  if (!counted) {
+    await Promise.all(
+      allTypes.map(async (t) => {
+        try {
+          const r = await client.run(FIND, { node_type: t.type, limit: 1, count: true });
+          if (typeof r !== "string" && typeof (r as { total?: number }).total === "number") {
+            counts.set(t.type, (r as { total: number }).total);
+          }
+        } catch {
+          // A schema like Thing or an unindexed system type may not be findable; keep 0.
         }
-      } catch {
-        // A schema like Thing or an unindexed system type may not be findable; keep 0.
-      }
-    }),
-  );
+      }),
+    );
+  }
   return buildRawOntology(o, counts);
 }
 
@@ -334,10 +356,11 @@ export function useChecks(name: string | undefined) {
 }
 
 /** Every Concept that carries claims (`knowledge/claims`): what the page scans for the refuted ones. */
-export function useClaimed() {
+export function useClaimed(enabled = true) {
   const client = useStrutClient();
   return useQuery({
     queryKey: ["knowledge", "claimed"],
+    enabled,
     staleTime: 60_000,
     retry: false,
     queryFn: async () => answer<{ concepts?: ClaimedConcept[] }>("knowledge/claims", await client.run("knowledge/claims", {})).concepts ?? [],
@@ -372,10 +395,11 @@ export function useChanges() {
 
 /** The dream's recent cycles, newest first (`knowledge/cycles`): refused to anyone but an admin, since its lessons
  *  quote what people said. */
-export function useCycles() {
+export function useCycles(enabled = true) {
   const client = useStrutClient();
   return useQuery({
     queryKey: ["knowledge", "cycles"],
+    enabled,
     staleTime: 60_000,
     retry: false,
     queryFn: async () => answer<{ cycles?: DreamCycle[] }>(CYCLES_STEP, await client.run(CYCLES_STEP, { limit: 30 })).cycles ?? [],

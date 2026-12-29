@@ -140,16 +140,20 @@ function Knowledge() {
   const schemas = ontology.data?.schemas ?? [];
   /** The types a node may be made in: not a system type and not one another package keeps to itself. */
   const creatable = schemas.filter((s) => !s.keptBy && !isSystemType(s.type));
+  const input = useToolInput<{ node?: string; concept?: string }>();
+  const linked = input?.node ?? input?.concept;
+  // Defer heavy background queries (all claimed concepts, dream cycles) on deep links until the tree is ready
+  // so they never compete with loading the target node.
+  const backgroundReady = !linked || Boolean(tree);
   // The learning loop: the dream's changes waiting on a person, and the claims not held.
   const proposed = useChanges();
-  const claimed = useClaimed();
+  const claimed = useClaimed(backgroundReady);
   // What the dream learned, cycle by cycle: an admin's read (refused to anyone else, who sees no button).
-  const cycles = useCycles();
+  const cycles = useCycles(backgroundReady);
   /** Strut's own page shown to an admin: `proposal/list` reports it even when the claims layer is disabled (when `knowledge/cycles` errors). Creating, editing and deleting nodes are an admin's. */
   const admin = !!(proposed.data?.admin || cycles.data);
   const proposedFor = useMemo(() => changesByConcept(proposed.data?.proposals ?? [], tree), [proposed.data?.proposals, tree]);
   const waiting = useMemo(() => (tree ? waitingAcross(tree, proposedFor, claimed.data ?? []) : []), [tree, proposedFor, claimed.data]);
-  const input = useToolInput<{ node?: string; concept?: string }>();
   const host = useHost();
   const link = useAppLink();
   const narrow = useNarrow();
@@ -221,8 +225,6 @@ function Knowledge() {
     },
     [open, setOpenList],
   );
-
-  const linked = input?.node ?? input?.concept;
 
   /** Move selection (and optionally graph centre) to `n`, syncing sidebar and host link. */
   const applySelection = useCallback(
