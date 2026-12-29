@@ -694,7 +694,11 @@ edited and run again in real sandboxes, as uid 1000).
   by default, after `?before=<runId>`; `runsPage` in `src/runs.ts`) and
   reads only that page's summaries — a swarm's workflow has thousands. The
   sidebar loads one page and a **Load more** row; a refresh re-reads the
-  newest page and keeps the older ones below it.
+  newest page and keeps the older ones below it. A trial's runs are no work
+  done here: the page passes over them, reading on until it is full
+  (`runsPageWhere`), so a short page still means no older run; `?trials=1`
+  lists them. So does every other list of runs (`leftOutTrial`,
+  `workRuns`), docs/knowledge.md "TELLING TESTS FROM WORK".
 
 - **Runs launch detached; viewing is reattach-by-tail** (the
   background-job model: a run that takes hours, such as a trial batch or

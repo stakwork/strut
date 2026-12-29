@@ -12,6 +12,7 @@ export default defineStep({
     "A run still in flight has a live status (running, paused) and no finishedAt. Filter by status, since (ISO or ms — runs launched at or after), automation (an id), job. " +
     `A filter looks through the newest ${RUN_LIST_SCAN_MAX} runs, no further. ` +
     "`job` with no `workflow` lists a JOB's runs across every workflow it ran (its turns and the runs they launched). " +
+    "A trial's runs (a test's samples, each a case run again to be judged) are left out unless `trials` is set. " +
     `Default limit ${RUN_LIST_DEFAULT_LIMIT}, at most ${RUN_LIST_MAX_LIMIT}. run/get has a run's input and output.`,
   input: z.object({
     workflow: z.string().optional().describe("The workflow name. Leave out with `job` for every run of the job."),
@@ -20,6 +21,7 @@ export default defineStep({
     since: z.union([z.string(), z.number()]).optional().describe("Only runs launched at or after this moment (ISO 8601, or ms since the epoch)."),
     automation: z.string().optional().describe("Only runs an automation fired, by its id."),
     job: z.string().optional().describe("Only runs launched under this job — with no `workflow`, all of them."),
+    trials: z.boolean().optional().describe("Also a trial's runs: a test's samples, left out by default."),
   }).refine((q) => q.workflow || q.job, { message: "run/list needs `workflow`, or `job` for a job's runs" }),
   output: z.any(),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {

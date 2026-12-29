@@ -190,6 +190,11 @@ index. A change in this area updates this file, not AGENTS.md.
   first, so a name never takes a kind's place). A trial's sample of a job's case
   is a job of its own, `trial-<batch>-<hex>`, closed the same way once the
   sample is judged (src/trials.ts, docs/knowledge.md "Trials and tests").
+  While it runs, no listing shows it (`GET /jobs`, `job/list`, Recent Jobs,
+  a node's jobs: `isTrialJob` on the id, before its record is read) but for
+  `trials` (`?trials=1`) and the past job a case replays as; `GET /jobs/:id`
+  reads it, and its `StrutJob` says `trial: true` (docs/knowledge.md
+  "TELLING TESTS FROM WORK").
   **The index** (plans/job-index.md; `src/job-index.ts`): a job you can
   name, find and read back. `POST …/run { job, title }` names it — the
   title is a launch-level field like `job` and `callback`, never in `input`

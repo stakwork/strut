@@ -540,6 +540,11 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
        *  whose error ended it (the run overview's rule — a tool call an
        *  agent went on past is not it). */
       failed_step: "?string",
+      /** A trial's run (`run.start.trial`, src/trials.ts): a case of a claim
+       *  run again to be judged, never work done here. Every reader of the
+       *  box's work leaves it out (docs/knowledge.md "Telling tests from
+       *  work"). Absent on any other run. */
+      trial: "?boolean",
     },
   },
   {
@@ -581,6 +586,8 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       /** The run's job (plans/job-index.md §6): the thread's turns under a
        *  job are one match, whatever the thread's id. */
       job: "?string",
+      /** A trial's run's (`StrutRun.trial`). */
+      trial: "?boolean",
     },
   },
   {
@@ -603,6 +610,8 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       duration_ms: "?int",
       error_message: "?string",
       log_ref: "?string",
+      /** A trial's run's (`StrutRun.trial`). */
+      trial: "?boolean",
     },
   },
   {
@@ -681,6 +690,9 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       artifact_count: "?int",
       /** The job id — `GET /jobs/:id` is the record. */
       log_ref: "?string",
+      /** A trial's own job (`isTrialJob`, src/jobs.ts): one sample of a
+       *  case, its record deleted once it is judged (`StrutRun.trial`). */
+      trial: "?boolean",
     },
   },
   {

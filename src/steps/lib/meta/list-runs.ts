@@ -9,11 +9,12 @@ export default defineStep({
   input: z.object({
     name: z.string().describe("Workflow name whose runs to list (a sealed workflow is refused)"),
     limit: z.number().int().positive().default(20).describe("Max number of recent runs to return (default 20)."),
+    trials: z.boolean().optional().describe("Also a trial's runs: a test's samples, each a case run again to be judged. Left out by default."),
     peer: peerField,
   }),
   output: z.any(),
   async run(cfg, ctx) {
     if (cfg.peer) return (await import("../../../peer-reads.js")).listPeerRuns(requirePeers(ctx.services), cfg.peer, cfg.name, cfg.limit);
-    return requireAuthoring(ctx.services).listRuns(cfg.name, cfg.limit);
+    return requireAuthoring(ctx.services).listRuns(cfg.name, cfg.limit, undefined, cfg.trials);
   },
 });

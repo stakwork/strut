@@ -32,11 +32,12 @@ export default defineStep({
         "Cap on returned matches; scanning stops once reached (truncated: true). Narrow the pattern or run window rather than raising this (default 50).",
       ),
     ignoreCase: z.boolean().default(true).describe("Case-insensitive matching (default true)."),
+    trials: z.boolean().optional().describe("The newest runs include a trial's (a test's samples). Left out by default; runIds are searched whatever they are."),
     peer: peerField,
   }),
   output: z.any(),
   async run(cfg, ctx) {
-    const opts = { runIds: cfg.runIds, runLimit: cfg.runLimit, maxMatches: cfg.maxMatches, ignoreCase: cfg.ignoreCase };
+    const opts = { runIds: cfg.runIds, runLimit: cfg.runLimit, maxMatches: cfg.maxMatches, ignoreCase: cfg.ignoreCase, ...(cfg.trials ? { trials: true } : {}) };
     if (cfg.peer) return (await import("../../../peer-reads.js")).searchPeerRuns(requirePeers(ctx.services), cfg.peer, cfg.name, cfg.pattern, opts);
     return requireAuthoring(ctx.services).searchRuns(cfg.name, cfg.pattern, opts);
   },
