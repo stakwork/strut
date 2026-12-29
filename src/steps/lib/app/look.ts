@@ -52,42 +52,34 @@ import { pathInside } from "../../../links.js";
 export default defineStep({
   type: "app/look",
   description:
-    "LOOK at an app as a person opening it sees it: the strut server's own UI hosts it in a browser, as you, and its page makes its calls through the real host under the app's grants. " +
-    "With `path`: the app DIRECTORY you are working on — built (a failing build returns { ok: false, errors } and nothing opens) and looked at WITHOUT publishing anything, so look, fix and look again from the directory, and app/publish once it shows what was asked for. " +
-    "With `version` (or neither): a published version — the active one by default; name a held app's draft to see it. " +
-    "It opens on the app's first page; `input` opens it where a deep link carrying that input takes a person (the app's own keys, what its useToolInput() reads: { view: \"/runs\" } in the starter template, { run: \"12\" } where the app reads a run). " +
-    "`steps` then does what a person would, in the app, in order: { do: click | fill | type | press | keydown | keyup | select | hover | scroll | wait | debug, ...that browser/* step's input }, each target a `selector`, e.g. { do: \"click\", selector: \"text=Agents\" }, { do: \"wait\", text: \"drafter\" }. " +
-    "Keys go to the APP: a key step puts focus in the app's frame first (an input you filled or an element you clicked keeps it). `press` taps a key; to HOLD one (a game's run, a jump while running), { do: \"keydown\", key: \"ArrowRight\" }, { do: \"wait\", ms: 500 }, { do: \"keyup\", key: \"ArrowRight\" } — one key a step, no auto-repeat, and a key still held when the list ends or a step fails is let go of. " +
-    "A page whose state is not in its text (a canvas, a game) puts what a look should see on `window.__debug` — a JSON value, or a function returning one; { do: \"debug\" } reads it at that point of the list. " +
-    "Returns { name, version, rendered, hostError?, stopped?, text, debug?, debugReads?, errors, appErrors, path, url, width, height, browser } — `version` a `preview-…` label for a directory; `rendered`: the page drew something; `hostError`: why the host shows no app; " +
-    "`stopped`: the step that failed ({ step, verb, args, message }) — the shot and the text are of where the page got to; `text`: the page's visible text (capped); " +
-    "`debug`: `window.__debug` read just after the shot (left out when the page sets none); `debugReads`: each debug step's read, in order, as { step, value } or { step, error } (step = its number in the list); a read is capped at 8,000 chars of JSON, ending in a note when cut, and 2 s; " +
-    "`errors`: console errors, page errors, failed or 4xx/5xx requests, and `debug: …` when the last read failed; `appErrors`: what the app's error boundary reported during the look — and, when you are an agent, you SEE the screenshot. " +
-    "It runs the page: its reads and writes are real calls, as when a person opens it — but an admin's app only reads in a look, and only an admin's run may look at one; and in strut's own apps a look accepts no proposal, merges nothing and adds no secret. " +
-    "With `path`, `saveAs` (e.g. \"screenshots/home.png\") also writes the shot into the app directory, returned as `saved`; list it under `screenshots:` in app.yaml (a path, or { file, caption }) and the package store shows it. A look that drew nothing, could not host the app or stopped saves nothing (`saveError` says why).",
+    "Look at an app as a person opening it sees it: you see the screenshot and get its text and errors. " +
+    "With `path`, the app directory is built and looked at unpublished: look, fix and look again, then app/publish once. " +
+    "`steps` act as a person first, e.g. { do: \"click\", selector: \"text=Agents\" }; hold a key with keydown, wait, keyup. " +
+    "For state not in the text (a canvas, a game), the page sets `window.__debug`: returned as `debug`, and a { do: \"debug\" } step reads it mid-list. " +
+    "The page's calls are real: its writes happen.",
   input: z.object({
-    name: z.string().describe("The app's name on this server."),
-    version: z.string().optional().describe("A published version to look at (v1, v2, …). The active (live) version when omitted. Not with `path`."),
-    path: z.string().optional().describe("The app directory you are working on, relative to the job's (or run's) directory: built and looked at as `name` without publishing a version."),
-    job: z.string().optional().describe("With `path`: another job whose directory it is relative to."),
+    name: z.string().describe("The app's name."),
+    version: z.string().optional().describe("A published version; the active one when omitted. Not with `path`."),
+    path: z.string().optional().describe("An unpublished app directory, relative to the job's directory."),
+    job: z.string().optional().describe("With `path`: another job whose directory it is in."),
     input: z
       .record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
       .optional()
-      .describe("What a deep link to the app carries, e.g. { run: \"12\" }: the app opens where that link takes a person. Its values reach the page as strings."),
+      .describe("A deep link's input to open the app at, e.g. { view: \"/runs\" }."),
     steps: z
       .array(z.looseObject({ do: z.enum(LOOK_VERBS) }))
       .optional()
-      .describe("What a person does on the app's page before the shot, in order: each the input of the browser/* step it names plus `do`, a target by `selector`; { do: \"debug\" } reads window.__debug there."),
-    wait: z.number().int().min(0).max(30_000).optional().describe("Extra ms to let the page settle before the shot (a chart animating in, a slow first read)."),
-    fullPage: z.boolean().optional().describe("The whole scrollable page, not just the 1280×800 viewport."),
+      .describe("A person's actions before the shot, in order: `do` plus that browser step's input, a target by `selector`."),
+    wait: z.number().int().min(0).max(30_000).optional().describe("Extra ms before the shot."),
+    fullPage: z.boolean().optional().describe("The whole scrollable page."),
     viewport: z
       .object({ width: z.number().int().positive(), height: z.number().int().positive() })
       .optional()
-      .describe("Viewport in CSS pixels, e.g. { width: 390, height: 844 } for a phone; default 1280×800."),
+      .describe("CSS pixels; default 1280×800, a phone 390×844."),
     saveAs: z
       .string()
       .optional()
-      .describe("With `path`: also write the shot into the app directory here, a .png inside it (\"screenshots/home.png\"), for app.yaml's `screenshots`. Replaces a file already there."),
+      .describe("With `path`: also save the shot at this .png path in the app directory, for app.yaml's `screenshots`."),
   })
     .refine((q) => !(q.path && q.version), { message: "app/look takes `path` (a directory, unpublished) or `version` (a published one), not both" })
     .refine((q) => !q.saveAs || q.path, { message: "`saveAs` writes into the app directory you are working on: it needs `path`" })

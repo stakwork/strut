@@ -39,7 +39,7 @@ export const atMostOneOf =
 
 export const ONE_TARGET = { message: "give exactly one of ref or selector" };
 
-export const timeoutMs = z.number().int().positive().optional().describe("per-call cap in ms (default BROWSER_STEP_TIMEOUT_MS, 10 s)");
+export const timeoutMs = z.number().int().positive().optional().describe("Per-call limit in ms (default 10 s)");
 
 export const viewport = z
   .object({ width: z.number().int().positive(), height: z.number().int().positive() })

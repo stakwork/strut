@@ -856,6 +856,7 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
         type,
         ...(info ? { version, ...publishedBy(info) } : {}),
         description: def.description,
+        ...(def.example ? { example: def.example } : {}),
         ...stepSchemas(def),
         ...(opts?.source ? { source: (await readStepSource(type, d)) ?? null } : {}),
         ...(recentRuns ? { recentRuns } : {}),

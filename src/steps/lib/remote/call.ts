@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { coerceJsonArg, defineStep, TRIAL_HELD, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { remoteOf, SPENDS_HELD_CREDIT, withCharge } from "./_shared.js";
+import { remoteOf, withCharge } from "./_shared.js";
 
 /**
  * Call a TOOL another strut server sells (plans/paid-runs.md §6, §10):
@@ -16,13 +16,12 @@ export default defineStep({
   type: "remote/call",
   effect: "write",
   description:
-    "Call a TOOL (a step) another strut server sells to run, with its config, and get its output. " +
-    "Find what it sells and each tool's input with remote/list first. Returns { seller, type, output, credit? } — `credit` on a priced call: what was charged and what is left there. " +
-    SPENDS_HELD_CREDIT,
+    "Call a tool (a step) another strut server sells, with its config, and get its output. Find its tools and their input with remote/list first. " +
+    "It spends credit this server already holds there and never pays; with too little it fails, and an admin buys more with remote/buy-credit.",
   input: z.object({
-    url: z.string().describe("The seller: a strut server's base URL, https (what remote/list was given)."),
-    type: z.string().min(1).describe("The step type, as remote/list names it."),
-    config: z.preprocess(coerceJsonArg, z.record(z.string(), z.unknown())).optional().describe("The step's config, as its `input` schema in remote/list asks."),
+    url: z.string().describe("the seller's base URL, https, as given to remote/list"),
+    type: z.string().min(1).describe("step type, as remote/list names it"),
+    config: z.preprocess(coerceJsonArg, z.record(z.string(), z.unknown())).optional().describe("the step's config, per its `input` in remote/list"),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {

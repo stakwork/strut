@@ -128,6 +128,7 @@ index. A change in this area updates this file, not AGENTS.md.
 | `STRUT_VERIFY_BUDGET_USD` | `10` | Verify-pass spend cap PER VERIFIED RUN: once the pass's checks have reported this much, remaining checks presumed paid (an `agent`/`llm` step anywhere in the check closure, or an unresolvable one) are skipped (`lastVerify: { skipped: "budget" }`) and the claim stays `unknown` — never `supported`. Checks that report no cost never count. Deferred to the job's `budgetUsd` when `budgetJob` is set on the run. |
 | `STRUT_VERIFY_BUDGET_USD_PER_DAY` | `100` | The same cap PER SUBJECT PER (UTC) DAY, read off each check's spend tally (src/check-spend.ts): what its kept runs that verified that subject cost today. A harness that verifies many candidates raises it, or sets its paid checks to `manual`. Deferred to the job's `budgetUsd` when `budgetJob` is set on the run. |
 | `STRUT_VERIFY_CONCURRENCY` | `6` | Maximum `(claim, check)` checks executed concurrently within one `verifySubject` or `verifyNode` pass (integer `1`–`32`, default `6`). A job's checks always run one at a time: they share its directory and pod. Results and `Evidence` writes preserve deterministic `(claim, check)` order. |
+| `STRUT_TRIAL_CONCURRENCY` | `4` | How many trial samples this server runs at once, across every trial and test in flight (`src/trials.ts` `trialConcurrency`, read at boot; a whole number from 1, anything else is 4). The rest wait in memory, in order. A fresh sample is a throwaway strut of its own and an app's journey drives a browser, so the box's memory and CPU are the limit: about 1 GB a sample in flight, most of it the browser. Measured, and what a box can take: "Trial samples at once" below. |
 | `STRUT_TRIAL_ARTIFACTS_MAX_BYTES` | `52428800` (50 MB) | Byte cap on deliverable files (`_extracted/`, declared output artifact paths, and `output/`) copied from a temporary trial sample job directory into `artifacts/<runId>/` before `jobs.close(job)` deletes the job directory (`src/trials.ts`). A batch keeps at most 20 samples' worth (`TRIAL_N_MAX` × this), however many samples a budget lets it run. `0` disables retention. |
 | `STRUT_VERIFY_ALWAYS_EVERY_S` | `60` | How often, at most, an `always` check fires on one version of a subject (per check, in this process): a step an app page polls is not checked on every read. An explicit verify and a trial always fire. `0` fires on every verified run. |
 | `STRUT_SEALED` | (none) | Comma-separated step-type globs sealed in addition to the defaults (`eval/*`, `meta/*`) — `src/sealed.ts`. A sealed step (by namespace, or `sealed: true` on its def — the lab's graders) or workflow (`sealed: true` in its YAML — a grading harness) is what the meta surface may never run, read the runs of, verify, or reach from a publish, and what an `ai`-stamped check may never reach — by name, through a subflow, or via an `agentTools` grant (plans/claims.md §4.1, fixed point 2). |
@@ -151,3 +152,40 @@ index. A change in this area updates this file, not AGENTS.md.
 | `BROWSER_SESSION_IDLE_MS` | `720000`  | A page the JOB keeps (`browser/keep`, `browser/open { session }`) closes after this long without a call, and the job's hold on it goes. In place of the run budget. |
 | `BROWSER_SESSIONS_MAX` | `4`          | At most this many kept pages and looks that stream (`GET /apps/look/stream`) at once; a `keep`, an `open { session }` or a stream past it is refused. |
 | `BROWSER_URL_DENY`   | `file:,169.254.0.0/16,fd00::/8` | What a navigation may never reach: URL schemes, IPv4/IPv6 CIDRs (IP literals only — no DNS) and exact hostnames, comma-separated; checked before a navigation and on the landed URL. What the browser container can reach otherwise, a page can. |
+
+## Trial samples at once
+
+`STRUT_TRIAL_CONCURRENCY` is the one knob for how fast a comparison runs
+(docs/knowledge.md "Trials and tests"). Measured 2026-12-29 on a Mac
+(16 cores, other work running, load about 20) with the Ladybug workspace
+and a stand-in model. Each run was 24 samples, 12 cases × 2. Each case was
+a `job` that starts fresh: it makes the default app, builds it, plays its
+journey and publishes it. Its check plays the journey again. Memory is
+physical footprint (macOS `footprint`; RSS overstates it on a Mac), the
+strut process and the browser it starts (headless Chrome) added at each
+moment, read every 2 s. The strut
+process idles at 1.1 to 1.5 GB.
+
+| At once | Model answers in 1.5 s: time | Peak | Model answers in 8 s: time | Peak (strut + browser) |
+| --- | --- | --- | --- | --- |
+| 4 | 102 s | 5.3 GB | 520 s | 5.9 GB (1.8 + 4.1) |
+| 8 | 80 s | 8.8 GB | 253 s | 6.7 GB (2.3 + 5.4) |
+| 12 | 63 s | 10.8 GB | 130 s | 10.4 GB (2.8 + 8.1) |
+
+- **Memory:** about 0.7 to 1.2 GB a sample in flight on top of the idle
+  server. 120 to 300 MB of it is strut's process (the throwaway strut,
+  the build); the rest is the browser's pages, which on a box are in its
+  browser container (`BROWSER_WS_URL`) on the same machine. A bigger app
+  (a 3D game) costs more per page than the template does.
+- **Time:** real samples mostly wait on the model, as in the 8 s column:
+  there, 12 at once was 4× faster than 4. Samples that mostly build and
+  play (the 1.5 s column) gain less, since they share the CPU.
+- **What a box can take:** about (memory − 4 GB) ÷ 1.5 GB, leaving room
+  for the idle server, Neo4j and bigger apps, and no more than about one
+  a vCPU. A 16 GB, 4-vCPU box (m7g.xlarge): the default, 4. A 64 GB,
+  16-vCPU box (m7g.4xlarge): 12, which leaves room for the box's other
+  work, and 16 at most. Past 12 is not measured: watch the box's memory
+  before raising it.
+- **Timing-sensitive journeys:** under load a journey step that waits on
+  a short window (a tap within 1.6 s) can miss it. More at once is more
+  load.

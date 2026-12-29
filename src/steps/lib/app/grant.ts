@@ -19,19 +19,17 @@ import { requireApps } from "./_shared.js";
 export default defineStep({
   type: "app/grant",
   description:
-    "Let an app's pages talk to a protected workflow — the assistant, `orchestrator` — as whoever opens the app, or, with `automations`, manage those workflows' schedules. " +
-    "Only on a person's yes: the call becomes a proposal the person approves (an admin, for `automations`), and the grant is made then. Ask for it when a build reports that an app needs it " +
-    "(its publish was refused for naming a sealed workflow, or a grants.automations entry the live version does not hold), with the names the refusal gave; once approved, publish again. " +
-    "Returns { app, workflow, by, at }, or { app, automations, by, at }.",
+    "Ask a person to let an app's pages run a protected workflow (`orchestrator`, the assistant) as whoever opens it, or, with `automations`, manage those workflows' schedules. " +
+    "The call becomes a proposal the person approves (an admin, for `automations`). Ask when a publish is refused for a sealed workflow or a `grants.automations` entry, with the names it gave; publish again once approved.",
   input: z
     .object({
-      name: z.string().min(1).describe("The app's name, as the build named it."),
-      workflow: z.string().min(1).optional().describe("The protected workflow the app's pages may run: `orchestrator`, the assistant (the default when `automations` is left out)."),
+      name: z.string().min(1).describe("The app's name."),
+      workflow: z.string().min(1).optional().describe("The protected workflow its pages may run; `orchestrator` when omitted."),
       automations: z
         .array(z.string().min(1))
         .min(1)
         .optional()
-        .describe("Instead of `workflow`: the workflows (a name, or a `*` glob such as \"acme/ops/*\") whose schedules the app's pages may manage — the grants.automations a publish was refused for."),
+        .describe("Instead of `workflow`: workflows (a name or a `*` glob, e.g. \"acme/ops/*\") whose schedules its pages may manage."),
     })
     .refine((q) => !(q.workflow && q.automations), { message: "app/grant takes `workflow` or `automations`, not both: ask for each on a card of its own" }),
   output: z.any(),

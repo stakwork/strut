@@ -58,34 +58,29 @@ type Packages = NonNullable<StrutCapabilities["packages"]>;
 const teamOf = async (packages: Packages | undefined, pkg: string) => (await packages?.installed?.(pkg).catch(() => undefined))?.team;
 
 const input = z.object({
-  package: z.string().regex(PACKAGE_NAME, "a package is named publisher/name").describe("The package, `publisher/name`: opened here as a repo (Packages → Repos), kept here (made here under its name, or released here before), or the team's (followed here from a linked server)."),
+  package: z.string().regex(PACKAGE_NAME, "a package is named publisher/name").describe("publisher/name"),
   message: z
     .string()
     .min(1)
-    .describe("The commit message: what changed, in the person's terms — start from the one package/commit-message saved. Its first line is the title (and the pull request's)."),
+    .describe("what changed, in the person's terms; start from package/commit-message's. Its first line is the title"),
   branch: z
     .string()
     .min(1)
     .optional()
-    .describe("A repo's: the branch to push to. Leave it out to push straight to the branch the repo follows (a fork: a new branch with a pull request into its parent); name another only when the person asked for that branch."),
+    .describe("repo only: branch to push to; omit for the branch it follows. Name another only if the person asked"),
   pr: z
     .boolean()
     .optional()
-    .describe("A repo's: true for a new branch with a pull request instead of a push straight to the followed branch — only when the person asked for a pull request. With another `branch`, a pull request is opened unless false. GitHub only."),
+    .describe("repo only: true for a new branch and pull request, only if the person asked; with another `branch` a pull request opens unless false. GitHub only"),
 });
 
 export default defineStep({
   type: "package/commit",
   effect: "write",
   description:
-    "Commit a package to its home. Opened here as a git repository: write this server's edits of its workflows, steps, apps and Concepts into the repository's " +
-    "working copy and push them straight to the branch it follows (a new branch with a pull request when the person asks for one, for a fork, or when that branch is protected). " +
-    "Kept here (made here under its name, or released here before): release everything under its name on this server's latest, version counted on, where every strut that follows it takes it. " +
-    "The team's (followed here from a linked server): send this server's edits back to that server, which takes the team's latest first; there it goes onto the latest or waits for an admin's review. " +
-    "The call becomes a proposal the person approves on a card that says where it goes and what changed; strut commits it when they accept and tells you the result on a later turn. " +
-    "Put what changed in `message` and why in `rationale`, in the person's terms. Never commits on its own: a direct call is refused. " +
-    "Only an ADMIN accepts a repository's commit, and a release here while this server takes no changes from its members: when the person is not one, the call is refused (admin_required:) — tell them an admin commits it. " +
-    "A package installed here and not opened as a repo is moved to one first (package/move-to-repo), which keeps its edits here.",
+    "Commit a package to where it lives: a repo's edits are pushed to its git branch, a package kept here is released here, a team's package goes back to the server it came from. " +
+    "The call becomes a card the person approves; the result comes on a later turn. Put what changed in `message` and why in `rationale`. " +
+    "An installed package not opened as a repo needs package/move-to-repo first. If refused with admin_required, tell the person an admin commits it.",
   input,
   output: z.any(),
   // A repository's commit may push with the deployment's token: an admin's.

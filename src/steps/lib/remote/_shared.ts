@@ -4,12 +4,6 @@ import { emptyUsage } from "../../../pricing.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import type { RemoteCapability } from "../../../remote.js";
 
-/** The sentence every remote step's description ends with: what it spends
- *  and who buys (plans/paid-runs.md decision 16). */
-export const SPENDS_HELD_CREDIT =
-  "It spends the credit this strut server already holds at that seller (an L402 token it keeps, never shown to you) and never pays: " +
-  "with none, or too little, it fails saying what the seller asks — then an admin buys credit there with remote/buy-credit, a proposal they accept.";
-
 /** The remote capability, or the error a bare bag gets. */
 export function remoteOf(ctx: StepContext<StrutCapabilities> | undefined, step: string): RemoteCapability {
   const remote = ctx?.services?.remote;

@@ -15,15 +15,13 @@ export default defineStep({
   type: "knowledge/add-check",
   effect: "write",
   description:
-    "Add a CHECK to a Concept: ONE sentence the work of every run that opens the Concept must hold to (\"Asked whether it can do something its work can do, it says yes\"). " +
-    "By default a model judges each later run that opened the Concept against it (`concept-check`); `checks` names other instruments. " +
-    "Give it cases with knowledge/cases and run them with knowledge/trial. The same sentence already on the Concept returns that one (`existing: true`). " +
-    "Strut's own admin page, a sealed workflow, or a run whose job has a budget may call it. Returns { ok, id }.",
+    "Add a check to a Concept: one sentence the work of every run that opens it must hold to. A model judges those runs against it unless `checks` gives other instruments. " +
+    "Give it cases with knowledge/cases and run them with knowledge/trial. Needs a job with a budget.",
   input: z.object({
-    concept: z.string().describe("The Concept the check is on, by its exact name."),
-    text: z.string().describe("ONE plain sentence that should hold."),
-    checks: z.array(checkSpecSchema).min(1).optional().describe("Check instrument(s) instead of the default concept-check judge."),
-    sealed: z.boolean().optional().describe("An eval's claim, hidden from every caller but an admin and a sealed workflow: only those two may set it."),
+    concept: z.string().describe("The Concept's exact name."),
+    text: z.string().describe("One plain sentence that should hold."),
+    checks: z.array(checkSpecSchema).min(1).optional().describe("Instead of the default model judge."),
+    sealed: z.boolean().optional().describe("An eval's claim, hidden. Only an admin or a sealed workflow may set it."),
   }),
   output: z.any(),
   // The card a person accepts: the rule, and the page it is on.

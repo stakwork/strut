@@ -422,7 +422,7 @@ export function buildTools(deps: AiDeps): ToolSet {
 
     get_step: tool({
       description:
-        "Read a step type's docs before using it: `description` (what it does + a YAML example), `input` (JSON Schema of its config — every field's meaning, default, enum and nesting), and `output` (JSON Schema of what it returns, for {{ id.field }} templates; absent when the step's output is untyped — the description then states the shape). Pass source:true ONLY to author or edit a step (read a custom step before edit_step; mirror a lib step's implementation) — it adds the full TypeScript source of a lib/custom step, which you don't need to use the step in a workflow. Core steps have no source. `recentRuns` (when present) counts this step's KEPT run_step runs — read them with list_runs / get_run using the name `step:<type>`.",
+        "Read a step type's docs before using it: `description` (what it does), `example` (a YAML example; some steps keep theirs at the end of `description`), `input` (JSON Schema of its config — every field's meaning, default, enum and nesting), and `output` (JSON Schema of what it returns, for {{ id.field }} templates; absent when the step's output is untyped — the description then states the shape). Pass source:true ONLY to author or edit a step (read a custom step before edit_step; mirror a lib step's implementation) — it adds the full TypeScript source of a lib/custom step, which you don't need to use the step in a workflow. Core steps have no source. `recentRuns` (when present) counts this step's KEPT run_step runs — read them with list_runs / get_run using the name `step:<type>`.",
       inputSchema: z.object({
         type: z.string().describe("Step type, e.g. 'http' or 'github/fetch-pr'"),
         source: z
@@ -440,6 +440,7 @@ export function buildTools(deps: AiDeps): ToolSet {
         return {
           type,
           description: def.description,
+          ...(def.example ? { example: def.example } : {}),
           ...stepSchemas(def),
           ...(source ? { source: (await readStepSource(type, deps)) ?? null } : {}),
           // Kept single-step runs: list_runs / get_run on the key `step:<type>`.

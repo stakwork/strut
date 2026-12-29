@@ -28,6 +28,25 @@ import { maskSecretValues } from "../../../shell.js";
  * every adapter uses.
  */
 
+/** How much of the body `content` carries. */
+export const BODY_EXCERPT_CHARS = 300;
+/** Each `failed` line is bounded too: an expected value can be long. */
+const FAILED_LINE_CHARS = 200;
+/** Very short secret values would mask common substrings everywhere. */
+const MASK_MIN_CHARS = 6;
+
+const PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+
+/** What the answer must satisfy. Absent, a 2xx supports. */
+const EXPECT = z.object({
+  status: z.union([z.number().int(), z.array(z.number().int())]).optional().describe("status, or any of several (default any 2xx)"),
+  headers: z.record(z.string(), z.string()).optional().describe("header → substring of its value"),
+  contains: z.array(z.string()).optional().describe("substrings the body must contain"),
+  json: z.record(z.string(), z.unknown()).optional().describe('dot path → deep-equal value, e.g. { "a.b": true }'),
+  maxMs: z.number().positive().optional().describe("time budget, ms"),
+});
+export type Expect = z.infer<typeof EXPECT>;
+
 const EXAMPLE = `- id: settings_api
   type: http/verify
   config:
@@ -41,44 +60,24 @@ const EXAMPLE = `- id: settings_api
       json: { "settings.notifications.email": true }
       maxMs: 2000`;
 
-/** How much of the body `content` carries. */
-export const BODY_EXCERPT_CHARS = 300;
-/** Each `failed` line is bounded too: an expected value can be long. */
-const FAILED_LINE_CHARS = 200;
-/** Very short secret values would mask common substrings everywhere. */
-const MASK_MIN_CHARS = 6;
-
-const PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
-
-/** What the answer must satisfy. Absent, a 2xx supports. */
-const EXPECT = z.object({
-  status: z.union([z.number().int(), z.array(z.number().int())]).optional().describe("the status, or any of several (default: any 2xx)"),
-  headers: z.record(z.string(), z.string()).optional().describe("response header → a substring its value must contain (header names case-insensitive)"),
-  contains: z.array(z.string()).optional().describe("substrings the body must contain"),
-  json: z.record(z.string(), z.unknown()).optional().describe('dot path into the JSON body → the value it must deep-equal, e.g. { "settings.notifications.email": true }'),
-  maxMs: z.number().positive().optional().describe("the answer must arrive within this many ms"),
-});
-export type Expect = z.infer<typeof EXPECT>;
-
 export default defineStep({
   type: "http/verify",
+  example: EXAMPLE,
   description:
-    `Call an endpoint and report whether it answered as expected — the check contract { supports, content, locator: { url } } plus status, ms and failed (one line per expectation that did not hold). ` +
-    `With no \`expect\`, a 2xx supports. \`expect\` may name a status (or several), response headers (substring, names case-insensitive), substrings the body must contain, JSON values by dot path (deep-equal), and a time budget in ms. ` +
-    `A wrong status (500 included) or a failed expectation is a RESULT (supports: false); a refused connection, a DNS failure or a timeout THROWS, so the verify pass records nothing. ` +
-    `Credentials are named, never written: \`secrets\` maps a header to a value template whose {NAME} placeholders (single braces) resolve through the secret store; a missing one throws, and the values are masked out of content and failed.\n\n` +
-    EXAMPLE,
+    `Call an endpoint and check that it answered as \`expect\` says (default: any 2xx); answers { supports, content, locator, status, ms, failed }. ` +
+    `A wrong status (500 included) or a failed expectation is supports: false; a refused connection, DNS failure or timeout throws. ` +
+    `Never write a credential in the config: name it in \`secrets\`.`,
   input: z.object({
-    url: z.string().describe("absolute URL to request"),
+    url: z.string().describe("absolute URL"),
     method: z.enum(["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"]).default("GET"),
-    headers: z.record(z.string(), z.string()).optional().describe("plain request headers (Accept, …) — never a credential"),
-    body: z.any().optional().describe("request body: an object is sent as JSON, a string as-is"),
+    headers: z.record(z.string(), z.string()).optional().describe("plain headers, never a credential"),
+    body: z.any().optional().describe("an object is sent as JSON, a string as-is"),
     secrets: z
       .record(z.string(), z.string())
       .optional()
-      .describe('header name → a value template; each {NAME} is replaced by the secret NAME from the secret store, e.g. { Authorization: "Bearer {API_TOKEN}" }. A missing secret throws (the check cannot run)'),
+      .describe('header → value template whose {NAME} is the secret NAME, e.g. { Authorization: "Bearer {API_TOKEN}" }; a missing secret throws'),
     expect: EXPECT.optional(),
-    timeoutMs: z.number().int().positive().default(30_000).describe("abort after this many ms — a timeout throws (cannot-run), it is not a failed expectation"),
+    timeoutMs: z.number().int().positive().default(30_000).describe("ms; a timeout throws"),
   }),
   output: z.object({
     supports: z.boolean(),
