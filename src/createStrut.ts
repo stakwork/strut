@@ -1599,7 +1599,11 @@ export async function createStrut<TServices = unknown>(
     if (job) controller.job = job;
     if (parent?.branch ?? branch) controller.branch = (parent?.branch ?? branch)!;
     // A trial's runs are trials (src/trials.ts): what one starts holds what it would start, too.
-    if (parent?.trial ?? trial) controller.trial = (parent?.trial ?? trial)!;
+    // `after` is a turn's own (the turn it answers): a run it starts answers none.
+    if (parent?.trial) {
+      const { after: _after, ...inherited } = parent.trial;
+      controller.trial = inherited;
+    } else if (trial) controller.trial = trial;
     controllers.set(key, controller);
     controllersByRunId.set(runId, controller);
     const untrack = () => {
@@ -3445,6 +3449,14 @@ export async function createStrut<TServices = unknown>(
           services: t.strut.services,
           close: t.close,
         };
+      },
+      // A case's person (specs/EVAL_SPEC.md §3): the sealed `stand-in` system
+      // workflow, run here on main for every sample, whatever its branch.
+      person: async ({ knows, thread }, o) => {
+        const r = await run("stand-in", { knows, thread }, { ...(o.actor ? { actor: o.actor } : {}), ...(o.budgetJob ? { budgetJob: o.budgetJob } : {}) });
+        if (r.status !== "success") throw new Error(`the stand-in for the case's person failed: ${r.error?.message ?? `it ended ${r.status}`}`);
+        const say = (r.output as { say?: unknown } | null | undefined)?.say;
+        return typeof say === "string" && say.trim() ? say.trim() : null;
       },
       // A job's case runs as a job of its own, closed as `DELETE /jobs/:id` closes one once it is judged.
       jobs: {

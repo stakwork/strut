@@ -790,6 +790,31 @@ index. A change in this area updates this file, not AGENTS.md.
   strut's main pages are those strut ships, not this server's. A case whose work writes apps, workflows or packages
   needs this: samples side by side here would collide, and leave their
   writes behind.
+  A CASE WITH A PERSON (specs/EVAL_SPEC.md §3): `person: { knows, turns? }`
+  on a case (`TestCase` `case_person`, JSON, and in its id) has someone the
+  work is for, played by a stand-in. After each turn of a sample, the sealed
+  `stand-in` system workflow (src/workflows/system/stand-in, one `llm` call,
+  `TrialsDeps.person`) reads what the person knows and the conversation so
+  far (`personThread`: what was asked, each reply — a job's `text` and its
+  `ask` — and what they answered) and returns `say`, or nothing. A `say` is
+  the next turn: the case's workflow again, its input's `prompt` the answer,
+  the same job (so its session goes on) in the same fresh strut, its
+  `trial.after` the turn before. Nothing said, `turns` answers (default 3,
+  `PERSON_TURNS`) or a failed turn ends it, and the checks judge the FIRST
+  turn: `trial.after` is a cause (src/work.ts), so every turn is its work. A
+  case with a person needs `start`, refused otherwise (`validCases`): what
+  the person knows is on this server's graph, which work run here could
+  read. The stand-in always runs here on main, whatever the sample's branch,
+  so every candidate answers to the same person. It asks for nothing beyond
+  what the person knows and never asks the work to check more (a first
+  version that did took every sample to its last turn chasing edge cases it
+  made up, and pushed one build into hiding what a check looks for); its words are in its YAML,
+  not a page, since it is a grader's (specs/EVOLVE_SPEC.md §6), and it sees
+  the replies alone, not what the work made. Its cost spends the batch's
+  budget job, as a check's would, and is not the sample's. A sample's `ms`
+  and `cost` are every turn's together (`spendOf`), and the export's row
+  says what was said (`SampleRow.said`), so a reader can weigh the quality
+  a sample reached against what it cost the person.
   Within each subject
   verification pass (`verifySubject` and `verifyNode` in `src/verify.ts`),
   `(claim, check)` pairs execute concurrently via `mapLimit` bounded by
@@ -1581,7 +1606,7 @@ each check's SPEND TALLY: what its kept (paid) runs cost, by the subject each ve
 
 ### `src/work.ts`
 
-a WORK (plans/concept-evals.md, rulings 5 and 9): a root run and every run it caused — a child it waited on (`parentRunId`), a job a turn started (`startedBy.runId`), a turn reporting on a job (`wake.runId` + `also`, not another strut's); `run/launch`, an automation's fire and a host's launch start works of their own. `recordCaused`: at each `run.start` (createStrut's `onRunEvent`, only where the claims layer is), and for a job a turn starts already by its launcher before `job/start` answers (its run starts detached, after the turn may have ended and found a work of one run, done — the line a second time reads as one), one line naming the run appended to `<dataDir>/works/<cause runId>.jsonl`; `membersOf` walks down those files, `rootsOf` up the causes (null for a child: its parent's end decides; a wake on two works' jobs is in both). `workDone`: read from the stores each time, so a restart loses nothing — every run that is no child ended (a summary not `waiting`), none still in flight here (`isLive`), and no wake on its way for a job in it (its session's wake file holds it queued, or in a wake turn not ended). `foldWork` → `Work` (each run in start order: how it came about, status, input, result, pages opened, its files' folder — a job's directory, else its artifacts — and what it delivered), `renderWork` (a judge's text, cut in code; a work of one run reads as `context/run` always rendered a run), `workCapability` (what the verify pass puts on a check's bag: the work and a READ of its folders, realpath-contained, text in pieces of 30k, a Word file as text, an image as bytes). Pure parts tested in work.test.ts, the whole in graph/work.test.ts
+a WORK (plans/concept-evals.md, rulings 5 and 9): a root run and every run it caused — a child it waited on (`parentRunId`), a job a turn started (`startedBy.runId`), a turn reporting on a job (`wake.runId` + `also`, not another strut's), a trial turn answering the one before it with what a case's person said (`trial.after`, the same workflow; a run it starts does not inherit it); `run/launch`, an automation's fire and a host's launch start works of their own. `recordCaused`: at each `run.start` (createStrut's `onRunEvent`, only where the claims layer is), and for a job a turn starts already by its launcher before `job/start` answers (its run starts detached, after the turn may have ended and found a work of one run, done — the line a second time reads as one), one line naming the run appended to `<dataDir>/works/<cause runId>.jsonl`; `membersOf` walks down those files, `rootsOf` up the causes (null for a child: its parent's end decides; a wake on two works' jobs is in both). `workDone`: read from the stores each time, so a restart loses nothing — every run that is no child ended (a summary not `waiting`), none still in flight here (`isLive`), and no wake on its way for a job in it (its session's wake file holds it queued, or in a wake turn not ended). `foldWork` → `Work` (each run in start order: how it came about, status, input, result, pages opened, its files' folder — a job's directory, else its artifacts — and what it delivered), `renderWork` (a judge's text, cut in code; a work of one run reads as `context/run` always rendered a run), `workCapability` (what the verify pass puts on a check's bag: the work and a READ of its folders, realpath-contained, text in pieces of 30k, a Word file as text, an image as bytes). Pure parts tested in work.test.ts, the whole in graph/work.test.ts
 
 ### `src/trials.ts`
 

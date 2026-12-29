@@ -13,7 +13,7 @@ export {
   BridgeHost, StaticHost, createStaticHost, DEFAULT_HOST_STATE, HOST_WALLET_CONTEXT,
   type BridgeApp, type DisplayMode, type HostContext, type HostState, type StrutHost, type Theme,
 } from "./host.js";
-export { StrutProvider, createKitQueryClient, useStrutClient, useStrutHost, useStrutWallet, useStrutChannels, useStrutVisitor, useStrutAccount, useStrutCamera, useStrutHaptics, useStrutLocation, useStrutImages, type StrutProviderProps } from "./provider.js";
+export { StrutProvider, createKitQueryClient, useStrutClient, useStrutHost, useStrutWallet, useStrutChannels, useStrutVisitor, useStrutAccount, useStrutCamera, useStrutHaptics, useStrutLocation, useStrutImages, useStrutUploadQueue, type StrutProviderProps } from "./provider.js";
 export { useWallet, useTransaction, TRANSACTION_POLL_MS, type UseWallet, type UseTransaction } from "./wallet-hooks.js";
 export * from "./wallet/index.js";
 export { useChannel, newChannel, type UseChannel, type UseChannelOptions } from "./channel-hooks.js";
@@ -30,6 +30,8 @@ export * from "./location/index.js";
 export { useImages, useHostImage, type UseImages, type UseHostImage } from "./image-hooks.js";
 export * from "./image/index.js";
 export { useLiveVideo, LiveVideo, type UseLiveVideo, type LiveVideoProps, type LiveVideoFit, type LiveVideoFacing, type LiveVideoState, type LiveVideoStatus } from "./live-video-hooks.js";
+export { useUploadQueue, type UseUploadQueue, type UseUploadQueueOptions } from "./upload-queue-hooks.js";
+export * from "./upload-queue/index.js";
 export {
   RUN_STEPS, JOB_STEPS, LIVE_INTERVAL_MS, RUN_WAIT_MS, RUN_EVENTS_MAX, runKeys, isInFlight, anyInFlight, eventsSettled, fileData, filesData, FILE_PART_BYTES, APP_UPLOAD_STEP,
   useRuns, useRun, useRunEvents, useWorkProducts, useTranscript, useTranscripts, useRunFile, useRunFileUrl, runFileBlob, useLaunch, useUpload, useJobFileUrl, jobFileBlob, useCancel, useWorkflow, useStep, useToolInput, useAppLink, useShareLink, useUiBase, useHost, useApp, useLocale, useSetLocale, useWords, useFormats,

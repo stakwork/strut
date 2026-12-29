@@ -26,7 +26,7 @@ rule every change here is held to.
 | **Claim** | A sentence about a subject (a step, a workflow, a Concept, an app, a node, a job), with one or more checks. Its status (supported, refuted, stale, unknown) is computed on read from its evidence, never stored | built |
 | **Check** | Any step or workflow that judges work and answers supports or refutes. Its policy (`always`, `on_change`, `sample`, `manual`) says when it fires. A journey is one kind of check (`app/journey`) | built |
 | **Evidence** | One verdict: about one version of one subject, from one run, observed by code or asserted by a model or a person | built |
-| **Case** | What to run: a workflow, its input, optional `params`, and what it starts from | built |
+| **Case** | What to run: a workflow, its input, optional `params`, what it starts from, and who it is for | built |
 | **Branch** | A candidate: the Concept pages and the `params` that differ from main | built |
 | **Trial** | Run cases on a branch `n` times; every claim a case tests judges each sample | built |
 | **Compare** | The verdicts on two branches, with each side's pass rate and a p-value | built |
@@ -71,6 +71,29 @@ Where a sample runs:
   journeys so cases and journeys use one. A case needs it when its work
   writes apps, workflows or packages: samples run side by side on the live
   strut would collide, and leave their writes behind.
+
+**Who it is for.** A case may have a `person`: what they want and know
+beyond what they asked. A stand-in plays them. After each turn it reads
+the conversation, the request and each reply, and answers as they would:
+a question it is asked, a choice it is offered, work that misses what they
+want. Or it says nothing, once the work is what they want. It asks for
+nothing beyond what they know, and leaves checking the work to the checks:
+a stand-in that invents demands measures itself. Each answer is
+the next turn of the same work, in the same fresh strut, up to `turns`.
+The checks then judge the whole work, and the sample records what the
+person said and what every turn cost.
+
+So a sample measures two things: the quality the work reached, and what
+it cost the person. Neither is a rule about asking. Work that builds the
+right thing unasked costs nothing. A question the person cares about costs
+a turn and raises quality. One they do not care about costs a turn for
+nothing, and work that misses costs a correction. A reader weighs the two;
+strut holds no rule for it.
+
+What the person knows is the case's answer key, so the work never reads
+it: a case with a person runs fresh. The stand-in is a grader's: its words
+are fixed in its workflow, never on a page a branch could change, and it
+runs on main, so every candidate answers to the same person.
 
 ---
 
@@ -203,6 +226,8 @@ Each step makes one noun more general:
 4. **Branches with `params`**, verdicts counted by branch for every
    claim, and a compare of any two branches (§4, §5).
 5. **Export, and model calls that name their run** (§9).
+6. **A person on a case** (§3): a stand-in answers each turn, and the
+   sample records what they said.
 
 ---
 

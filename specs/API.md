@@ -582,6 +582,11 @@ verdict, its time and cost, and the runs of its work. `GET
   those runs recorded, by step path: the step's `messages` (§9), a fresh
   sample's included.
 - `ms` and `cost` are the run's summary's `durationMs` and `totals.cost`.
+- `said`, a case with a `person` only: what the person's stand-in said, one
+  message a turn, in order. Each was a later turn's `prompt`, and each of
+  those turns is in `runs` (its `run.start` names the turn it answers,
+  `trial.after`). `ms` and `cost` are then every turn's together; what the
+  stand-in itself cost is not in them. Absent when nobody answered.
 - 401 without the admin key, 403 with a key that is not full scope.
 
 ### 5.5 A job's claims (`LedgerClaim`, `src/ledger.ts`; `plans/job-claims.md`)
@@ -2895,7 +2900,7 @@ the call against that app's manifest, in every host:
 | `automation/*` | "not available in this strut yet" (work item 7) |
 | `graph/create-schema`, `graph/register-namespace`, `graph/project`, `app/init`, `app/checkout`, `app/build`, `app/publish`, `app/pin`, `app/grant`, `job/dir`, `job/start`, `job/continue` | not a thing a page does (a page runs a workflow in its own job with `run/launch { job }`) |
 | `app/report-error { message, stack?, componentStack? }` | always granted |
-| `app/upload { upload?, at, data }` | always granted (a signed-in visitor's page too, never an anonymous one's): one PART of a file over 10 MB, `data` base64 written at `at` (the size sent so far) → `{ upload, size }`; the call that uses the file names it `{ name, mediaType?, upload }` where it would carry `data` (`run/launch`'s attachments, `job/upload`, `task/submit`, `task/save`). At most 200 MB; the call that names it takes it, one never named is removed after an hour (the kit's `fileData`) |
+| `app/upload { upload?, at, data }` | always granted (a signed-in visitor's page too, never an anonymous one's): one PART of a file over 10 MB, `data` base64 written at `at` (the size sent so far) → `{ upload, size }`; a part sent again answers the same when its bytes match what is there, and is refused (`conflict at <at>`) when they do not; an upload no longer kept is `upload_expired:`, so start again at 0; the call that uses the file names it `{ name, mediaType?, upload }` where it would carry `data` (`run/launch`'s attachments, `job/upload`, `task/submit`, `task/save`). At most 200 MB; the call that names it takes it, one never named is removed after an hour (the kit's `fileData`) |
 
 A refused call, a missing or foreign token (a run's or a job's file token,
 a forged or unsigned one on a strut that signs, another app's) and a

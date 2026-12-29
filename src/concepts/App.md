@@ -413,6 +413,7 @@ tool (`step_run`) the host relays to the strut server:
 | `useAccountWidget()` → `{ available, setPlacement({ corner?, collapsed? }) }` | on a public page, strut's own account widget (see "Signed-in visitors"): move it to another corner or collapse / expand it — e.g. a game collapses it during play and expands it in menus. It can never be hidden |
 | `useCamera()` → `{ available, scanAvailable, capture({ facing?, maxSide?, title?, review?, frame? }), captureOrAction({ …, actions?, scan?, pile?, haptics?, autoShutter?, pileReview? }) }` | a photo the person takes in strut's camera sheet, as a JPEG `File` (null when they cancel), or with `scan` a barcode or QR code read off the live picture; needs `camera` in `permissions:` — see "The camera" |
 | `<LiveVideo url token publish? facing? fit? placeholder? onStatus?>…</LiveVideo>`, `useLiveVideo()` → `{ available, canPublish }` | a live video room in a box the page lays out: subscribe-only by default (joined in the page; needs `live-video` in `permissions:` and the server under `csp.resourceDomains`), or `publish` to stream the device's camera from the host (`facing`: `"environment"` | `"user"`, needs both `camera` and `live-video` in `permissions:`) — see "Live video" |
+| `useUploadQueue(scope, { onSaved? })` → `{ available, items, pendingCount, trouble, enqueue(…), remove(id), clear(), retry(id?), preview(id) }` | files that must arrive over a bad connection: kept on the person's device and sent by themselves, also after the app was closed — see "Files on a bad connection" |
 | `useHaptics()` → `{ available, play(kind?) }` | a tap or a buzz on the person's phone, played by strut — every app has it; see "Haptics" |
 | `useLocation()` → `{ available, read() }` | where the person is, asked for by strut's own page — list `geolocation` in `permissions:`; see "Location" |
 | `useImages()` → `{ available, covers(url), load(url) }`, `useHostImage(url)` → `{ src, pending }`, `hostTileLayer(TileLayer, images)` | a picture from another site, loaded by strut's own page — name its host under `csp.resourceDomains`; a map's tiles go this way, see "Maps" |
@@ -998,6 +999,33 @@ and never read them yourself.
   and refuses a video.
 - Grant `job/upload`, `job/delete-upload`, `job/file` and `job/get` (its
   `files` is what the job holds) in `grants.steps`.
+
+**Files on a bad connection** (photos taken in the field, on a phone): with
+`useUpload` a lost signal fails the upload, and closing the app loses it.
+`useUploadQueue(scope, { onSaved })` keeps each file on the person's device
+until it is saved, sends them in order, and goes on by itself when the
+signal is back or the app is opened again:
+
+```tsx
+import { UPLOAD_REF, useUploadQueue } from "@strut/kit";
+
+const queue = useUploadQueue("library", { onSaved: () => files.refetch() });
+await queue.enqueue({ file, commitStep: "job/upload", commitConfig: { job: "library", ...UPLOAD_REF } });
+```
+
+- `scope` groups what a screen shows: a job, a task. `commitStep` is the
+  step that saves the file, granted like any other; `UPLOAD_REF` stands
+  where it takes `{ name, mediaType, upload }`, at the root or in a list
+  (`files: [UPLOAD_REF]`).
+- **The step may run twice** for one file, when the signal drops before its
+  answer arrives. `job/upload` then keeps a second copy (`photo-2.jpg`); a
+  step of your own should find the file it already has and change nothing.
+- Show `items` beside what is saved, each with `preview(id)`. `retrying`
+  waits for a connection: say so, there is nothing to do. `failed` was
+  refused by the server, `error` says why, and it stays until the person
+  taps Retry or removes it; the files after it go on.
+- Where `available` is false, or `enqueue` fails (the device is full), save
+  the file directly.
 
 **A PDF as its pages** (a document scanned on someone else's machine, sent
 on like photos): `import { openPdf, isPdf } from "@strut/kit/pdf"`. Let the

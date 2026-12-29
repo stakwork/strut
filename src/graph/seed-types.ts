@@ -140,6 +140,8 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     case_read: "?string",
     /** What the fresh strut the case runs in holds (`Case.start`), as JSON. */
     case_start: "?string",
+    /** Who the work is for, a stand-in answering its turns (`Case.person`), as JSON. */
+    case_person: "?string",
   }), embed: false },
   seedType(CONCEPT_TYPE, "concept-name", ["name", "description", "docs"], "name", "description", {
     name: "string",

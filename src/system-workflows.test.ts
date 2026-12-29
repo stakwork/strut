@@ -48,6 +48,22 @@ describe("system workflows", () => {
     assert.ok(isSystemWorkflow("prd-choice-points"));
   });
 
+  it("stand-in is a valid sealed workflow: one llm step answering { say? } over what the person knows and the thread, no model", async () => {
+    const text = await readFile(join(SYSTEM_DIR, "stand-in", "workflow.yaml"), "utf-8");
+    const v = validateWorkflowYaml(text, { registry: await createRegistry([]) });
+    assert.equal(v.ok, true, JSON.stringify(v.errors, null, 2));
+    const flow = flowFromYaml("stand-in", "v1", text);
+    assert.deepEqual(flow.steps.map((s) => s.type), ["llm", "pack"]);
+    assert.equal(flow.sealed, true, "its runs carry what the person knows");
+    const cfg = flow.steps[0]!.config as { model?: string; prompt: string; schema: { properties: Record<string, unknown>; required?: string[] } };
+    assert.equal(cfg.model, undefined);
+    assert.deepEqual(Object.keys(cfg.schema.properties), ["say"]);
+    assert.equal(cfg.schema.required, undefined, "saying nothing is an answer");
+    assert.match(cfg.prompt, /\{\{ input\.knows \}\}/);
+    assert.match(cfg.prompt, /\{\{ input\.thread \}\}/);
+    assert.ok(isSystemWorkflow("stand-in"));
+  });
+
   it("a fresh workspace gets the workflow at its shipped version, category system, with its automation off", async () => {
     const r = await installSystemWorkflow(ws, "sys", yamlV(1), automationJson);
     assert.equal(r.action, "created");

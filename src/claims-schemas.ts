@@ -127,6 +127,13 @@ export const caseStartSchema = z.object({
   packages: z.array(z.string().min(1)).default([]).describe("Packages installed in it first, each a ref `package/install` takes (`file:<dir>`, a git URL)."),
 });
 
+/** A case's `person`: who the work is for, played by a stand-in between its
+ *  turns (specs/EVAL_SPEC.md §3). What they know never reaches the work. */
+export const casePersonSchema = z.object({
+  knows: z.string().min(1).describe("What the person wants and knows, beyond what they asked: what they would answer, and how they would correct work that misses it. Never shown to the work."),
+  turns: z.number().int().min(1).max(5).optional().describe("The most times they answer the work's reply before its checks judge it (default 3)."),
+});
+
 export const caseSchema = z.object({
   workflow: z.string().min(1).describe("The workflow the case runs, by name."),
   input: z.record(z.string(), z.any()).describe("That workflow's input for this case, e.g. { prompt: \"Can you use bash?\" }."),
@@ -135,8 +142,11 @@ export const caseSchema = z.object({
   pages: z.array(z.string().min(1)).optional().describe("The pages the case read: a past job's, those that job read, and every case adds those its runs read. A test of a page change runs it only when it read a changed page; a case that has never run, written by hand, always runs."),
   read: z.array(z.string().min(1)).optional().describe("With a `cut`: the pages that job's own turn was handed or opened, never one it wrote. Its runs read them as they are now, and a run that could not read one is not started."),
   start: caseStartSchema.optional().describe("Run it in a FRESH strut that holds only these, its checks there too (specs/EVAL_SPEC.md §3); absent: here."),
+  person: casePersonSchema.optional().describe("Who the work is for: after each turn, a stand-in for them reads the reply and answers it, or says nothing once the work is what they want; each answer is the next turn's message. Only with `start`, so the work cannot read what they know."),
 });
 export type Case = z.infer<typeof caseSchema>;
+/** Who a case's work is for (`Case.person`). */
+export type CasePerson = z.infer<typeof casePersonSchema>;
 /** What a fresh case starts from. */
 export type CaseStart = z.infer<typeof caseStartSchema>;
 
