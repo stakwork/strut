@@ -81,3 +81,9 @@ export function depositAmount(text: string): { sats: number } | { error: string 
   if (sats > DEPOSIT_MAX_SATS) return { error: `At most ${DEPOSIT_MAX_SATS.toLocaleString("en-US")} sats at a time.` };
   return { sats };
 }
+
+/** When an invoice ends: the time when it is within a day, else the date. */
+export function endsAt(expires: string, now = Date.now()): string {
+  const at = new Date(expires);
+  return at.getTime() - now < 24 * 60 * 60_000 ? at.toLocaleTimeString() : at.toLocaleDateString();
+}

@@ -43,9 +43,21 @@ export interface ReceivedPayment {
   at: string;
 }
 
-/** `ctx.services.lightning`: the plan's §9 interface, exactly. */
+export interface InvoiceRequest {
+  msat: number;
+  description?: string;
+  expirySecs?: number;
+  /** One that any wallet can pay, the Lightning node the wallet sits behind
+   *  included (a node can't route to an account behind itself). What it
+   *  costs: a payer on that same node may get no preimage, so never for a
+   *  credential (L402); and it may last longer than `expirySecs`, `expires`
+   *  says how long. A wallet with one kind of invoice makes that one. */
+  anyWallet?: boolean;
+}
+
+/** `ctx.services.lightning`: the plan's §9 interface, and `anyWallet`. */
 export interface LightningCapability {
-  makeInvoice(o: { msat: number; description?: string; expirySecs?: number }): Promise<Invoice>;
+  makeInvoice(o: InvoiceRequest): Promise<Invoice>;
   lookup(payment_hash: string): Promise<InvoiceLookup>;
   /** Settled payments, oldest first, settled at or after `since` (ISO). */
   received(o: { since?: string; limit?: number }): Promise<ReceivedPayment[]>;
@@ -109,9 +121,9 @@ export function checkPaymentHash(payment_hash: unknown): string {
   return h;
 }
 
-function checkInvoiceRequest(o: unknown): { msat: number; description?: string; expirySecs?: number } {
-  if (!o || typeof o !== "object") throw new LightningError("bad_request", "makeInvoice takes { msat, description?, expirySecs? }");
-  const { msat, description, expirySecs } = o as Record<string, unknown>;
+function checkInvoiceRequest(o: unknown): InvoiceRequest {
+  if (!o || typeof o !== "object") throw new LightningError("bad_request", "makeInvoice takes { msat, description?, expirySecs?, anyWallet? }");
+  const { msat, description, expirySecs, anyWallet } = o as Record<string, unknown>;
   if (typeof msat !== "number" || !Number.isSafeInteger(msat) || msat <= 0) {
     throw new LightningError("bad_request", "msat must be a whole number above 0");
   }
@@ -122,7 +134,8 @@ function checkInvoiceRequest(o: unknown): { msat: number; description?: string; 
   if (expirySecs !== undefined && (typeof expirySecs !== "number" || !Number.isSafeInteger(expirySecs) || expirySecs <= 0 || expirySecs > MAX_EXPIRY_SECS)) {
     throw new LightningError("bad_request", `expirySecs must be a whole number of seconds from 1 to ${MAX_EXPIRY_SECS}`);
   }
-  return { msat, ...(description !== undefined ? { description } : {}), ...(expirySecs !== undefined ? { expirySecs } : {}) };
+  if (anyWallet !== undefined && typeof anyWallet !== "boolean") throw new LightningError("bad_request", "anyWallet must be true or false");
+  return { msat, ...(description !== undefined ? { description } : {}), ...(expirySecs !== undefined ? { expirySecs } : {}), ...(anyWallet ? { anyWallet } : {}) };
 }
 
 function checkReceivedRequest(o: unknown): { since?: string; limit?: number } {
@@ -144,7 +157,7 @@ function checkReceivedRequest(o: unknown): { since?: string; limit?: number } {
  *  test's controls) is reachable through it. */
 export function lightningCapability(provider: LightningProvider): LightningCapability {
   return Object.freeze({
-    makeInvoice: (o: { msat: number; description?: string; expirySecs?: number }) =>
+    makeInvoice: (o: InvoiceRequest) =>
       Promise.resolve().then(() => provider.makeInvoice(checkInvoiceRequest(o))),
     lookup: (payment_hash: string) => Promise.resolve().then(() => provider.lookup(checkPaymentHash(payment_hash))),
     received: (o: { since?: string; limit?: number }) => Promise.resolve().then(() => provider.received(checkReceivedRequest(o))),

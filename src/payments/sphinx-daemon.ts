@@ -16,6 +16,7 @@
 import { createHash } from "node:crypto";
 import { httpCapability, type HttpCapability, type HttpResponse } from "../capabilities.js";
 import {
+  type InvoiceRequest,
   LightningError,
   checkPaymentHash,
   type Invoice,
@@ -128,7 +129,7 @@ export class SphinxDaemonProvider implements LightningProvider {
     throw new LightningError("wallet_refused", `the Sphinx daemon refused ${route}: ${message}`);
   }
 
-  async makeInvoice(o: { msat: number; description?: string; expirySecs?: number }): Promise<Invoice> {
+  async makeInvoice(o: InvoiceRequest): Promise<Invoice> {
     // The daemon makes invoices in whole sats (`auto.invoice` is msat, its
     // route takes sats); an amount that is not one is the caller's to round.
     if (o.msat % 1000 !== 0) throw new LightningError("bad_request", "the Sphinx daemon makes invoices in whole sats: msat must be a multiple of 1000");
@@ -137,6 +138,9 @@ export class SphinxDaemonProvider implements LightningProvider {
         sats: o.msat / 1000,
         ...(o.description !== undefined ? { description: o.description } : {}),
         ...(o.expirySecs !== undefined ? { expiry: o.expirySecs } : {}),
+        // Made by the LSP's node, which then can pay it too. A daemon from
+        // before this makes its own kind.
+        ...(o.anyWallet ? { lsp: true } : {}),
       },
     });
     const b = objectOf(res, "POST /invoice");

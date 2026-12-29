@@ -65,8 +65,8 @@ describe("deposits: the service", () => {
     assert.equal(asked.state, "pending");
     assert.equal(asked.msat, 21_000_000);
     assert.ok(asked.invoice);
-    const made = wallet!.calls.find((c) => c.method === "makeInvoice")!.arg as { msat: number; description: string; expirySecs: number };
-    assert.deepEqual(made, { msat: 21_000_000, description: DEPOSIT_DESCRIPTION, expirySecs: DEPOSIT_EXPIRY_SECS });
+    const made = wallet!.calls.find((c) => c.method === "makeInvoice")!.arg as { msat: number; description: string; expirySecs: number; anyWallet: boolean };
+    assert.deepEqual(made, { msat: 21_000_000, description: DEPOSIT_DESCRIPTION, expirySecs: DEPOSIT_EXPIRY_SECS, anyWallet: true });
     assert.deepEqual((await deposits.pending()).map((p) => p.paymentHash), [asked.paymentHash]);
     assert.equal((await deposits.read(asked.paymentHash)).state, "pending");
 

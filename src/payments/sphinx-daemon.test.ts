@@ -135,6 +135,16 @@ describe("SphinxDaemonProvider", () => {
     assert.deepEqual(req.body, { sats: 10250, description: "acme/voxel: credit for one run", expiry: 600 });
   });
 
+  it("asks the LSP's node for one any wallet can pay; settled, it has no preimage", async () => {
+    const inv = await provider.makeInvoice({ msat: 5_000_000, expirySecs: 3600, anyWallet: true });
+    assert.deepEqual(daemon.requests[0]!.body, { sats: 5000, expiry: 3600, lsp: true });
+    daemon.next = { status: 200, body: { payment_hash: inv.payment_hash, state: "settled", msat: 5_000_000, settled_at: 1_893_001_200, expires_at: 1_893_600_000 } };
+    assert.deepEqual(await provider.lookup(inv.payment_hash), { state: "settled", msat: 5_000_000, settled_at: new Date(1_893_001_200_000).toISOString() });
+    await provider.makeInvoice({ msat: 1000, anyWallet: false });
+    assert.deepEqual(daemon.requests[2]!.body, { sats: 1 });
+    await assert.rejects(lightningCapability(provider).makeInvoice({ msat: 1000, anyWallet: "yes" as never }), code("bad_request"));
+  });
+
   it("refuses an amount that is not whole sats before asking", async () => {
     await assert.rejects(provider.makeInvoice({ msat: 1500 }), code("bad_request"));
     assert.equal(daemon.requests.length, 0);
