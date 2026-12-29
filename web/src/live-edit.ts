@@ -13,8 +13,35 @@ import { isPeerPath, type ArtifactKind } from "@strut/kit/folds";
 
 export const LIVE_EDIT_MODE_MESSAGE = "strut:live-edit:mode";
 export const LIVE_EDIT_SELECT_MESSAGE = "strut:live-edit:select";
+export const LIVE_EDIT_UPDATE_MESSAGE = "strut:live-edit:update";
+export const LIVE_EDIT_UPDATED_MESSAGE = "strut:live-edit:updated";
 
 export type LiveEditTargetKind = "text" | "element";
+
+export type TextRange = readonly [start: number, end: number];
+
+export interface LiveEditAppliedHint {
+  editId: string;
+  seq: number;
+  targetKind?: LiveEditTargetKind;
+  targetQuote?: string;
+  targetSelector?: string;
+}
+
+export interface LiveEditUpdatedMessage {
+  editId?: string;
+  highlightedCount: number;
+  scrollX: number;
+  scrollY: number;
+  needsReload?: boolean;
+}
+
+export interface LiveEditBridgeInit {
+  textEnabled?: boolean;
+  pickObject?: boolean;
+  initialScroll?: { x: number; y: number };
+  initialHighlight?: { selector?: string; texts?: readonly string[] };
+}
 
 export interface LiveEditRect {
   top: number;
@@ -122,23 +149,52 @@ export function parseLiveEditSelectMessage(data: unknown): LiveEditSelection | n
   };
 }
 
+/** Validate an in-place update ack posted from the sandboxed HTML iframe bridge. */
+export function parseLiveEditUpdatedMessage(data: unknown): LiveEditUpdatedMessage | null {
+  if (!data || typeof data !== "object") return null;
+  const d = data as Record<string, unknown>;
+  if (d.type !== LIVE_EDIT_UPDATED_MESSAGE) return null;
+  const highlightedCount = typeof d.highlightedCount === "number" && Number.isFinite(d.highlightedCount)
+    ? Math.max(0, Math.floor(d.highlightedCount))
+    : 0;
+  const scrollX = typeof d.scrollX === "number" && Number.isFinite(d.scrollX) ? d.scrollX : 0;
+  const scrollY = typeof d.scrollY === "number" && Number.isFinite(d.scrollY) ? d.scrollY : 0;
+  const editId = typeof d.editId === "string" && d.editId.trim() ? d.editId.trim() : undefined;
+  const needsReload = d.needsReload === true ? true : undefined;
+  return {
+    ...(editId ? { editId } : {}),
+    highlightedCount,
+    scrollX,
+    scrollY,
+    ...(needsReload ? { needsReload } : {}),
+  };
+}
+
 /**
  * Self-contained script injected into sandboxed (`sandbox="allow-scripts"`)
  * HTML artifact iframes. Communicates strictly via `window.postMessage`:
  * - Listens for `{ type: "strut:live-edit:mode", textEnabled, pickObject }`
+ * - Listens for `{ type: "strut:live-edit:update", html, edit? }` to patch the
+ *   DOM in place without reloading, preserve scroll position, and highlight
+ *   what changed.
  * - Posts `{ type: "strut:live-edit:select", targetKind, quote, selector, tagName?, rect }`
+ * - Posts `{ type: "strut:live-edit:updated", editId?, highlightedCount, scrollX, scrollY, needsReload? }`
  */
-export function liveEditBridgeScriptSource(initial: { textEnabled?: boolean; pickObject?: boolean } = {}): string {
+export function liveEditBridgeScriptSource(initial: LiveEditBridgeInit = {}): string {
   const textOn = initial.textEnabled ?? true;
   const pickOn = initial.pickObject ?? false;
+  const initScroll = initial.initialScroll ?? null;
+  const initHighlight = initial.initialHighlight ?? null;
   return `(function(){
-var MODE=${JSON.stringify(LIVE_EDIT_MODE_MESSAGE)},SELECT=${JSON.stringify(LIVE_EDIT_SELECT_MESSAGE)};
+var MODE=${JSON.stringify(LIVE_EDIT_MODE_MESSAGE)},SELECT=${JSON.stringify(LIVE_EDIT_SELECT_MESSAGE)},UPDATE=${JSON.stringify(LIVE_EDIT_UPDATE_MESSAGE)},UPDATED=${JSON.stringify(LIVE_EDIT_UPDATED_MESSAGE)};
 var textEnabled=${JSON.stringify(textOn)},pickObject=${JSON.stringify(pickOn)},hovered=null,styleEl=null;
+var INIT_SCROLL=${JSON.stringify(initScroll)},INIT_HIGHLIGHT=${JSON.stringify(initHighlight)};
+var SKIP_HIGHLIGHT_TAGS={SCRIPT:1,STYLE:1,NOSCRIPT:1,TEXTAREA:1,TITLE:1,OPTION:1};
 function ensureStyle(){
-  if(styleEl)return;
+  if(styleEl&&styleEl.parentNode)return;
   styleEl=document.createElement("style");
   styleEl.setAttribute("data-strut-live-edit","1");
-  styleEl.textContent="[data-strut-live-edit-hover]{outline:2px solid #2563eb !important;outline-offset:2px !important;cursor:crosshair !important;}html[data-strut-pick-mode],html[data-strut-pick-mode] *{cursor:crosshair !important;}";
+  styleEl.textContent="[data-strut-live-edit-hover]{outline:2px solid #2563eb !important;outline-offset:2px !important;cursor:crosshair !important;}html[data-strut-pick-mode],html[data-strut-pick-mode] *{cursor:crosshair !important;}mark[data-strut-live-edit-highlight]{background:rgba(250,204,21,0.38) !important;color:inherit !important;border-radius:3px;padding:0 2px;box-decoration-break:clone;-webkit-box-decoration-break:clone;box-shadow:0 0 0 1px rgba(202,138,4,0.45);animation:strutLiveEditPulse 1.4s ease-out 1;}[data-strut-live-edit-highlight=\\"element\\"]{outline:2px solid rgba(202,138,4,0.85) !important;outline-offset:2px !important;background-color:rgba(250,204,21,0.14) !important;animation:strutLiveEditPulse 1.4s ease-out 1;}@keyframes strutLiveEditPulse{0%{background-color:rgba(250,204,21,0.72);}100%{background-color:rgba(250,204,21,0.38);}}";
   (document.head||document.documentElement).appendChild(styleEl);
 }
 function clearHover(){
@@ -182,6 +238,239 @@ function quoteForEl(el){
   if(txt)return txt.slice(0,160);
   return "<"+el.tagName.toLowerCase()+">";
 }
+function clearHighlights(){
+  var marks=document.querySelectorAll("mark[data-strut-live-edit-highlight]");
+  for(var i=0;i<marks.length;i++){
+    var m=marks[i],p=m.parentNode;
+    if(!p)continue;
+    while(m.firstChild)p.insertBefore(m.firstChild,m);
+    p.removeChild(m);
+    p.normalize();
+  }
+  var els=document.querySelectorAll("[data-strut-live-edit-highlight]");
+  for(var j=0;j<els.length;j++){els[j].removeAttribute("data-strut-live-edit-highlight");}
+}
+function tokenize(s){
+  var toks=[],re=/\\S+|\\s+/g,m;
+  while((m=re.exec(s))!==null)toks.push({v:m[0],s:m.index,e:m.index+m[0].length});
+  return toks;
+}
+function diffStringRanges(prev,next){
+  if(!next||prev===next)return [];
+  if(!prev)return next.trim()?[[0,next.length]]:[];
+  var a=tokenize(prev),b=tokenize(next);
+  var p=0;
+  while(p<a.length&&p<b.length&&a[p].v===b[p].v)p++;
+  var sa=a.length-1,sb=b.length-1;
+  while(sa>=p&&sb>=p&&a[sa].v===b[sb].v){sa--;sb--;}
+  if(sb<p)return [];
+  var start=b[p].s,end=b[sb].e;
+  while(start<end&&/\\s/.test(next.charAt(start)))start++;
+  while(end>start&&/\\s/.test(next.charAt(end-1)))end--;
+  return end>start?[[start,end]]:[];
+}
+function wrapTextNode(node,ranges){
+  if(!node||!node.parentNode||!ranges||!ranges.length)return 0;
+  var p=node.parentElement;
+  if(p&&SKIP_HIGHLIGHT_TAGS[p.tagName])return 0;
+  var s=node.nodeValue||"",pos=0,frag=document.createDocumentFragment(),count=0;
+  for(var i=0;i<ranges.length;i++){
+    var r=ranges[i],rs=Math.max(pos,r[0]),re=Math.min(s.length,r[1]);
+    if(re<=rs)continue;
+    if(rs>pos)frag.appendChild(document.createTextNode(s.slice(pos,rs)));
+    var mk=document.createElement("mark");
+    mk.setAttribute("data-strut-live-edit-highlight","1");
+    mk.textContent=s.slice(rs,re);
+    frag.appendChild(mk);
+    pos=re;count++;
+  }
+  if(!count)return 0;
+  if(pos<s.length)frag.appendChild(document.createTextNode(s.slice(pos)));
+  node.parentNode.replaceChild(frag,node);
+  return count;
+}
+function highlightInsertedNode(node){
+  if(!node)return 0;
+  if(node.nodeType===3){
+    var v=node.nodeValue||"";
+    if(!v.trim())return 0;
+    var s=0,e=v.length;
+    while(s<e&&/\\s/.test(v.charAt(s)))s++;
+    while(e>s&&/\\s/.test(v.charAt(e-1)))e--;
+    return e>s?wrapTextNode(node,[[s,e]]):0;
+  }
+  if(node.nodeType!==1)return 0;
+  if(SKIP_HIGHLIGHT_TAGS[node.tagName])return 0;
+  var walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT,null),texts=[],n;
+  while((n=walker.nextNode())){
+    var pe=n.parentElement;
+    if(pe&&SKIP_HIGHLIGHT_TAGS[pe.tagName])continue;
+    if((n.nodeValue||"").trim())texts.push(n);
+  }
+  if(texts.length){
+    var total=0;
+    for(var i=0;i<texts.length;i++)total+=highlightInsertedNode(texts[i]);
+    return total;
+  }
+  node.setAttribute("data-strut-live-edit-highlight","element");
+  return 1;
+}
+function nonBridgeScripts(doc){
+  var list=doc.querySelectorAll("script"),out=[];
+  for(var i=0;i<list.length;i++){
+    if(list[i].getAttribute("data-strut-live-edit-bridge")==="1")continue;
+    out.push((list[i].getAttribute("src")||"")+"\\u0000"+(list[i].textContent||"").trim());
+  }
+  return out;
+}
+function syncHeadStyles(newDoc){
+  if(!document.head||!newDoc.head)return;
+  if(newDoc.title&&document.title!==newDoc.title)document.title=newDoc.title;
+  var oldStyles=[],cur=document.head.querySelectorAll("style");
+  for(var i=0;i<cur.length;i++){if(cur[i].getAttribute("data-strut-live-edit")!=="1")oldStyles.push(cur[i]);}
+  var newStyles=newDoc.head.querySelectorAll("style");
+  var same=oldStyles.length===newStyles.length;
+  if(same){for(var j=0;j<oldStyles.length;j++){if(oldStyles[j].textContent!==newStyles[j].textContent){same=false;break;}}}
+  if(!same){
+    for(var k=0;k<oldStyles.length;k++)oldStyles[k].remove();
+    for(var m=0;m<newStyles.length;m++){
+      var imported=document.importNode(newStyles[m],true);
+      if(styleEl&&styleEl.parentNode===document.head)document.head.insertBefore(imported,styleEl);
+      else document.head.appendChild(imported);
+    }
+  }
+}
+function syncAttrs(oldEl,newEl){
+  var changed=false;
+  for(var i=oldEl.attributes.length-1;i>=0;i--){
+    var name=oldEl.attributes[i].name;
+    if(name.indexOf("data-strut-")===0)continue;
+    if(!newEl.hasAttribute(name)){oldEl.removeAttribute(name);changed=true;}
+  }
+  for(var j=0;j<newEl.attributes.length;j++){
+    var attr=newEl.attributes[j];
+    if(attr.name.indexOf("data-strut-")===0)continue;
+    if(oldEl.getAttribute(attr.name)!==attr.value){oldEl.setAttribute(attr.name,attr.value);changed=true;}
+  }
+  return changed;
+}
+function nonScriptChildren(el){
+  var out=[];
+  for(var c=el.firstChild;c;c=c.nextSibling){
+    if(c.nodeType===1&&c.tagName==="SCRIPT")continue;
+    out.push(c);
+  }
+  return out;
+}
+function patchChildren(oldEl,newEl){
+  var oldKids=nonScriptChildren(oldEl),newKids=nonScriptChildren(newEl);
+  var p=0;
+  while(p<oldKids.length&&p<newKids.length&&oldKids[p].isEqualNode(newKids[p]))p++;
+  var oa=oldKids.length-1,na=newKids.length-1;
+  while(oa>=p&&na>=p&&oldKids[oa].isEqualNode(newKids[na])){oa--;na--;}
+  var count=0;
+  var anchor=oa+1<oldKids.length?oldKids[oa+1]:null;
+  var oldMid=oldKids.slice(p,oa+1),newMid=newKids.slice(p,na+1);
+  var minLen=Math.min(oldMid.length,newMid.length);
+  for(var i=0;i<minLen;i++){
+    var o=oldMid[i],n=newMid[i];
+    if(o.isEqualNode(n))continue;
+    if(o.nodeType===3&&n.nodeType===3){
+      var prevVal=o.nodeValue||"",nextVal=n.nodeValue||"";
+      o.nodeValue=nextVal;
+      var ranges=diffStringRanges(prevVal,nextVal);
+      if(ranges.length)count+=wrapTextNode(o,ranges);
+    }else if(o.nodeType===1&&n.nodeType===1&&o.tagName===n.tagName){
+      var attrChanged=syncAttrs(o,n);
+      var inner=patchChildren(o,n);
+      if(inner>0){count+=inner;}
+      else if(attrChanged&&o!==document.body){o.setAttribute("data-strut-live-edit-highlight","element");count++;}
+    }else{
+      var imported=document.importNode(n,true);
+      oldEl.replaceChild(imported,o);
+      count+=highlightInsertedNode(imported);
+    }
+  }
+  for(var r=minLen;r<oldMid.length;r++){
+    if(oldMid[r].parentNode===oldEl)oldEl.removeChild(oldMid[r]);
+  }
+  for(var a=minLen;a<newMid.length;a++){
+    var added=document.importNode(newMid[a],true);
+    oldEl.insertBefore(added,anchor);
+    count+=highlightInsertedNode(added);
+  }
+  return count;
+}
+function captureInnerScrolls(){
+  var saved=[];
+  var all=document.querySelectorAll("*");
+  for(var i=0;i<all.length;i++){
+    var el=all[i];
+    if(el===document.documentElement||el===document.body)continue;
+    if(el.scrollTop>0||el.scrollLeft>0){
+      var sel=cssSel(el);
+      if(sel)saved.push({sel:sel,top:el.scrollTop,left:el.scrollLeft});
+    }
+  }
+  return saved;
+}
+function restoreInnerScrolls(saved){
+  for(var i=0;i<saved.length;i++){
+    try{var el=document.querySelector(saved[i].sel);if(el){el.scrollTop=saved[i].top;el.scrollLeft=saved[i].left;}}catch(e){}
+  }
+}
+function applyFallbackHighlight(selector,texts){
+  var count=0;
+  if(texts&&texts.length&&document.body){
+    var walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,null),nodes=[],n;
+    while((n=walker.nextNode())){
+      var pe=n.parentElement;
+      if(pe&&SKIP_HIGHLIGHT_TAGS[pe.tagName])continue;
+      nodes.push(n);
+    }
+    for(var t=0;t<texts.length;t++){
+      var needle=texts[t];
+      if(!needle)continue;
+      for(var k=0;k<nodes.length;k++){
+        var val=nodes[k].nodeValue||"",idx=val.indexOf(needle);
+        if(idx>=0){count+=wrapTextNode(nodes[k],[[idx,idx+needle.length]]);break;}
+      }
+    }
+  }
+  if(!count&&selector){
+    try{var target=document.querySelector(selector);if(target&&target!==document.body&&target!==document.documentElement){target.setAttribute("data-strut-live-edit-highlight","element");count=1;}}catch(e){}
+  }
+  return count;
+}
+function applyInPlaceUpdate(html,edit){
+  ensureStyle();
+  clearHover();
+  var sx=window.scrollX||document.documentElement.scrollLeft||0;
+  var sy=window.scrollY||document.documentElement.scrollTop||0;
+  var innerScrolls=captureInnerScrolls();
+  var newDoc=new DOMParser().parseFromString(html,"text/html");
+  var oldScripts=nonBridgeScripts(document),newScripts=nonBridgeScripts(newDoc);
+  var scriptsChanged=oldScripts.length!==newScripts.length;
+  if(!scriptsChanged){for(var i=0;i<oldScripts.length;i++){if(oldScripts[i]!==newScripts[i]){scriptsChanged=true;break;}}}
+  if(scriptsChanged){
+    parent.postMessage({type:UPDATED,editId:edit&&edit.editId,highlightedCount:0,scrollX:sx,scrollY:sy,needsReload:true},"*");
+    return;
+  }
+  clearHighlights();
+  syncHeadStyles(newDoc);
+  var count=0;
+  if(document.body&&newDoc.body){
+    syncAttrs(document.body,newDoc.body);
+    count=patchChildren(document.body,newDoc.body);
+  }
+  if(!count&&edit&&edit.targetSelector){
+    count=applyFallbackHighlight(edit.targetSelector,null);
+  }
+  restoreInnerScrolls(innerScrolls);
+  window.scrollTo(sx,sy);
+  requestAnimationFrame(function(){restoreInnerScrolls(innerScrolls);window.scrollTo(sx,sy);});
+  parent.postMessage({type:UPDATED,editId:edit&&edit.editId,highlightedCount:count,scrollX:sx,scrollY:sy},"*");
+}
 function sendTextSelection(){
   if(!textEnabled||pickObject)return;
   var sel=window.getSelection();
@@ -197,9 +486,13 @@ function sendTextSelection(){
 }
 window.addEventListener("message",function(e){
   var d=e.data;
-  if(e.source!==parent||!d||d.type!==MODE)return;
-  if(typeof d.textEnabled==="boolean")textEnabled=d.textEnabled;
-  if(typeof d.pickObject==="boolean")setPickMode(d.pickObject);
+  if(e.source!==parent||!d)return;
+  if(d.type===MODE){
+    if(typeof d.textEnabled==="boolean")textEnabled=d.textEnabled;
+    if(typeof d.pickObject==="boolean")setPickMode(d.pickObject);
+  }else if(d.type===UPDATE&&typeof d.html==="string"){
+    applyInPlaceUpdate(d.html,d.edit||null);
+  }
 });
 document.addEventListener("mouseup",function(){if(!pickObject)setTimeout(sendTextSelection,0);});
 document.addEventListener("touchend",function(){if(!pickObject)setTimeout(sendTextSelection,50);});
@@ -220,6 +513,20 @@ document.addEventListener("click",function(e){
   var r=t.getBoundingClientRect();
   parent.postMessage({type:SELECT,targetKind:"element",quote:quoteForEl(t),selector:cssSel(t),tagName:t.tagName.toLowerCase(),rect:{top:r.top,left:r.left,width:r.width,height:r.height}},"*");
 },true);
+function applyInitialState(){
+  if(INIT_HIGHLIGHT){
+    ensureStyle();
+    applyFallbackHighlight(INIT_HIGHLIGHT.selector,INIT_HIGHLIGHT.texts);
+  }
+  if(INIT_SCROLL){
+    window.scrollTo(INIT_SCROLL.x||0,INIT_SCROLL.y||0);
+    requestAnimationFrame(function(){window.scrollTo(INIT_SCROLL.x||0,INIT_SCROLL.y||0);});
+  }
+}
+if(INIT_SCROLL||INIT_HIGHLIGHT){
+  if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",applyInitialState);
+  else applyInitialState();
+}
 if(pickObject)setPickMode(true);
 })();`;
 }
@@ -233,7 +540,7 @@ function escapeAttr(s: string): string {
 export function injectLiveEditBridge(
   html: string,
   baseHref?: string,
-  initial: { textEnabled?: boolean; pickObject?: boolean } = {},
+  initial: LiveEditBridgeInit = {},
 ): string {
   let out = html;
   if (baseHref && !/<base[\s>]/i.test(out)) {
@@ -246,7 +553,7 @@ export function injectLiveEditBridge(
       out = baseTag + out;
     }
   }
-  const scriptTag = `<script>${liveEditBridgeScriptSource(initial).replace(/<\/script/gi, "<\\/script")}</script>`;
+  const scriptTag = `<script data-strut-live-edit-bridge="1">${liveEditBridgeScriptSource(initial).replace(/<\/script/gi, "<\\/script")}</script>`;
   const bodyEnd = out.toLowerCase().lastIndexOf("</body>");
   return bodyEnd === -1 ? out + scriptTag : out.slice(0, bodyEnd) + scriptTag + out.slice(bodyEnd);
 }
@@ -375,4 +682,311 @@ export function newlyAppliedArtifactEdits<T extends ArtifactEditStatusLike>(
   return next
     .filter((e) => e.status === "applied" && (!prevApplied.has(e.editId) || prevApplied.get(e.editId) !== e.appliedAt))
     .sort((a, b) => a.seq - b.seq);
+}
+
+// ── Text & DOM diff helpers for highlighting applied edits ─────────────────
+
+interface TokenSpan {
+  v: string;
+  s: number;
+  e: number;
+}
+
+function tokenizeWords(s: string): TokenSpan[] {
+  const toks: TokenSpan[] = [];
+  const re = /\S+|\s+/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(s)) !== null) {
+    toks.push({ v: m[0], s: m.index, e: m.index + m[0].length });
+  }
+  return toks;
+}
+
+function trimWhitespaceRange(s: string, start: number, end: number): TextRange | null {
+  let a = Math.max(0, start);
+  let b = Math.min(s.length, end);
+  while (a < b && /\s/.test(s[a]!)) a++;
+  while (b > a && /\s/.test(s[b - 1]!)) b--;
+  return b > a ? [a, b] : null;
+}
+
+function diffSingleLine(prev: string, next: string, offset = 0): TextRange[] {
+  if (!next || prev === next) return [];
+  if (!prev) {
+    const r = trimWhitespaceRange(next, 0, next.length);
+    return r ? [[r[0] + offset, r[1] + offset]] : [];
+  }
+  const a = tokenizeWords(prev);
+  const b = tokenizeWords(next);
+  let p = 0;
+  while (p < a.length && p < b.length && a[p]!.v === b[p]!.v) p++;
+  let sa = a.length - 1;
+  let sb = b.length - 1;
+  while (sa >= p && sb >= p && a[sa]!.v === b[sb]!.v) {
+    sa--;
+    sb--;
+  }
+  if (sb < p) return [];
+  const r = trimWhitespaceRange(next, b[p]!.s, b[sb]!.e);
+  return r ? [[r[0] + offset, r[1] + offset]] : [];
+}
+
+interface LineSpan {
+  text: string;
+  offset: number;
+}
+
+function splitLinesWithOffsets(s: string): LineSpan[] {
+  const out: LineSpan[] = [];
+  let start = 0;
+  for (let i = 0; i <= s.length; i++) {
+    if (i === s.length || s[i] === "\n") {
+      out.push({ text: s.slice(start, i), offset: start });
+      start = i + 1;
+    }
+  }
+  return out;
+}
+
+function lcsEqualPairs(a: readonly string[], b: readonly string[]): Array<[number, number]> {
+  const m = a.length;
+  const n = b.length;
+  const dp: Uint16Array[] = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+  for (let i = m - 1; i >= 0; i--) {
+    const row = dp[i]!;
+    const below = dp[i + 1]!;
+    for (let j = n - 1; j >= 0; j--) {
+      row[j] = a[i] === b[j] ? below[j + 1]! + 1 : Math.max(below[j]!, row[j + 1]!);
+    }
+  }
+  const pairs: Array<[number, number]> = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      pairs.push([i, j]);
+      i++;
+      j++;
+    } else if (dp[i + 1]![j]! >= dp[i]![j + 1]!) {
+      i++;
+    } else {
+      j++;
+    }
+  }
+  return pairs;
+}
+
+/**
+ * Compute sorted, non-overlapping `[start, end]` character ranges in `next`
+ * covering text that was added or modified relative to `prev`.
+ */
+export function diffChangedRanges(prev: string, next: string): TextRange[] {
+  if (!next || prev === next) return [];
+  if (!prev) {
+    const r = trimWhitespaceRange(next, 0, next.length);
+    return r ? [r] : [];
+  }
+  if (!prev.includes("\n") && !next.includes("\n")) {
+    return diffSingleLine(prev, next, 0);
+  }
+  const oldLines = splitLinesWithOffsets(prev);
+  const newLines = splitLinesWithOffsets(next);
+
+  let p = 0;
+  while (p < oldLines.length && p < newLines.length && oldLines[p]!.text === newLines[p]!.text) p++;
+  let oa = oldLines.length - 1;
+  let na = newLines.length - 1;
+  while (oa >= p && na >= p && oldLines[oa]!.text === newLines[na]!.text) {
+    oa--;
+    na--;
+  }
+  if (na < p) return [];
+
+  const oldMid = oldLines.slice(p, oa + 1);
+  const newMid = newLines.slice(p, na + 1);
+  const ranges: TextRange[] = [];
+
+  const diffSegment = (oSlice: LineSpan[], nSlice: LineSpan[]) => {
+    const minLen = Math.min(oSlice.length, nSlice.length);
+    for (let i = 0; i < minLen; i++) {
+      ranges.push(...diffSingleLine(oSlice[i]!.text, nSlice[i]!.text, nSlice[i]!.offset));
+    }
+    for (let j = minLen; j < nSlice.length; j++) {
+      const r = trimWhitespaceRange(nSlice[j]!.text, 0, nSlice[j]!.text.length);
+      if (r) ranges.push([r[0] + nSlice[j]!.offset, r[1] + nSlice[j]!.offset]);
+    }
+  };
+
+  if (oldMid.length === 0) {
+    diffSegment([], newMid);
+  } else if (oldMid.length === newMid.length) {
+    diffSegment(oldMid, newMid);
+  } else if (oldMid.length * newMid.length <= 4000) {
+    const anchors = lcsEqualPairs(
+      oldMid.map((l) => l.text),
+      newMid.map((l) => l.text),
+    );
+    let oi = 0;
+    let ni = 0;
+    for (const [ai, aj] of anchors) {
+      diffSegment(oldMid.slice(oi, ai), newMid.slice(ni, aj));
+      oi = ai + 1;
+      ni = aj + 1;
+    }
+    diffSegment(oldMid.slice(oi), newMid.slice(ni));
+  } else {
+    diffSegment(oldMid, newMid);
+  }
+
+  return ranges;
+}
+
+/**
+ * Compare rendered text node strings before and after an update, returning a
+ * map of `nextIndex -> TextRange[]` for text nodes that were added or modified.
+ */
+export function diffTextNodeLists(
+  prevTexts: readonly string[],
+  nextTexts: readonly string[],
+): Map<number, TextRange[]> {
+  const out = new Map<number, TextRange[]>();
+  if (nextTexts.length === 0) return out;
+  let p = 0;
+  while (p < prevTexts.length && p < nextTexts.length && prevTexts[p] === nextTexts[p]) p++;
+  let pa = prevTexts.length - 1;
+  let na = nextTexts.length - 1;
+  while (pa >= p && na >= p && prevTexts[pa] === nextTexts[na]) {
+    pa--;
+    na--;
+  }
+  if (na < p) return out;
+
+  const oldMid = prevTexts.slice(p, pa + 1);
+  const newMid = nextTexts.slice(p, na + 1);
+
+  const recordSlice = (oStart: number, oEnd: number, nStart: number, nEnd: number) => {
+    const oLen = oEnd - oStart;
+    const nLen = nEnd - nStart;
+    const minLen = Math.min(oLen, nLen);
+    for (let i = 0; i < minLen; i++) {
+      const ranges = diffChangedRanges(oldMid[oStart + i]!, newMid[nStart + i]!);
+      if (ranges.length > 0) out.set(p + nStart + i, ranges);
+    }
+    for (let j = minLen; j < nLen; j++) {
+      const s = newMid[nStart + j]!;
+      const r = trimWhitespaceRange(s, 0, s.length);
+      if (r) out.set(p + nStart + j, [r]);
+    }
+  };
+
+  if (oldMid.length === 0 || oldMid.length === newMid.length || oldMid.length * newMid.length > 4000) {
+    recordSlice(0, oldMid.length, 0, newMid.length);
+  } else {
+    const anchors = lcsEqualPairs(oldMid, newMid);
+    let oi = 0;
+    let ni = 0;
+    for (const [ai, aj] of anchors) {
+      recordSlice(oi, ai, ni, aj);
+      oi = ai + 1;
+      ni = aj + 1;
+    }
+    recordSlice(oi, oldMid.length, ni, newMid.length);
+  }
+  return out;
+}
+
+/** Extract short changed text snippets between two strings (used for script-reload fallback highlights). */
+export function extractChangedTextSnippets(prev: string, next: string, maxSnippets = 6): string[] {
+  const ranges = diffChangedRanges(prev, next);
+  const snippets: string[] = [];
+  for (const [start, end] of ranges) {
+    const piece = next.slice(start, end).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    if (piece.length >= 2) {
+      snippets.push(piece.slice(0, 120));
+      if (snippets.length >= maxSnippets) break;
+    }
+  }
+  return snippets;
+}
+
+const SKIP_DOC_HIGHLIGHT_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEXTAREA", "SVG"]);
+
+/** Collect visible text node values inside `root` in document order. */
+export function collectDomTextNodes(root: Element): string[] {
+  const out: string[] = [];
+  const doc = root.ownerDocument;
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+  let node: Node | null;
+  while ((node = walker.nextNode())) {
+    const pe = node.parentElement;
+    if (pe && SKIP_DOC_HIGHLIGHT_TAGS.has(pe.tagName)) continue;
+    out.push(node.nodeValue ?? "");
+  }
+  return out;
+}
+
+/**
+ * Wrap text nodes in `root` that changed relative to `prevTexts` with
+ * `<mark class="artifact-live-highlight" data-live-edit-highlight="1">`.
+ * Falls back to marking `fallbackSelector` as an updated element when no text
+ * diff is present. Returns the number of highlights applied.
+ */
+export function applyDomTextHighlights(
+  root: Element,
+  prevTexts: readonly string[],
+  fallbackSelector?: string,
+): number {
+  const doc = root.ownerDocument;
+  const textNodes: Text[] = [];
+  const nextTexts: string[] = [];
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+  let node: Node | null;
+  while ((node = walker.nextNode())) {
+    const pe = node.parentElement;
+    if (pe && SKIP_DOC_HIGHLIGHT_TAGS.has(pe.tagName)) continue;
+    textNodes.push(node as Text);
+    nextTexts.push(node.nodeValue ?? "");
+  }
+
+  const diffMap = diffTextNodeLists(prevTexts, nextTexts);
+  let count = 0;
+  for (const [idx, ranges] of diffMap.entries()) {
+    const tn = textNodes[idx];
+    if (!tn || !tn.parentNode) continue;
+    const s = tn.nodeValue ?? "";
+    let pos = 0;
+    const frag = doc.createDocumentFragment();
+    let wrapped = 0;
+    for (const [rs, re] of ranges) {
+      const a = Math.max(pos, rs);
+      const b = Math.min(s.length, re);
+      if (b <= a) continue;
+      if (a > pos) frag.appendChild(doc.createTextNode(s.slice(pos, a)));
+      const mark = doc.createElement("mark");
+      mark.className = "artifact-live-highlight";
+      mark.setAttribute("data-live-edit-highlight", "1");
+      mark.textContent = s.slice(a, b);
+      frag.appendChild(mark);
+      pos = b;
+      wrapped++;
+    }
+    if (wrapped > 0) {
+      if (pos < s.length) frag.appendChild(doc.createTextNode(s.slice(pos)));
+      tn.parentNode.replaceChild(frag, tn);
+      count += wrapped;
+    }
+  }
+
+  if (count === 0 && fallbackSelector) {
+    try {
+      const target = root.querySelector(fallbackSelector);
+      if (target && target !== root) {
+        target.setAttribute("data-live-edit-highlight", "element");
+        count = 1;
+      }
+    } catch {
+      // Ignore invalid selectors from legacy edits.
+    }
+  }
+  return count;
 }

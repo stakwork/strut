@@ -979,6 +979,28 @@ body.is-resizing-rows * {
   outline-offset: 2px;
   border-radius: 3px;
 }
+mark.artifact-live-highlight,
+.artifact-doc-stage mark[data-live-edit-highlight] {
+  background: color-mix(in srgb, #facc15 36%, transparent);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  box-shadow: 0 0 0 1px color-mix(in srgb, #ca8a04 45%, transparent);
+  animation: artifact-live-highlight-pulse 1.4s ease-out 1;
+}
+.artifact-doc-stage [data-live-edit-highlight="element"] {
+  outline: 2px solid color-mix(in srgb, #ca8a04 85%, transparent);
+  outline-offset: 2px;
+  background: color-mix(in srgb, #facc15 14%, transparent);
+  border-radius: 4px;
+  animation: artifact-live-highlight-pulse 1.4s ease-out 1;
+}
+@keyframes artifact-live-highlight-pulse {
+  0% { background: color-mix(in srgb, #facc15 70%, transparent); }
+  100% { background: color-mix(in srgb, #facc15 36%, transparent); }
+}
 
 /* Inline comment popover anchored beside the selection */
 .artifact-comment-popover {

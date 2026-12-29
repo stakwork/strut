@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import type { JSX } from "preact";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { createPortal } from "preact/compat";
 import {
   API_BASE,
@@ -31,20 +32,28 @@ import {
   ReloadIcon,
 } from "../icons";
 import {
+  applyDomTextHighlights,
+  collectDomTextNodes,
   computePopoverPosition,
   describeSelection,
+  diffChangedRanges,
+  extractChangedTextSnippets,
   formatEditTime,
   hasActiveArtifactEdits,
   injectLiveEditBridge,
   jobArtifactOf,
   LIVE_EDIT_MODE_MESSAGE,
+  LIVE_EDIT_UPDATE_MESSAGE,
   newlyAppliedArtifactEdits,
   parseLiveEditSelectMessage,
+  parseLiveEditUpdatedMessage,
   parsePdfPage,
   selectorForElement,
   supportsLiveEdit,
+  type LiveEditAppliedHint,
   type LiveEditRect,
   type LiveEditSelection,
+  type TextRange,
 } from "../live-edit";
 import { useFileBlob, useFileScope } from "../use-artifact-url";
 import { Markdown, type MarkdownLink } from "./Markdown";
@@ -162,6 +171,40 @@ export function ArtifactViewer(props: {
   const prevEditsRef = useRef<ArtifactEditRecord[]>([]);
   const editsLoadedRef = useRef(false);
 
+  // In-place live refresh state (avoids tearing down HTML iframes or losing scroll).
+  const [iframeSrcDoc, setIframeSrcDoc] = useState<string>("");
+  const [iframeHardKey, setIframeHardKey] = useState(0);
+  const [mdVersion, setMdVersion] = useState(0);
+  const [plainHighlightRanges, setPlainHighlightRanges] = useState<TextRange[]>([]);
+
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  const kindRef = useRef(kind);
+  kindRef.current = kind;
+  const fileRef = useRef(file);
+  fileRef.current = file;
+  const textRef = useRef<string | null>(text);
+  textRef.current = text;
+  const liveEditEnabledRef = useRef(liveEditEnabled);
+  liveEditEnabledRef.current = liveEditEnabled;
+  const pickObjectRef = useRef(pickObject);
+  pickObjectRef.current = pickObject;
+  const iframeLoadedRef = useRef(false);
+  const pendingIframeUpdateRef = useRef<{ html: string; prevHtml: string; edit: LiveEditAppliedHint } | null>(null);
+  const pendingScriptFallbackRef = useRef<{ html: string; prevHtml: string; edit: LiveEditAppliedHint } | null>(null);
+  const pendingDocHighlightRef = useRef<{
+    prevTexts: string[];
+    scrollTop: number;
+    scrollLeft: number;
+    selector?: string;
+  } | null>(null);
+  const pendingPlainScrollRef = useRef<{ scrollTop: number; scrollLeft: number } | null>(null);
+  const pendingPdfScrollRef = useRef<{ scrollTop: number; scrollLeft: number } | null>(null);
+
   const clearDocHover = () => {
     if (docHoveredRef.current) {
       docHoveredRef.current.removeAttribute("data-live-edit-hover");
@@ -169,12 +212,36 @@ export function ArtifactViewer(props: {
     }
   };
 
-  // Reset transient selection / pick state when navigating to a different artifact.
+  // HTML iframe bridge: inject `<base href>` + postMessage script for `srcdoc`
+  // while preserving `sandbox="allow-scripts"`.
+  const htmlBaseHref = useMemo(() => {
+    if (!liveEditCapable || kind !== "html" || typeof location === "undefined") return undefined;
+    const dir = file.slice(0, file.lastIndexOf("/") + 1);
+    try {
+      return new URL(`${API_BASE}${dir}`, location.origin).href;
+    } catch {
+      return undefined;
+    }
+  }, [liveEditCapable, kind, file]);
+  const htmlBaseHrefRef = useRef(htmlBaseHref);
+  htmlBaseHrefRef.current = htmlBaseHref;
+
+  // Reset transient selection / pick / highlight state when navigating to a different artifact.
   useEffect(() => {
     setPickObject(false);
     setSelection(null);
     setCommentText("");
     setSubmitError("");
+    setIframeSrcDoc("");
+    setIframeHardKey(0);
+    setMdVersion(0);
+    setPlainHighlightRanges([]);
+    iframeLoadedRef.current = false;
+    pendingIframeUpdateRef.current = null;
+    pendingScriptFallbackRef.current = null;
+    pendingDocHighlightRef.current = null;
+    pendingPlainScrollRef.current = null;
+    pendingPdfScrollRef.current = null;
     prevEditsRef.current = [];
     editsLoadedRef.current = false;
     clearDocHover();
@@ -204,9 +271,89 @@ export function ArtifactViewer(props: {
     return () => clearTimeout(t);
   }, [savedNotice]);
 
+  // Apply newly completed edits in place without reloading the whole page or
+  // losing the user's scroll position, highlighting what changed.
+  const applyLiveEditRefresh = (applied: readonly ArtifactEditRecord[]) => {
+    const curFile = fileRef.current;
+    const curKind = kindRef.current;
+    const latest = applied[applied.length - 1]!;
+    const editHint: LiveEditAppliedHint = {
+      editId: latest.editId,
+      seq: latest.seq,
+      targetKind: latest.targetKind,
+      ...(latest.targetQuote ? { targetQuote: latest.targetQuote } : {}),
+      ...(latest.targetSelector ? { targetSelector: latest.targetSelector } : {}),
+    };
+    const notice =
+      applied.length === 1
+        ? `Updated (#${latest.seq})`
+        : `Updated (${applied.length} edits applied)`;
+
+    if (curKind === "pdf") {
+      if (bodyRef.current) {
+        pendingPdfScrollRef.current = {
+          scrollTop: bodyRef.current.scrollTop,
+          scrollLeft: bodyRef.current.scrollLeft,
+        };
+      }
+      setReload((n) => n + 1);
+      setSavedNotice(notice);
+      return;
+    }
+
+    if (curKind !== "html" && curKind !== "markdown" && curKind !== "text") {
+      setReload((n) => n + 1);
+      setSavedNotice(notice);
+      return;
+    }
+
+    fetchArtifactText(curFile, { cache: "no-store" }).then(
+      (nextText) => {
+        if (!mountedRef.current || fileRef.current !== curFile) return;
+        const prevText = textRef.current ?? "";
+        textRef.current = nextText;
+
+        if (curKind === "html") {
+          setText(nextText);
+          const win = htmlFrameRef.current?.contentWindow;
+          if (win && iframeLoadedRef.current) {
+            pendingScriptFallbackRef.current = { html: nextText, prevHtml: prevText, edit: editHint };
+            win.postMessage({ type: LIVE_EDIT_UPDATE_MESSAGE, html: nextText, edit: editHint }, "*");
+          } else {
+            pendingIframeUpdateRef.current = { html: nextText, prevHtml: prevText, edit: editHint };
+          }
+        } else if (curKind === "markdown") {
+          const prevTexts = docStageRef.current ? collectDomTextNodes(docStageRef.current) : [];
+          pendingDocHighlightRef.current = {
+            prevTexts,
+            scrollTop: bodyRef.current?.scrollTop ?? 0,
+            scrollLeft: bodyRef.current?.scrollLeft ?? 0,
+            ...(editHint.targetSelector ? { selector: editHint.targetSelector } : {}),
+          };
+          setText(nextText);
+          setMdVersion((v) => v + 1);
+        } else if (curKind === "text") {
+          pendingPlainScrollRef.current = {
+            scrollTop: bodyRef.current?.scrollTop ?? 0,
+            scrollLeft: bodyRef.current?.scrollLeft ?? 0,
+          };
+          setPlainHighlightRanges(diffChangedRanges(prevText, nextText));
+          setText(nextText);
+        }
+        setSavedNotice(notice);
+      },
+      () => {
+        if (!mountedRef.current || fileRef.current !== curFile) return;
+        // Fall back to standard reload if direct text fetch failed.
+        setReload((n) => n + 1);
+        setSavedNotice(notice);
+      },
+    );
+  };
+
   // Load chronological edit history for this local job artifact. When polling
   // (`quiet: true`), detect edits that newly transitioned to `applied` and
-  // trigger an automatic artifact reload (HTML, Markdown/text, and PDF).
+  // update the artifact in place with scroll retention and change highlighting.
   const refreshEdits = (
     jobId: string,
     relPath: string,
@@ -223,13 +370,7 @@ export function ArtifactViewer(props: {
         if (editsLoadedRef.current) {
           const applied = newlyAppliedArtifactEdits(prevEditsRef.current, sorted);
           if (applied.length > 0) {
-            setReload((n) => n + 1);
-            if (kind === "html" || kind === "pdf") setFrameLoading(true);
-            setSavedNotice(
-              applied.length === 1
-                ? `Updated (#${applied[0]!.seq})`
-                : `Updated (${applied.length} edits applied)`,
-            );
+            applyLiveEditRefresh(applied);
           }
         }
         prevEditsRef.current = sorted;
@@ -269,18 +410,36 @@ export function ArtifactViewer(props: {
   const hasActiveEdits = hasActiveArtifactEdits(edits);
 
   // Poll edit history while edits are pending or in progress so History updates
-  // live and the artifact automatically reloads as each edit reaches `applied`.
+  // live and the artifact updates in place as each edit reaches `applied`.
   useEffect(() => {
     if (!liveEditCapable || !jobArt || !hasActiveEdits) return;
     let off = false;
     const id = setInterval(() => {
       if (!off) refreshEdits(jobArt.jobId, jobArt.relPath, { cancelled: () => off, quiet: true });
-    }, 2000);
+    }, 1500);
     return () => {
       off = true;
       clearInterval(id);
     };
   }, [liveEditCapable, jobArt?.jobId, jobArt?.relPath, hasActiveEdits]);
+
+  // Also check quietly when the window regains focus so edits applied from
+  // another tab or side panel update the artifact in place right away.
+  useEffect(() => {
+    if (!liveEditCapable || !jobArt) return;
+    let off = false;
+    const onWake = () => {
+      if (off || (typeof document !== "undefined" && document.visibilityState === "hidden")) return;
+      refreshEdits(jobArt.jobId, jobArt.relPath, { cancelled: () => off, quiet: true });
+    };
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
+    return () => {
+      off = true;
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
+    };
+  }, [liveEditCapable, jobArt?.jobId, jobArt?.relPath]);
 
   // Convert a viewport-relative rect to coordinates inside `bodyRef` (including scroll).
   const toBodyRect = (viewportRect: LiveEditRect): LiveEditRect => {
@@ -303,27 +462,10 @@ export function ArtifactViewer(props: {
     if (sel.targetKind === "element") setPickObject(false);
   };
 
-  // HTML iframe bridge: inject `<base href>` + postMessage script for `srcdoc`
-  // while preserving `sandbox="allow-scripts"`.
-  const htmlBaseHref = useMemo(() => {
-    if (!liveEditCapable || kind !== "html" || typeof location === "undefined") return undefined;
-    const dir = file.slice(0, file.lastIndexOf("/") + 1);
-    try {
-      return new URL(`${API_BASE}${dir}`, location.origin).href;
-    } catch {
-      return undefined;
-    }
-  }, [liveEditCapable, kind, file]);
-
-  const bridgedHtml = useMemo(() => {
-    if (!liveEditCapable || kind !== "html" || text == null) return "";
-    return injectLiveEditBridge(text, htmlBaseHref, { textEnabled: true, pickObject: false });
-  }, [liveEditCapable, kind, text, htmlBaseHref]);
-
   const syncIframeMode = () => {
     const win = htmlFrameRef.current?.contentWindow;
     if (!win) return;
-    win.postMessage({ type: LIVE_EDIT_MODE_MESSAGE, textEnabled: liveEditEnabled, pickObject }, "*");
+    win.postMessage({ type: LIVE_EDIT_MODE_MESSAGE, textEnabled: liveEditEnabledRef.current, pickObject: pickObjectRef.current }, "*");
   };
 
   useEffect(() => {
@@ -336,6 +478,29 @@ export function ArtifactViewer(props: {
     const onMessage = (e: MessageEvent) => {
       const frame = htmlFrameRef.current;
       if (!frame || e.source !== frame.contentWindow) return;
+      const updated = parseLiveEditUpdatedMessage(e.data);
+      if (updated) {
+        const pending = pendingScriptFallbackRef.current;
+        pendingScriptFallbackRef.current = null;
+        if (updated.needsReload && pending) {
+          // A <script> changed: fall back to a srcdoc reload that restores scroll & highlights.
+          const snippets = extractChangedTextSnippets(pending.prevHtml, pending.html);
+          iframeLoadedRef.current = false;
+          setIframeSrcDoc(
+            injectLiveEditBridge(pending.html, htmlBaseHrefRef.current, {
+              textEnabled: liveEditEnabledRef.current,
+              pickObject: pickObjectRef.current,
+              initialScroll: { x: updated.scrollX, y: updated.scrollY },
+              initialHighlight: {
+                ...(pending.edit.targetSelector ? { selector: pending.edit.targetSelector } : {}),
+                ...(snippets.length > 0 ? { texts: snippets } : {}),
+              },
+            }),
+          );
+          setIframeHardKey((k) => k + 1);
+        }
+        return;
+      }
       const parsed = parseLiveEditSelectMessage(e.data);
       if (!parsed) return;
       const fr = frame.getBoundingClientRect();
@@ -352,6 +517,43 @@ export function ArtifactViewer(props: {
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, [liveEditCapable, kind]);
+
+  // Apply post-commit highlights and restore scroll for Markdown updates.
+  useLayoutEffect(() => {
+    const pending = pendingDocHighlightRef.current;
+    if (!pending) return;
+    pendingDocHighlightRef.current = null;
+    if (docStageRef.current) {
+      applyDomTextHighlights(docStageRef.current, pending.prevTexts, pending.selector);
+    }
+    if (bodyRef.current) {
+      bodyRef.current.scrollTop = pending.scrollTop;
+      bodyRef.current.scrollLeft = pending.scrollLeft;
+    }
+    requestAnimationFrame(() => {
+      if (bodyRef.current) {
+        bodyRef.current.scrollTop = pending.scrollTop;
+        bodyRef.current.scrollLeft = pending.scrollLeft;
+      }
+    });
+  }, [mdVersion]);
+
+  // Restore scroll position after plain-text in-place updates.
+  useLayoutEffect(() => {
+    const pending = pendingPlainScrollRef.current;
+    if (!pending) return;
+    pendingPlainScrollRef.current = null;
+    if (bodyRef.current) {
+      bodyRef.current.scrollTop = pending.scrollTop;
+      bodyRef.current.scrollLeft = pending.scrollLeft;
+    }
+    requestAnimationFrame(() => {
+      if (bodyRef.current) {
+        bodyRef.current.scrollTop = pending.scrollTop;
+        bodyRef.current.scrollLeft = pending.scrollLeft;
+      }
+    });
+  }, [text, plainHighlightRanges]);
 
   // Markdown & plain-text selection + object picking.
   const pickableDocTarget = (node: EventTarget | null): Element | null => {
@@ -548,11 +750,25 @@ export function ArtifactViewer(props: {
     setError("");
     setTextLoading(true);
     fetchArtifactText(file, reload > 0 ? { cache: "no-store" } : undefined).then(
-      (t) => { if (!cancelled) { setText(t); setTextLoading(false); } },
+      (t) => {
+        if (cancelled) return;
+        textRef.current = t;
+        setText(t);
+        if (liveEditCapable && kind === "html") {
+          iframeLoadedRef.current = false;
+          setIframeSrcDoc(
+            injectLiveEditBridge(t, htmlBaseHrefRef.current, {
+              textEnabled: liveEditEnabledRef.current,
+              pickObject: pickObjectRef.current,
+            }),
+          );
+        }
+        setTextLoading(false);
+      },
       (e) => { if (!cancelled) { setError(e instanceof Error ? e.message : String(e)); setTextLoading(false); } },
     );
     return () => { cancelled = true; };
-  }, [file, wantsText, reload]);
+  }, [file, wantsText, reload, liveEditCapable, kind]);
 
   const go = (to: string) => { setTrail((t) => [...t, path]); setPath(to); setReload(0); };
   const back = () => {
@@ -577,6 +793,35 @@ export function ArtifactViewer(props: {
     };
   };
 
+  // Memoize rendered Markdown so UI state changes (popover, history, pick mode)
+  // do not re-render the subtree and clear active live-edit `<mark>` highlights.
+  const markdownContent = useMemo(
+    () => (kind === "markdown" && text != null ? <Markdown key={mdVersion} source={text} resolveLink={resolveLink} /> : null),
+    [kind, mdVersion, text, path, token, reload, files, peer],
+  );
+
+  const plainTextContent = useMemo(() => {
+    if (kind !== "text" || text == null) return null;
+    if (plainHighlightRanges.length === 0) return text;
+    const parts: (string | JSX.Element)[] = [];
+    let pos = 0;
+    for (let i = 0; i < plainHighlightRanges.length; i++) {
+      const [s, e] = plainHighlightRanges[i]!;
+      const a = Math.max(pos, s);
+      const b = Math.min(text.length, e);
+      if (b <= a) continue;
+      if (a > pos) parts.push(text.slice(pos, a));
+      parts.push(
+        <mark key={i} class="artifact-live-highlight" data-live-edit-highlight="1">
+          {text.slice(a, b)}
+        </mark>,
+      );
+      pos = b;
+    }
+    if (pos < text.length) parts.push(text.slice(pos));
+    return parts;
+  }, [kind, text, plainHighlightRanges]);
+
   const body = () => {
     if (hosted) return <AppHost app={hosted} reload={reload} {...(props.onNavigate ? { onNavigate: props.onNavigate } : {})} />;
     if (error || blob.error) return <div class="artifact-status tone-error">{error || blob.error}</div>;
@@ -591,7 +836,7 @@ export function ArtifactViewer(props: {
           onMouseLeave={clearDocHover}
           onClick={onDocClick}
         >
-          <Markdown source={text ?? ""} resolveLink={resolveLink} />
+          {markdownContent}
         </div>
       );
       case "text": return (
@@ -603,7 +848,7 @@ export function ArtifactViewer(props: {
           onMouseLeave={clearDocHover}
           onClick={onDocClick}
         >
-          <pre class="artifact-text">{text}</pre>
+          <pre class="artifact-text">{plainTextContent}</pre>
         </div>
       );
       case "image": return (
@@ -648,7 +893,21 @@ export function ArtifactViewer(props: {
             liveEditEnabled={liveEditEnabled}
             pickObject={pickObject}
             onSelect={(sel) => openSelection(sel)}
-            onReady={() => setFrameLoading(false)}
+            onReady={() => {
+              setFrameLoading(false);
+              const pending = pendingPdfScrollRef.current;
+              if (pending && bodyRef.current) {
+                pendingPdfScrollRef.current = null;
+                bodyRef.current.scrollTop = pending.scrollTop;
+                bodyRef.current.scrollLeft = pending.scrollLeft;
+                requestAnimationFrame(() => {
+                  if (bodyRef.current) {
+                    bodyRef.current.scrollTop = pending.scrollTop;
+                    bodyRef.current.scrollLeft = pending.scrollLeft;
+                  }
+                });
+              }
+            }}
           />
         )
         : <iframe key={reload} class="artifact-frame" src={viewUrl} title={path} onLoad={() => setFrameLoading(false)} />;
@@ -658,14 +917,24 @@ export function ArtifactViewer(props: {
         ? (
           <iframe
             ref={htmlFrameRef}
-            key={reload}
+            key={`${file}:${iframeHardKey}`}
             class="artifact-frame"
-            srcdoc={bridgedHtml}
+            srcdoc={iframeSrcDoc}
             title={path}
             sandbox="allow-scripts"
             onLoad={() => {
               setFrameLoading(false);
+              iframeLoadedRef.current = true;
               syncIframeMode();
+              const pending = pendingIframeUpdateRef.current;
+              if (pending && htmlFrameRef.current?.contentWindow) {
+                pendingIframeUpdateRef.current = null;
+                pendingScriptFallbackRef.current = pending;
+                htmlFrameRef.current.contentWindow.postMessage(
+                  { type: LIVE_EDIT_UPDATE_MESSAGE, html: pending.html, edit: pending.edit },
+                  "*",
+                );
+              }
             }}
           />
         )
