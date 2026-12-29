@@ -34,6 +34,10 @@ export interface StepDef<
 > {
   type: TType;
   description?: string;
+  /** A YAML example of the step in a workflow. A lookup of the step
+   *  (meta/get-step, the chat builder's get_step) returns it; a tool made
+   *  from the step does not carry it, so it costs nothing on every call. */
+  example?: string;
   /** What an agent sees only when its workspace graph is of that kind
    *  (`agent`'s tools): what only that backend has, kept out of the tools
    *  the other one's agents see. `ladybug` is more of the description;
@@ -1431,6 +1435,8 @@ export type StepCounts = Record<string, { success: number; error: number; lastAt
 export interface AnyStepDef {
   type: string;
   description?: string;
+  /** See `StepDef.example`. */
+  example?: string;
   /** Backend-only description, inputs and steps (see `StepDef.graphNotes`). */
   graphNotes?: GraphNotes;
   input: z.ZodTypeAny;

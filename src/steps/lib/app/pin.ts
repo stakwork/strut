@@ -5,11 +5,10 @@ import { requireApps } from "./_shared.js";
 export default defineStep({
   type: "app/pin",
   description:
-    "Pin a published APP as a TAB, or unpin it (`pinned: false`): a host that lists this server's apps (a portal's sidebar for this server) shows a pinned app as a tab of its own, at its live version. " +
-    "Pinning also HOLDS an app that follows latest at the version it shows (plans/app-releases.md): from then on a publish is a DRAFT until a person makes it live. Unpinning leaves what is live alone. " +
-    "The app's record, not a version: a later publish keeps the tab. Only when the person asks for it. Returns { name, pinned, live, release? } — `live` the live release's id or `latest`, `release` the one pinning made.",
+    "Pin a published app as a tab of its own in hosts that list this server's apps, or unpin it (`pinned: false`). " +
+    "Pinning also holds the app at the version it shows: later publishes are drafts until a person makes them live. Only when the person asks.",
   input: z.object({
-    name: z.string().describe("The app's name, as app/list gives it"),
+    name: z.string().describe("The app's name"),
     pinned: z.boolean().default(true).describe("false unpins it"),
   }),
   output: z.object({ name: z.string(), pinned: z.boolean(), live: z.string(), release: z.string().optional() }),

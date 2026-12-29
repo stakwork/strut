@@ -75,50 +75,28 @@ export default defineStep({
   type: "graph/get-ontology",
   effect: "read",
   description:
-    "Fetch the ontology of the knowledge graph: node types grouped by domain " +
-    "and the canonical list of valid `domains`. " +
-    "Call this once before graph_graph_search to discover valid values for both the `type` and `domains` parameters. " +
-    "Node types are grouped by domain key in `node_types[<domain>]`; types with no domain land in the `ungrouped` bucket. " +
-    "A type marked `untyped_search: false` is found only by a graph_graph_search that names it in `type` or its domain in `domains`. " +
-    "Pass `domains` to filter results (comma-separated, e.g. 'Strut,Entity'); omit to receive all domains. " +
-    "Relationship edges are omitted by default — graph_graph_neighbors returns edge types live as you traverse. " +
-    "Set `include_edges` to also get the full relationship map (source_type -> target_type triples). " +
-    "Set `include_attributes` to also get each node type's attribute schema (field names, types, required/optional status). " +
-    "WILDCARD EDGES: when include_edges is true, an edge entry whose source_type and/or target_type is \"*\" " +
-    "means that edge type applies to ANY node type on that side. \"*\" is intentionally absent from node_types — " +
-    "it is a backend sentinel, not a real type.",
+    "List the graph's node types, grouped by domain, and the valid `domains`: call it before graph_graph_search to learn valid `type` and `domains` values. " +
+    "With `include_edges`, an edge whose source_type or target_type is \"*\" applies to any node type on that side.",
   input: z.object({
     domains: z
       .string()
       .optional()
-      .describe(
-        "Comma-separated list of domains to filter results to (e.g. 'Strut,Entity'). " +
-        "Omit to receive node types from all domains. Matched case-insensitively.",
-      ),
+      .describe("Comma-separated domains to list, case-insensitive. Omit for all."),
     include_edges: z
       .boolean()
       .optional()
       .default(false)
-      .describe(
-        "Include the full list of relationship edges (source_type/edge_type/target_type triples). " +
-        "Off by default — the edge list is large and graph_graph_neighbors surfaces edge types live.",
-      ),
+      .describe("Also list edge types as source/edge/target triples (large; graph_graph_neighbors shows edges as you go)."),
     include_attributes: z
       .boolean()
       .optional()
       .default(false)
-      .describe(
-        "Include each node type's attribute schema maps (`attributes` and `inherited_attributes`). " +
-        "Off by default to keep the payload lean. A `?` prefix on a value type (e.g. '?string') means optional.",
-      ),
+      .describe("Also list each type's attributes; '?string' means optional."),
     include_raw: z
       .boolean()
       .optional()
       .default(false)
-      .describe(
-        "Include the unfiltered raw schema envelope as stored in the graph (core properties, Thing root, deleted schemas). " +
-        "Off by default to keep the payload lean.",
-      ),
+      .describe("Also include the raw stored schemas, deleted ones and the Thing root."),
   }),
   output: z.any(),
   async run(cfg, ctx) {

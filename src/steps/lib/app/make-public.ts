@@ -32,11 +32,9 @@ export default defineStep({
   effect: "write",
   approver: "admin",
   description:
-    "Ask an admin to put an app in this server's PUBLIC VIEW, where anyone with the link opens it and signed-in visitors (a worker app's workers, through Sphinx) use it. " +
-    "The call becomes a proposal an ADMIN approves on a card that shows the app and version, every workflow, read, step and Concept tree it brings into view with what each exposes, and who can sign in; " +
-    "strut adds it when they accept, held at that version, and tells you the result on a later turn. Ask once the app is published and ready (a worker app: once it draws its task types). " +
-    "Pass the version app/publish answered. Say in your reply that later publishes are drafts until someone makes them live. Put the reason in `rationale`, in the person's terms. " +
-    "Never changes the view on its own: a direct call is refused. When the person is not an admin, the call is refused (admin_required:) — tell them an admin makes an app public (Publish → Public view), and to ask one.",
+    "Ask an admin to put a published, ready app in this server's public view, where anyone with the link can open it: the call becomes a proposal on a card, and you hear the result on a later turn. " +
+    "Pass the version app/publish answered and the reason in `rationale`, in the person's terms, and tell them later publishes are drafts until someone makes them live. " +
+    "If they are not an admin it is refused (admin_required:): tell them to ask one.",
   input: makePublicInput,
   output: z.any(),
   async describe(cfg, ctx: StepContext<StrutCapabilities>) {

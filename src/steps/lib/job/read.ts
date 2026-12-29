@@ -17,14 +17,11 @@ import { onJobsServer, requireJobIndex } from "./_shared.js";
 export default defineStep({
   type: "job/read",
   description:
-    `Read ONE file of a job's directory (job/get lists its files, and each artifact's \`path\`). ` +
-    `A text file comes back as \`text\` — cut to maxChars (default ${JOB_READ_MAX_CHARS}) keeping its head and tail, \`truncated: true\` when cut. ` +
-    `An image (png, jpg, gif, webp) is SHOWN to you beside { kind: "image", mediaType, bytes }. ` +
-    `Other binary kinds (pdf, video, audio) are not read; the result names the link to open instead. Paths never leave the job's directory.`,
+    `Read one file of a job's directory, as job/get lists it. Text comes back cut to \`maxChars\` (head and tail kept); an image is shown to you; pdf, video and audio are not read (you get a link).`,
   input: z.object({
-    job: z.string().describe("The job id, from job/list."),
-    path: z.string().describe("Relative to the job's directory, as job/get lists it."),
-    maxChars: z.number().int().positive().optional().describe(`Cap on a text file's content (default ${JOB_READ_MAX_CHARS}).`),
+    job: z.string().describe("job id, from job/list"),
+    path: z.string().describe("relative to the job's directory"),
+    maxChars: z.number().int().positive().optional().describe(`text cap (default ${JOB_READ_MAX_CHARS})`),
   }),
   output: z.any(),
   async run(cfg, ctx) {

@@ -8,12 +8,12 @@ import type { PeersCapability } from "../../../peers.js";
 export const editsSchema = z
   .array(
     z.object({
-      old: z.string().min(1).describe("Text to replace — must match the current source exactly once (whitespace and indentation included)."),
-      new: z.string().describe("Replacement text (empty to delete)."),
+      old: z.string().min(1).describe("Text to replace; must match the current source exactly once, whitespace included."),
+      new: z.string().describe("Replacement (empty deletes)."),
     }),
   )
   .min(1)
-  .describe("Exact-string replacements applied in order to the ACTIVE version's source — for a small change to a big file, instead of resending it whole.");
+  .describe("Exact-string replacements, applied in order to the active version.");
 
 /** Cancelling or pausing the run this step is in (or one that launched it)
  *  would stop the caller itself: a paused turn waits for a resume no one
@@ -62,9 +62,7 @@ export function requireAuthoring(services: unknown): AuthoringCapability {
 export const peerField = z
   .string()
   .optional()
-  .describe(
-    "Read this on THAT server instead of here: a peer's id, as strut/list-peers gives it (@acme-web → acme-web). Only a read: nothing runs there.",
-  );
+  .describe("Read on this peer instead: its id from strut/list-peers (@acme-web → acme-web).");
 
 export function requirePeers(services: unknown): PeersCapability {
   const peers = (services as { peers?: PeersCapability } | undefined)?.peers;

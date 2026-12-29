@@ -3,19 +3,19 @@ import { defineStep } from "../../../core.js";
 import type { JobsCapability, JobUpdateInput } from "../../../jobs.js";
 
 const statusInput = z.object({
-  title: z.string().min(1).max(500).describe("The line, in the person's words: what is happening now."),
+  title: z.string().min(1).max(500).describe("what is happening now, in the person's words"),
   items: z
     .array(
       z.object({
-        text: z.string().min(1).max(200).describe("One step, in the person's words."),
+        text: z.string().min(1).max(200).describe("one step, in the person's words"),
         state: z.enum(["todo", "doing", "done"]),
       }),
     )
     .min(1)
     .max(8)
     .optional()
-    .describe("The turn's steps, in order, each `todo`, `doing` or `done`: the whole list, every call."),
-  detail: z.record(z.string(), z.unknown()).optional().describe("Small and optional: `{ round: 2, of: 4 }`."),
+    .describe("the turn's steps in order: the whole list, every call"),
+  detail: z.record(z.string(), z.unknown()).optional().describe("small extras, e.g. { round: 2, of: 4 }"),
 });
 
 /** How a call of this step shows on a run's log: a workflow's step, or an
@@ -101,10 +101,8 @@ function planItems(entries: unknown): Array<{ text: string; state: "todo" | "doi
 export default defineStep({
   type: "job/status",
   description:
-    `Show the person watching this job (its card, an app's page) what the turn is doing: one line, and with \`items\` the turn's checklist, ` +
-    `its steps in order and where each stands: { sent }. They see nothing else until the turn ends. ` +
-    `On a turn of more than one step, call it FIRST, before any other tool, then again each time a step moves on. ` +
-    `Each call replaces the last, so send the whole list every time. Nothing happens on a run with no job.`,
+    `Show the person watching this job what the turn is doing: one line, and with \`items\` its checklist. They see nothing else until the turn ends. ` +
+    `On a turn of more than one step, call it first, before any other tool, then each time a step moves on. Each call replaces the last, so send the whole list.`,
   input: statusInput,
   output: z.object({ sent: z.boolean(), job: z.string().optional() }),
   async run(cfg, ctx) {

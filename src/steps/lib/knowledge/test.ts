@@ -4,10 +4,10 @@ import type { JobsCapability } from "../../../jobs.js";
 import { requireAdminOrBudget, requireTrials } from "./_shared.js";
 
 const conceptChangeSchema = z.object({
-  concept: z.string().min(1).describe("The Concept, by its exact name."),
-  docs: z.string().nullable().describe("New whole text for the Concept, or null to remove it on the branch."),
-  description: z.string().optional().describe("Optional one-line description (for a new Concept or updating an existing one)."),
-  parent: z.string().optional().describe("Parent Concept name (required when adding a new Concept)."),
+  concept: z.string().min(1).describe("The Concept's exact name."),
+  docs: z.string().nullable().describe("Its whole new text, or null to remove it."),
+  description: z.string().optional().describe("Its one-line description."),
+  parent: z.string().optional().describe("Parent Concept's name (required for a new Concept)."),
 });
 
 /**
@@ -30,23 +30,20 @@ export default defineStep({
   type: "knowledge/test",
   effect: "write",
   description:
-    "TEST a change to one Concept or a Concept tree against its base: the checks' cases run `n` times on the changed version, and the base is topped up to as many, so the two are measured alike. " +
-    "The cases are each check's newest that read a changed page (a case that read none of them cannot be changed by it; one that has never run, written by hand, always runs), or the ones you name in `cases`, by id, for this test alone (knowledge/checks lists each check's cases with the pages each read): name the ones the change is about to make a test smaller, never take cases off a check. " +
-    "Pass `concept` + `docs` (single-Concept change), `changes` (multi-Concept edits, additions with `parent`, or removals with `docs: null`, with optional `root` and `from` chaining off an earlier test's changed side), `conversation` (a chat's page changes: its page cards, waiting or accepted, the pages without them against the pages with them), or `test` (an existing test id, `n` more on both). " +
-    "Nothing on main changes, and the test is kept with both sides and their verdicts. " +
-    "Returns at once with { ok, test, batch, cases: [{ id, request }] (what runs), skipped? (cases that read no changed page) }; the verdicts arrive as they are judged (knowledge/test-result { concept: batch.concept, test }). " +
-    "In a job's turn, strut sends the job a turn with that result once every run is judged (`followUp: true`): end your turn rather than wait. " +
-    "Only strut's own admin page, or a run whose job has a budget, may call it.",
+    "Test a change to one Concept or a Concept tree against its base: each check's cases run `n` times on both sides; nothing on main changes. " +
+    "Give `concept` + `docs`, `changes`, `conversation` or `test`. By default each check's newest case that read a changed page runs; name `cases` to narrow this test, never to take cases off a check. " +
+    "Returns at once; read verdicts with knowledge/test-result. In a job, strut sends the result as a new turn (`followUp: true`): end your turn instead of waiting. " +
+    "Needs the admin page or a job with a budget.",
   input: z.object({
-    concept: z.string().optional().describe("Single-Concept form: the Concept by its exact name (with `docs`)."),
-    docs: z.string().optional().describe("Single-Concept form: the Concept's whole text with the change made."),
-    root: z.string().optional().describe("Multi-Concept form: Concept root whose claims and subtree version are measured (defaults to the first changed Concept's root)."),
-    changes: z.array(conceptChangeSchema).min(1).optional().describe("Multi-Concept form: list of Concept edits, additions (with `parent`), or removals (`docs: null`)."),
-    from: z.string().optional().describe("Prior test id whose changed side seeds both sides' base (chaining climbs)."),
-    test: z.string().optional().describe("An existing test, by id: run it again."),
-    conversation: z.string().optional().describe("A chat's page changes, by the chat's id: its page cards, waiting or accepted, tested together — the pages without them against the pages with them."),
-    cases: z.array(z.string().min(1)).min(1).max(100).optional().describe("The cases to run, by id (knowledge/checks lists each check's): this test's alone, kept for running it again. Absent: each check's newest that read a changed page."),
-    n: z.number().int().min(1).default(4).describe("Samples of each case, on each side (at most 20; up to 100 on a job with budget left)."),
+    concept: z.string().optional().describe("With `docs`: the Concept's exact name."),
+    docs: z.string().optional().describe("With `concept`: its whole new text."),
+    root: z.string().optional().describe("With `changes`: the root whose checks are measured (default: the first changed Concept's)."),
+    changes: z.array(conceptChangeSchema).min(1).optional().describe("Several Concepts' edits, additions (with `parent`) or removals (`docs: null`)."),
+    from: z.string().optional().describe("An earlier test id whose changed side is the base, to chain."),
+    test: z.string().optional().describe("An existing test id, to run again."),
+    conversation: z.string().optional().describe("A chat id: its page cards, waiting or accepted, against the pages without them."),
+    cases: z.array(z.string().min(1)).min(1).max(100).optional().describe("Case ids to run in this test only (from knowledge/checks)."),
+    n: z.number().int().min(1).default(4).describe("Samples per case per side (at most 20; 100 in a job with budget left)."),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext) {

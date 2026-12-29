@@ -5,10 +5,10 @@ import { requireAuthoring } from "./_shared.js";
 export default defineStep({
   type: "meta/set-workflow-category",
   description:
-    "Set or clear an existing workflow's sidebar category (the grouping label in the UI). Metadata only: no version is published and the YAML is untouched. meta/list-workflows shows the categories in use — reuse one where it fits.",
+    "Set or clear a workflow's sidebar category, publishing no new version. Reuse a category from meta/list-workflows where one fits.",
   input: z.object({
-    name: z.string().describe("Existing workflow name"),
-    category: z.string().nullable().describe("New category label, or null to clear it"),
+    name: z.string().describe("Workflow name"),
+    category: z.string().nullable().describe("Category, or null to clear"),
   }),
   output: z.any(),
   async run(cfg, ctx) {

@@ -13,13 +13,10 @@ export default defineStep({
   type: "remote/list",
   effect: "read",
   description:
-    "Read what another strut server SELLS to run — through its public door, with no peer record — and the credit this strut server holds there. " +
-    "Returns { seller, runnable, credit }: `runnable` each { kind: workflow | step, name, description?, base, markup, capUsd, reserve, input, recent } — " +
-    "a run is charged base + markup × what it cost there (dollars), needs `reserve` of free credit to start, and `recent` says what its runs were charged in the last 30 days; " +
-    "`input` is what to send. `credit` is { held, remaining_usd?, expires?, buying? }. Run one with remote/run-workflow (a workflow) or remote/call (a step). " +
-    "A free item needs no credit; a priced one is paid from credit an admin bought with remote/buy-credit.",
+    "List what another strut server sells to run, at what price, and the credit this server holds there. Any strut server's URL works, no peer record needed. " +
+    "A run costs base + markup × its cost there, in dollars, and needs `reserve` of credit to start; a free item needs none. Run one with remote/run-workflow or remote/call.",
   input: z.object({
-    url: z.string().describe("The seller: a strut server's base URL, https (e.g. https://cve.example, or https://swarm.example:3355/lab)."),
+    url: z.string().describe("the seller's base URL, https"),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {

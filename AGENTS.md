@@ -299,12 +299,16 @@ with that move.
    gated by a host) names its card with `describe`: what happens, in the
    person's words ("Install the package acme/crm"). Without it the card's
    title is the description's first sentence, which is written for the model.
-6. Shared helpers go in a leading-underscore file (`lib/<ns>/_shared.ts`) —
+6. Keep `description` and the input's `.describe()` text short: an agent
+   that has the step as a tool sends that text with every call (see
+   docs/agent-step.md, "tools are steps"). A YAML example goes in `example`,
+   which a lookup of the step returns and a tool leaves out.
+7. Shared helpers go in a leading-underscore file (`lib/<ns>/_shared.ts`) —
    imported by siblings, skipped by registry discovery.
-7. Map the type or its namespace to a `PALETTE` entry in `web/src/step-colors.ts` if you want a
+8. Map the type or its namespace to a `PALETTE` entry in `web/src/step-colors.ts` if you want a
    distinct node color (optional; the Add Step dialog discovers the type
    regardless via `/steps`).
-8. Write tests; run `npm test` and `cd web && npx tsc --noEmit && npx vite build`.
+9. Write tests; run `npm test` and `cd web && npx tsc --noEmit && npx vite build`.
 
 ## When changing how LLM calls or tools are built
 

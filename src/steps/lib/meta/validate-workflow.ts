@@ -5,13 +5,13 @@ import { requireAuthoring } from "./_shared.js";
 export default defineStep({
   type: "meta/validate-workflow",
   description:
-    "Statically check workflow YAML WITHOUT publishing — call before meta/publish-workflow so a typo never becomes a published version. Errors (would fail or hang at run time): YAML/unquoted-template problems, missing/duplicate step ids, unknown step types, `depends` on unknown ids, dependency cycles, template references to unknown roots, config fields that fail a step's schema (template-valued fields are skipped), subflows naming a workflow/version that doesn't exist. Warnings: unknown config fields, `when` without an `if` gate, references to steps that aren't upstream dependencies. Returns { ok, errors: [{ path, message }], warnings: [...], summary }.",
+    "Check workflow YAML without publishing it, before meta/publish-workflow: bad YAML or templates, unknown steps or ids, cycles, and config that fails a step's schema.",
   input: z.object({
-    yaml: z.string().describe("Full workflow YAML to check"),
+    yaml: z.string().describe("Workflow YAML"),
     name: z
       .string()
       .optional()
-      .describe("The name you will publish under (lets a YAML without `name:` pass, as publishing stamps it in)."),
+      .describe("Name it will be published under, if the YAML has no `name:`"),
   }),
   output: z.any(),
   async run(cfg, ctx) {

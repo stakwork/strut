@@ -5,18 +5,18 @@ import { peerField, requireAuthoring, requirePeers } from "./_shared.js";
 export default defineStep({
   type: "meta/get-run",
   description:
-    "Get one run of a workflow as a tree: its summary, the deepest errors first (each with the siblings that ran before it), and its top-level steps with everything below rolled up (an agent's tool calls become a histogram by tool). `path` zooms to one node — its payloads, its children listed one level deep; `fullEvents` adds payload previews to every listed node. Cut to a char budget, never the raw log. Use to debug why a candidate run failed. Runs of a SEALED workflow (a grading harness) are refused. With `peer`, a run on another server — one strut/run-workflow started there, or any other — read the same way.",
+    "Read one run as a tree: its summary, the deepest errors first, and its top-level steps with what ran below them rolled up. Use it to debug a run; `path` zooms into one node.",
   input: z.object({
-    name: z.string().describe("Workflow name (a sealed workflow is refused)"),
-    runId: z.string().describe("Run id (from meta/list-runs or a meta/run-workflow result)"),
+    name: z.string().describe("Workflow name"),
+    runId: z.string().describe("Run id"),
     path: z
       .string()
       .optional()
-      .describe("Zoom to one node by its event path (`wf/agent`, `wf/items#3`, `wf/agent/042-bash`): it becomes `focus` with payloads, and `steps` lists its children."),
+      .describe("Event path of the node to zoom into, e.g. `wf/items#3` or `wf/agent/042-bash`"),
     fullEvents: z
       .boolean()
       .default(false)
-      .describe("Also put input/output previews on every listed node (default false: only the focus node carries payloads)."),
+      .describe("Add input/output previews to every listed node, not only the focus"),
     peer: peerField,
   }),
   output: z.any(),

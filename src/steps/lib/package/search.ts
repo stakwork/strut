@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { INSTALL_IS_A_PERSONS_ACT } from "../../../packages/indexes.js";
 
 /**
  * Packages someone already built (plans/marketplace.md §7, §8): the indexes
@@ -15,14 +14,11 @@ export default defineStep({
   type: "package/search",
   effect: "read",
   description:
-    "Search for PACKAGES — workflows, steps, apps and Concepts someone already built and published — before writing an integration yourself. " +
-    "Every word of `query` must match a package's name, description or publisher. Returns { packages, peers, errors }: " +
-    "`packages` from the indexes this strut server follows, each { package, publisher, version, digest, description?, license?, requires?, index, detail? } — `detail` is what the release HOLDS, read off its archive: `apps` (each with its title and `can`), the counts of `workflows`, `steps` and `concepts`, the `secrets` it needs, `can: { spends, acts, code }` (whether running it reaches a model call, a step that acts on the world, or code — a reading of its files, not a check) and whether it has a `readme`; package/get reads the whole page. " +
-    "`peers` what each strut server this one is linked to keeps on its latest, each { peer, package, version, digest, description? } — package/follow { from: peer, package } follows one here; " +
-    "`errors` an index or peer that could not be read. " +
-    INSTALL_IS_A_PERSONS_ACT,
+    "Search published packages (workflows, steps, apps, Concepts) before writing an integration yourself. Every word of `query` must match a name, description or publisher. " +
+    "Each hit says what it holds and can do; `peers` lists what linked servers keep (package/follow takes one). package/get reads a whole page. " +
+    "Installing is a person's decision, never yours: propose it with package/install if you have that tool, else give the person its name (publisher/name) to install.",
   input: z.object({
-    query: z.string().describe("Words to match, e.g. \"linear issues\"; empty lists everything."),
+    query: z.string().describe("words to match; empty lists everything"),
     limit: z.number().int().min(1).max(200).default(30),
   }),
   output: z.any(),

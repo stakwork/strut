@@ -7,12 +7,12 @@ import { publishedFrom } from "../../../workspace.js";
 export default defineStep({
   type: "meta/edit-step",
   description:
-    "Publish a NEW VERSION of an EXISTING custom step. Same self-contained source rules as meta/create-step; call meta/get-step (source: true) first to read the current source. Pass EITHER `code` (the full updated source) OR `edits` (exact-string replacements over the active version's source, each matching once — for a small change, so you never resend the file). Identical content is a no-op; a change increments the version (v1 → v2 → …) with prior versions kept for rollback (meta/set-active-version). Any custom step can be edited, whoever published it; built-ins and SEALED steps (graders) are refused.",
+    "Publish a new version of an existing custom step; built-in steps can't be edited. Read it first with meta/get-step (source: true). Pass either `code` (the full source) or `edits` (for a small change), not both.",
   input: z.object({
-    type: z.string().describe("Existing custom step type to edit, e.g. 'candidates/my-fetcher'."),
-    code: z.string().optional().describe("Full updated TypeScript source (same self-contained shape as meta/create-step). Omit when passing `edits`."),
+    type: z.string().describe("Custom step type to edit"),
+    code: z.string().optional().describe("Full updated source, shaped as for meta/create-step"),
     edits: editsSchema.optional(),
-    description: z.string().optional().describe("replaces the one-line summary stored with the step"),
+    description: z.string().optional().describe("New one-line summary"),
     claims: claimsArgSchema,
   }),
   output: z.any(),

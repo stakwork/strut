@@ -103,9 +103,8 @@ export default defineStep({
   effect: "write",
   sealed: true,
   description:
-    "Add ONE new Concept to the tree, under its parent: source_ref_id the parent's (as knowledge_page or graph_graph_get gave it), edge_type PARENT_OF, target_type Concept, target_data { name, description, docs }. " +
-    "A new Concept is yours whatever its parent. A call that would change a Concept whose text comes from git (naming it, or moving it under another parent) is refused: change such a Concept with knowledge_edit_page. " +
-    "Concepts only: a node of another type, or another link, is refused; `about` links the Concept to the records it is about.",
+    "Add one new Concept under a parent Concept: source_ref_id the parent's, edge_type PARENT_OF, target_type Concept, target_data { name, description, docs }. " +
+    "Concepts only. Any parent is fine, but naming or moving a Concept whose text comes from git is refused: change it with knowledge_edit_page.",
   input: createTriplet.input.extend({ about: aboutInput }),
   output: createTriplet.output,
   describe: describePage,
