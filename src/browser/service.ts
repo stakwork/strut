@@ -1553,17 +1553,17 @@ export class BrowserService {
     let closed = false;
     let endWith!: (why: string) => void;
     const ended = new Promise<string>((r) => (endWith = r));
-    let cast: Screencast | undefined;
+    // The place is free at once: the page going ends its screencast, and a
+    // stream nobody watches needs no last look (`Screencast.close` takes one).
     const close = async () => {
       if (closed) return;
       closed = true;
-      await cast?.close();
       await this.dispose(key);
     };
     try {
       const { page, hostError } = await this.openApp(key, strut, { ...input, viewport: STREAM_VIEWPORT });
       if (hostError) throw new Error(`browser: strut's UI shows no app: ${hostError}`);
-      cast = await this.castPage(page, (jpeg) => {
+      const cast = await this.castPage(page, (jpeg) => {
         if (!closed) onFrame(jpeg);
       }, STREAM_VIEWPORT, STREAM_QUALITY);
       void cast.ended.then((why) => {
@@ -1671,7 +1671,6 @@ export class BrowserService {
       },
     };
   }
-
 
   /**
    * A HOSTED page (app/journey, src/journeys/driver.ts): strut's UI hosting
