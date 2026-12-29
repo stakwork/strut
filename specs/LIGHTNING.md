@@ -35,7 +35,7 @@ This file is the contract each provider is built against:
 
 ```ts
 interface LightningCapability {
-  makeInvoice(o: { msat: number; description?: string; expirySecs?: number }): Promise<{ invoice: string; payment_hash: string; expires: string }>;
+  makeInvoice(o: { msat: number; description?: string; expirySecs?: number; anyWallet?: boolean }): Promise<{ invoice: string; payment_hash: string; expires: string }>;
   lookup(payment_hash: string): Promise<{ state: "pending" | "settled" | "expired"; msat?: number; settled_at?: string; preimage?: string }>;
   received(o: { since?: string; limit?: number }): Promise<Array<{ payment_hash: string; msat: number; at: string }>>;
   balance(): Promise<{ msat: number }>;
@@ -47,6 +47,13 @@ payment makes less than the invoice asked (§4.3 credits it in proportion).
 `received` is settled payments only, oldest first, settled at or after
 `since`, at most `limit` (100 by default, 1 000 at most). `expirySecs` is 1
 to 86 400. A description is at most 639 bytes.
+
+`anyWallet` asks for an invoice that any wallet can pay, the Lightning node
+this wallet sits behind included: a node can't route to an account behind
+itself, so it can't pay one the account signed. A payer on that same node may
+get no preimage, so it is for sats put in by hand (Add sats) and never for a
+credential; and it may last longer than `expirySecs`, `expires` says how long.
+A provider with one kind of invoice (NWC) makes that one.
 
 A failure is a `LightningError` whose `code` a caller acts on, and whose
 message starts with it:
@@ -91,6 +98,7 @@ invoice always lasts an hour. Strut sends:
 | `sats` | whole sats, above 0 (as today). Strut sends only whole sats: an msat amount that is not one is refused before a request |
 | `description` | optional, the invoice's `d` field, at most 639 bytes |
 | `expiry` | optional, seconds, 1 to 86 400; the invoice's `x` field. Absent: an hour, as today |
+| `lsp` | optional, `true` (`anyWallet`): the LSP's node makes the invoice for the account and credits it once paid. It sets its own expiry (a week), and `GET /invoice/:payment_hash` has no `preimage` for it. A daemon from before this passes it over and makes its own |
 
 It answers `200`:
 

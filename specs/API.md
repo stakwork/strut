@@ -7450,8 +7450,10 @@ gives its reserve back to the worker.
 
 Sats INTO this server's wallet, paid by an admin from their own: what the
 server buys credit at other struts with (§20) before it has sold anything.
-The invoice is made by the wallet's receive side, for an hour, and kept on
-file (`<dataDir>/payments/deposits.json`) until it settles or expires; it
+The invoice is made by the wallet's receive side, one that any wallet can pay
+(the Lightning node this server's wallet sits behind included), for an hour
+or as long as the wallet says (`expires`: a week when that node makes it), and
+kept on file (`<dataDir>/payments/deposits.json`) until it settles or expires; it
 is read every minute, and when `GET /earnings?wallet=1` is read, so one
 paid after the page closed, or across a restart, still lands in the books.
 Once settled it is one row in the ledger's `deposits` table, by payment
