@@ -143,9 +143,9 @@ exported from `"strut"` (docs/security.md): a page's own mark
   `xp` and `rate`; `withdraw({ msat })` the payout), bound to them and that
   address and taking no invoice. Checks, in order: an address whose pubkey
   is the actor's root key (`no_address`), the switch (off until an admin
-  turns it on), a wallet that can keysend, solvency (the wallet holds what
-  every worker is owed), then the ledger's reserve — the minimum (1,000
-  sats), one payout on its way per worker, the amount and its fee cap in
+  turns it on), a wallet that can keysend, a wallet that holds this payout
+  and its fee cap (never what all workers are owed: 2026-12-29), then the
+  ledger's reserve — the minimum (1,000 sats), one payout on its way per worker, the amount and its fee cap in
   what is withdrawable, the worker's and the server's UTC day (1,000,000
   and 10,000,000 sats). The worker pays the routing fee, at most its cap;
   the payout leaves their balance when it is RESERVED. A payout still
