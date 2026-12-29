@@ -117,6 +117,7 @@ import type { GraphReader } from "./graph/search.js";
 import { isFirstParty, knowsActor, type AppRef, type PublicVia, type PreparedJob, type StartedBy, type WakeMark } from "./core.js";
 import { WAKE_MAX, artifactsOf, createWakes, parseWakeDoor, replyOf, unmarked, type WakeEnd, type WakeOutcome } from "./wake.js";
 import { createConversations, isAppConversation, isConversationFlow, outsideConversations, type ConversationStart, type ConversationViewer } from "./conversations.js";
+import { graphLingoMatcher } from "./steps/lib/dictation/_graph.js";
 import { createVerifier, type Verifier, type VerifyResult } from "./verify.js";
 import { recordCaused } from "./work.js";
 import { CLAIMS_OFF, type ClaimsBlock } from "./claims-schemas.js";
@@ -11461,6 +11462,7 @@ export async function createStrut<TServices = unknown>(
     liveState: (workflow, runId) => controllers.get(`${workflow}/${runId}`)?.state,
     artifactRefs: (runId, output, job) => artifactRefs(runId, output, job),
     ...(conceptSources ? { conceptSources } : {}),
+    ...(graph ? { lingoWords: async () => (await graphLingoMatcher(graph)).words } : {}),
   });
   const orchestratorOpts = opts.orchestrator === false ? undefined : opts.orchestrator;
   const wakeMax = orchestratorOpts?.wakeMax ?? WAKE_MAX;

@@ -1056,3 +1056,73 @@ function contiguous(toks: Token[], i: number, n: number): boolean {
   for (let k = i; k < i + n - 1; k++) if (toks[k]!.trail || toks[k + 1]!.lead) return false;
   return true;
 }
+
+// ── Unknown-term filtering ──────────────────────────────────────────────────
+
+/** An unfamiliar or out-of-context term flagged by the assistant on a human turn. */
+export interface UnknownTerm {
+  word: string;
+  suggestion?: string;
+}
+
+const URL_LIKE = /(?:https?|ftp|file):\/\/|mailto:|www\./i;
+
+/** Whether `word` appears at least once in `prompt` outside fenced code blocks,
+ *  inline code spans, URLs, and slash-separated paths. */
+export function appearsOutsideCodeAndUrls(prompt: string, word: string): boolean {
+  const trimmed = word.trim();
+  if (!trimmed || !prompt) return false;
+  if (trimmed.includes("`") || trimmed.includes("/") || URL_LIKE.test(trimmed)) return false;
+  const keys = tokens(trimmed).map((t) => t.core.toLowerCase());
+  if (!keys.length) return false;
+  const toks = tokens(prompt);
+  if (!toks.length) return false;
+  const spans = excludedSpans(prompt);
+  const excluded = toks.map((t) => t.hasSlash || spans.some(([s, e]) => t.start < e && t.end > s));
+  for (let i = 0; i <= toks.length - keys.length; i++) {
+    if (excluded[i]) continue;
+    let ok = true;
+    for (let j = 0; j < keys.length; j++) {
+      if (excluded[i + j]) {
+        ok = false;
+        break;
+      }
+      const core = toks[i + j]!.core.toLowerCase();
+      const match = core === keys[j] || (keys.length === 1 && core.replace(/['’]s$/, "") === keys[j]);
+      if (!match) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok && contiguous(toks, i, keys.length)) return true;
+  }
+  return false;
+}
+
+/** Filters candidate unknown terms for a human turn: drops empty/duplicate entries,
+ *  terms already in the live Lingo vocabulary (case-insensitive), and terms that
+ *  do not appear outside code/URLs in `prompt`. */
+export function filterUnknownTerms(
+  terms: ReadonlyArray<UnknownTerm>,
+  prompt: string,
+  knownWords: Iterable<string> = [],
+): UnknownTerm[] {
+  const known = new Set<string>();
+  for (const w of knownWords) {
+    const k = w.trim().toLowerCase();
+    if (k) known.add(k);
+  }
+  const seen = new Set<string>();
+  const out: UnknownTerm[] = [];
+  for (const t of terms) {
+    const word = typeof t?.word === "string" ? t.word.trim() : "";
+    if (!word) continue;
+    const key = word.toLowerCase();
+    if (seen.has(key) || known.has(key)) continue;
+    if (!appearsOutsideCodeAndUrls(prompt, word)) continue;
+    seen.add(key);
+    const suggestion = typeof t.suggestion === "string" ? t.suggestion.trim() : "";
+    out.push(suggestion ? { word, suggestion } : { word });
+  }
+  return out;
+}

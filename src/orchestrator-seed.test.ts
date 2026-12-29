@@ -798,18 +798,32 @@ for (const tb of testBackends()) {
 
     const runOrchestratorTurn = async (
       prompt: string,
-      opts: { prepared?: { brief: string; title: string; from?: string }; wake?: { runId: string; job?: string }; graph?: GraphBackend | null } = {},
+      opts: {
+        prepared?: { brief: string; title: string; from?: string };
+        wake?: { runId: string; job?: string };
+        graph?: GraphBackend | null;
+        unknownTerms?: Array<{ word: string; suggestion?: string }>;
+      } = {},
     ) => {
       const flow = flowFromYaml(ORCHESTRATOR_WORKFLOW, "v1", await orchestratorWorkflowYaml());
       const base = await createRegistry([]);
-      const captured: Array<{ prompt: string; message: string; reply?: unknown }> = [];
+      const captured: Array<{ prompt: string; message: string; reply?: unknown; schema?: any }> = [];
       const agentStub = defineStep({
         type: "agent",
         input: z.any(),
         output: z.any(),
         async run(cfg: any) {
-          captured.push({ prompt: cfg.prompt, message: cfg.message, reply: cfg.reply });
-          return { text: "ok", object: { text: "ok", artifacts: [] }, cost: 0, session: { id: cfg.session ?? "s" } };
+          captured.push({ prompt: cfg.prompt, message: cfg.message, reply: cfg.reply, schema: cfg.schema });
+          return {
+            text: "ok",
+            object: {
+              text: "ok",
+              artifacts: [],
+              ...(opts.unknownTerms ? { unknownTerms: opts.unknownTerms } : {}),
+            },
+            cost: 0,
+            session: { id: cfg.session ?? "s" },
+          };
         },
       });
       const events: RunEvent[] = [];
@@ -888,6 +902,18 @@ for (const tb of testBackends()) {
       assert.equal(turn.prompt, `Mon 28 Dec 10:00. ${original}`);
       assert.equal(turn.message, original);
       assert.ok(lingoEvent && lingoEvent.type === "step.end");
+    });
+
+    it("declares optional unknownTerms on turn schema and passes it through the result pack", async () => {
+      const flagged = [{ word: "Zorbex", suggestion: "Internal deployment tool" }];
+      const { res, turn } = await runOrchestratorTurn("Check Zorbex status", { unknownTerms: flagged });
+      const props = turn.schema?.properties;
+      assert.ok(props?.unknownTerms, "turn schema declares unknownTerms");
+      assert.ok(!turn.schema?.required?.includes("unknownTerms"), "unknownTerms is optional");
+      assert.deepEqual((res.output as { unknownTerms?: unknown })?.unknownTerms, flagged);
+
+      const { res: resNone } = await runOrchestratorTurn("Check status");
+      assert.equal((resNone.output as { unknownTerms?: unknown })?.unknownTerms, undefined);
     });
   });
 }

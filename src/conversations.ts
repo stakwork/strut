@@ -53,6 +53,7 @@ import { dirname, join } from "node:path";
 import { aboutNodes, changeLinks, liveLinks, type AboutBy, type AboutChange, type AboutLink } from "./about.js";
 import { promptCachePolicy, splitCanonicalModel } from "./aieo/cache.js";
 import { artifactKind, type ArtifactRef } from "./artifact-refs.js";
+import { filterUnknownTerms, type UnknownTerm } from "./audio/lingo.js";
 import type { Flow, PreparedJob, RunAttachment, RunEvent, RunSummary, WakeMark } from "./core.js";
 import { pastCut } from "./job-case.js";
 import { jobRoot, readJobRecord, withLock, type JobRun } from "./jobs.js";
@@ -600,6 +601,9 @@ export interface ConversationTurn {
   /** The Concepts its run read or was given, in the order it first did
    *  (`runConcepts`): what a page names under the reply. */
   concepts?: RunConcept[];
+  /** Unfamiliar or out-of-context terms flagged on a human turn, filtered
+   *  against code/URLs and the live Lingo vocabulary. */
+  unknownTerms?: UnknownTerm[];
 }
 
 export interface ConversationView {
@@ -786,6 +790,9 @@ export interface ConversationsDeps {
   artifactRefs(runId: string, output: unknown, job: string | undefined): Promise<ArtifactRef[] | undefined>;
   /** Enriches `turns[].concepts` with seeded status for historical logs. */
   conceptSources?: Pick<ConceptSources, "fromGitByRefs">;
+  /** Live Lingo vocabulary words, used to filter already-known terms out of
+   *  `ConversationTurn.unknownTerms`. Absent when no graph is wired. */
+  lingoWords?: () => Promise<readonly string[]>;
 }
 
 // ── files ──────────────────────────────────────────────────────────────────
@@ -1319,11 +1326,40 @@ export function createConversations(deps: ConversationsDeps): Conversations {
 
   const deliveredBy = async (mark: WakeMark): Promise<Delivery[]> => (await wakeJobsOf(mark)).delivered;
 
+  const rawUnknownTermsOf = (output: unknown): UnknownTerm[] | undefined => {
+    const raw = (output as { unknownTerms?: unknown } | null | undefined)?.unknownTerms;
+    if (!Array.isArray(raw) || !raw.length) return undefined;
+    const out: UnknownTerm[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const word = typeof (item as Record<string, unknown>)["word"] === "string" ? String((item as Record<string, unknown>)["word"]).trim() : "";
+      if (!word) continue;
+      const s = typeof (item as Record<string, unknown>)["suggestion"] === "string" ? String((item as Record<string, unknown>)["suggestion"]).trim() : "";
+      out.push(s ? { word, suggestion: s } : { word });
+    }
+    return out.length ? out : undefined;
+  };
+
+  /** Filter a turn's `unknownTerms` against the live Lingo vocabulary without
+   *  mutating the cached settled turn, so newly saved Lingo words disappear on
+   *  the next read. */
+  const applyLiveLingo = async (
+    turn: Omit<ConversationTurn, "turn" | "proposals">,
+  ): Promise<Omit<ConversationTurn, "turn" | "proposals">> => {
+    if (!turn.unknownTerms?.length || !deps.lingoWords || turn.prompt === undefined) return turn;
+    const known = await deps.lingoWords().catch(() => [] as readonly string[]);
+    if (!known.length) return turn;
+    const filtered = filterUnknownTerms(turn.unknownTerms, turn.prompt, known);
+    if (filtered.length === turn.unknownTerms.length) return turn;
+    const { unknownTerms: _drop, ...rest } = turn;
+    return filtered.length ? { ...rest, unknownTerms: filtered } : rest;
+  };
+
   /** One turn, read from its run. */
   const readTurn = async (t: ConversationRun): Promise<Omit<ConversationTurn, "turn" | "proposals">> => {
     const key = `${t.workflow}/${t.runId}`;
     const hit = settled.get(key);
-    if (hit) return hit;
+    if (hit) return applyLiveLingo(hit);
     const [summary, events] = await Promise.all([
       deps.store.getRunSummary(t.workflow, t.runId).catch(() => null) as Promise<RunSummary | null>,
       deps.store.getRunEvents(t.workflow, t.runId).catch(() => [] as RunEvent[]),
@@ -1347,6 +1383,9 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     const inputPrompt = typeof input?.["prompt"] === "string" ? input["prompt"] : undefined;
     const prompt = inputPrompt ?? (!summary && !start ? launchedPrompts.get(key) : undefined);
     if (summary || start) launchedPrompts.delete(key);
+    const isHumanTurn = !(t.wake || mark) && prompt !== undefined;
+    const rawTerms = ended === "success" && isHumanTurn ? rawUnknownTermsOf(output) : undefined;
+    const unknownTerms = rawTerms && prompt !== undefined ? filterUnknownTerms(rawTerms, prompt) : undefined;
     const turn: Omit<ConversationTurn, "turn" | "proposals"> = {
       runId: t.runId,
       workflow: t.workflow,
@@ -1364,6 +1403,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       // A parked run's summary is not its end.
       ...(summary && ended && summary.status !== "waiting" ? { details: turnDetails(summary, events) } : {}),
       ...(concepts.length ? { concepts } : {}),
+      ...(unknownTerms?.length ? { unknownTerms } : {}),
     };
     // Kept once its summary is written too: the log's end comes first, and a
     // turn read between the two (a view woken by the end) has no details yet.
@@ -1371,7 +1411,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       if (settled.size >= TURN_CACHE_MAX) settled.delete(settled.keys().next().value!);
       settled.set(key, turn);
     }
-    return turn;
+    return applyLiveLingo(turn);
   };
 
   const notFound = (id: string) => new Error(`No conversation "${id}" (or not yours to read)`);

@@ -794,6 +794,85 @@ describe("conversations: reads bounded by what is returned", () => {
     assert.equal(row.deliverable?.title, "Mockup");
     assert.equal(row.deliverable?.url, "/jobs/job-ask/files/index.html");
   });
+
+  it("surfaces unknownTerms on human turns, filters code/URLs and live Lingo vocabulary (even after settled caching), and omits on wakes", async () => {
+    const store = new MemoryRunStore();
+    const known = new Set<string>(["Stadeum"]);
+    const c = createConversations({
+      dataDir: dir,
+      store,
+      sessions: { turns: async () => [], list: async () => [] } as never,
+      getWorkflow: async () => ({ params: { wake: "w" } }) as never,
+      running: () => false,
+      liveState: () => undefined,
+      artifactRefs: async () => undefined,
+      lingoWords: async () => [...known],
+    });
+    const ev = (runId: string, e: Partial<RunEvent>) => ({ ts: "2026-12-29T10:00:00.000Z", workflow: "orchestrator", runId, ...e }) as RunEvent;
+
+    // Human turn with unknownTerms containing a real unknown word, a known Lingo term,
+    // an inline-code word, and a URL word.
+    const prompt = "Check Zorbex and Stadeum, plus `blarg` at https://qux.example.com/flim.";
+    await c.launched("alice/lingo1", { runId: "r-l1", workflow: "orchestrator", actor: "alice", prompt });
+    const output = {
+      text: "Checked.",
+      unknownTerms: [
+        { word: "Zorbex", suggestion: "Deployment service" },
+        { word: "stadeum", suggestion: "Already known" },
+        { word: "blarg", suggestion: "In inline code" },
+        { word: "qux", suggestion: "In URL" },
+      ],
+    };
+    store.events.set("orchestrator/r-l1", [
+      ev("r-l1", { type: "run.start", input: { prompt } }),
+      ev("r-l1", { type: "run.end", output }),
+    ]);
+    await store.finalize("orchestrator", "r-l1", {
+      runId: "r-l1",
+      workflow: "orchestrator",
+      startedAt: "2026-12-29T10:00:00.000Z",
+      finishedAt: "2026-12-29T10:00:01.000Z",
+      durationMs: 1000,
+      status: "success",
+      input: { prompt },
+      output,
+      stepCounts: {},
+    });
+    await c.ended("alice/lingo1", "r-l1", "success");
+
+    // Wake turn should never surface unknownTerms even if output has them.
+    await c.launched("alice/lingo1", { runId: "r-w1", workflow: "orchestrator", actor: "alice", wake: true });
+    const wakeOutput = { text: "Job done.", unknownTerms: [{ word: "Zorbex" }] };
+    store.events.set("orchestrator/r-w1", [
+      ev("r-w1", { type: "run.start", input: { prompt: "Wake Zorbex" }, wake: { runId: "rj-1", job: "j-1" } }),
+      ev("r-w1", { type: "run.end", output: wakeOutput }),
+    ]);
+    await store.finalize("orchestrator", "r-w1", {
+      runId: "r-w1",
+      workflow: "orchestrator",
+      startedAt: "2026-12-29T10:01:00.000Z",
+      finishedAt: "2026-12-29T10:01:01.000Z",
+      durationMs: 1000,
+      status: "success",
+      input: { prompt: "Wake Zorbex" },
+      output: wakeOutput,
+      stepCounts: {},
+    });
+    await c.ended("alice/lingo1", "r-w1", "success");
+
+    const view1 = await c.get({ session: "alice/lingo1" }, { actor: "alice" });
+    assert.ok(view1);
+    const wakeTurn = view1.turns[0]!;
+    const humanTurn = view1.turns[1]!;
+    assert.equal(wakeTurn.unknownTerms, undefined, "wake turn omits unknownTerms");
+    assert.deepEqual(humanTurn.unknownTerms, [{ word: "Zorbex", suggestion: "Deployment service" }]);
+
+    // After saving Zorbex to the live Lingo vocabulary, re-reading the settled
+    // turn immediately filters Zorbex out (no stale cache).
+    known.add("Zorbex");
+    const view2 = await c.get({ session: "alice/lingo1" }, { actor: "alice" });
+    assert.equal(view2?.turns[1]?.unknownTerms, undefined);
+  });
 });
 
 describe("conversations through a whole strut", () => {
