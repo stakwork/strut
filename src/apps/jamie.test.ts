@@ -31,7 +31,7 @@ import { appKey, artifactDownloadLink, artifactLink, artifactShareUrl, cardWord,
 import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, followsLive, holdRows, isJobRunning, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
 import { CLEAR_P, SHIFT_WORDS, fisherP, headlineOf, shareText, shiftOf, testTotals } from "./jamie/src/lib/test-result.js";
 import { keepPages, keptLine, rulePage } from "./jamie/src/lib/keep.js";
-import { amountOf, isPageCard, testChangesPrompt } from "./jamie/src/lib/test-changes.js";
+import { amountOf, isPageCard, testChangesLabel, testChangesPrompt } from "./jamie/src/lib/test-changes.js";
 import { displayHost, fallbackPath, isRawUrlLabel, shortenedTitle, sidebarLinkHref, webUrlOf } from "./jamie/src/lib/link-metadata.js";
 import { makeSentPrdRecord, newerSentPrdRecord, parseSentPrdRecord, prdHasNewAsk, prdSentStateKey, PRD_SENT_TTL_MS, readSentPrd, sentPrdCovers, staleSentPrds, writeSentPrd, type MinimalStorage } from "./jamie/src/lib/prd-sent.js";
 import type { Prd } from "../../kit/src/folds/prd.js";
@@ -2439,6 +2439,7 @@ describe("strut/jamie — seeded at boot beside strut/views", () => {
     assert.match(html, new RegExp(NEW_CHAT_PLACEHOLDER.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
     assert.ok(app.manifest.grants.steps.includes("people/names"), "grants people/names for personalized greeting");
     assert.ok(app.manifest.grants.steps.includes("proposal/list"), "grants proposal/list for For you approvals");
+    assert.ok(app.manifest.grants.steps.includes("lingo/save"), "grants lingo/save for inline unknown-term saving");
     assert.doesNotMatch(html, /SPRINT-AF/, "the views gallery's fixtures stay out");
     assert.ok(info.bytes < 2_000_000, `${info.bytes} bytes`);
 
@@ -2988,7 +2989,9 @@ describe("test these changes: a chat's page cards, and what Jamie is asked", () 
   });
 
   it("names the chat and the amount the person gave", () => {
-    assert.equal(testChangesPrompt("ann/chat-1", 5), "Test the page changes from the chat ann/chat-1 on past work: the pages without them against the pages with them. Spend up to $5.");
+    assert.equal(testChangesLabel(1), "1 Concept change in this chat");
+    assert.equal(testChangesLabel(5), "5 Concept changes in this chat");
+    assert.equal(testChangesPrompt("ann/chat-1", 5), "Test the Concept changes from the chat ann/chat-1 on past work: the Concepts without them against the Concepts with them. Spend up to $5.");
     assert.deepEqual(["5", "$7.5", " 12 ", "0", "-3", "abc", ""].map(amountOf), [5, 7.5, 12, null, null, null, null]);
   });
 });

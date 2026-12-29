@@ -6,8 +6,9 @@ Minimal workflow engine with HTTP API and web UI. See `specs/SPEC.md` for
 the full design spec (sections 1-15). This file covers how to work
 on the codebase.
 
-Companion specs: `specs/EVAL_SPEC.md` — how a run gets scored (the measurement
-substrate). `specs/EVOLVE_SPEC.md` — what varies between measured runs: the three
+Companion specs: `specs/EVAL_SPEC.md` — how strut measures a candidate: claims,
+checks, cases, branches, trials and compares. `specs/EVOLVE_SPEC.md` — what
+varies between measured runs: the three
 self-evolution layers (prompts / environment / structure), what promotes to a
 versioned artifact, and what must never evolve. `specs/ENV_SPEC.md` — the
 tools a workflow can call: a versioned manifest, the user-space prefix it is
@@ -36,7 +37,7 @@ namespace `src/steps/lib/x/`.
 | Area | Doc | Where |
 | --- | --- | --- |
 | The engine: workflows, steps, runs, run control, the services bag, artifacts, shell | [docs/engine.md](docs/engine.md) | `core.ts`, `runner.ts`, `expr.ts`, `journal.ts`, `run-control.ts`, `park.ts`, `store.ts`, `workspace.ts`, `closure.ts`, `runs.ts`, `run-view.ts`, `provenance.ts`, `capabilities.ts`, `extensions.ts`, `shell.ts`, `step-runner.ts`, `steps/core/`, `steps/registry.ts`, `run/*` |
-| The server: `createStrut()`, callbacks, rooms, the drain, the events sink, MCP servers, peers | [docs/server.md](docs/server.md) | `createStrut.ts`, `server.ts`, `callback.ts`, `rooms.ts`, `inbox.ts`, `drain.ts`, `events-sink.ts`, `mcp-servers.ts`, `mcp-registry.ts`, `peers.ts`, `strut/*`, `specs/` |
+| The server: `createStrut()`, callbacks, rooms, the drain, the events sink, MCP servers, peers, throwaway struts | [docs/server.md](docs/server.md) | `createStrut.ts`, `server.ts`, `callback.ts`, `rooms.ts`, `inbox.ts`, `drain.ts`, `events-sink.ts`, `mcp-servers.ts`, `mcp-registry.ts`, `peers.ts`, `throwaway.ts`, `strut/*`, `specs/` |
 | Auth, people's names, paired devices, secrets and the env boundary | [docs/security.md](docs/security.md) | `auth.ts`, `people.ts`, `devices.ts`, `secret-store.ts`, `actor-secrets.ts`, `env.ts`, `step-lint.ts`, `secret/*`, `people/*`, `account/*`, `device/*`, `place/*` |
 | Models: aieo, LLM calls, media, the Mothership | [docs/models.md](docs/models.md) | `aieo/`, `llm.ts`, `media.ts`, `media-seed.ts`, `mothership.ts`, `llm/*`; the npm package in `aieo/` at the root |
 | The `agent` step and agent sessions | [docs/agent-step.md](docs/agent-step.md) | `steps/core/agent.ts`, `session-store.ts`, `acp/*` |

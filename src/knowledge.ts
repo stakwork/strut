@@ -245,7 +245,10 @@ export interface CompareSide {
 
 /** A claim on main and on a branch, side by side. */
 export interface CompareClaim {
-  concept: string;
+  /** The Concept the claim is on, for a compare of pages. */
+  concept?: string;
+  /** What the claim is about, for a compare of a workflow's or a step's claims. */
+  subject?: { kind: "workflow" | "step"; name: string };
   id: string;
   text: string;
   /** True when the Claim lives in `SEALED_CLAIMS_NAMESPACE`. */
@@ -303,9 +306,14 @@ export interface CompareSuite {
 /** `compare`: main against a branch over the same claims (item d; Contract §3). */
 export interface KnowledgeCompare {
   branch: string;
+  /** The side `branch` is read against; absent: main. Its numbers are each claim's `main`. */
+  against?: string;
   /** One Concept, or a tree (its root and every Concept under it, on main); neither: every Concept that carries claims. */
   concept?: string;
   tree?: string;
+  /** Or a workflow's claims, or a step's. */
+  workflow?: string;
+  step?: string;
   /** Version scope used: `"node"` (each Concept's own version) unless `"tree"` was asked. */
   scope: ConceptVersionScope;
   claims: CompareClaim[];
@@ -370,7 +378,10 @@ export interface KnowledgeCapability {
    *  or every Concept that carries claims. Each claim's status on both sides,
    *  current-version counts with Clopper–Pearson lower bound, Fisher exact `p`,
    *  per-`TestCase` fractional `pass_rate`, and suite reward rollup. */
-  compare?(input: { branch: string; concept?: string; tree?: string; scope?: ConceptVersionScope; works?: number; includeSealed?: boolean }): Promise<KnowledgeCompare | { error: string }>;
+  /** `branch` read against `against` (main when absent) over the same claims:
+   *  a Concept's, a tree's or every Concept's, or a `workflow`'s or a
+   *  `step`'s (specs/EVAL_SPEC.md §5). */
+  compare?(input: { branch: string; against?: string; concept?: string; tree?: string; workflow?: string; step?: string; scope?: ConceptVersionScope; works?: number; includeSealed?: boolean }): Promise<KnowledgeCompare | { error: string }>;
   /** The door as a run on a Concept branch has it (src/branches.ts): pages
    *  are the branch's (`namespace`), and so is each claim's status (item
    *  d); a claim added is main's, shared, and evidence is about the run it
@@ -828,7 +839,10 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
     async compare(input) {
       const branch = input.branch;
       if (!branch || (deps.branches && !(await deps.branches.get(branch)))) return { error: `no Concept branch "${branch}" — GET /branches lists them` };
-      if (input.concept && input.tree) return { error: "name a concept or a tree, not both" };
+      const against = input.against;
+      if (against && deps.branches && !(await deps.branches.get(against))) return { error: `no Concept branch "${against}" — GET /branches lists them` };
+      if (against === branch) return { error: "a compare reads two sides: name another branch to read it against, or none for main" };
+      if ([input.concept, input.tree, input.workflow, input.step].filter(Boolean).length > 1) return { error: "name one of a concept, a tree, a workflow or a step" };
       // A tree's whole-tree version is an eval's measure (a trial records it):
       // a compare reads it when asked for (`scope: "tree"`), and a tree's
       // compare otherwise reads each Concept's own, as ordinary runs record.
@@ -848,33 +862,40 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
       const mainVerdicts: CaseRunVerdict[] = [];
       const branchVerdicts: CaseRunVerdict[] = [];
       const claimIds: string[] = [];
-      for (let i = 0; i < names.length; i += CLAIMS_AT_ONCE) {
-        const read = await Promise.all(
-          names
-            .slice(i, i + CLAIMS_AT_ONCE)
-            .map((concept) => claims.reader.compareFor({ kind: "concept", name: concept }, branch, cap, { ...sealed, scope }).then((rows) => ({ concept, rows }))),
-        );
-        for (const { concept, rows } of read) {
-          for (const r of rows) {
-            claimIds.push(r.claim.id);
-            mainVerdicts.push(...r.main.caseVerdicts);
-            branchVerdicts.push(...r.branch.caseVerdicts);
-            const stats = compareClaimStats(r.main.count, r.branch.count);
-            out.push({
-              concept,
-              id: r.claim.id,
-              text: r.claim.claim_text,
-              ...(r.claim.sealed ? { sealed: true as const } : {}),
-              changed: r.main.version !== r.branch.version,
-              main: sideOf(r.main, cap, scope),
-              branch: sideOf(r.branch, cap, scope),
-              outcome: stats.outcome,
-              p: stats.p,
-              shareDelta: stats.shareDelta,
-            });
-          }
+      const sides = { ...sealed, scope, ...(against ? { against } : {}) };
+      type Rows = Awaited<ReturnType<typeof claims.reader.compareFor>>;
+      const take = (rows: Rows, about: Pick<CompareClaim, "concept" | "subject">) => {
+        for (const r of rows) {
+          claimIds.push(r.claim.id);
+          mainVerdicts.push(...r.main.caseVerdicts);
+          branchVerdicts.push(...r.branch.caseVerdicts);
+          const stats = compareClaimStats(r.main.count, r.branch.count);
+          out.push({
+            ...about,
+            id: r.claim.id,
+            text: r.claim.claim_text,
+            ...(r.claim.sealed ? { sealed: true as const } : {}),
+            changed: r.main.version !== r.branch.version,
+            main: sideOf(r.main, cap, scope),
+            branch: sideOf(r.branch, cap, scope),
+            outcome: stats.outcome,
+            p: stats.p,
+            shareDelta: stats.shareDelta,
+          });
         }
-      }
+      };
+      // A workflow's or a step's claims: what a run does, the same version on both sides.
+      if (input.workflow) take(await claims.reader.compareFor({ kind: "workflow", name: input.workflow }, branch, cap, sides), { subject: { kind: "workflow", name: input.workflow } });
+      else if (input.step) take(await claims.reader.compareFor({ kind: "step", type: input.step }, branch, cap, sides), { subject: { kind: "step", name: input.step } });
+      else
+        for (let i = 0; i < names.length; i += CLAIMS_AT_ONCE) {
+          const read = await Promise.all(
+            names
+              .slice(i, i + CLAIMS_AT_ONCE)
+              .map((concept) => claims.reader.compareFor({ kind: "concept", name: concept }, branch, cap, sides).then((rows) => ({ concept, rows }))),
+          );
+          for (const { concept, rows } of read) take(rows, { concept });
+        }
       // Look up TestCase metadata (workflow + name) for cases linked to compared claims or seen in verdicts.
       const caseMeta = new Map<string, { workflow: string; name?: string }>();
       for (let i = 0; i < claimIds.length; i += CLAIMS_AT_ONCE) {
@@ -910,8 +931,11 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
       });
       return {
         branch,
+        ...(against ? { against } : {}),
         ...(input.concept ? { concept: input.concept } : {}),
         ...(input.tree ? { tree: input.tree } : {}),
+        ...(input.workflow ? { workflow: input.workflow } : {}),
+        ...(input.step ? { step: input.step } : {}),
         scope,
         claims: out,
         totals: {

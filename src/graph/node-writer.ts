@@ -55,10 +55,10 @@ import { asEngine } from "./neo4j-engine.js";
 import { SchemaResolver, fromStrut, type NodeSchema } from "./schema-resolver.js";
 import { nodeTitleFor } from "./title.js";
 import { applyTextEdits, type TextEdit } from "./text-edits.js";
-import { WrittenListeners } from "./written.js";
+import { NodeMutationListeners, WrittenListeners, type NodeMutation, type NodeMutationListener } from "./written.js";
 import { OWN_CREATED_BY, STRUT_DOMAIN_LABEL, THING_REFUSED, THING_TYPE, isGenericProperty, embeddingColumn, getStrutSchema, vectorStem } from "./strut-schemas.js";
 
-export type { PreparedNode, WriteMode, WriteOutcome };
+export type { NodeMutation, NodeMutationListener, PreparedNode, WriteMode, WriteOutcome };
 
 // ── Errors ──────────────────────────────────────────────────────────────────
 
@@ -480,6 +480,9 @@ export class NodeWriter {
   readonly resolver: SchemaResolver;
   /** Told of each node a write CREATES for a caller (`created_by`): ./written.ts. */
   readonly created = new WrittenListeners();
+  /** Told of each node mutation (`write`, `writeMany`, `update`, `deleteNode`,
+   *  `restoreNode`, and Ladybug `merge`): for in-process cache invalidation. */
+  readonly mutated = new NodeMutationListeners();
   private readonly engine: GraphEngine;
   constructor(
     engine: EngineLike,
@@ -615,6 +618,13 @@ export class NodeWriter {
         if (by && r.outcome === "created") this.created.tell({ kind: "node", ref_id: r.ref_id, namespace, by });
       });
     }
+    if (this.mutated.size) {
+      results.forEach((r, i) => {
+        if (r.outcome === "existing") return;
+        const schema = prepared[i]!.schema;
+        this.mutated.tell({ op: "write", ref_id: r.ref_id, node_type: schema.type, role: schema.role, namespace });
+      });
+    }
     this.embedRecomposed(opts.tx);
     if (this.defers(opts)) this.opts.later!(results.map((r) => r.ref_id));
     return results;
@@ -639,6 +649,7 @@ export class NodeWriter {
   async update(ref_id: string, patch: NodeUpdate, opts: WriterCallOptions = {}): Promise<NodeUpdateResult> {
     const remove = patch.remove ?? [];
     const set = this.callerData(patch.set ?? {});
+    let mutatedInfo: { node_type: string; role?: string; namespace: string } | undefined;
     const go = async (tx: GraphTx): Promise<NodeUpdateResult> => {
       // Read by the type's schema: a Concept on Neo4j that holds no
       // `created_at` of its own must not show its stamp as one.
@@ -648,6 +659,7 @@ export class NodeWriter {
       const type = raw.type ?? "?";
       const schema = await this.resolver.schema(type, tx);
       if (!schema) throw new GraphValidationError("UNKNOWN_TYPE", type, "stored node's type has no schema");
+      mutatedInfo = { node_type: schema.type, role: schema.role, namespace: String(props["namespace"]) };
       const attrs = schema.attributes;
 
       const current: Record<string, unknown> = {};
@@ -701,6 +713,9 @@ export class NodeWriter {
       return { ref_id, key, rekeyed };
     };
     const out = await (opts.tx ? go(opts.tx) : this.engine.tx(go));
+    if (this.mutated.size && mutatedInfo) {
+      this.mutated.tell({ op: "update", ref_id, ...mutatedInfo });
+    }
     this.embedRecomposed(opts.tx);
     return out;
   }
@@ -813,12 +828,19 @@ export class NodeWriter {
   async deleteNode(ref_id: string, opts: SoftDeleteOptions & { namespace?: string } = {}): Promise<SoftDeleteResult | null> {
     const { namespace, ...how } = opts;
     const ns = namespace ?? this.engine.namespace;
+    let mutatedInfo: { node_type?: string; role?: string } | undefined;
     const go = async (tx: GraphTx): Promise<SoftDeleteResult | null> => {
       const type = (await this.engine.nodeEngine.readRaw(tx, ref_id))?.type;
-      if (type && (await this.resolver.schema(type, tx))?.erase_on_delete) return this.engine.nodeEngine.erase(tx, ref_id, ns);
+      const schema = type ? await this.resolver.schema(type, tx) : null;
+      mutatedInfo = { node_type: schema?.type ?? type, role: schema?.role };
+      if (schema?.erase_on_delete) return this.engine.nodeEngine.erase(tx, ref_id, ns);
       return this.engine.nodeEngine.softDelete(ref_id, ns, {}, { ...how, tx });
     };
-    return how.tx ? go(how.tx) : this.engine.tx(go);
+    const out = await (how.tx ? go(how.tx) : this.engine.tx(go));
+    if (out && this.mutated.size) {
+      this.mutated.tell({ op: "delete", ref_id, ...mutatedInfo, namespace: ns });
+    }
+    return out;
   }
 
   /** Undo `deleteNode` on a Ladybug file, where a delete hides: the node and
@@ -826,7 +848,12 @@ export class NodeWriter {
    *  whose delete took the edges. */
   async restoreNode(ref_id: string, opts: { namespace?: string } = {}): Promise<"restored" | "live" | { merged: string } | null> {
     if (!this.engine.nodeEngine.restore) throw new GraphValidationError("WRONG_TYPE", "?", "a restore works on a LadybugDB graph only: a Neo4j delete takes the node's edges");
-    return this.engine.nodeEngine.restore(ref_id, opts.namespace ?? this.engine.namespace);
+    const ns = opts.namespace ?? this.engine.namespace;
+    const out = await this.engine.nodeEngine.restore(ref_id, ns);
+    if (out === "restored" && this.mutated.size) {
+      this.mutated.tell({ op: "restore", ref_id, namespace: ns });
+    }
+    return out;
   }
 
   /** `softDelete` for the one non-Strut node strut retires: a stale

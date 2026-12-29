@@ -138,6 +138,8 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     case_pages: "?string",
     /** With a `case_cut`: the pages that job's own turn read (`Case.read`), as JSON. */
     case_read: "?string",
+    /** What the fresh strut the case runs in holds (`Case.start`), as JSON. */
+    case_start: "?string",
   }), embed: false },
   seedType(CONCEPT_TYPE, "concept-name", ["name", "description", "docs"], "name", "description", {
     name: "string",
@@ -407,6 +409,10 @@ export const LINGO_SCHEMA: NodeSchema = seedType(LINGO_TYPE, "ref_id", ["name", 
   name: "string",
   description: "?string",
   alt_names: "?list",
+  source: "?string",
+  source_conversation_id: "?string",
+  source_run_id: "?string",
+  source_quote: "?string",
 }, { role: "entity" });
 // Read by dictation alone, by `entity_ref_id`.
 export const MISHEARING_SCHEMA: NodeSchema = { ...seedType(MISHEARING_TYPE, "ref_id", [], "value", "value", {

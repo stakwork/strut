@@ -252,8 +252,13 @@ grant's spend is outside the run's own cap. Tests: `src/mothership.test.ts`
   providers — or the host's listed models — so the builder only authors
   runnable `model:` values. Jamie's picker drops a remembered pick the
   list no longer has: the turn then sends no `params.model`. A job a turn
-  starts or continues runs on the turn's `params.model` (the job launcher
-  reads it off the turn's `run.start`; no pick, the job's own), and Jamie's
+  starts or continues runs on the turn's model: its `params.model` (the job
+  launcher reads it off the turn's `run.start`), else the model strut's own
+  agent ran that turn on (`ctx.turnModel`, which the `agent` step puts on
+  its tools' context and job/start and job/continue hand the launcher), so
+  a turn on the connected model never starts a job on the job workflow's own
+  default (`claude-sonnet-5-5`, which a Mac with only a Google key cannot
+  run; 2026-12-28). Jamie's
   cards send their job turns (Fix, a captcha's answer, a stored secret) on
   the viewer's pick, so a conversation and its jobs run on one model.
 
@@ -272,6 +277,13 @@ grant's spend is outside the run's own cap. Tests: `src/mothership.test.ts`
   built-in's calls off the gateway. A value that does not parse is
   ignored whole with a warning, as `STRUT_MODELS` is, and every other
   provider keeps working.
+  A record with `nameRun: true` (strut's field, kept beside aieo's by
+  `namingRun`) names the run on each call a step makes: `x-strut-run` (the
+  run id) and `x-strut-step` (the step's event path), on that call's copy
+  of the record (`runHeaders`). A trainer's proxy joins the tokens it served
+  to the run's verdicts that way (specs/EVAL_SPEC.md §9, `GET
+  /workflows/:name/samples`). Off by default, and never on a built-in
+  provider, so calls through the Mothership and the gateway are unchanged.
 
 - **`image` core step** (`src/steps/core/image.ts`, specs/SPEC.md §4.1.6a).
   ONE image from a prompt with any image model, through the AI SDK's

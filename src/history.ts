@@ -72,6 +72,7 @@ import { conceptFilesOf, EVERYTHING, newWholeMemo, packageFiles, type WholeMemo 
 import { packageCache } from "./packages/cache.js";
 import { runProcess, type ProcessResult } from "./shell.js";
 import type { WorkspaceStore } from "./workspace.js";
+import { perFolder } from "./folder-maps.js";
 
 /** The repository, under the data directory. */
 export const HISTORY_DIR = "history.git";
@@ -267,7 +268,7 @@ interface BranchState {
   concepts: Map<string, string>;
 }
 const freshState = (): RepoState => ({ onDisk: undefined, first: true, head: undefined, headTree: undefined, commits: 0, branches: new Map() });
-const repoStates = new Map<string, RepoState>();
+const repoStates = perFolder("history.repoStates", new Map<string, RepoState>());
 const repoState = (dir: string): RepoState => {
   let s = repoStates.get(dir);
   if (!s) repoStates.set(dir, (s = freshState()));

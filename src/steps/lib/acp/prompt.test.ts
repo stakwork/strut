@@ -416,6 +416,7 @@ describe("acp/models", () => {
 describe("acp/prompt helpers", () => {
   it("expands presets and splits a command line", () => {
     assert.deepEqual(parseAgent("goose"), ["goose", "acp"]);
+    assert.deepEqual(parseAgent("antigravity"), ["agy", "acp"]);
     assert.deepEqual(parseAgent('node "/a b/agent.js" --x'), ["node", "/a b/agent.js", "--x"]);
   });
 
@@ -454,6 +455,11 @@ describe("acp/prompt helpers", () => {
     assert.deepEqual(sandboxed.methods, [{ id: "claude-ai-login", name: "Claude Subscription" }, { id: "console-login", name: "Anthropic Console" }]);
     const codex = signInRequired({ agent: "codex", title: "Codex", line: parseAgent("codex"), methods: [{ id: "api-key", name: "API Key" }, { id: "chat-gpt", name: "ChatGPT" }], path: bin });
     assert.equal(codex.message, "sign_in: Codex is not signed in. Sign in to it (API Key or ChatGPT), then try again.");
+    const agy = join(bin, "sub", "agy");
+    writeFileSync(agy, "#!/bin/sh\n");
+    chmodSync(agy, 0o755);
+    const antigravity = signInRequired({ agent: "antigravity", title: "Google Antigravity", line: parseAgent("antigravity"), methods: [{ id: "oauth-personal", name: "Continue with Google" }, { id: "terminal-login", name: "Log in from the terminal", type: "terminal", args: ["--login"] }], path: join(bin, "sub") });
+    assert.equal(antigravity.command, "agy login");
     assert.equal(signInMessage("Goose", []), "sign_in: Goose is not signed in. Sign in to it, then try again.");
     assert.equal(terminalCommand(["a b", "c"], { args: ["$x"], env: { OK: "1", "BAD-KEY": "2" } }), "OK=1 'a b' c '$x'");
   });

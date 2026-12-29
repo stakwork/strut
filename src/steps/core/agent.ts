@@ -1476,7 +1476,7 @@ const agentStep = defineStep({
       .string()
       .optional()
       .describe(
-        "Hand THIS TURN to a coding agent over ACP (Agent Client Protocol) instead of strut's own, as acp/prompt's `agent`: a preset (claude, codex, goose, gemini, opencode) or the command line of any ACP agent. It brings its own login, model and tools, and gets the prompt, the files on it (attachments: a link to each, and an image shown when the agent takes images), agentTools, approve, schema (as final_answer: `object` is its last call's input), session, cwd and model (when it offers that one); `system` is its system prompt when it takes one (Claude's), else it opens a thread's first message. What only strut's own loop reads (maxSteps, cacheTtl, toolFilter, …) is ignored, and secretsEnv and sshKeys are not passed: the run's events say which. Output: acp/prompt's, with `result` and `session: { id }` as here. Unset or empty: strut's own agent.",
+        "Hand THIS TURN to a coding agent over ACP (Agent Client Protocol) instead of strut's own, as acp/prompt's `agent`: a preset (claude, codex, goose, gemini, antigravity, opencode) or the command line of any ACP agent. It brings its own login, model and tools, and gets the prompt, the files on it (attachments: a link to each, and an image shown when the agent takes images), agentTools, approve, schema (as final_answer: `object` is its last call's input), session, cwd and model (when it offers that one); `system` is its system prompt when it takes one (Claude's), else it opens a thread's first message. What only strut's own loop reads (maxSteps, cacheTtl, toolFilter, …) is ignored, and secretsEnv and sshKeys are not passed: the run's events say which. Output: acp/prompt's, with `result` and `session: { id }` as here. Unset or empty: strut's own agent.",
       ),
     mode: z
       .enum(["plan", "edit", "auto"])
@@ -1848,6 +1848,8 @@ const agentStep = defineStep({
     const earlierFiles = session ? threadAttachments(session.turns) : [];
     if (toolCtx && earlierFiles.length) toolCtx.attachments = [...(toolCtx.attachments ?? []), ...earlierFiles];
     if (toolCtx && session) toolCtx.agentTurn = { session: session.id, turn: session.turns.length };
+    // A job this turn starts runs on the model the turn runs on (job/start).
+    if (toolCtx) toolCtx.turnModel = resolved.name;
     const system = session?.system ?? cfg.system;
     // What the requests send: the same text, with its own cache breakpoint.
     const instructions = cachedSystem(system, providerOptions) as any;

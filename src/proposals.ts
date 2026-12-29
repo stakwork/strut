@@ -15,6 +15,7 @@ import type { Scope } from "./auth.js";
 import { hostOfSession } from "./session-store.js";
 import { buildCard, cutValue, type ProposalCard } from "./proposal-card.js";
 import { fenceRefused } from "./packages/fence.js";
+import { perFolder } from "./folder-maps.js";
 
 /**
  * Proposals (plans/proposals.md): a tool call a person approves before it
@@ -297,7 +298,7 @@ interface RootIndex {
   loaded?: Promise<void>;
 }
 
-const indexes = new Map<string, RootIndex>();
+const indexes = perFolder("proposals.indexes", new Map<string, RootIndex>());
 const inflight = new Map<string, Promise<Proposal[]>>();
 
 const entryOf = (p: Proposal): IndexEntry => ({

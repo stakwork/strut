@@ -68,6 +68,7 @@ import { pathInside } from "./links.js";
 import { withLock } from "./lock.js";
 import { inOwnSandbox } from "./shell.js";
 import { LiveFeed, type FeedRead } from "./live-feed.js";
+import { perFolder } from "./folder-maps.js";
 
 export interface JobRecord {
   name: string;
@@ -612,7 +613,7 @@ export async function jobsAbout(dataDir: string, node: string): Promise<JobRecor
   return out.sort((a, b) => b.usedAt.localeCompare(a.usedAt));
 }
 
-const indexing = new Map<string, Promise<void>>();
+const indexing = perFolder("jobs.indexing", new Map<string, Promise<void>>());
 
 /**
  * The one pass that puts the records from before the indexes into them:
@@ -785,8 +786,9 @@ const JOB_FEED_JOBS_MAX = 1_000;
 /** Per job (by its directory, so two struts in one process never share
  *  one): the updates a READER asks for (plans/live-feeds.md §1) — an app's
  *  page through `job/updates`, `GET /jobs/:id/updates` — whether or not a
- *  host is listening on a callback. */
-const jobFeeds = new Map<string, LiveFeed<JobUpdate>>();
+ *  host is listening on a callback. A closed strut's go at once
+ *  (src/folder-maps.ts). */
+const jobFeeds = perFolder("jobs.jobFeeds", new Map<string, LiveFeed<JobUpdate>>());
 
 function jobFeed(root: string): LiveFeed<JobUpdate> {
   let feed = jobFeeds.get(root);
@@ -1023,6 +1025,10 @@ export interface JobLaunch {
    *  launches (`job/start`, `job/continue` naming one): the person's word,
    *  passed on by their conversation. Absent: the record's stands. */
   budgetUsd?: number;
+  /** The model the calling agent's turn runs on (`ctx.turnModel`): the job
+   *  runs on it when the turn picked none, so a conversation and its jobs
+   *  run on one model. Never the model's to name. */
+  model?: string;
 }
 
 /** What `JobsCapability.cancel` takes (`job/cancel`). */
@@ -1440,7 +1446,7 @@ export async function deleteJob(
  */
 
 /** The bucket a data directory's jobs use, by their folder (`useJobArchive`). */
-const jobArchives = new Map<string, RunArchive>();
+const jobArchives = perFolder("jobs.jobArchives", new Map<string, RunArchive>());
 
 /** Turn the archive on (or, with none, off) for the jobs under `dataDir`:
  *  the server's call at boot, when it has a bucket. */
@@ -1488,11 +1494,11 @@ const LOCAL_DIR = ".local";
 const LOCAL_INDEXED_FILE = ".local-indexed";
 const localFile = (root: string): string => join(dirname(root), LOCAL_DIR, basename(root));
 /** Marks this process has written, so an open writes each one once. */
-const marked = new Set<string>();
+const marked = perFolder("jobs.marked", new Set<string>());
 /** When this process last opened each job's files: the sweep leaves them a
  *  day (`RESTORED_KEEP_MS`), so what an open let through reads and writes
  *  the folder without the lock. */
-const opened = new Map<string, number>();
+const opened = perFolder("jobs.opened", new Map<string, number>());
 
 async function markLocal(root: string): Promise<void> {
   if (marked.has(resolve(root))) return;

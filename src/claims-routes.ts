@@ -27,12 +27,15 @@ import { toSubjectRef, type ClaimActor, type ClaimsAuthoring } from "./claims-au
 import { CLAIMS_OFF, checkSpecSchema, personSubjectSchema, readSubjectSchema, sealableClaimSpecSchema } from "./claims-schemas.js";
 import { nodeOfSubject } from "./graph/claims.js";
 import type { Verifier } from "./verify.js";
+import type { TrialsCapability } from "./trials.js";
 import { withoutSealed } from "./ledger.js";
 
 export interface ClaimsRoutesDeps {
   /** The claims layer, where it is on (see `StrutOptions.claims`). */
   claims: ClaimsAuthoring | null;
   verifier: Verifier | null;
+  /** Trials (src/trials.ts), where they are on: `GET /workflows/:name/samples`. */
+  trials?: Pick<TrialsCapability, "samples"> | null;
   /** Whether the request holds admin (`full`) scope — required for `?includeSealed=true`.
    *  Defaults to `carriesApiKey` (permissive in dev mode, admin key when `STRUT_API_KEY` is set). */
   isAdmin?: (c: Context) => boolean | Promise<boolean>;
@@ -117,6 +120,33 @@ export function claimsRoutes(app: Hono, deps: ClaimsRoutesDeps): void {
     const evidence = await claims.listRunEvidence(workflow, { ...(runId ? { runId } : {}), ...(before ? { before } : {}), limit, ...(includeSealed ? { includeSealed: true } : {}) });
     const full = !runId && new Set(evidence.map((e) => e.run.runId)).size === limit;
     return c.json({ enabled: true, workflow, evidence, ...(full ? { next: evidence.at(-1)!.run.runId } : {}) });
+  });
+
+  // A workflow's judged runs as rows a training loop reads
+  // (specs/EVAL_SPEC.md §9): each run's case, branch, verdicts, time, cost
+  // and the runs of its work, and with `transcripts=1` every agent turn they
+  // recorded. Admin only, always: it is everything the model saw. `limit`
+  // counts runs (1–200), `before` pages past one (`next`), `branch` keeps
+  // one branch's (`main`: none), sealed claims' verdicts with
+  // `includeSealed=true`.
+  app.get("/workflows/:name/samples", async (c) => {
+    if (!claims || !deps.trials) return c.json({ enabled: false, samples: [] });
+    if (!carriesApiKey(c)) return unauthorized(c);
+    if (deps.isAdmin && !(await deps.isAdmin(c))) return c.json({ error: "forbidden: a workflow's samples require admin (full) scope" }, 403);
+    const limit = Number(c.req.query("limit") ?? 50);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) return c.json({ error: "limit must be an integer from 1 to 200" }, 400);
+    const before = c.req.query("before");
+    const branch = c.req.query("branch");
+    const transcripts = c.req.query("transcripts");
+    const workflow = c.req.param("name");
+    const out = await deps.trials.samples(workflow, {
+      limit,
+      ...(before ? { before } : {}),
+      ...(branch ? { branch } : {}),
+      ...(wantsSealed(c) ? { includeSealed: true } : {}),
+      ...(transcripts === "true" || transcripts === "1" ? { transcripts: true } : {}),
+    });
+    return c.json({ enabled: true, workflow, ...out });
   });
 
   app.post("/claims", requireApiKey, async (c) => {

@@ -11,10 +11,15 @@ export function isPageCard(p: Pick<ProposalBrief, "step" | "status"> & { replace
   return PAGE_STEPS.has(p.step) && (p.status === "pending" || p.status === "applied") && !p.replacedBy;
 }
 
+/** Banner copy above the reply box for Concept changes in the chat. */
+export function testChangesLabel(count: number): string {
+  return count === 1 ? "1 Concept change in this chat" : `${count} Concept changes in this chat`;
+}
+
 /** What Jamie is asked: the chat by its id (so a copy of someone else's
  *  chat names theirs), and the amount the person gave, the test's budget. */
 export function testChangesPrompt(chat: string, usd: number): string {
-  return `Test the page changes from the chat ${chat} on past work: the pages without them against the pages with them. Spend up to $${usd}.`;
+  return `Test the Concept changes from the chat ${chat} on past work: the Concepts without them against the Concepts with them. Spend up to $${usd}.`;
 }
 
 /** An amount a person typed, as dollars: positive, at most two decimals; else null. */

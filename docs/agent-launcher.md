@@ -143,8 +143,8 @@ the next person runs. Nothing is added to strut's image.
 - **The pins** (`AGENT_PINS`, agents.ts): Claude's and Codex's ACP adapters
   (`@agentclientprotocol/claude-agent-acp`, `codex-acp`), `@google/gemini-cli`
   (`gemini --acp`) and `opencode-ai` (`opencode acp`), each at an exact
-  version. goose isn't on npm, so no sandbox has it. `local` mode's `npx`
-  presets read the same pins for the two adapters.
+  version. goose and Antigravity aren't on npm, so no sandbox has them.
+  `local` mode's `npx` presets read the same pins for the two adapters.
 - **One volume per set** of pins: `strut-agents-<set>`, `<set>` being 12
   hex of the `package.json` the fill installs (`agentsManifest`). A bump is
   a new set, so it never changes what a running sandbox sees, and Docker
