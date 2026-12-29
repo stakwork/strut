@@ -4958,8 +4958,8 @@ field **Pays people: yes**; the store page lists it under Needs; `GET
 /packages` reports `pay: true`. It books into the ledger's worker pay, so a person withdraws what a
 package recorded through strut's own door (`POST /visitors/withdraw`, or
 a package's own worker step through
-`ctx.services.payouts`, §22 "Withdraw"), inside the payout settings and the
-solvency check. None of them needs a worker record.
+`ctx.services.payouts`, §22 "Withdraw"), inside the payout settings and what
+the wallet holds. None of them needs a worker record.
 
 | Method | Takes | Answers |
 | --- | --- | --- |
@@ -7799,8 +7799,8 @@ No route under `/tasks` but the payout routes below answers.
 A worker withdraws what passed its hold. The page asks for an AMOUNT
 (its package's `withdraw { msat }`, what the worker receives), and strut keysends it
 to the Sphinx address the worker's SIGN-IN gave, through the payer's third
-door (§19), with nobody's yes per payment, inside the settings below and a
-solvency check. The page never names or sees an address: the door hands the
+door (§19), with nobody's yes per payment, inside the settings below and what
+the wallet holds. The page never names or sees an address: the door hands the
 step the one the visitor's session carries, and the step's config is `msat`
 alone (anything else is refused). One withdrawal is one payment.
 
@@ -7822,9 +7822,9 @@ alone (anything else is refused). One withdrawal is one payment.
   (`no_address`); the switch, and a wallet that can keysend — a Sphinx
   daemon with a pay token and the keysend route (`payouts_off`,
   `no_pay_credential`, `no_keysend`; an NWC wallet cannot pay an address);
-  the wallet's balance holds what every worker is owed, this payout
-  included (`wallet_short`; a balance that cannot be read in 5 s,
-  `wallet_unavailable`; a short wallet refuses every worker alike); then the
+  the wallet's balance covers this payout and its fee cap (`wallet_short`; a
+  balance that cannot be read in 5 s, `wallet_unavailable`; what other
+  workers are owed is not counted); then the
   ledger's RESERVE, one transaction: the minimum (`below_minimum`), one
   payout on its way per worker (`payout_out`, naming it), the amount and its
   fee cap within what is withdrawable now (`over_balance`), the worker's and
