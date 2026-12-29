@@ -20,6 +20,13 @@ describe("aieo: promptCachePolicy", () => {
     assert.deepEqual(splitCanonicalModel("anthropic/claude-sonnet-5-5"), { provider: "anthropic", modelId: "claude-sonnet-5-5" });
     assert.deepEqual(splitCanonicalModel("openrouter/anthropic/claude-sonnet-5-5"), { provider: "openrouter", modelId: "anthropic/claude-sonnet-5-5" });
     assert.deepEqual(splitCanonicalModel("numes/z-ai/glm-5.3"), { provider: "numes", modelId: "z-ai/glm-5.3" });
+    assert.deepEqual(
+      splitCanonicalModel("tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving;tinker://a5f411d9-ff9c-5927-b716-cbcba443238d:train:0/sampler_weights/strut-orchestrator-cycle1-50ex"),
+      {
+        provider: "tinker",
+        modelId: "Qwen/Qwen4-35B-A3B:peft:262144:serving;tinker://a5f411d9-ff9c-5927-b716-cbcba443238d:train:0/sampler_weights/strut-orchestrator-cycle1-50ex",
+      },
+    );
     assert.equal(splitCanonicalModel(""), undefined);
     assert.equal(splitCanonicalModel("sonnet"), undefined);
     assert.equal(splitCanonicalModel("/claude"), undefined);
@@ -62,6 +69,7 @@ describe("aieo: promptCachePolicy", () => {
       ["maple", "glm-5-3"],
       ["numes", "z-ai/glm-5.3"],
       ["tokenfactory", "glm-5.3"],
+      ["tinker", "Qwen/Qwen4-35B-A3B:peft:262144:serving"],
     ];
     for (const [provider, modelId] of cases) {
       assert.deepEqual(promptCachePolicy(provider, modelId, "1h"), { mode: "implicit", effortInvalidates: true }, `${provider}/${modelId}`);

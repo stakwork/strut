@@ -1,7 +1,7 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 
-import { MAPLE_MODELS, NUMES_MODELS, TOKENFACTORY_MODELS } from "./aieo/index.js";
+import { MAPLE_MODELS, NUMES_MODELS, TINKER_MODELS, TOKENFACTORY_MODELS } from "./aieo/index.js";
 import { resolveModel, resolveCanonicalModel, listModelOptions, canonicalModelName, createWebTools, defaultModel, modelProvider, gatewayIdleTimeout, GATEWAY_IDLE_TIMEOUT } from "./llm.js";
 import { secretsCapability } from "./capabilities.js";
 import { MemorySecretStore } from "./secret-store.js";
@@ -31,6 +31,8 @@ const ENV = [
   "NUMES_BASE_URL",
   "TOKENFACTORY_API_KEY",
   "TOKENFACTORY_BASE_URL",
+  "TINKER_API_KEY",
+  "TINKER_BASE_URL",
   "EXA_API_KEY",
   "STRUT_MAX_OUTPUT_TOKENS",
   "MAX_OUTPUT_TOKENS",
@@ -209,6 +211,7 @@ describe("llm: model resolution through the secrets boundary", () => {
     for (const id of Object.keys(MAPLE_MODELS)) assert.ok(names.includes(`maple/${id}`), `maple/${id}`);
     for (const id of Object.keys(NUMES_MODELS)) assert.ok(names.includes(`numes/${id}`), `numes/${id}`);
     for (const id of Object.keys(TOKENFACTORY_MODELS)) assert.ok(names.includes(`tokenfactory/${id}`), `tokenfactory/${id}`);
+    for (const id of Object.keys(TINKER_MODELS)) assert.ok(names.includes(`tinker/${id}`), `tinker/${id}`);
     const at = (name: string) => cat.models.find((m) => m.name === name)!;
     // An aliased model keeps its alias; one without has none.
     assert.equal(at("numes/z-ai/glm-5.3").alias, "numes");
@@ -225,6 +228,10 @@ describe("llm: model resolution through the secrets boundary", () => {
     assert.deepEqual(at("tokenfactory/glm-5.3").pricing, { inputTokenPrice: 0, outputTokenPrice: 0 });
     assert.deepEqual(at("tokenfactory/glm-5.3-flash").pricing, { inputTokenPrice: 0.15, outputTokenPrice: 0.5 });
     assert.equal(at("tokenfactory/qwen3.8-27b").contextLimit, 196_608);
+    assert.equal(at("tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving").alias, "tinker");
+    assert.equal(at("tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving").contextLimit, 262_144);
+    assert.equal(at("tinker/thinkingmachines/Inkling-2-Mini:peft:262144:serving").contextLimit, 262_144);
+    assert.equal(cat.keyNames.tinker, "TINKER_API_KEY");
     assert.equal(at("anthropic/claude-sonnet-5-5").pricing, undefined);
     for (const m of cat.models) {
       assert.ok((m.contextLimit ?? 0) > 0, `${m.name} has a window`);
@@ -631,6 +638,47 @@ describe("llm: the llmAuth seam (plans/mothership-cost-control.md §1)", () => {
       assert.deepEqual(srv.seen, [
         { path: "/openai/v1/chat/completions", auth: "Bearer vk-user", macaroon: "m", model: "tokenfactory/kimi-k3.1-pro" },
         { path: "/v1/chat/completions", auth: "Bearer tk", macaroon: undefined, model: "kimi-k3.1-pro" },
+      ]);
+    } finally {
+      srv.close();
+    }
+  });
+
+  it("a tinker call routes through the gateway as tinker/<id>, or directly to Tinker Serving with TINKER_API_KEY, preserving LoRA checkpoint ids", async () => {
+    const srv = await chatServer();
+    try {
+      const ckpt =
+        "Qwen/Qwen4-35B-A3B:peft:262144:serving;tinker://a5f411d9-ff9c-5927-b716-cbcba443238d:train:0/sampler_weights/strut-orchestrator-cycle1-50ex";
+      const store = new MemorySecretStore();
+      await store.set("TINKER_API_KEY", "tinker-tk");
+      await store.set("TINKER_BASE_URL", `${srv.root}/prod/oai/api/v1`);
+      const secrets = secretsCapability(store, { envFallback: {} });
+      const auth = { kind: "chat" as const, chatId: "c1", principal: "alice" };
+      const { generateText } = await import("ai");
+
+      // Prefixed checkpoint via gateway
+      const routed = await resolveModel({
+        model: `tinker/${ckpt}`,
+        secrets,
+        llmAuth: async () => ({ apiKey: "vk-user", baseUrl: srv.root, headers: { "x-macaroon": "m" } }),
+        auth,
+      });
+      assert.deepEqual([routed.provider, routed.modelId, routed.routed], ["tinker", ckpt, true]);
+      await generateText({ model: routed.model, prompt: "hi", maxRetries: 0 });
+
+      // Unprefixed checkpoint directly to Tinker Serving
+      const direct = await resolveModel({ model: ckpt, secrets, llmAuth: async () => undefined, auth });
+      assert.deepEqual([direct.provider, direct.modelId, direct.name, direct.routed], ["tinker", ckpt, `tinker/${ckpt}`, false]);
+      assert.equal(direct.contextLimit, 262_144);
+      await generateText({ model: direct.model, prompt: "hi", maxRetries: 0 });
+
+      // resolveCanonicalModel preserves checkpoint id cleanly
+      const canon = await resolveCanonicalModel(ckpt, undefined, secrets);
+      assert.deepEqual(canon, { provider: "tinker", modelId: ckpt, name: `tinker/${ckpt}` });
+
+      assert.deepEqual(srv.seen, [
+        { path: "/openai/v1/chat/completions", auth: "Bearer vk-user", macaroon: "m", model: `tinker/${ckpt}` },
+        { path: "/prod/oai/api/v1/chat/completions", auth: "Bearer tinker-tk", macaroon: undefined, model: ckpt },
       ]);
     } finally {
       srv.close();

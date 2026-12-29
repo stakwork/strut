@@ -34,16 +34,19 @@ import {
   MODELS,
   NUMES_MODELS,
   PROVIDERS,
+  TINKER_MODELS,
   TOKENFACTORY_MODELS,
   getCatalogEntry,
   getContextLimit,
   getMediaModel,
   getModel,
   getProviderForModel,
+  isTinkerCheckpointId,
   KEY_HEADER_ENV,
   keyHeaders,
   llmFetch,
   normalizeApiKey,
+  tinkerBaseModel,
   type MediaKind,
   type MediaModels,
   type ModelName,
@@ -138,11 +141,11 @@ export function canonicalModelName(model?: string, provider?: Provider | string)
   }
   const p = chosen as Provider;
 
-  if (model && !provider && !parsed.provider && model.includes("/") && !envProvider()) {
+  if (model && !provider && !parsed.provider && model.includes("/") && !envProvider() && !isTinkerCheckpointId(model)) {
     const head = model.split("/")[0];
     throw new Error(
       `Model "${model}" has no provider prefix: "${head}" is not a provider (${PROVIDERS.join(", ")}). ` +
-        `For an OpenRouter-hosted model write "openrouter/${model}", for one on Numes "numes/${model}"; ` +
+        `For an OpenRouter-hosted model write "openrouter/${model}", for one on Numes "numes/${model}", for one on Tinker "tinker/${model}"; ` +
         `otherwise pass the provider explicitly.`,
     );
   }
@@ -189,7 +192,7 @@ export function maxOutputTokensFor(
   providerOptions?: unknown,
 ): number {
   const fromEnv = Number(env.MAX_OUTPUT_TOKENS);
-  const ownTable = provider === "maple" || provider === "numes" || provider === "tokenfactory";
+  const ownTable = provider === "maple" || provider === "numes" || provider === "tokenfactory" || provider === "tinker";
   const sheet =
     modelId && provider && !ownTable && PROVIDERS.includes(provider as Provider)
       ? getCatalogEntry(provider as Provider, modelId)?.maxOutputTokens
@@ -214,6 +217,8 @@ export function maxOutputTokensFor(
   // Token Factory's vLLM backends refuse the same. An unlisted model: under
   // a tenth of its smallest listed window.
   if (provider === "tokenfactory") return (modelId && TOKENFACTORY_MODELS[modelId]?.maxOutput) || 12_288;
+  // Tinker Serving: per base model (stripping any `;tinker://...` checkpoint suffix).
+  if (provider === "tinker") return (modelId && TINKER_MODELS[tinkerBaseModel(modelId)]?.maxOutput) || 12_288;
   return capped(64_000);
 }
 
