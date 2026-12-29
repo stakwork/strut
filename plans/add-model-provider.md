@@ -1,9 +1,10 @@
 # Add a model provider: Jamie sets one up from a pasted key
 
-Status (2026-12-29): work items 1 to 3 are built. Items 1 (the form's
-fix) and 2 (the route) are stakwork/stadeum#247, open; item 3 (the door)
-is `src/gateway-providers.ts`, stakwork/strut#1530. Items 4 to 6
-(the step, the Secrets sentence, the live check) are not. Code read at
+Status (2026-12-29): work items 1 to 4 are built. Items 1 (the form's
+fix) and 2 (the route) are stakwork/stadeum#247, open; items 3 (the door)
+and 4 (the step) are `src/gateway-providers.ts` and
+`src/steps/lib/llm/add-provider.ts`, stakwork/strut#1530. Items 5 and 6
+(the Secrets sentence, the live check) are not. Code read at
 strut `main` `8b4d2cfd` and stadeum `main` `3e756d6`, plus what happened on
 the dev box that day (below). §2 and §3 say what was built where it
 differs from what was proposed; open questions 1, 3 and 4 were built at
@@ -101,6 +102,15 @@ Nobody types the key twice, and Jamie never sees it.
 ## Proposal
 
 ### 1. The step: `llm/add-provider`
+
+Built: `src/steps/lib/llm/add-provider.ts`, docs/models.md "The step,
+`llm/add-provider`". Beyond what follows: on a server whose calls go
+through a gateway but whose host gave strut no door, it refuses and says
+an admin adds the provider on the host's Models page; it tests the first
+model asked that the host allowed, and makes no test call when the host
+says the provider refused the key; a name whose secret strut keeps for
+itself (`strut` → `STRUT_API_KEY`) is refused; the test's answer also
+names the model it called.
 
 ```yaml
 - type: llm/add-provider
@@ -275,7 +285,8 @@ and the route, not on the page.
    (`docs/environment.md`), `docs/models.md`, with tests. Built:
    `src/gateway-providers.ts`, stakwork/strut#1530.
 4. **strut:** `llm/add-provider`, on both approval lists (`job.yaml`,
-   `orchestrator.yaml`), `docs/models.md`, with tests.
+   `orchestrator.yaml`), `docs/models.md`, with tests. Built:
+   `src/steps/lib/llm/add-provider.ts`, stakwork/strut#1530.
 5. **strut:** the sentence on the `Secrets` page.
 6. **The live check** (§6).
 

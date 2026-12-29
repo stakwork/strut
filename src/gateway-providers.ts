@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { bootEnv } from "./env.js";
+import { bootEnv, hiddenFromSteps } from "./env.js";
 import { proposalsRoot, readProposal, type Proposal } from "./proposals.js";
 
 /**
@@ -62,7 +62,10 @@ export const addProviderInput = z
     prices: z.record(z.string(), price).optional().describe("By model id in `allow`: what it costs. Without one, its calls count as $0 against spending limits."),
   })
   .superRefine((v, ctx) => {
-    if (v.key !== providerKeyName(v.name)) {
+    // `strut` → STRUT_API_KEY, `lightning` → LIGHTNING_…: the server's own.
+    if (hiddenFromSteps(providerKeyName(v.name))) {
+      ctx.addIssue({ code: "custom", path: ["name"], message: `name: ${v.name} would read ${providerKeyName(v.name)}, a key this server keeps for itself` });
+    } else if (v.key !== providerKeyName(v.name)) {
       ctx.addIssue({ code: "custom", path: ["key"], message: `key: the secret named after the provider, ${providerKeyName(v.name)}` });
     }
     const unlisted = Object.keys(v.prices ?? {}).find((id) => !v.allow.includes(id));

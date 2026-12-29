@@ -220,13 +220,14 @@ enabled on this server") until the gateway has it. The door is
 whenever `STRUT_MOTHERSHIP_PROVIDERS_URL` is set (`createMothership({
 providersUrl })`; with it and no grants URL, `grant` answers null and
 `revoke` does nothing).
-- **`input`** is `addProviderInput`, what `llm/add-provider` will ask:
+- **`input`** is `addProviderInput`, what `llm/add-provider` asks:
   `{ name, address, key, allow, prices? }`. `name` is the provider's,
   which starts its models' names here; `address` its `https://`
   OpenAI-compatible address; `key` the NAME of the secret its key is
   stored as, which must be `providerKeyName(name)` (`tinker` →
   `TINKER_API_KEY`, `together-ai` → `TOGETHER_AI_API_KEY`), so no proposal
-  sends a key stored for anything else; `allow` the provider's own ids of
+  sends a key stored for anything else, and never one strut keeps for
+  itself (`strut` → `STRUT_API_KEY`, `hiddenFromSteps`); `allow` the provider's own ids of
   the models people may pick (the ones strut knows for it are allowed
   anyway); `prices` by id in `allow`, USD per million tokens.
 - **The record is the proof.** It sends only when `proposal` names an
@@ -249,6 +250,36 @@ providersUrl })`; with it and no grants URL, `grant` answers null and
   replaced by `[the key]` should the host or the network repeat it.
 - Tests: `src/gateway-providers.test.ts`, against a fake host route and
   proposal records on disk.
+
+**The step, `llm/add-provider`** (`src/steps/lib/llm/add-provider.ts`). Jamie
+or a job asks; an admin says yes. It is on the orchestrator's and the job's
+`tools` and `approve:` lists, `effect: "write"`, `approver: "admin"`.
+- **Asked:** the input above. A secret not named after the provider is
+  refused at the call, so nothing is proposed. The card (`describe`,
+  `addProviderCard`): "Add Tinker as a model provider", "Sends the key
+  saved as TINKER_API_KEY to serving.thinkingmachines.dev", the address,
+  and each model with its price, or that with none its calls count as $0
+  against spending limits.
+- **No door, nothing proposed** (`answerGated`): with a gateway
+  (`llmAuth`) but no `addProvider`, it refuses (`add_provider_no_door:`, an
+  admin adds the provider on the host's Models page). With no gateway
+  (Peel, a laptop), a provider strut calls itself is answered `{ provider,
+  added: false, note }` (its stored key is all it takes, and whether it is
+  set); any other is refused (`add_provider_no_gateway:`).
+- **The yes** runs only as the accepted proposal (`ctx.proposal`): it reads
+  the key with `ctx.services.secrets` as the person who asked, hands it to
+  the door, then makes one short call (`resolveModel` + `stepAuth`, the
+  `llm` step's path) to the first model asked that the host allowed, else
+  the first it allowed, through the gateway as that person. None when the
+  host said the provider refused the key. It answers `{ provider, working,
+  reason?, allowed, test?: { ok, model, ms, error? } }`; `outcome` is the
+  card's line ("tinker added, 2 models allowed; the test call worked").
+  The key's value is replaced by `[the key]` in any error.
+- Tests: `src/steps/lib/llm/add-provider.test.ts`: the input's refusals,
+  the card, the no-door answers, the yes against a fake door and a stand-in
+  gateway, and on a strut the whole ask, a member refused, an admin's yes
+  (the host told the admin, the test call billed to the person, the key on
+  no record).
 
 ## Key concepts
 
@@ -526,6 +557,8 @@ The providers door, `ctx.services.llm.addProvider` ("Adding a provider to the ho
 `openV1`: a macaroon v1 delegation (gatekey 0.x through the `gatekey-v1` npm alias; what Hive mints and stakgraph's gateway on the swarms reads), checked and opened as a `Link` that appends keyless HMAC links restating `max_steps: 0` and the agent lineage. Loaded only for a `v: 1` delegation; delete it and the alias when the swarms retire
 
 ### `src/steps/lib/llm/`
+
+llm/add-provider: a model provider added to the host's gateway from a key saved here, on an admin's yes ("The step, `llm/add-provider`" above).
 
 llm/models: the model catalog `GET /llm/models` serves (every model aieo knows, each `available` when the host's `STRUT_MODELS` lists it or, with no list, when its provider has a key here; the deployment's default) over `ctx.services.llmModels`, the one list both read — what strut's own assistant app's model picker reads (plans/jamie-app.md §5). Not the `llm` core step: it calls no model
 
