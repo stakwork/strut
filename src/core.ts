@@ -263,6 +263,11 @@ export interface RunTrial {
    *  that puts it under its parent, not what was put under it since. A sealed
    *  claim's page is never named here: the list is in the run's log. */
   pages?: string[];
+  /** A case with a person (`Case.person`): the turn of the sample this run
+   *  answers, by run id, of the same workflow. Its input's `prompt` is what
+   *  the stand-in for the person said to that turn's reply, and it belongs to
+   *  that turn's work (src/work.ts), so the checks judge every turn as one. */
+  after?: string;
 }
 
 /**

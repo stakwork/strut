@@ -582,6 +582,11 @@ verdict, its time and cost, and the runs of its work. `GET
   those runs recorded, by step path: the step's `messages` (§9), a fresh
   sample's included.
 - `ms` and `cost` are the run's summary's `durationMs` and `totals.cost`.
+- `said`, a case with a `person` only: what the person's stand-in said, one
+  message a turn, in order. Each was a later turn's `prompt`, and each of
+  those turns is in `runs` (its `run.start` names the turn it answers,
+  `trial.after`). `ms` and `cost` are then every turn's together; what the
+  stand-in itself cost is not in them. Absent when nobody answered.
 - 401 without the admin key, 403 with a key that is not full scope.
 
 ### 5.5 A job's claims (`LedgerClaim`, `src/ledger.ts`; `plans/job-claims.md`)

@@ -194,11 +194,12 @@ export function canonicalParams(params?: Record<string, unknown>): string | unde
  *  the hash matches `testCaseId(workflow, input)` identically.
  *  The same case is ONE node however many claims it tests, and writing it
  *  again writes nothing. Lowercase hex, as a node key needs. */
-export function testCaseId(workflow: string, input: unknown, params?: Record<string, unknown>, cut?: string, start?: { packages: readonly string[] }): string {
+export function testCaseId(workflow: string, input: unknown, params?: Record<string, unknown>, cut?: string, start?: { packages: readonly string[] }, person?: { knows: string; turns?: number }): string {
   const p = canonicalParams(params);
   // A past job's case (`cut`) is its own: the same message asked at another
-  // time is another case. So is one run fresh (`start`), from what it holds.
-  const payload = `${workflow}\n${canonical(input)}${p !== undefined ? `\n${p}` : ""}${cut ? `\ncut ${cut}` : ""}${start ? `\nstart ${canonical(start)}` : ""}`;
+  // time is another case. So is one run fresh (`start`), from what it holds,
+  // and one with a person who answers its turns (`person`).
+  const payload = `${workflow}\n${canonical(input)}${p !== undefined ? `\n${p}` : ""}${cut ? `\ncut ${cut}` : ""}${start ? `\nstart ${canonical(start)}` : ""}${person ? `\nperson ${canonical(person)}` : ""}`;
   return createHash("sha256").update(payload, "utf8").digest("hex").slice(0, 24);
 }
 
@@ -504,6 +505,8 @@ export interface TestCaseRow {
   read?: string[];
   /** Run in a fresh strut holding these (`Case.start`). */
   start?: { packages: string[] };
+  /** Who the work is for, a stand-in answering its turns (`Case.person`). */
+  person?: { knows: string; turns?: number };
   created_at: number;
 }
 
@@ -805,7 +808,7 @@ const CHECK_FIELDS = [
   "ref_id", "id", "name", "description", "step_type", "step_config", "run_when", "policy", "freshness_days",
   "sample_rate", "publisher", "created_at", "retired_at", "namespace",
 ] as const;
-const TESTCASE_FIELDS = ["ref_id", "id", "name", "case_workflow", "case_input", "case_params", "case_cut", "case_pages", "case_read", "case_start", "created_at"] as const;
+const TESTCASE_FIELDS = ["ref_id", "id", "name", "case_workflow", "case_input", "case_params", "case_cut", "case_pages", "case_read", "case_start", "case_person", "created_at"] as const;
 const EVIDENCE_FIELDS = [
   "ref_id", "id", "name", "description", "content", "evidence_mode", "evidence_status", "observed_at", "created_at",
 ] as const;
@@ -1640,6 +1643,7 @@ function parseTestCaseFields(t: Record<string, unknown>): Omit<TestCaseRow, "edg
   const pages = namesIn(t["case_pages"]);
   const read = namesIn(t["case_read"]);
   const start = startIn(t["case_start"]);
+  const person = personIn(t["case_person"]);
   return {
     ref_id: String(t["ref_id"]),
     id: String(t["id"]),
@@ -1651,6 +1655,7 @@ function parseTestCaseFields(t: Record<string, unknown>): Omit<TestCaseRow, "edg
     ...(pages ? { pages } : {}),
     ...(read ? { read } : {}),
     ...(start ? { start } : {}),
+    ...(person ? { person } : {}),
     created_at: typeof t["created_at"] === "number" ? (t["created_at"] as number) : 0,
   };
 }
@@ -1663,6 +1668,19 @@ function startIn(json: unknown): { packages: string[] } | undefined {
     const v = JSON.parse(json) as { packages?: unknown } | null;
     if (!v || typeof v !== "object") return undefined;
     return { packages: Array.isArray(v.packages) ? v.packages.filter((p): p is string => typeof p === "string" && !!p) : [] };
+  } catch {
+    return undefined;
+  }
+}
+
+/** A case's `case_person`, read: who answers its turns; undefined when it
+ *  has none or it does not read (that case then runs with no one answering). */
+function personIn(json: unknown): { knows: string; turns?: number } | undefined {
+  if (typeof json !== "string" || !json) return undefined;
+  try {
+    const v = JSON.parse(json) as { knows?: unknown; turns?: unknown } | null;
+    if (!v || typeof v.knows !== "string" || !v.knows) return undefined;
+    return { knows: v.knows, ...(typeof v.turns === "number" && Number.isInteger(v.turns) ? { turns: v.turns } : {}) };
   } catch {
     return undefined;
   }

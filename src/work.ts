@@ -5,13 +5,15 @@
  * that reported on those jobs, the jobs those started, and on. A claim on a
  * Concept is judged against the whole work once, when all of it is done.
  *
- * One run CAUSES another three ways, each recorded on the caused run's
+ * One run CAUSES another four ways, each recorded on the caused run's
  * `run.start`:
  *   - `parentRunId`: a child run it waited on (`meta/run-workflow`, an
  *     in-process launch with a parent);
  *   - `startedBy.runId`: a job a turn started (`job/start`, `job/continue`);
  *   - `wake.runId` (and `wake.also`): a turn strut ran to report on a job
- *     that ended (src/wake.ts).
+ *     that ended (src/wake.ts);
+ *   - `trial.after`: in a trial of a case with a person, the turn that
+ *     answers the one before it with what the person said (src/trials.ts).
  * Nothing else is a cause: a run `run/launch` starts (a page's, a person's
  * act), an automation's fire and a host's launch are roots of their own; a
  * peer's run (`strut/run-workflow`, a wake from another strut) is another
@@ -53,10 +55,11 @@ const causesFile = (dataDir: string, runId: string) => join(dataDir, WORKS_DIR, 
 /** The runs on THIS strut that caused the run whose `run.start` this is, by
  *  id: its parent, the turn that started it, the job run(s) it woke on. A
  *  wake on another strut's job names none. Pure. */
-export function causesOf(start: Pick<RunEvent, "parentRunId" | "startedBy" | "wake">): string[] {
+export function causesOf(start: Pick<RunEvent, "parentRunId" | "startedBy" | "wake" | "trial">): string[] {
   const out = new Set<string>();
   if (start.parentRunId) out.add(start.parentRunId);
   if (start.startedBy?.runId) out.add(start.startedBy.runId);
+  if (start.trial?.after) out.add(start.trial.after);
   if (start.wake) for (const m of [start.wake, ...(start.wake.also ?? [])]) if (!m.peer) out.add(m.runId);
   return [...out];
 }
@@ -65,7 +68,7 @@ export function causesOf(start: Pick<RunEvent, "parentRunId" | "startedBy" | "wa
  *  Called with every `run.start`; a run nothing caused writes nothing. A
  *  launcher that returns before its run starts (a job, launched detached)
  *  records it first too: the same line twice reads as one (`membersOf`). */
-export async function recordCaused(dataDir: string, workflow: string, start: Pick<RunEvent, "runId" | "parentRunId" | "startedBy" | "wake">): Promise<void> {
+export async function recordCaused(dataDir: string, workflow: string, start: Pick<RunEvent, "runId" | "parentRunId" | "startedBy" | "wake" | "trial">): Promise<void> {
   const causes = causesOf(start);
   if (!causes.length) return;
   const line = JSON.stringify({ workflow, runId: start.runId }) + "\n";
@@ -107,9 +110,13 @@ async function jobRunStart(store: Starts, runId: string): Promise<{ ref: RunRef;
 }
 
 /** The runs upstream of a run that is no child: the turn that started it,
- *  the job runs it woke on. */
-async function upstreamOf(store: Starts, start: RunEvent): Promise<Array<{ ref: RunRef; start: RunEvent | null }>> {
+ *  the job runs it woke on, the trial turn it answers (of its own workflow). */
+async function upstreamOf(store: Starts, start: RunEvent, workflow: string): Promise<Array<{ ref: RunRef; start: RunEvent | null }>> {
   const out: Array<{ ref: RunRef; start: RunEvent | null }> = [];
+  if (start.trial?.after) {
+    const ref = { workflow, runId: start.trial.after };
+    out.push({ ref, start: await store.getRunStart(ref.workflow, ref.runId).catch(() => null) });
+  }
   if (start.startedBy) {
     const ref = { workflow: start.startedBy.workflow, runId: start.startedBy.runId };
     out.push({ ref, start: await store.getRunStart(ref.workflow, ref.runId).catch(() => null) });
@@ -139,7 +146,7 @@ export async function rootsOf(store: Starts, at: RunRef): Promise<RunRef[] | nul
   const visit = async (ref: RunRef, s: RunEvent): Promise<void> => {
     if (seen.has(ref.runId)) return;
     seen.add(ref.runId);
-    const up = await upstreamOf(store, s);
+    const up = await upstreamOf(store, s, ref.workflow);
     if (!up.length) roots.set(ref.runId, ref);
     for (const u of up) {
       if (u.start) await visit(u.ref, u.start);

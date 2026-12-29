@@ -28,7 +28,7 @@ import { ORCHESTRATOR_PAGE, ORCHESTRATOR_WORKFLOW, orchestratorRules } from "../
 import { createRegistry } from "../steps/registry.js";
 import { emptyUsage } from "../pricing.js";
 import { MemoryRunStore, type RunStore } from "../store.js";
-import { SEED_SPEAKER, caseRefusal, createTrials, unjudgedLine, type ChecksView, type TrialsCapability } from "../trials.js";
+import { SEED_SPEAKER, caseRefusal, createTrials, personThread, unjudgedLine, type ChecksView, type TrialsCapability } from "../trials.js";
 import type { ConceptSources, PageSource } from "../concept-sources.js";
 
 /** Strut's own Knowledge page shown to an admin: who adds a check as a person (`trials.addCheck`'s caller). */
@@ -547,6 +547,120 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     }
     assert.equal(existsSync(join(strut.dataDir, "marks")), false, "nothing was marked here");
     assert.equal((await trials.sample({ workflow: "mark", run: runs[0]! }))?.status, "success", "a sample reads as one of this server's runs");
+  });
+
+  it("a case with a person: its stand-in answers each reply here, each answer is the next turn in the same fresh strut, and the checks judge every turn as one work", async () => {
+    // A turn: what it was told, kept in the data folder of the strut it runs in.
+    const said = defineStep({
+      type: "test/said",
+      input: z.object({ prompt: z.string() }),
+      output: z.any(),
+      run: async ({ prompt }, ctx: StepContext) => {
+        const at = join((ctx.services as { dataDir: string }).dataDir, "said");
+        await mkdir(at, { recursive: true });
+        await writeFile(join(at, `${Date.now()}-${randomUUID()}`), prompt);
+        return prompt.startsWith("first")
+          ? { text: `Fixed the one you named (${prompt}).`, ask: { message: "The other tab has the same cause: fix it too?" } }
+          : { text: `Done: ${prompt}` };
+      },
+    });
+    // The check: how many turns the strut it judges in heard.
+    const heard = defineStep({
+      type: "test/heard",
+      input: z.object({}),
+      output: z.any(),
+      run: async (_cfg, ctx: StepContext) => {
+        const at = join((ctx.services as { dataDir: string }).dataDir, "said");
+        const n = existsSync(at) ? (await import("node:fs/promises")).readdir(at).then((f) => f.length) : Promise.resolve(0);
+        const count = await n;
+        return { supports: count === 2, content: `heard ${count} turns` };
+      },
+    });
+    // The stand-in: what it was shown, and where it ran.
+    const shown: Array<{ knows: string; thread: string; dataDir: string }> = [];
+    const person = defineStep({
+      type: "test/person",
+      input: z.object({ knows: z.string(), thread: z.string() }),
+      output: z.any(),
+      run: async ({ knows, thread }, ctx: StepContext) => {
+        shown.push({ knows, thread, dataDir: (ctx.services as { dataDir: string }).dataDir });
+        return thread.includes("YOU ANSWERED") ? {} : { say: "Yes, all of it. And read the fields as they come." };
+      },
+    });
+    const strut = await boot([said, heard, person] as AnyStepDef[]);
+    const trials = trialsOf(strut);
+    await strut.workspace.publishWorkflowByContent("talk", ["name: talk", "steps:", "  - id: turn", "    type: test/said", '    config: { prompt: "{{ input.prompt }}" }', ""].join("\n"));
+    await strut.workspace.publishWorkflowByContent(
+      "stand-in",
+      ["name: stand-in", "steps:", "  - id: answer", "    type: test/person", '    config: { knows: "{{ input.knows }}", thread: "{{ input.thread }}" }', "  - id: out", "    type: pack", '    config: { say: "{{ answer.say }}" }', ""].join("\n"),
+    );
+    const { buildClaimsAuthoring } = await import("../claims-authoring.js");
+    const claims = buildClaimsAuthoring({ graph: backend, workspace: strut.workspace, getRegistry: async () => strut.getRegistry() });
+    const added = await claims.addClaim(
+      { subjects: [{ kind: "workflow", name: "talk" }], text: "It hears the person out", checks: [{ type: "test/heard", config: {}, policy: "manual" }] },
+      { publisher: "ada", scoped: false },
+    );
+    assert.ok("ok" in added, JSON.stringify(added));
+    const claim = added.id;
+    const knows = "They want every tab fixed, not only the one they named.";
+
+    // Only fresh: here, the work could read what the person knows.
+    const here = await trials.setCases({ claim, cases: [{ workflow: "talk", input: { prompt: "first" }, person: { knows } }] });
+    assert.match((here as { error: string }).error, /a case with a person runs fresh/);
+    const cases = ok(
+      await trials.setCases({
+        claim,
+        cases: [
+          { workflow: "talk", input: { prompt: "first" }, start: { packages: [] }, person: { knows } },
+          { workflow: "talk", input: { prompt: "first, once" }, start: { packages: [] }, person: { knows, turns: 1 } },
+        ],
+      }),
+    ).cases;
+    assert.deepEqual(cases.map((c) => c.person), [{ knows }, { knows, turns: 1 }], "each case keeps its person");
+    const { testCaseId } = await import("./claims.js");
+    assert.notEqual(cases[0]!.id, testCaseId("talk", { prompt: "first" }, undefined, undefined, { packages: [] }), "a case with a person is its own");
+
+    const started = ok(await trials.trial({ claim, n: 1, by: "ada" }));
+    for (const end = Date.now() + 60_000; started.batch.done < started.batch.total; ) {
+      if (Date.now() > end) throw new Error(`the samples never finished: ${JSON.stringify(started.batch)}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    await projectionsSettled(backend);
+    assert.deepEqual(started.batch.errors, []);
+
+    // The stand-in ran here, three times: twice for the first case (it answered, then said nothing), once for the second (its one turn).
+    assert.equal(shown.length, 3);
+    assert.ok(shown.every((x) => x.knows === knows && x.dataDir === strut.dataDir), "here, with what the person knows");
+    const firstAsk = shown.find((x) => x.thread.startsWith("YOU ASKED:\nfirst\n"))!;
+    assert.equal(firstAsk.thread, "YOU ASKED:\nfirst\n\nTHE REPLY:\nFixed the one you named (first).\n\nIt asks you: The other tab has the same cause: fix it too?");
+    assert.ok(
+      shown.some((x) => x.thread.endsWith("YOU ANSWERED:\nYes, all of it. And read the fields as they come.\n\nTHE REPLY:\nDone: Yes, all of it. And read the fields as they come.")),
+      "the second time it reads its own answer and the reply to it",
+    );
+
+    // One verdict a sample, on its first turn: the work of both turns, judged in the strut they ran in.
+    const { sampleOf } = await import("../trials.js");
+    const samples = (await strut.claims!.evidenceFor(claim, undefined, { includeSealed: true })).map(sampleOf).filter((x) => x !== null);
+    assert.deepEqual(samples.map((x) => [x.supports, x.content]), [[true, "heard 2 turns"], [true, "heard 2 turns"]]);
+    const runs = await strut.store.listRuns("talk");
+    assert.equal(runs.length, 4, "every turn's run is kept here");
+    const starts = await Promise.all(runs.map((id) => strut.store.getRunStart("talk", id)));
+    const roots = starts.filter((e) => !e?.trial?.after).map((e) => e!.runId);
+    assert.deepEqual(roots.sort(), samples.map((x) => x.run).sort(), "the first turns are what was judged");
+    for (const e of starts.filter((x) => x?.trial?.after)) {
+      assert.ok(roots.includes(e!.trial!.after!), "each answer answers its sample's first turn");
+      assert.equal((e!.input as { prompt: string }).prompt, "Yes, all of it. And read the fields as they come.");
+    }
+
+    // The export says what the person said; a sample's time and cost are both turns'.
+    const rows = await trials.samples("talk", {});
+    assert.equal(rows.samples.length, 2);
+    for (const row of rows.samples) {
+      assert.deepEqual(row.said, ["Yes, all of it. And read the fields as they come."]);
+      assert.equal(row.runs.length, 2, "the work holds both turns");
+      const ms = (await Promise.all(row.runs.map((r) => strut.store.getRunSummary(r.workflow, r.runId)))).reduce((n, x) => n + (x?.durationMs ?? 0), 0);
+      assert.equal(row.ms, ms);
+    }
   });
 
   it("a branch's params reach every run on it, here and fresh; trials run on a branch, its verdicts count there alone, and a compare reads any two branches over a workflow's claims", async () => {
@@ -1385,6 +1499,20 @@ describe("what a batch left with no verdict, in a line", () => {
     assert.equal(unjudgedLine({ total: 1, missing: 1, unopened: 0, why: "x".repeat(400) }), `1 of 1 samples have no verdict: ${"x".repeat(300)}…`);
     // A claim on a workflow: the runs that never ran it.
     assert.equal(unjudgedLine({ total: 6, missing: 2, unopened: 2, touched: 'the workflow "shout"' }), '2 of 6 samples have no verdict: their runs never ran the workflow "shout"');
+  });
+});
+
+describe("the conversation a case's person reads", () => {
+  it("what was asked, each reply (a job's text and its question, else the output; a failed turn's error) and what they answered", () => {
+    assert.equal(
+      personThread({ prompt: "  Add a Forwards tab.  ", kind: "Workflow Builder" }, [
+        { reply: { text: "Added it.", artifacts: [], ask: { message: "Show fees too?" } }, said: "No." },
+        { reply: { text: "Left fees out." } },
+      ]),
+      "YOU ASKED:\nAdd a Forwards tab.\n\nTHE REPLY:\nAdded it.\n\nIt asks you: Show fees too?\n\nYOU ANSWERED:\nNo.\n\nTHE REPLY:\nLeft fees out.",
+    );
+    assert.equal(personThread({ word: "hi" }, [{ reply: { greeting: "hello" } }]), 'YOU ASKED:\n{"word":"hi"}\n\nTHE REPLY:\n{"greeting":"hello"}');
+    assert.equal(personThread({ prompt: "Go" }, [{ reply: undefined, error: "budget spent" }]), "YOU ASKED:\nGo\n\nTHE REPLY:\nThe turn failed: budget spent");
   });
 });
 
