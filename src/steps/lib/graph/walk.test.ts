@@ -4,6 +4,11 @@ import { accessedNodesOf, type StepContext } from "../../../core.js";
 import type { NodeEnvelope, NeighborsParams, SearchParams } from "../../../graph/search.js";
 import type { Evaluate, EvalAnswer, EvalQuestion } from "../../../evaluate.js";
 import walk, { runWalk, type WalkReader } from "./walk.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileArtifactsCapability } from "../../../capabilities.js";
+import { setEnv } from "../../../test-util/public-door.js";
 
 // OFFLINE: the walk over an in-memory graph and a scripted decider — no
 // Neo4j, no model. The live counterpart (real reader, scripted decider) is
@@ -180,9 +185,103 @@ describe("graph/walk: runWalk (offline)", () => {
     const { reader, calls } = fakeReader();
     const { evaluate } = scripted(() => ({ next: "none" }));
     const out = await runWalk({ ...BASE, query: "  deliver ", node_type: ["StrutWorkflow"], namespace: "ns" }, { reader, evaluate });
-    assert.deepEqual(calls.search, [{ q: "deliver", types: ["StrutWorkflow"], namespace: "ns", limit: 5, include_edge_counts: true }]);
+    assert.deepEqual(calls.search, [{ q: "deliver", types: ["StrutWorkflow"], namespace: "ns", limit: 5, include_edge_counts: true, facts: false }]);
     assert.deepEqual(out.nodes.map((n) => n.ref_id), ["wf"]);
     assert.equal(out.stopped, "exhausted", "the decider chose none");
+  });
+
+  it("seeds from start and query together: the named nodes first, each once, an excluded type left out by the search itself", async () => {
+    const { reader, calls } = fakeReader();
+    const searched: WalkReader = {
+      ...reader,
+      search: async (p) => {
+        calls.search.push(p);
+        const nodes = [GRAPH.nodes["wf"]!, GRAPH.nodes["run"]!, GRAPH.nodes["v2"]!].filter((n) => !p.exclude_types?.includes(n.node_type!));
+        return { nodes, total: nodes.length, truncated: false };
+      },
+    };
+    const both = scripted(() => ({ next: "none" }));
+    await runWalk({ ...BASE, start: ["st", "wf"], query: "deliver" }, { reader: searched, evaluate: both.evaluate });
+    const offered = (c: typeof both) => c.calls[0]!.state.candidates.map((x: any) => x.name);
+    assert.deepEqual(offered(both), ["harvey/fetch-docs", "deliver", "run-9", "deliver@2"]);
+    assert.equal(both.calls.length, 1, "one hop judges them all");
+
+    const less = scripted(() => ({}));
+    await runWalk({ ...BASE, start: ["st"], query: "deliver", exclude_node_type: ["StrutRun"], maxHops: 2 }, { reader: searched, evaluate: less.evaluate });
+    assert.deepEqual(offered(less), ["harvey/fetch-docs", "deliver", "deliver@2"]);
+    assert.deepEqual([calls.search.at(-1)!.exclude_types, calls.search.at(-1)!.limit], [["StrutRun"], 5], "never dropped after it: many of them would fill its page");
+    assert.deepEqual(calls.neighbors.at(-1)![1]!.exclude_node_types, ["Schema", "Usage", "StrutRun"], "nor is one offered on a hop");
+  });
+
+  it("a search that fails takes nothing from the nodes start names, and is the walk's failure without them", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    const reader: WalkReader = { ...fakeReader().reader, search: async () => { throw new Error("no index"); } };
+    const evaluate = scripted(() => ({ next: "none" })).evaluate;
+    assert.deepEqual((await runWalk({ ...BASE, start: ["wf"], query: "q" }, { reader, evaluate })).nodes.map((n) => n.ref_id), ["wf"]);
+    await assert.rejects(runWalk({ ...BASE, query: "q" }, { reader, evaluate }), /no index/);
+  });
+
+  it("the state and each relevance question name who is asking, and nothing does without one", async () => {
+    const named = scripted(() => ({ next: "none" }));
+    await runWalk({ ...BASE, start: ["wf"], asker: " Ada Park " }, { reader: fakeReader().reader, evaluate: named.evaluate });
+    assert.equal(named.calls[0]!.state.asked_by, "Ada Park");
+    assert.match(named.calls[0]!.questions["relevant_c0"]!.instructions, /relevant context for the goal, asked by Ada Park — worth including/);
+    const anon = scripted(() => ({ next: "none" }));
+    await runWalk({ ...BASE, start: ["wf"] }, { reader: fakeReader().reader, evaluate: anon.evaluate });
+    assert.ok(!("asked_by" in anon.calls[0]!.state));
+    assert.match(anon.calls[0]!.questions["relevant_c0"]!.instructions, /relevant context for the goal — worth including/);
+  });
+
+  it("past maxMs it returns what it kept, whatever it was waiting for", async () => {
+    const forever = () => new Promise<never>(() => {});
+    // A decision that never comes, on the second hop.
+    const { evaluate } = scripted(() => ({}));
+    let hop = 0;
+    const slow: Evaluate = (async (q: any) => (hop++ === 0 ? evaluate(q) : forever())) as Evaluate;
+    const { ctx, events } = ctxWithEvents();
+    const started = Date.now();
+    const out = await runWalk({ ...BASE, start: ["wf"], maxMs: 60 }, { reader: fakeReader().reader, evaluate: slow, ctx });
+    assert.ok(Date.now() - started < 2000);
+    assert.deepEqual([out.stopped, out.nodes.map((n) => n.ref_id)], ["time", ["wf"]]);
+    assert.deepEqual(out.hops.map((h) => [h.hop, h.expanded?.ref_id, h.kept, h.cut]), [[0, undefined, ["wf"], undefined], [1, "wf", [], true]]);
+    assert.deepEqual(events.map((e) => e.type), ["step.start", "step.end", "step.start", "step.end"], "a hop cut short ended: it did not fail");
+    assert.equal(out.usage.inputTokens, 100, "what was spent");
+
+    // The read of a node's neighbors, after a hop that was judged.
+    const stuck = await runWalk({ ...BASE, start: ["wf"], maxMs: 40 }, { reader: { ...fakeReader().reader, neighbors: forever }, evaluate });
+    assert.deepEqual([stuck.stopped, stuck.hops.length, stuck.nodes.length], ["time", 1, 1]);
+    // The start itself: nothing was kept, and nothing asked.
+    const none = await runWalk({ ...BASE, query: "q", maxMs: 40 }, { reader: { ...fakeReader().reader, search: forever }, evaluate });
+    assert.deepEqual([none.stopped, none.hops, none.nodes], ["time", [], []]);
+    // Time enough: the walk ends as it does without a limit.
+    assert.equal((await runWalk({ ...BASE, start: ["wf"], maxHops: 2, maxMs: 60_000 }, { reader: fakeReader().reader, evaluate })).stopped, "hops");
+  });
+
+  it("a failure inside the time is a failure still", async () => {
+    const evaluate: Evaluate = async () => { throw new Error("decider down"); };
+    await assert.rejects(runWalk({ ...BASE, start: ["wf"], maxMs: 5000 }, { reader: fakeReader().reader, evaluate }), /decider down/);
+  });
+
+  it("a wide walk expands the one chosen and the next best together, and one decision judges all they are linked to", async () => {
+    const { reader, calls: reads } = fakeReader();
+    const { evaluate, calls } = scripted((hop) => (hop === 0 ? { next: "c0", nextProbabilities: { c0: 0.6, c1: 0.02, c2: 0.3, none: 0.08 }, relevant: (c) => (c.id === "c1" ? 0.1 : 0.9) } : { next: "none" }));
+    const { ctx, events } = ctxWithEvents();
+    const out = await runWalk({ ...BASE, start: ["wf", "st", "v2"], width: 3, maxHops: 2 }, { reader, evaluate, ctx });
+    assert.deepEqual(reads.neighbors.map(([ref]) => ref), ["wf", "v2"], "the step is neither probable nor relevant");
+    assert.deepEqual([out.hops.length, out.hops[1]!.expanded?.ref_id, out.hops[1]!.beside?.map((b) => b.ref_id)], [2, "wf", ["v2"]]);
+    const { expanded, candidates } = calls[1]!.state;
+    assert.deepEqual(expanded.map((e: any) => e.name), ["deliver", "deliver@2"]);
+    assert.ok(candidates.length > 0 && candidates.every((c: any) => / from "deliver(@2)?"/.test(c.via)), JSON.stringify(candidates.map((c: any) => c.via)));
+    assert.equal(new Set(candidates.map((c: any) => c.name)).size, candidates.length, "each offered once");
+    assert.deepEqual(events.filter((e) => e.type === "step.end")[1].nodes.slice(0, 2).map((n: any) => n.ref_id), ["wf", "v2"]);
+  });
+
+  it("never offers what the caller has already, a seed or a neighbor", async () => {
+    const { reader } = fakeReader();
+    const { evaluate, calls } = scripted(() => ({}));
+    const out = await runWalk({ ...BASE, start: ["wf", "run"], maxHops: 4 }, { reader, evaluate, skip: (n) => n.node_type === "StrutRun" || n.properties["name"] === "deliver@2" });
+    assert.deepEqual(new Set(calls.flatMap((c) => c.state.candidates.map((x: any) => x.name))), new Set(["deliver", "deliver@1", "harvey/fetch-docs"]));
+    assert.ok(out.nodes.every((n) => n.node_type !== "StrutRun"));
   });
 
   it("fetches neighbors with the traversal filters, offers each node once, and stops at maxHops", async () => {
@@ -191,7 +290,7 @@ describe("graph/walk: runWalk (offline)", () => {
     const out = await runWalk({ ...BASE, start: ["wf"], edge_type: ["VERSION_OF"], node_type: ["StrutWorkflowVersion"], namespace: "ns", maxHops: 3 }, { reader, evaluate });
 
     assert.deepEqual(calls.neighbors[0], ["wf", {
-      edge_types: ["VERSION_OF"], node_types: ["StrutWorkflowVersion"], exclude_node_types: ["Hint", "Memory", "Clip", "Turn", "Schema"],
+      edge_types: ["VERSION_OF"], node_types: ["StrutWorkflowVersion"], exclude_node_types: ["Schema", "Usage"],
       limit: 50, namespace: "ns", include_edge_counts: true,
     }]);
     assert.equal(out.stopped, "hops");
@@ -362,6 +461,48 @@ describe("graph/walk: step definition", () => {
 
   it("run() refuses a config with neither start nor query before touching the backend", async () => {
     assert.equal(await walk.run(walk.input.parse({ goal: "g" })), "graph/walk failed: needs `start` (ref_ids) or `query`");
+  });
+
+  it("run(): the decision model sees the run's attached screenshot at every hop", async () => {
+    const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const dir = mkdtempSync(join(tmpdir(), "strut-walk-"));
+    const artifacts = fileArtifactsCapability(dir);
+    await artifacts.write("r1", "attachments/shot.png", Buffer.from(PNG, "base64"));
+    // Gemini's Decisions API, played: every boolean yes, every choice its first option.
+    const inputs: any[][] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (_url: any, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      inputs.push(body.input);
+      const answers = Object.fromEntries(
+        Object.entries(body.questions as Record<string, any>).map(([k, q]) => {
+          if (q.type === "noul") return [k, { type: "noul", noul: k === "sufficient" ? 0 : 0.9 }];
+          const first = Object.keys(q.criteria)[0]!;
+          return [k, { type: "choice", choice: first, probabilities: Object.fromEntries(Object.keys(q.criteria).map((o) => [o, o === first ? 1 : 0])) }];
+        }),
+      );
+      return new Response(JSON.stringify({ answers, usage: { total_input_tokens: 1300, total_output_tokens: 0 } }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const restoreEnv = setEnv({ GOOGLE_GENERATIVE_AI_BASE_URL: undefined, STRUT_MODELS: undefined });
+    try {
+      const ctx = {
+        runId: "r1", path: "wf/gather", scope: {}, input: undefined, emit: async () => {},
+        attachments: [{ name: "shot.png", mediaType: "image/png", size: 70, path: "attachments/shot.png" }],
+        services: { graph: { kind: "neo4j", reader: fakeReader().reader }, artifacts, secrets: { get: async (k: string) => (k === "GOOGLE_API_KEY" ? "g" : undefined) } },
+      } as unknown as StepContext;
+      const out: any = await walk.run(walk.input.parse({ goal: "why does checkout fail?", start: ["wf"], maxHops: 2 }), ctx as any);
+      assert.equal(typeof out, "object", String(out));
+      assert.ok(inputs.length >= 2, `${inputs.length} hop(s)`);
+      for (const input of inputs) {
+        assert.deepEqual(input.slice(1).map((b: any) => b.type), ["text", "image"], "the goal's state, then the screenshot");
+        assert.deepEqual([input[2].mime_type, input[2].data], ["image/png", PNG]);
+      }
+      assert.equal(out.unseen, undefined);
+    } finally {
+      globalThis.fetch = real;
+      restoreEnv();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

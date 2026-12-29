@@ -7,8 +7,7 @@
  *
  * Vocabulary (labels + edges) comes from the label registry in
  * `plans/generic-storage.md`; key/index choices from `jarvis-graph-compat.md`
- * §5. Do not invent labels — every one here was verified absent from jarvis's
- * own library.
+ * §5.
  *
  * Attribute grammar (jarvis `_assert_is_valid_schema`):
  *   string | boolean | int | float | datetime | list, optionally `?`-prefixed
@@ -34,7 +33,6 @@ export interface StrutSchema {
    *  published lands on the first's (swarm38, 2026-10-07). Hex is
    *  alphanumeric — every other node_key rule holds — injective, and
    *  reversible. Strut's own rule, never flattened onto the Schema node:
-   *  jarvis cannot recompute these keys from the spec and never needs to;
    *  strut is the only writer of its workspace types, and
    *  workspace-store.ts matches on the name attribute, never the key. */
   exact_key?: true;
@@ -49,10 +47,9 @@ export interface StrutSchema {
    *  a `text_embeddings` vector — the execution records (`StrutToolCall`,
    *  `StrutTurn`) are too fine-grained to search by meaning, and the pass
    *  (`embeddings.ts`) removes any vector they hold. Strut's own rule for
-   *  its own types, never flattened onto the Schema node: an older jarvis
-   *  reads an unknown Schema key as a REQUIRED attribute and refuses every
-   *  node of the type. jarvis-typed nodes carry the same mark on their
-   *  Schema node, which the resolver reads (plans/semantic-search.md §4). */
+   *  its own types, kept in code and never flattened onto the Schema node.
+   *  Any other type carries the same mark on its Schema node, which the
+   *  resolver reads (plans/semantic-search.md §4). */
   embed?: false;
   /** `false`: an untyped search (no `type` and no `domains`) leaves this
    *  type's nodes out; a search that names the type or its domain finds them. */
@@ -72,16 +69,14 @@ export interface StrutEdgeDef {
   edge: string;
   source: string;
   target: string;
-  /** Jarvis schema types outside the Strut domain that this edge points at
-   *  (e.g. `Person`, `Thing`). Seeding skips the edge-schema row when the
-   *  target Schema node is absent (standalone mode without that type). */
+  /** Why a target outside the Strut domain is allowed (`Thing`: any node). */
   note?: string;
   /** A row only a Ladybug file holds: the registry accepts it on either
    *  engine, but Neo4j's seed writes no edge schema for it. */
   ladybugOnly?: true;
 }
 
-// ── Constants shared with jarvis ────────────────────────────────────────────
+// ── Constants ───────────────────────────────────────────────────────────────
 
 export const STRUT_DOMAIN = "Strut";
 export const STRUT_DOMAIN_LABEL = "Domain_strut";
@@ -97,10 +92,10 @@ export const THING_REFUSED =
 const COLORS = { primary_color: "#1D3140", secondary_color: "#4FA7D9" };
 
 /**
- * jarvis's root schema, verbatim (`default_schemas.py:11-33`). Seeded only in
- * standalone mode; a jarvis-seeded `Thing` is never touched. `name` sits at
- * the top level in jarvis's dict, so it flattens onto the node like an
- * attribute — every type inherits it.
+ * The root schema, as jarvis's (`default_schemas.py:11-33`). Seeded when the
+ * graph has none; one the graph holds is never touched. `name` sits at the
+ * top level, so it flattens onto the node like an attribute — every type
+ * inherits it.
  */
 export const THING_SCHEMA = {
   type: "Thing",
@@ -219,11 +214,23 @@ export const SCHEMA_CORE_PROPERTIES = new Set([
   // `find_by`: the fields the type's nodes are looked up by, each with an
   // index on Neo4j (schema-crud.ts `ensureFindIndexes`).
   "find_by",
+  // `package_stamps`: the releases that declare the type, one per package
+  // (packages/graph-types.ts `stampPackageTypes`), so a package of graph
+  // types alone is listed as installed.
+  "package_stamps",
+  // Soft-delete tombstone markers on `:Schema` nodes (`schema-crud.ts`).
+  "is_deleted",
+  "deleted_at",
 ]);
+
+/** The Schema property an install stamps a type with (see above): strut's
+ *  own bookkeeping, kept out of the ontology a reader lists (search.ts
+ *  `splitSchema`). */
+export const PACKAGE_STAMPS = "package_stamps";
 
 /** Attribute names a schema may not declare (jarvis reserved keys, plus the
  *  delete markers `deletion.ts` owns). */
-export const RESERVED_ATTRIBUTE_NAMES = new Set(["type", "parent", "node_key", "key_spec", "index", "deleted_at", "deleted_at_backfilled", "deleted_reason"]);
+export const RESERVED_ATTRIBUTE_NAMES = new Set(["type", "parent", "node_key", "key_spec", "index", "deleted_at", "deleted_at_backfilled", "deleted_reason", "deleted_from", "deleted_until"]);
 
 /** Preview fields are capped so search/embedding text stays light; full
  *  payloads stay in the run/chat log behind `log_ref`. */
@@ -314,6 +321,11 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       description: "?string",
       /** When the version was published (epoch seconds, from disk). */
       published_at: "datetime",
+      /** Its first use that worked, a top-level run's start or a page's
+       *  call, and the first days (UTC) it had one; never a test's
+       *  (errors.ts). */
+      first_used_at: "?datetime",
+      used_days: "?list",
       /** Full workflow source — deliberately NOT indexed. */
       source: "?string",
       input_schema: "?string",
@@ -323,6 +335,9 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       /** Which door wrote the version (`WorkflowVersionInfo.source`). */
       version_source: "?string",
       actor: "?string",
+      /** The job and the run that made the version (`PublishOptions.job`). */
+      job: "?string",
+      run_id: "?string",
       /** `Upstream`, JSON-encoded (marketplace.md §3). */
       upstream: "?string",
     },
@@ -394,6 +409,9 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       /** Which door wrote the version (`StepVersionInfo.source`). */
       version_source: "?string",
       actor: "?string",
+      /** The job and the run that made the version (`PublishOptions.job`). */
+      job: "?string",
+      run_id: "?string",
       /** `Upstream`, JSON-encoded (marketplace.md §3). */
       upstream: "?string",
     },
@@ -423,6 +441,9 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       live: "?string",
       /** JSON `AppRelease[]`: every release with its lock, oldest first. */
       releases: "?string",
+      /** How much it was used in the last seven days, one plain sentence, written
+       *  by the usage pass (src/usage.ts). */
+      usage_week: "?string",
     },
   },
   {
@@ -442,11 +463,19 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       description: "?string",
       /** When the version was published (epoch seconds, from disk). */
       published_at: "datetime",
+      /** Its first use that worked, a top-level run's start or a page's
+       *  call, and the first days (UTC) it had one; never a test's
+       *  (errors.ts). */
+      first_used_at: "?datetime",
+      used_days: "?list",
       /** The manifest (`app.yaml`), JSON-encoded. */
       manifest: "?string",
       publisher: "?string",
       version_source: "?string",
       actor: "?string",
+      /** The job and the run that made the version (`PublishOptions.job`). */
+      job: "?string",
+      run_id: "?string",
       /** `Upstream`, JSON-encoded (marketplace.md §3). */
       upstream: "?string",
       /** The one-line change summary (`AppVersionInfo.summary`). */
@@ -692,6 +721,9 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       run_id: "?string",
       /** When that run started (the job record's line). */
       delivered_at: "?datetime",
+      /** A pull request that is over: `merged` or `closed` (`job/pr-checks`,
+       *  which reads it). Absent while it is open, or was never read. */
+      pr_state: "?string",
     },
   },
   {
@@ -742,6 +774,45 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       log_ref: "?string",
     },
   },
+  {
+    ...base,
+    type: "StrutArtifactEdit",
+    // Sequenced live-edit request on a job deliverable (plans: Live Edit Tool
+    // for Artifacts). One node per submitted comment, linked from its
+    // `StrutArtifact` (`HAS_EDIT`), chained chronologically via `NEXT_EDIT`,
+    // linked from its author's `Person` (`AUTHORED`), and linked to the
+    // applying `StrutRun` (`APPLIED_BY`).
+    key_spec: "strutartifactedit-edit_id",
+    exact_key: true,
+    index: ["comment", "target_quote", "author_name", "path"],
+    title_key: "comment",
+    description_key: "target_quote",
+    type_description: "One sequenced live-edit request on a job artifact — who requested it, what was targeted, and when it was applied",
+    attributes: {
+      edit_id: "string",
+      job_id: "string",
+      artifact_id: "string",
+      path: "string",
+      /** 1-based monotonic sequence per `(job_id, artifact_id)`. */
+      seq: "int",
+      /** `"text"` | `"element"` */
+      target_kind: "string",
+      target_quote: "?string",
+      target_selector: "?string",
+      comment: "string",
+      author_actor: "string",
+      author_name: "string",
+      /** pending | in_progress | applied | failed. NOT `status`: the reader
+       *  hides nodes whose `status` is failed (StrutRun / StrutProposal rule). */
+      edit_status: "string",
+      /** When the edit was requested (epoch seconds; core `created_at` is reserved on LadybugDB). */
+      requested_at: "datetime",
+      applied_at: "?datetime",
+      conversation_id: "?string",
+      run_id: "?string",
+      summary: "?string",
+    },
+  },
 ];
 
 // ── Edge registry ───────────────────────────────────────────────────────────
@@ -765,7 +836,10 @@ export const STRUT_EDGES: readonly StrutEdgeDef[] = [
   { edge: "VERSION_OF", source: "StrutAppVersion", target: "StrutApp" },
   { edge: "ACTIVE_VERSION", source: "StrutApp", target: "StrutAppVersion" },
   { edge: "USES_WORKFLOW", source: "StrutAppVersion", target: "StrutWorkflow" },
-  { edge: "PUBLISHED_BY", source: "StrutStepVersion", target: "Person", note: "jarvis type; seeded only when Person exists" },
+  // The job whose run published a version (a Person's PUBLISHED is a seed rule, seed-types.ts).
+  { edge: "PUBLISHED", source: "StrutJob", target: "StrutWorkflowVersion" },
+  { edge: "PUBLISHED", source: "StrutJob", target: "StrutStepVersion" },
+  { edge: "PUBLISHED", source: "StrutJob", target: "StrutAppVersion" },
   { edge: "EXECUTED", source: "StrutRun", target: "StrutWorkflowVersion" },
   // Single-step runs (`run_step`), projected only when evidence attaches
   // (plans/claims.md §3).
@@ -780,9 +854,6 @@ export const STRUT_EDGES: readonly StrutEdgeDef[] = [
   { edge: "IN_JOB", source: "StrutRun", target: "StrutJob" },
   // Deliverables: the job holds the artifact (one node per job + id, newest
   // version); each run whose output declared it DELIVERED it.
-  // A later `StrutArtifact -[:FOR_PR]-> PullRequest` (a jarvis type, so a
-  // JARVIS_SOURCED_EDGES-style seeded row, not a registry row) fits here:
-  // artifacts of kind "pull-request" carry the PR url, and the key is stable.
   { edge: "HAS_ARTIFACT", source: "StrutJob", target: "StrutArtifact" },
   { edge: "DELIVERED", source: "StrutRun", target: "StrutArtifact" },
   // What a work product was made from (`from` on the deliverable,
@@ -794,6 +865,11 @@ export const STRUT_EDGES: readonly StrutEdgeDef[] = [
   // record, so a card on any package's board reaches the jobs about it, and a
   // job's Plan reaches the card through its job (projector `writeJobAbout`).
   { edge: "ABOUT", source: "StrutJob", target: "Thing", note: "any node" },
+  // What caused an error and what fixed it (errors.ts), each with `how` and
+  // `at`. `Error` is a type both engines seed (seed-types.ts).
+  { edge: "CAUSED", source: "StrutJob", target: "Error", note: "a seed type" },
+  { edge: "CAUSED", source: "StrutArtifact", target: "Error", note: "a seed type" },
+  { edge: "FIXED", source: "StrutJob", target: "Error", note: "a seed type" },
   // Proposals (plans/proposals.md §2): the run that made one, and each node
   // its apply wrote (`result.nodes`, what the step reported).
   { edge: "IN_RUN", source: "StrutProposal", target: "StrutRun" },
@@ -803,23 +879,10 @@ export const STRUT_EDGES: readonly StrutEdgeDef[] = [
   // itself points at each node its steps reported (projector.ts). Neo4j
   // keeps the tool-call form above.
   { edge: "ACCESSED", source: "StrutRun", target: "Thing", note: "any node", ladybugOnly: true },
-];
-
-/**
- * Edges FROM a jarvis-owned type TO a Strut type — jarvis's `SENT` is
- * Person→Message/Email; these rows add `StrutAgentSession` as a target so
- * "who sent an orchestrator turn" can be written
- * (projector `writeSpeakerEdges`). The edge writer validates a non-Strut
- * source against the graph's own edge schemas, so these are SEEDED
- * (`seedStrutDomain`) rather than registry rows, and only when the source
- * type exists in the graph. If jarvis does not have the type (or strut did
- * not seed here, e.g. a jarvis-seeded graph strut cannot extend), the edge
- * schema has to be added in jarvis-backend or by a graph proposal; until
- * then the projector's write is refused and skipped.
- */
-export const JARVIS_SOURCED_EDGES: readonly StrutEdgeDef[] = [
-  { edge: "SENT", source: "HiveWorkspaceMember", target: "StrutAgentSession", note: "jarvis type; seeded only when HiveWorkspaceMember exists" },
-  { edge: "SENT", source: "Person", target: "StrutAgentSession", note: "jarvis type; seeded only when Person exists" },
+  // Sequenced live-edit requests on job artifacts.
+  { edge: "HAS_EDIT", source: "StrutArtifact", target: "StrutArtifactEdit" },
+  { edge: "NEXT_EDIT", source: "StrutArtifactEdit", target: "StrutArtifactEdit" },
+  { edge: "APPLIED_BY", source: "StrutArtifactEdit", target: "StrutRun" },
 ];
 
 /** The Strut types whose own time had the name the core `created_at` now
@@ -909,22 +972,6 @@ export function nodeKeyFields(schema: StrutSchema): string[] {
   return schema.key_spec.split("-").slice(1);
 }
 
-/**
- * Searchable attributes across the Strut library, per jarvis's tier-1 rule
- * for schemas with an explicit `index` (`get_searchable_attributes_from_schema`):
- * index fields + title_key + description_key. Used to build the domain
- * fulltext index (sorted, plus `node_key` appended by the seeder).
- */
-export function searchableAttributes(schemas: readonly StrutSchema[] = STRUT_SCHEMAS): string[] {
-  const out = new Set<string>();
-  for (const s of schemas) {
-    for (const f of s.index) out.add(f);
-    out.add(s.title_key);
-    out.add(s.description_key);
-  }
-  return [...out].sort();
-}
-
 /** (type, property) pairs that declare a per-property vector index. */
 export function vectorIndexedPairs(
   schemas: readonly StrutSchema[] = STRUT_SCHEMAS,
@@ -995,7 +1042,7 @@ export function assertLibraryWellFormed(
     if (!EDGE_TYPE.test(e.edge)) throw new Error(`edge ${e.edge}: type must match ^[A-Z][A-Z0-9_]*$`);
     if (!types.has(e.source)) throw new Error(`edge ${e.edge}: source "${e.source}" is not a Strut type`);
     if (!types.has(e.target) && !e.note) {
-      throw new Error(`edge ${e.edge}: target "${e.target}" is not a Strut type (add a note if it is a jarvis type)`);
+      throw new Error(`edge ${e.edge}: target "${e.target}" is not a Strut type (add a note if it may be any node)`);
     }
   }
 }

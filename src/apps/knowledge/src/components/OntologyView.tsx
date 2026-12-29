@@ -40,6 +40,8 @@ import {
   type RawOntologySchema,
 } from "../lib/raw-ontology";
 import { Dot, SectionLabel } from "./bits";
+import { SchemaDeleteControls, useDeleteSchemaDialog } from "./DeleteSchemaDialog";
+import { activeChildSchemas, schemaDeleteGuard, type DeleteSchemaMode, type DeleteSchemaResult } from "../lib/schema-delete";
 
 export type OntologyViewMode = "graph" | "list";
 
@@ -204,12 +206,18 @@ const EDGE_TYPES: EdgeTypes = {
 function RawSchemaInspector({
   schema,
   edges,
+  childSchemas = [],
+  admin = false,
+  onRequestDelete,
   onSelectType,
   onBrowseType,
   onClose,
 }: {
   schema: RawOntologySchema;
   edges: readonly RawOntologyEdge[];
+  childSchemas?: readonly string[];
+  admin?: boolean;
+  onRequestDelete?: (type: string, mode: DeleteSchemaMode) => void;
   onSelectType: (type: string) => void;
   onBrowseType?: (type: string) => void;
   onClose?: () => void;
@@ -221,6 +229,10 @@ function RawSchemaInspector({
   const inhAttrs = useMemo(() => Object.entries(schema.inheritedAttributes).sort(([a], [b]) => a.localeCompare(b)), [schema.inheritedAttributes]);
   const rels = useMemo(() => edgesForSchema(schema.type, edges), [schema.type, edges]);
   const rawJson = useMemo(() => JSON.stringify(schema.raw, null, 2), [schema.raw]);
+  const deleteGuard = useMemo(
+    () => (admin ? schemaDeleteGuard({ type: schema.type, deleted: schema.deleted, childSchemas }) : null),
+    [admin, schema.type, schema.deleted, childSchemas],
+  );
 
   const copyJson = () => {
     void navigator.clipboard?.writeText(rawJson);
@@ -272,6 +284,12 @@ function RawSchemaInspector({
           </button>
         )}
       </header>
+
+      {admin && deleteGuard && onRequestDelete && (
+        <div className="shrink-0 border-b bg-muted/15 px-4 py-2.5">
+          <SchemaDeleteControls type={schema.type} guard={deleteGuard} onRequest={onRequestDelete} />
+        </div>
+      )}
 
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 text-xs">
         <section className="space-y-2">
@@ -589,6 +607,8 @@ export function OntologyView({
   initialType,
   onClose,
   onBrowseType,
+  onSchemaDeleted,
+  admin = false,
   lead,
   narrow,
 }: {
@@ -597,6 +617,8 @@ export function OntologyView({
   initialType?: string | null;
   onClose: () => void;
   onBrowseType?: (type: string) => void;
+  onSchemaDeleted?: (result: DeleteSchemaResult) => void;
+  admin?: boolean;
   lead?: ReactNode;
   narrow: boolean;
 }) {
@@ -608,6 +630,13 @@ export function OntologyView({
   const [showInheritance, setShowInheritance] = useState(true);
   const [showRelationships, setShowRelationships] = useState(true);
   const [showWildcards, setShowWildcards] = useState(false);
+
+  const { requestDelete, dialog } = useDeleteSchemaDialog((result) => {
+    if (result.mode === "permanent" && selectedType === result.type) {
+      setSelectedType(null);
+    }
+    onSchemaDeleted?.(result);
+  });
 
   const filtered = useMemo(
     () => (data ? filterRawSchemas(data.schemas, { query, domain }) : []),
@@ -630,6 +659,11 @@ export function OntologyView({
     if (mode === "list") return filtered[0] ?? null;
     return null;
   }, [data, selectedType, mode, filtered]);
+
+  const activeChildren = useMemo(
+    () => (activeSchema && data ? activeChildSchemas(activeSchema.type, data.schemas) : []),
+    [activeSchema, data],
+  );
 
   const handleSelectType = useCallback((type: string | null) => {
     setSelectedType(type);
@@ -778,6 +812,9 @@ export function OntologyView({
               <RawSchemaInspector
                 schema={activeSchema}
                 edges={data.edges}
+                childSchemas={activeChildren}
+                admin={admin}
+                onRequestDelete={requestDelete}
                 onSelectType={(t) => handleSelectType(t)}
                 onBrowseType={onBrowseType}
                 onClose={() => handleSelectType(null)}
@@ -833,6 +870,9 @@ export function OntologyView({
                 <RawSchemaInspector
                   schema={activeSchema}
                   edges={data.edges}
+                  childSchemas={activeChildren}
+                  admin={admin}
+                  onRequestDelete={requestDelete}
                   onSelectType={(t) => handleSelectType(t)}
                   onBrowseType={onBrowseType}
                 />
@@ -843,6 +883,7 @@ export function OntologyView({
           )}
         </div>
       )}
+      {dialog}
     </div>
   );
 }

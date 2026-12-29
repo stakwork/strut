@@ -26,6 +26,10 @@ export default defineStep({
     sealed: z.boolean().optional().describe("An eval's claim, hidden from every caller but an admin and a sealed workflow: only those two may set it."),
   }),
   output: z.any(),
+  // The card a person accepts: the rule, and the page it is on.
+  async describe(cfg) {
+    return { title: `Add a check to ${cfg.concept}`, summary: cfg.text };
+  },
   async run(cfg, ctx: StepContext) {
     if (!sealedCaller(ctx)) await requireAdminOrBudget(ctx, "knowledge/add-check");
     const r = await requireTrials(ctx, "knowledge/add-check").addCheck(

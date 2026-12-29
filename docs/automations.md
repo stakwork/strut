@@ -9,7 +9,7 @@ index. A change in this area updates this file, not AGENTS.md.
 
 - **Automations — run a workflow on a schedule** (`plans/automations.md`;
   `src/automations.ts` pure, `src/scheduler.ts` stateful). An automation is
-  `{ id, name, enabled, trigger, input, callback?, package? }`, stored as **workflow-level
+  `{ id, name, enabled, trigger, input, callback?, package?, setBy? }` (`setBy`: on a workflow strut ships, strut or a person; docs/jobs.md), stored as **workflow-level
   metadata beside `category`** (`WorkflowMetadata.automations`:
   `_metadata.json` on the filesystem, one JSON-string `automations`
   property on the `StrutWorkflow` node in the graph;
@@ -46,7 +46,18 @@ index. A change in this area updates this file, not AGENTS.md.
   dropped. One fixed overlap rule, not a setting: a fire is skipped while
   that automation's previous run is still in flight (read from the run
   store, so it holds across a restart) — two overlapping runs would read
-  the same cursor. Both doors are thin: the routes and the chat tools
+  the same cursor. **Again** (2026-12-24): a run that ends in `success`
+  with `again: true` in its output has more of the same to do than one run
+  takes, and its automation is due at the next tick (15 s) instead of at
+  its next time; its own times stay as they were. The launch is told the
+  run's end (`AutomationsDeps.launch`'s `onEnd`, `launchDetached`'s), and
+  only an automation still on is moved. It is told a moment before the run
+  is out of flight, so an early fire the overlap rule skips waits one tick
+  more, not for its next time. How long it goes on is the
+  workflow's to bound, by no longer saying so: the dream does while it has
+  a backlog and its day's budget (docs/knowledge.md, "Newest first"). In
+  memory like every `nextRunAt`: after a restart the schedule's next time
+  takes it up. Not for a schedule for each person (`each`). Both doors are thin: the routes and the chat tools
   (`set_automation`'s RESULT carries `summary` + `next`, so the model
   confirms from computed facts) call the same `createAutomations` layer.
   UI is per-workflow: the topbar **Workflow** button opens `WorkflowFlyout`

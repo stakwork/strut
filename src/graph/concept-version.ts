@@ -68,7 +68,7 @@ export function conceptTreeVersionOf(nodes: ReadonlyArray<ConceptTreeNodeForVers
 }
 
 /** The version of the live Concept `ref_id` names, or null when there is
- *  none. `query` must be unscoped (a scoped view's is `boundsOf(b).query`). */
+ *  none. `query` must be unscoped (a scoped view's is `boundsOf(b).whole`). */
 export async function readConceptVersion(g: Pick<GraphBackend, "query" | "dialect">, ref_id: string): Promise<string | null> {
   const d = g.dialect;
   const page = await g.query(

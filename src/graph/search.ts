@@ -28,7 +28,8 @@ import { randomUUID } from "node:crypto";
 import type { ManagedTransaction } from "neo4j-driver";
 import { Bolt, int, txRows, type Row } from "./bolt.js";
 import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "./claims.js";
-import { EDGE_LIVE, NODE_LIVE } from "./deletion.js";
+import { NO_CUT, cutSql, refuseInReplay, type CutSql, type GraphCut } from "./cut.js";
+import { EDGE_LIVE, NODE_LIVE, SCHEMA_LIVE } from "./deletion.js";
 import { typeLabelOf } from "./edge-writer.js";
 import { renderVectorField, type Embedder } from "./node-writer.js";
 import { fromNeo4j } from "./neo4j-engine.js";
@@ -37,7 +38,7 @@ import { worldTime } from "./world-time.js";
 import type { SchemaResolver } from "./schema-resolver.js";
 import { GLOBAL_VECTOR_INDEX, SEARCH_TEXT_INDEX, domainSearchTextIndex } from "./schema-seed.js";
 import { HIDDEN_TYPES } from "./ladybug/registry.js";
-import { OWN_CREATED_AT, SCHEMA_CORE_PROPERTIES, THING_TYPE, getStrutSchema, vectorIndexedPairs, vectorStem } from "./strut-schemas.js";
+import { OWN_CREATED_AT, PACKAGE_STAMPS, SCHEMA_CORE_PROPERTIES, THING_TYPE, getStrutSchema, vectorIndexedPairs, vectorStem } from "./strut-schemas.js";
 
 // ── Constants (jarvis) ──────────────────────────────────────────────────────
 
@@ -81,18 +82,18 @@ export const RESPONSE_STRIPPED_NODE_PROPERTIES = new Set([
   "relevancy_score", "date_added_to_graph", "updated_at", "text_embeddings", "input_embeddings",
   "output_embeddings", "embeddings", "algo_page_rank", "algo_score", "algo_community_id",
   "algo_embedding", "workflow_author", "weight", "labels", "system_id", "_search_fields_used",
-  "unique_source_id",
+  "unique_source_id", "deleted_from", "deleted_until",
 ]);
 
 /** jarvis `GENERIC_EDGE_PROPERTIES`. */
 export const RESPONSE_STRIPPED_EDGE_PROPERTIES = new Set([
   "ref_id", "edge_text_embeddings", "edge_text", "edge_key", "weight", "unique_source_id", "algo_similarity",
+  "deleted_from", "deleted_until",
 ]);
 
 export { SCHEMA_CORE_PROPERTIES };
 const SCHEMA_PARENT_PROPERTIES_TO_IGNORE = new Set(["type_description"]);
 
-const DATA_BANK_FULLTEXT_INDEX_V2 = "data_bank_attribute_index_v2";
 const LUCENE_SPECIAL = new Set('+-!(){}[]^"~*?:\\/'.split(""));
 
 /** A typed search's semantic over-fetch (plans/semantic-search.md ruling
@@ -102,6 +103,11 @@ const LUCENE_SPECIAL = new Set('+-!(){}[]^"~*?:\\/'.split(""));
  *  `exclude` and `linked` are applied after the cut too, so a search with
  *  either widens both halves — the keyword one's `limit` as `k`. */
 export const TYPED_OVERFETCH = { start: 10, growth: 4, maxK: 2000 } as const;
+/** The keyword half's, when the search says what to leave out
+ *  (`exclude_types`): logs, where one word can match many thousands of rows
+ *  before the thing it names. A read stops where the index has no more, so
+ *  only a search that meets that many pays for them. */
+export const EXCLUDED_OVERFETCH = { start: 10, growth: 10, maxK: 50_000 } as const;
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -159,6 +165,9 @@ export interface ReadScope {
    *  A keyed read of a Concept in the backend's own namespace reads the
    *  branch's (`branchedNamespace`); every other type reads as before. */
   concepts?: string;
+  /** A run that replays a past job: no node and no edge made after its cut
+   *  (./cut.ts). */
+  cut?: GraphCut;
 }
 
 /** The namespace a read of ONE type asks for, under a scope whose Concepts
@@ -176,6 +185,9 @@ export interface SearchParams {
   output_q?: string;
   /** Node type labels (exact Neo4j labels). */
   types?: string[];
+  /** Types left out, any case: their nodes take no place among the hits,
+   *  however many match (`EXCLUDED_OVERFETCH`). */
+  exclude_types?: string[];
   /** Domain suffixes, e.g. `["strut"]`. Validated against the registry. */
   domains?: string[];
   namespace?: string;
@@ -322,30 +334,29 @@ export interface RouteInput {
   /** The explicit `domains` filter (lowercased suffixes). */
   domains: string[];
   /** For a typed search: each requested type → the lowercased domain its
-   *  Schema's label names, or null (no domain, or hidden). */
+   *  Schema's label names, or null (no domain). */
   typeDomains?: Map<string, string | null>;
-  visibleDomains: string[];
+  /** Every domain the graph's Schemas name (lowercased). */
+  allDomains: string[];
   /** Index names the database has (`SHOW INDEXES`, read once up front). */
   existing: Set<string>;
-  suffix: "_attribute_index_v2" | "_vector_index";
-  global: string;
 }
 
 /**
- * Which indexes one retriever reads (jarvis `_resolve_index_names`, with
- * `type` as a reason to route): an explicit `domains` filter → those
+ * Which vector indexes a search reads: an explicit `domains` filter → those
  * domains'; a typed search → the union of the requested types' domain
- * indexes, a type with no domain (or a hidden one, or a domain whose index
- * is absent) contributing the global index instead; neither → the global
- * index. When the global index is absent (jarvis never mounted it, a strut
- * DB seeded without it) the visible domains' union stands in, for fulltext
- * and vectors alike. The domain route is what lets a typed search see a
- * rare type: `Endpoint` is a few hundred of ~40k vectors in
- * `Domain_codeartifact`, and a few hundred of ~330k globally.
+ * indexes, a type with no domain (or a domain whose index is absent)
+ * contributing the global index instead; neither → the global index. When
+ * the global index is absent (a graph seeded without it) the domains' union
+ * stands in. The domain route is what lets a typed search see a rare type:
+ * `Endpoint` is a few hundred of ~40k vectors in `Domain_codeartifact`, and
+ * a few hundred of ~330k globally. The keyword half reads one index over
+ * every node's search text (`SEARCH_TEXT_INDEX`), its types and domains a
+ * WHERE after it.
  */
 export function routeIndexes(r: RouteInput): string[] {
-  const domain = (d: string) => `domain_${d}${r.suffix}`;
-  const fallback = () => (r.existing.has(r.global) ? [r.global] : r.visibleDomains.map(domain));
+  const domain = (d: string) => `domain_${d}_vector_index`;
+  const fallback = () => (r.existing.has(GLOBAL_VECTOR_INDEX) ? [GLOBAL_VECTOR_INDEX] : r.allDomains.map(domain));
   let out: string[];
   if (r.domains.length) out = r.domains.map(domain);
   else if (r.typeDomains) {
@@ -365,7 +376,8 @@ export interface UntypedRow {
 
 /** What an untyped search (no `type`, no `domains`) leaves out. */
 export interface UntypedOut {
-  /** The types that say `untyped_search: false`, or inherit it. */
+  /** The types that say `untyped_search: false`, or inherit it, and those
+   *  the search itself leaves out (`exclude_types`). */
   types: string[];
   /** Lowercased domains all of whose types are left out: not read at all. */
   closed: string[];
@@ -382,8 +394,10 @@ export interface UntypedOut {
  * `untyped_search`, else its nearest ancestor's, else true (searched). Null
  * when no type is left out, so a graph with none searches as it always did.
  * The root and the wildcard hold no nodes and say nothing of the domains.
+ * `exclude`: types this search leaves out too, by name, not their subtypes.
  */
-export function untypedOut(rows: UntypedRow[]): UntypedOut | null {
+export function untypedOut(rows: UntypedRow[], exclude: readonly string[] = []): UntypedOut | null {
+  const excluded = new Set(exclude.map((t) => t.toLowerCase()));
   const byType = new Map(rows.map((r) => [r.type.toLowerCase(), r]));
   const searched = (r: UntypedRow): boolean => {
     let at: UntypedRow | undefined = r;
@@ -398,7 +412,7 @@ export function untypedOut(rows: UntypedRow[]): UntypedOut | null {
   let undomained = false;
   for (const r of rows) {
     if (r.type === THING_TYPE || r.type === "*") continue;
-    const out = !searched(r);
+    const out = excluded.has(r.type.toLowerCase()) || !searched(r);
     if (out) types.push(r.type);
     const d = typeof r.domain === "string" && r.domain ? r.domain.toLowerCase() : null;
     if (!d) {
@@ -441,12 +455,15 @@ export async function readPast<T>(cap: number, run: (k: number) => Promise<PastR
 }
 
 /** Widen `k` until `cap` hits survive the caller's filter or the ceiling
- *  is reached; `run` queries the index with the given `k`. */
-export async function overfetch<T>(cap: number, run: (k: number) => Promise<T[]>, o: { start: number; growth: number; maxK: number } = TYPED_OVERFETCH): Promise<T[]> {
+ *  is reached; `run` queries the index with the given `k`. A `run` that can
+ *  tell says when the index had no more rows than it gave (`full: false`):
+ *  a wider read would find the same. */
+export async function overfetch<T>(cap: number, run: (k: number) => Promise<T[] | { hits: T[]; full: boolean }>, o: { start: number; growth: number; maxK: number } = TYPED_OVERFETCH): Promise<T[]> {
   let k = Math.min(cap * o.start, o.maxK);
   for (;;) {
-    const hits = await run(k);
-    if (hits.length >= cap || k >= o.maxK) return hits;
+    const r = await run(k);
+    const { hits, full } = Array.isArray(r) ? { hits: r, full: true } : r;
+    if (hits.length >= cap || !full || k >= o.maxK) return hits;
     k = Math.min(k * o.growth, o.maxK);
   }
 }
@@ -506,11 +523,11 @@ export function parseLinks(entries: string[]): Link[] {
  *  of one of their types, in its direction, to a live node of its type.
  *  Cypher takes neither a relationship type nor a label as a parameter, so
  *  both are written into the query, backquoted. */
-export function linkedClause(links: Link[]): string | null {
+export function linkedClause(links: Link[], cut: CutSql = NO_CUT): string | null {
   const name = (s: string) => `\`${s.replace(/`/g, "``")}\``;
   const alts = links.map(({ edge, direction, type }) => {
     const rel = direction === ">" ? `-[e:${name(edge)}]->` : `<-[e:${name(edge)}]-`;
-    return `EXISTS { MATCH (n)${rel}(x:${name(type)}) WHERE ${EDGE_LIVE("e")} AND ${NODE_LIVE("x")} }`;
+    return `EXISTS { MATCH (n)${rel}(x:${name(type)}) WHERE ${EDGE_LIVE("e")} AND ${NODE_LIVE("x")}${cut.edge("e")}${cut.node("x")} }`;
   });
   return alts.length ? `(${alts.join(" OR ")})` : null;
 }
@@ -929,6 +946,8 @@ export interface GraphReader {
   edgesAmong(ref_ids: string[], among?: string[], limit?: number): Promise<{ edges: EdgeLink[]; truncated: boolean }>;
   /** The live nodes with an `edge_type` edge INTO each of `ref_ids` (`target`): a node's parents along PARENT_OF. */
   incoming(ref_ids: string[], edge_type: string): Promise<Array<{ target: string; node: NodeEnvelope }>>;
+  /** The live nodes each of `ref_ids` (`source`) has an `edge_type` edge INTO, at most `limit` rows: a tree's next level along PARENT_OF. */
+  outgoing(ref_ids: string[], edge_type: string, limit?: number): Promise<Array<{ source: string; node: NodeEnvelope }>>;
   /** Hybrid search: keyword + semantic, fused, boosted, paged. */
   search(p: SearchParams): Promise<SearchResult>;
   /** Every schema, split into core keys + attributes, with the edge triples. */
@@ -944,14 +963,18 @@ function registeredNames(rows: Array<Record<string, unknown>>): Set<string> {
   return new Set(rows.flatMap((r) => (Array.isArray(r["data"]) ? r["data"].map(String) : [])));
 }
 
-/** jarvis's read paths over bolt: the live `:Schema` meta-graph, domain
+/** The read surface over bolt: the live `:Schema` meta-graph, domain
  *  routing, Lucene. */
 export class Neo4jReader implements GraphReader {
+  /** The run's cut, for an edge's alias too (`sc` puts it on a node's). */
+  private readonly cut: CutSql;
   constructor(
     private readonly bolt: Bolt,
     private readonly opts: GraphReaderOptions = {},
     private readonly scope?: ReadScope,
-  ) {}
+  ) {
+    this.cut = cutSql("neo4j", scope?.cut);
+  }
 
   withScope(scope: ReadScope): Neo4jReader {
     return new Neo4jReader(this.bolt, this.opts, scope);
@@ -967,7 +990,7 @@ export class Neo4jReader implements GraphReader {
     if (!this.scope) return open;
     const domains = this.scope.exclude_domains?.length ? ` AND NONE(lbl IN labels(${alias}) WHERE lbl IN $scope_domain_labels)` : "";
     const concepts = this.scope.concepts ? ` AND (${alias}:Concept) = (coalesce(${alias}.namespace, $default_ns) = $scope_concepts)` : "";
-    return `${open}${this.scope.namespaces ? ` AND coalesce(${alias}.namespace, $default_ns) IN $scope_ns` : ""}${domains}${concepts}`;
+    return `${open}${this.scope.namespaces ? ` AND coalesce(${alias}.namespace, $default_ns) IN $scope_ns` : ""}${domains}${concepts}${this.cut.node(alias)}`;
   }
 
   private get scParams(): Record<string, unknown> {
@@ -976,6 +999,7 @@ export class Neo4jReader implements GraphReader {
       scope_ns: this.scope.namespaces ?? [],
       scope_domain_labels: (this.scope.exclude_domains ?? []).map((d) => `Domain_${d.toLowerCase()}`),
       ...(this.scope.concepts ? { scope_concepts: this.scope.concepts } : {}),
+      ...this.cut.params,
       default_ns: DEFAULT_NAMESPACE,
     };
   }
@@ -988,18 +1012,10 @@ export class Neo4jReader implements GraphReader {
     return rows.map((r) => String(r["d"]));
   }
 
-  /** `About.hidden_domains` (lowercased), [] when unset. */
-  async hiddenDomains(tx?: ManagedTransaction): Promise<string[]> {
-    const rows = await this.rows(tx, `MATCH (a:About) WHERE a.hidden_domains IS NOT NULL RETURN a.hidden_domains AS h LIMIT 1`);
-    const h = rows[0]?.["h"];
-    return Array.isArray(h) ? h.map((d) => String(d).toLowerCase()) : [];
-  }
-
-  /** `visible_domain_labels`: `Domain_<d>` for every non-hidden domain. */
-  async visibleDomainLabels(tx?: ManagedTransaction): Promise<string[]> {
-    const [all, hidden] = await Promise.all([this.listDomains(tx), this.hiddenDomains(tx)]);
-    const h = new Set(hidden);
-    return all.filter((d) => !h.has(d)).map((d) => `Domain_${d}`);
+  /** `Domain_<d>` for every domain the Schemas name: a neighbor counts
+   *  when it carries one. */
+  async domainLabels(tx?: ManagedTransaction): Promise<string[]> {
+    return (await this.listDomains(tx)).map((d) => `Domain_${d}`);
   }
 
   /** Registered namespaces: the lowercased names on the `:NameSpace`
@@ -1021,6 +1037,7 @@ export class Neo4jReader implements GraphReader {
     const ns = String(name).toLowerCase();
     if (!ns) throw new GraphReadError("INVALID_INPUT", "namespace is required");
     if (isSealedNamespace(ns)) throw new GraphReadError("INVALID_INPUT", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved`);
+    if (this.scope?.cut) return refuseInReplay();
     return this.bolt.write(async (tx) => {
       const rows = await txRows(
         tx,
@@ -1122,11 +1139,11 @@ export class Neo4jReader implements GraphReader {
       ns = (r[0]?.["ns"] as string | null | undefined) || DEFAULT_NAMESPACE;
     }
     if (isSealedNamespace(ns)) return [];
-    const visible = await this.visibleDomainLabels();
+    const visible = await this.domainLabels();
     const rows = await this.bolt.run(
       `MATCH (n:Data_Bank {ref_id: $ref_id})-[r]-(m)
        WHERE coalesce(n.namespace, $default_ns) = $namespace AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("m")}
-         AND coalesce(m.namespace, $default_ns) = $namespace${this.sc("n")}${this.sc("m")}
+         AND coalesce(m.namespace, $default_ns) = $namespace${this.sc("n")}${this.sc("m")}${this.cut.edge("r")}
          ${visible.length ? "AND ANY(lbl IN labels(m) WHERE lbl IN $visible_labels)" : ""}
        RETURN type(r) AS edge_type, labels(m) AS m_labels, startNode(r) = n AS out, count(*) AS cnt`,
       { ref_id, namespace: ns, visible_labels: visible, ...this.scParams, default_ns: DEFAULT_NAMESPACE },
@@ -1150,14 +1167,14 @@ export class Neo4jReader implements GraphReader {
   async edgeCounts(ref_ids: string[], namespace: string, pinNamespace = false, tx?: ManagedTransaction): Promise<Record<string, Record<string, number>>> {
     if (ref_ids.length === 0) return {};
     if (isSealedNamespace(namespace)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
-    const visible = await this.visibleDomainLabels(tx);
+    const visible = await this.domainLabels(tx);
     const nsCond = pinNamespace
       ? "coalesce(n.namespace, $default_ns) = $namespace AND coalesce(m.namespace, $default_ns) = $namespace"
       : "coalesce(m.namespace, $default_ns) = coalesce(n.namespace, $default_ns)";
     const rows = await this.rows(
       tx,
       `MATCH (n:Data_Bank)-[r]-(m)
-       WHERE n.ref_id IN $ref_ids AND ${nsCond} AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("m")}${this.sc("n")}${this.sc("m")}
+       WHERE n.ref_id IN $ref_ids AND ${nsCond} AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("m")}${this.sc("n")}${this.sc("m")}${this.cut.edge("r")}
          ${visible.length ? "AND ANY(lbl IN labels(m) WHERE lbl IN $visible_labels)" : ""}
        RETURN n.ref_id AS ref_id, type(r) AS edge_type, count(*) AS cnt`,
       { ref_ids, namespace, visible_labels: visible, ...this.scParams, default_ns: DEFAULT_NAMESPACE },
@@ -1177,7 +1194,7 @@ export class Neo4jReader implements GraphReader {
   async neighbors(ref_id: string, p: NeighborsParams = {}): Promise<{ nodes: NodeEnvelope[]; edges: EdgeEnvelope[] }> {
     if (isSealedNamespace(p.namespace)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
     // A deleted source shows nothing, though its soft delete may have kept its edges.
-    const where = [NODE_LIVE("source"), visibility("node"), EDGE_LIVE("r") + this.sc("source") + this.sc("node")];
+    const where = [NODE_LIVE("source"), visibility("node"), EDGE_LIVE("r") + this.sc("source") + this.sc("node") + this.cut.edge("r")];
     const params: Record<string, unknown> = { ref_id, blocked_statuses: BLOCKED_NODE_STATUSES, ...this.scParams };
     if (p.node_types?.length) {
       params["imp_node_types"] = (await this.canonicalTypes(p.node_types)).map((n) => n.replace(/[-+/>]/g, ""));
@@ -1239,7 +1256,7 @@ export class Neo4jReader implements GraphReader {
     if (ref_ids.length === 0) return { edges: [], truncated: false };
     const rows = await this.bolt.run(
       `MATCH (a:Data_Bank) WHERE a.ref_id IN $ids AND ${NODE_LIVE("a")}${this.sc("a")}
-       MATCH (a)-[r]-(b:Data_Bank) WHERE b.ref_id IN $within AND a <> b AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("b")}${this.sc("b")}
+       MATCH (a)-[r]-(b:Data_Bank) WHERE b.ref_id IN $within AND a <> b AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("b")}${this.sc("b")}${this.cut.edge("r")}
        WITH DISTINCT startNode(r).ref_id AS source, type(r) AS edge_type, endNode(r).ref_id AS target
        RETURN source, edge_type, target LIMIT $cap`,
       { ids: ref_ids, within: [...new Set([...ref_ids, ...among])], cap: int(limit + 1), ...this.scParams },
@@ -1253,11 +1270,23 @@ export class Neo4jReader implements GraphReader {
     if (ref_ids.length === 0 || !EDGE_TYPE_NAME.test(edge_type)) return [];
     const rows = await this.bolt.run(
       `MATCH (c:Data_Bank) WHERE c.ref_id IN $ids${this.sc("c")}
-       MATCH (p:Data_Bank)-[r:\`${edge_type}\`]->(c) WHERE ${EDGE_LIVE("r")} AND ${NODE_LIVE("p")}${this.sc("p")}
+       MATCH (p:Data_Bank)-[r:\`${edge_type}\`]->(c) WHERE ${EDGE_LIVE("r")} AND ${NODE_LIVE("p")}${this.sc("p")}${this.cut.edge("r")}
        RETURN c.ref_id AS target, p AS node`,
       { ids: ref_ids, ...this.scParams },
     );
     return rows.map((r) => ({ target: String(r["target"]), node: serializeNode(r["node"] as HitNode) }));
+  }
+
+  /** `GraphReader.outgoing`. */
+  async outgoing(ref_ids: string[], edge_type: string, limit = EDGES_AMONG_MAX): Promise<Array<{ source: string; node: NodeEnvelope }>> {
+    if (ref_ids.length === 0 || !EDGE_TYPE_NAME.test(edge_type)) return [];
+    const rows = await this.bolt.run(
+      `MATCH (p:Data_Bank) WHERE p.ref_id IN $ids AND ${NODE_LIVE("p")}${this.sc("p")}
+       MATCH (p)-[r:\`${edge_type}\`]->(c:Data_Bank) WHERE ${EDGE_LIVE("r")} AND ${NODE_LIVE("c")}${this.sc("c")}${this.cut.edge("r")}
+       RETURN p.ref_id AS source, c AS node LIMIT $cap`,
+      { ids: ref_ids, cap: int(limit), ...this.scParams },
+    );
+    return rows.map((r) => ({ source: String(r["source"]), node: serializeNode(r["node"] as HitNode) }));
   }
 
   // ── search ──────────────────────────────────────────────────────────────
@@ -1275,7 +1304,10 @@ export class Neo4jReader implements GraphReader {
     const skip = p.skip ?? 0;
     const domains = (p.domains ?? []).map((d) => d.toLowerCase()).filter(Boolean);
 
-    const types = p.types?.length ? await this.canonicalTypes(p.types) : undefined;
+    const excluded = (p.exclude_types ?? []).map((t) => t.toLowerCase()).filter(Boolean);
+    const asked = p.types?.length ? await this.canonicalTypes(p.types) : undefined;
+    const types = asked?.filter((t) => !excluded.includes(t.toLowerCase()));
+    if (asked && !types!.length) return { nodes: [], total: 0, truncated: false };
     const links = parseLinks(p.linked ?? []);
     for (const l of links) l.type = (await this.canonicalTypes([l.type]))[0] ?? l.type;
     // Each retriever runs as its own auto-commit statement (like jarvis's
@@ -1285,19 +1317,15 @@ export class Neo4jReader implements GraphReader {
     {
       const allDomains = await this.listDomains(tx);
       for (const d of domains) if (!allDomains.includes(d)) throw new GraphReadError("INVALID_DOMAIN", `unknown domain ${d}`);
-      const hidden = new Set(await this.hiddenDomains(tx));
-      const visibleDomains = allDomains.filter((d) => !hidden.has(d));
 
-      // Index existence is read once, up front. A graph strut alone holds has
-      // ONE keyword index, over every node's search text (`SEARCH_TEXT_INDEX`,
-      // schema-seed.ts); a graph jarvis shares has one per domain.
+      // Index existence is read once, up front. The keyword half reads ONE
+      // index, over every node's search text (`SEARCH_TEXT_INDEX`,
+      // schema-seed.ts).
       const indexRows = await this.rows(tx, `SHOW INDEXES YIELD name, state RETURN name, state`);
       const existing = new Set(indexRows.map((r) => String(r["name"])));
       const online = new Set(indexRows.filter((r) => r["state"] === "ONLINE").map((r) => String(r["name"])));
-      const searchText = existing.has(SEARCH_TEXT_INDEX);
 
-      // Filter: namespace + visibility + optional type list; untyped search
-      // also excludes types whose domain is hidden.
+      // Filter: namespace + visibility + optional type list.
       // On a branch its Concepts are in the branch's namespace (`sc` keeps
       // only those, and only Concepts there).
       const clauses = [this.scope?.concepts ? `n.namespace IN [$namespace, $scope_concepts]` : `n.namespace = $namespace`, visibility("n") + this.sc("n")];
@@ -1305,13 +1333,6 @@ export class Neo4jReader implements GraphReader {
       if (types?.length) {
         clauses.push(`ANY(t IN $node_types WHERE t IN labels(n))`);
         base["node_types"] = types;
-      } else if (hidden.size) {
-        const rows = await this.rows(tx, `MATCH (s:Schema) WHERE s.domain IS NOT NULL AND toLower(s.domain) IN $hidden RETURN s.type AS t`, { hidden: [...hidden] });
-        const labels = rows.map((r) => String(r["t"]));
-        if (labels.length) {
-          clauses.push(`NOT ANY(t IN $hidden_type_labels WHERE t IN labels(n))`);
-          base["hidden_type_labels"] = labels;
-        }
       }
       // An untyped search leaves out the types that say `untyped_search:
       // false` (`untypedOut`). The global indexes hold their nodes too, so
@@ -1323,11 +1344,11 @@ export class Neo4jReader implements GraphReader {
       // type that stays has no domain), they are dropped after the read
       // (`leaveOut`), and the read widens only when they took places on the
       // page (`readPast`).
-      const out = !types?.length && !domains.length ? untypedOut(await this.schemaRows(tx)) : null;
+      const out = !types?.length && !domains.length ? untypedOut(await this.schemaRows(tx), excluded) : null;
       const outRoute = (name: (d: string) => string): { indexes: string[]; dropped: boolean } | null => {
         if (!out?.closed.length) return null;
         const closed = new Set(out.closed);
-        const indexes = visibleDomains.filter((d) => !closed.has(d)).map(name);
+        const indexes = allDomains.filter((d) => !closed.has(d)).map(name);
         return !out.undomained && indexes.every((i) => online.has(i)) ? { indexes, dropped: out.mixed.length > 0 } : null;
       };
       if (out) base["untyped_out"] = out.types;
@@ -1340,35 +1361,37 @@ export class Neo4jReader implements GraphReader {
         base["exclude_re"] = excludeRe;
       }
       // `linked`: an EXISTS per entry, on the same rows.
-      const linked = linkedClause(links);
+      const linked = linkedClause(links, this.cut);
       if (linked) clauses.push(linked);
+      // In a domain asked for, `exclude_types` is a WHERE on the same rows.
+      const excludedIn = excluded.length > 0 && domains.length > 0;
+      if (excludedIn) {
+        clauses.push(`NONE(l IN labels(n) WHERE toLower(l) IN $exclude_types)`);
+        base["exclude_types"] = excluded;
+      }
       // A scope is a WHERE on the index's rows too.
-      const postFilter = Boolean(excludeRe || linked || this.scope);
+      const postFilter = Boolean(excludeRe || linked || this.scope || excludedIn);
+      const ftReach = excluded.length ? EXCLUDED_OVERFETCH : TYPED_OVERFETCH;
       const cap = fetchLimit(limit, skip);
 
-      // An explicit `domains` filter picks indexes on a graph jarvis shares;
-      // over the one search-text index it is a WHERE on the domain labels.
-      if (searchText && domains.length) {
+      // An explicit `domains` filter is a WHERE on the domain labels.
+      if (domains.length) {
         clauses.push(`ANY(l IN labels(n) WHERE l IN $domain_labels)`);
         base["domain_labels"] = domains.map((d) => `Domain_${d}`);
       }
       const filter = clauses.join(" AND ");
 
       // Index routing — `routeIndexes` above; a typed search routes through
-      // the types' domain indexes. The keyword half reads the search-text
-      // index where it exists, its type and domain filters a WHERE after the
-      // index's limit, like the vector half's.
+      // the types' domain vector indexes. The keyword half reads the
+      // search-text index (none on a graph never seeded), its type and domain
+      // filters a WHERE after the index's limit, like the vector half's.
       const typeDomains = types?.length ? await this.typeDomains(types) : undefined;
-      const ftOut = outRoute(searchText ? domainSearchTextIndex : (d) => `domain_${d}_attribute_index_v2`);
-      const ftIndexes = ftOut
-        ? ftOut.indexes
-        : searchText
-          ? [SEARCH_TEXT_INDEX]
-          : routeIndexes({ domains, typeDomains, visibleDomains, existing, suffix: "_attribute_index_v2", global: DATA_BANK_FULLTEXT_INDEX_V2 });
-      const ftFiltered = postFilter || (searchText && Boolean(types?.length || domains.length));
+      const ftOut = outRoute(domainSearchTextIndex);
+      const ftIndexes = ftOut ? ftOut.indexes : existing.has(SEARCH_TEXT_INDEX) ? [SEARCH_TEXT_INDEX] : [];
+      const ftFiltered = postFilter || Boolean(types?.length || domains.length);
       const ftLeaves = Boolean(out && (!ftOut || ftOut.dropped));
       const vecOut = outRoute((d) => `domain_${d}_vector_index`);
-      const vecIndexes = vecOut ? vecOut.indexes : routeIndexes({ domains, typeDomains, visibleDomains, existing, suffix: "_vector_index", global: GLOBAL_VECTOR_INDEX });
+      const vecIndexes = vecOut ? vecOut.indexes : routeIndexes({ domains, typeDomains, allDomains, existing });
       const vecLeaves = Boolean(out && (!vecOut || vecOut.dropped));
 
       let fulltext: Hit[] = [];
@@ -1406,9 +1429,9 @@ export class Neo4jReader implements GraphReader {
           // the limit the way a typed vector query widens k.
           const query = (lucene: string) =>
             ftFiltered
-              ? overfetch(cap, async (k) => (await runFulltext(ftIndexes, lucene, k)).hits)
+              ? overfetch(cap, async (k) => (await runFulltext(ftIndexes, lucene, k)).hits, ftReach)
               : ftLeaves
-                ? readPast(cap, (k) => runFulltext(ftIndexes, lucene, k))
+                ? readPast(cap, (k) => runFulltext(ftIndexes, lucene, k), ftReach)
                 : runFulltext(ftIndexes, lucene, cap).then((r) => r.hits);
           let hits = await query(buildFulltextQuery(q));
           // Fuzzy fallback on zero hits (no gs operators → always eligible),
@@ -1512,7 +1535,7 @@ export class Neo4jReader implements GraphReader {
    */
   async listSchemas(opts: { domains?: string[]; includeDeleted?: boolean } = {}): Promise<{ schemas: SchemaEnvelope[]; edges: OntologyEdge[] }> {
     const rows = await this.bolt.run(
-      `MATCH (n:Schema) ${opts.includeDeleted ? "" : "WHERE (n.is_deleted IS NULL OR n.is_deleted = false)"}
+      `MATCH (n:Schema) ${opts.includeDeleted ? "" : `WHERE ${SCHEMA_LIVE("n")}`}
        OPTIONAL MATCH path = (n)-[:CHILD_OF*1..]->(ancestor:Schema)
        OPTIONAL MATCH (n)-[r]->(m:Schema)
        ${opts.includeDeleted ? "" : "WHERE r IS NULL OR (r.is_deleted IS NULL OR r.is_deleted = false)"}
@@ -1588,9 +1611,6 @@ export class Neo4jReader implements GraphReader {
     return split;
   }
 
-  /** Each canonical type → the lowercased domain its Schema's label names
-   *  (the resolver's: null for a hidden type or domain, or no domain; null
-   *  for every type without a resolver). */
   /** Every live Schema's type, parent, domain and `untyped_search`. */
   private async schemaRows(tx?: ManagedTransaction): Promise<UntypedRow[]> {
     const rows = await this.rows(tx,
@@ -1600,6 +1620,9 @@ export class Neo4jReader implements GraphReader {
     return rows.map((r) => ({ type: String(r["type"]), parent: r["parent"], domain: r["domain"], untyped_search: r["untyped_search"] }));
   }
 
+  /** Each canonical type → the lowercased domain its Schema's label names
+   *  (the resolver's: null for no domain; null for every type without a
+   *  resolver). */
   private async typeDomains(types: string[]): Promise<Map<string, string | null>> {
     const out = new Map<string, string | null>();
     for (const t of types) {
@@ -1626,7 +1649,7 @@ export class Neo4jReader implements GraphReader {
 export function splitSchema(merged: Record<string, unknown>): SchemaEnvelope {
   const core: Record<string, unknown> = {};
   const attributes: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(merged)) (SCHEMA_CORE_PROPERTIES.has(k) ? core : attributes)[k] = v;
+  for (const [k, v] of Object.entries(merged)) if (k !== PACKAGE_STAMPS) (SCHEMA_CORE_PROPERTIES.has(k) ? core : attributes)[k] = v;
   return { ...core, type: String(merged["type"]), attributes, inherited_attributes: {} };
 }
 

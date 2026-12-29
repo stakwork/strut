@@ -1,5 +1,9 @@
 # Jarvis-compatible graph writes from TypeScript — no jarvis in the loop
 
+> 2026-12-19: jarvis is gone (plans/ontology.md, the note at the top). This
+> stays the record of the Neo4j dialect strut still writes: the storage
+> names, the key sanitizer, the delete model.
+
 ## Goal
 
 Strut's `Neo4jWorkspaceStore` + run/chat projector (generic-storage.md §7)

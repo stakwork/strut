@@ -12,6 +12,10 @@ export interface AccessedNode {
    *  strut names it (a `strut/run-workflow` step tags what the peer's run
    *  touched). Such a ref is never opened against this strut's graph. */
   peer?: string;
+  /** True when this Concept is sourced from git (strut's own or a package's). */
+  seeded?: true;
+  /** Repository the seeded Concept comes from (`host/owner/name`), when known. */
+  seededRepo?: string;
 }
 
 interface NodeEvent {
@@ -54,6 +58,8 @@ export function foldAccessedNodes(events: NodeEvent[], stepPath: string): Touche
       if (n.node_type) node.node_type = n.node_type;
       if (n.name) node.name = n.name;
       if (n.peer) node.peer = n.peer;
+      if (n.seeded) node.seeded = true;
+      if (n.seededRepo) node.seededRepo = n.seededRepo;
       node.touches.push({ tool, path: e.path, ts: e.ts });
     }
   }

@@ -482,7 +482,7 @@ describe("a public app, for a visitor (plans/public-surface.md §5)", () => {
     await workspace.publishWorkflowByContent("other-wf", `name: other-wf\nsteps:\n  - id: s\n    type: score\n    config: { value: 1 }\n`);
     await workspace.publishWorkflowByContent(
       "read-law",
-      `name: read-law\nparams:\n  concept: Law\nsteps:\n  - id: c\n    type: context/concept\n    config: { name: "{{ params.concept }}", tool: "" }\n  - id: k\n    type: context/concept\n    config: { name: "{{ input.kind }}", tool: "" }\n`,
+      `name: read-law\nparams:\n  concept: Law\nsteps:\n  - id: c\n    type: context/concept\n    config: { name: "{{ params.concept }}", tool: "" }\n  - id: k\n    type: context/concept\n    config: { name: "{{ input.kind }}", tool: "" }\n  - id: m\n    type: context/memory\n    config: { name: Organization }\n`,
     );
     const res = await runWorkflow(await workspace.getWorkflow("score-wf"), { value: 3 }, registry, { store, actor: "tom-1" });
     assert.equal(res.status, "success");
@@ -507,7 +507,7 @@ describe("a public app, for a visitor (plans/public-surface.md §5)", () => {
     const needs = (await res.json()) as PublicViewNeeds;
     assert.deepEqual(needs.workflows.map((w) => [w.name, w.runs, w.checked]), [["score-wf", true, true], ["other-wf", true, true], ["read-law", true, true]]);
     assert.deepEqual(needs.reads.map((r) => [r.name, r.checked]), [["demo/read", true], ["demo/shell", false]]);
-    assert.deepEqual(needs.concepts.map((x) => [x.name, x.missing ?? false, x.from]), [["Law", true, ["read-law"]]]);
+    assert.deepEqual(needs.concepts.map((x) => [x.name, x.missing ?? false, x.from]), [["Law", true, ["read-law"]]], "never the server's memory, which read-law also reads");
     assert.deepEqual(needs.perRun, ["read-law: a Concept named per run ({{ input.kind }})"]);
     const wf = (await (await strut.app.request("/public-view/needs?workflow=score-wf", { headers: auth })).json()) as PublicViewNeeds;
     assert.deepEqual(wf.workflows.map((w) => [w.name, w.runs]), [["score-wf", false]], "a workflow alone: its runs only on purpose");

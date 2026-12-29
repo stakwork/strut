@@ -5,13 +5,13 @@
 // cards; reference material (a log, JSON, code, a diff) folded into one
 // line, each name opening its file beside the chat, or the words it carries
 // under it.
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { Download, Play, Video } from "lucide-react";
 import { useHost, useRunFileUrl, useUiBase } from "@strut/kit";
 import { WalkthroughPlayer } from "strut/views";
 import { cn } from "@/lib/utils";
-import { artifactDownloadLink, artifactShareUrl, downloadableFile, placeArtifact, placementOf, type ArtifactPlace, type Shown } from "../lib/artifacts";
-import { ShareArtifactButton, useJobRun, type TurnRuns } from "./ArtifactCard";
+import { artifactDownloadLink, artifactShareUrl, downloadableFile, galleryPosition, placeArtifact, placementOf, servedPathOf, type ArtifactPlace, type Shown } from "../lib/artifacts";
+import { ShareArtifactButton, useJobRun, type ArtifactGallery, type TurnRuns } from "./ArtifactCard";
 import { reveal } from "./bits";
 
 interface Laid {
@@ -20,9 +20,9 @@ interface Laid {
   place: ArtifactPlace;
 }
 
-/** `card(shown, open)`: the caller's card for one deliverable, open at once
+/** `card(shown, open, gallery)`: the caller's card for one deliverable, open at once
  *  when a thumbnail or a folded name asked for it. */
-export function Deliverables({ items, runs, card }: { items: Shown[]; runs: TurnRuns; card: (shown: Shown, open?: boolean) => ReactNode }) {
+export function Deliverables({ items, runs, card }: { items: Shown[]; runs: TurnRuns; card: (shown: Shown, open?: boolean, gallery?: ArtifactGallery) => ReactNode }) {
   const host = useHost();
   const [open, setOpen] = useState<string | null>(null);
   const toggle = (key: string) => setOpen((o) => (o === key ? null : key));
@@ -34,6 +34,23 @@ export function Deliverables({ items, runs, card }: { items: Shown[]; runs: Turn
   const folded = laid.filter((l) => l.at === "folded");
   const openThumb = thumbs.find((l) => l.key === open);
   const openFolded = folded.find((l) => l.key === open);
+  const imageEntries = thumbs
+    .filter((l) => l.place.show === "file" && l.place.kind === "image")
+    .map((l) => {
+      const path = servedPathOf(l.shown.artifact.url);
+      return { key: l.key, ...(path ? { path } : {}), title: l.shown.artifact.title };
+    });
+  const pos = openThumb ? galleryPosition(imageEntries, openThumb.key) : null;
+  const gallery: ArtifactGallery | undefined = pos
+    ? {
+        index: pos.index,
+        count: pos.count,
+        ...(pos.prevKey ? { onPrev: () => setOpen(pos.prevKey!) } : {}),
+        ...(pos.nextKey ? { onNext: () => setOpen(pos.nextKey!) } : {}),
+        ...(pos.links.length > 1 ? { links: pos.links } : {}),
+      }
+    : undefined;
+  const openIsImage = !!openThumb && openThumb.place.show === "file" && openThumb.place.kind === "image";
   return (
     <>
       {thumbs.length > 0 && (
@@ -44,8 +61,8 @@ export function Deliverables({ items, runs, card }: { items: Shown[]; runs: Turn
         </div>
       )}
       {openThumb && (
-        <div key={openThumb.key} ref={reveal}>
-          {card(openThumb.shown, true)}
+        <div key={openIsImage ? "open-image" : openThumb.key} ref={reveal}>
+          {card(openThumb.shown, true, gallery)}
         </div>
       )}
       {laid.filter((l) => l.at === "row").map((l) => <Fragment key={l.key}>{card(l.shown)}</Fragment>)}
@@ -82,11 +99,21 @@ const TILE = "relative block h-[84px] w-[132px] shrink-0 overflow-hidden rounded
 function Thumb({ laid, active, onOpen }: { laid: Laid; active: boolean; onOpen: () => void }) {
   const host = useHost();
   const uiBase = useUiBase();
+  const ref = useRef<HTMLDivElement>(null);
   const { shown, place } = laid;
   const downloadPath = downloadableFile(shown.artifact);
   const shareUrl = artifactShareUrl(shown.artifact, uiBase);
+  useEffect(() => {
+    if (active) ref.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [active]);
   return (
-    <div className="flex w-[132px] shrink-0 flex-col gap-0.5" data-testid="deliverable-thumb" data-kind={place.show === "file" ? place.kind : "video"}>
+    <div
+      ref={ref}
+      className="flex w-[132px] shrink-0 flex-col gap-0.5"
+      data-testid="deliverable-thumb"
+      data-kind={place.show === "file" ? place.kind : "video"}
+      data-active={active ? "true" : undefined}
+    >
       <div className={cn("rounded-md", active && "ring-2 ring-ring")}>
         {place.show === "file" ? <FileThumb place={place} url={shown.artifact.url} title={shown.artifact.title} onOpen={onOpen} /> : place.show === "link" ? <VideoThumb href={place.href} title={shown.artifact.title} /> : null}
       </div>

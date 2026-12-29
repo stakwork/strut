@@ -87,7 +87,17 @@ export function carriesApiKey(c: Context): boolean {
 // (the gate, `requireApiKey`, scope `full` unless narrowed) and names its
 // actor itself, whatever its headers say — the browser never holds a credential.
 
-const IN_PROCESS = new WeakMap<Request, { actor?: string; scope?: Scope }>();
+/** `look`: the page `app/look` opened (`lookRequest`); `replay`: in a run
+ *  that replays a past job (`RunTrial.cut`), so its calls are counted in no
+ *  app's usage file (src/apps/monitor.ts). */
+interface InProcess {
+  actor?: string;
+  scope?: Scope;
+  look?: true;
+  replay?: true;
+}
+
+const IN_PROCESS = new WeakMap<Request, InProcess>();
 
 /** Mark `req` as strut's own, made for `actor` (default scope `"full"`); returns it. */
 export function inProcessRequest(req: Request, actor?: string, scope?: Scope): Request {
@@ -95,8 +105,17 @@ export function inProcessRequest(req: Request, actor?: string, scope?: Scope): R
   return req;
 }
 
-/** The mark `inProcessRequest` left on this request, if any. */
-export function inProcessOf(c: Context): { actor?: string; scope?: Scope } | undefined {
+/** Mark `req` as made by the page of an app LOOK, shown to `actor`: with the
+ *  role that person has here, a member's unless they are an admin. The gate
+ *  holds it to what a member's page calls, whichever it is, and the app door
+ *  to reads where an admin's rights are used (src/apps/tools.ts `look`). */
+export function lookRequest(req: Request, actor?: string, admin?: boolean, replay?: boolean): Request {
+  IN_PROCESS.set(req, { ...(actor ? { actor } : {}), scope: admin === true ? "full" : "member", look: true, ...(replay ? { replay } : {}) });
+  return req;
+}
+
+/** The mark `inProcessRequest` or `lookRequest` left on this request, if any. */
+export function inProcessOf(c: Context): InProcess | undefined {
   return IN_PROCESS.get(c.req.raw);
 }
 
@@ -183,8 +202,13 @@ export function apiKeyMatches(authorization: string | undefined, queryKey?: stri
  * proposals.ts `visibleTo`, which no other host's, person's or threadless
  * one passes), decides those proposals and links accounts. The gate
  * refuses it everything else.
+ *
+ * `workflow` (src/workflow-keys.ts): a WORKFLOW KEY, which starts the one
+ * workflow it was minted for and reads back the runs it started. Its run
+ * has no actor, as a launch with the deployment key and no
+ * `x-strut-actor` has none. The gate refuses it everything else.
  */
-export type Scope = "full" | "peer" | "peer:person" | "member" | "visitor" | "host";
+export type Scope = "full" | "peer" | "peer:person" | "member" | "visitor" | "host" | "workflow";
 
 /** Is this a peer's request — a strut server's, or a person's through one? */
 export function isPeerScope(scope: Scope | undefined): boolean {
@@ -294,6 +318,13 @@ export function fileToken(scope: FileScope): string | undefined {
   const secret = tokenSecret();
   if (!secret) return undefined;
   return createHmac("sha256", secret).update(`${scope.kind}:${scope.id}`).digest("base64url");
+}
+
+/** A member in an app's day files (src/apps/monitor.ts): the same tag each
+ *  time they use that app, another on every other app, and a name to nobody
+ *  who reads the file without the key — a job's shell reads the disk. */
+export function appUserTag(app: string, actor: string): string {
+  return createHmac("sha256", tokenSecret() ?? DEV_CHANNEL_KEY).update(`app-user:${app}:${actor}`).digest("base64url").slice(0, 16);
 }
 
 /** The scope a path reads from — `/artifacts/<runId>[/…]`,
@@ -838,6 +869,21 @@ export function bareOrigin(value: unknown): string | undefined {
   try {
     const url = new URL(value);
     return (url.protocol === "https:" || url.protocol === "http:") && url.origin === value ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Where a person with no session signs in to this strut: a page of the
+ *  host's (`STRUT_SIGN_IN_URL`), which signs them in by its own means and
+ *  sends them back with a ticket, to the `next` it was given. Undefined
+ *  when unset or not an http(s) URL: the page asks for the key. */
+export function signInUrl(): string | undefined {
+  const value = bootEnv()["STRUT_SIGN_IN_URL"]?.trim();
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.href : undefined;
   } catch {
     return undefined;
   }

@@ -2233,11 +2233,46 @@ describe("agent: attachments as a list of the run's files (plans/human-steps.md 
 });
 
 describe("flowCacheTtlMs", () => {
-  it("the longest cacheTtl of a flow's agent steps, the default for one that names none or a template", () => {
+  it("resolves guaranteed cache TTL per provider and model, never leaking Anthropic cacheTtl onto best-effort or ACP models", () => {
     const agentStep = (cacheTtl?: unknown) => ({ type: "agent", config: cacheTtl === undefined ? {} : { cacheTtl } });
-    assert.equal(flowCacheTtlMs({ steps: [agentStep("1h"), agentStep("5m")] }), 3_600_000);
-    assert.equal(flowCacheTtlMs({ steps: [agentStep()] }), 300_000);
-    assert.equal(flowCacheTtlMs({ steps: [agentStep("{{ params.ttl }}")] }), 300_000);
-    assert.equal(flowCacheTtlMs({ steps: [{ type: "exec", config: { cacheTtl: "1h" } }] }), undefined, "no agent, no cache");
+    const flow1h = { steps: [agentStep("1h"), agentStep("5m")] };
+    const flow5m = { steps: [agentStep()] };
+    const flowTpl = { steps: [agentStep("{{ params.ttl }}")] };
+    const noAgent = { steps: [{ type: "exec", config: { cacheTtl: "1h" } }] };
+
+    // Anthropic honors 1h / 5m (default 5m for omitted or template cacheTtl).
+    assert.equal(flowCacheTtlMs(flow1h, "anthropic/claude-sonnet-5-5"), 3_600_000);
+    assert.equal(flowCacheTtlMs(flow5m, "anthropic/claude-sonnet-5-5"), 300_000);
+    assert.equal(flowCacheTtlMs(flowTpl, "anthropic/claude-sonnet-5-5"), 300_000);
+    assert.equal(flowCacheTtlMs(flow1h, { provider: "anthropic", modelId: "claude-opus-5-5" }), 3_600_000);
+
+    // OpenAI GPT-5.6+ always reports its built-in 30m default; pre-5.6 has no guaranteed timer.
+    assert.equal(flowCacheTtlMs(flow1h, "openai/gpt-5.6-luna"), 1_800_000);
+    assert.equal(flowCacheTtlMs(flow5m, "openai/gpt-5.6-sol"), 1_800_000);
+    assert.equal(flowCacheTtlMs(flow1h, "openai/gpt-6-astra"), 1_800_000);
+    assert.equal(flowCacheTtlMs(flow1h, "openai/gpt-5.5"), undefined);
+    assert.equal(flowCacheTtlMs(flow1h, "openai/gpt-4.1-mini"), undefined);
+
+    // Best-effort, OpenRouter, custom/gateway, and ACP models never get a timer.
+    for (const model of [
+      "google/gemini-4-neon",
+      "google/gemini-4-argon",
+      "google/gemini-4-carbon",
+      "google/gemini-4-hydrogen",
+      "xai/grok-4.7",
+      "openrouter/moonshotai/kimi-k3",
+      "openrouter/anthropic/claude-sonnet-5-5",
+      "openrouter/openai/gpt-5.6-luna",
+      "maple/gemma4-31b",
+      "numes/z-ai/glm-5.3",
+      "tokenfactory/glm-5.3",
+      "acme/llama-4",
+      "acp/claude",
+    ]) {
+      assert.equal(flowCacheTtlMs(flow1h, model), undefined, model);
+    }
+
+    assert.equal(flowCacheTtlMs(noAgent, "anthropic/claude-sonnet-5-5"), undefined, "no agent, no cache");
+    assert.equal(flowCacheTtlMs(flow1h), undefined, "no model, no guaranteed cache");
   });
 });

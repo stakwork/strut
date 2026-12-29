@@ -84,6 +84,25 @@ describe("Item 3 pure helpers: verifyConcurrency, trialArtifactsMaxBytes, retain
     assert.equal(trialArtifactsMaxBytes({ STRUT_TRIAL_ARTIFACTS_MAX_BYTES: "-5" }), DEFAULT_TRIAL_ARTIFACTS_MAX_BYTES);
   });
 
+  it("retainTrialArtifacts keeps an app the sample made as its folder, apps/<name>", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "strut-retain-app-"));
+    try {
+      const job = "trial-unit-app";
+      const app = join(jobRoot(dir, job), "apps", "counter");
+      await mkdir(join(app, "src"), { recursive: true });
+      await writeFile(join(app, "app.yaml"), "title: Counter\n", "utf-8");
+      await writeFile(join(app, "src", "App.tsx"), "export default () => null;\n", "utf-8");
+      await mkdir(join(jobRoot(dir, job), "apps", "other"), { recursive: true });
+      await writeFile(join(jobRoot(dir, job), "apps", "other", "app.yaml"), "title: Other\n", "utf-8");
+      const artifacts = fileArtifactsCapability(join(dir, "artifacts"));
+      const res = await retainTrialArtifacts(dir, job, "run-app-1", { artifacts: [{ title: "Counter", kind: "app", app: "counter", version: "v1" }, { kind: "app", app: "../escape" }] }, artifacts);
+      assert.equal(res.files, 2);
+      assert.deepEqual((await artifacts.list("run-app-1")).sort(), ["apps/counter/app.yaml", "apps/counter/src/App.tsx"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("retainTrialArtifacts enforces byte cap, priority order, repo skip, and symlink escape protection", async () => {
     const dir = await mkdtemp(join(tmpdir(), "strut-retain-unit-"));
     try {

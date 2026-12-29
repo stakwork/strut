@@ -69,7 +69,7 @@ export function ProposalList(props: {
                     {card.fields.map((f, i) => (
                       <div key={i} class={`prop-field${f.danger ? " prop-field-danger" : ""}`}>
                         <dt>{f.label}</dt>
-                        <dd class={f.kind === "code" ? "prop-code" : undefined}>{f.value}</dd>
+                        <dd class={f.kind === "code" || f.kind === "diff" ? "prop-code" : undefined}>{f.value}</dd>
                       </div>
                     ))}
                     {!card.full && <div class="prop-meta">Not everything is shown; the full input is in the record.</div>}

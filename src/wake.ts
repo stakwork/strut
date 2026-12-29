@@ -21,8 +21,10 @@
  *   host that still wakes on its own never gets two; the door is a host
  *   asking), the conversation's workflow
  *   has no `params.wake`, or the conversation is a relay (a turn of it came
- *   from another strut or an app: `origin` peer or app on its `run.start` —
- *   a person token's turns are a peer's; the head of the chain wakes itself).
+ *   from another strut: `origin` peer on its `run.start` — a person token's
+ *   turns are a peer's; the head of the chain wakes itself). A package app's
+ *   own chat (`app/<app>/<viewer>/…`) is woken when the page asked
+ *   (`run/launch { wake: true }`, as the embedded Jamie does), as that app.
  * - **capped**: `max` wake turns since the last person's turn (the session's
  *   turn lines, `wake: true`) — the host shows the job's words as they are.
  *   The same for a job its BUDGET stopped (`WakeEnd.budgetSpent`): its end
@@ -50,10 +52,10 @@
 
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { isFirstParty, type Flow, type RunEvent, type StartedBy, type WakeMark } from "./core.js";
+import { isFirstParty, type AppRef, type Flow, type RunEvent, type StartedBy, type WakeMark } from "./core.js";
 import { JOB_WORKFLOWS, withLock } from "./jobs.js";
 import { peerIdProblem } from "./peers.js";
-import { encodeId, idProblem, type SessionStore, type SessionTurn } from "./session-store.js";
+import { encodeId, idProblem, replyOf, type SessionStore, type SessionTurn } from "./session-store.js";
 import type { RunStore } from "./store.js";
 import { waited } from "./pulse.js";
 
@@ -128,26 +130,9 @@ export function wakeFilePath(dataDir: string, session: string): string {
   return join(dataDir, "wakes", `${encodeId(session)}.json`);
 }
 
-// ── pure ───────────────────────────────────────────────────────────────────
+export { replyOf };
 
-/** The job's reply and question in its output: `output.object ?? output`,
- *  `text`, `ask` as a string or `{ message }`, and `ask.secret` (a secret NAME). */
-export function replyOf(output: unknown): { text?: string; ask?: string; secret?: string } {
-  const o = output && typeof output === "object" ? (output as Record<string, unknown>) : undefined;
-  const obj = o?.["object"] && typeof o["object"] === "object" ? (o["object"] as Record<string, unknown>) : o;
-  const text = typeof obj?.["text"] === "string" ? obj["text"] : typeof output === "string" ? output : undefined;
-  const a = obj?.["ask"];
-  const ask = typeof a === "string" ? a : a && typeof a === "object" ? (a as Record<string, unknown>)["message"] : undefined;
-  // `ask.secret`: the NAME of a secret the person is asked to type into a
-  // box under the question (never a value; the model never sees one).
-  const named = a && typeof a === "object" ? (a as Record<string, unknown>)["secret"] : undefined;
-  const secret = typeof named === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(named.trim()) ? named.trim() : undefined;
-  return {
-    ...(text?.trim() ? { text: text.trim() } : {}),
-    ...(typeof ask === "string" && ask.trim() ? { ask: ask.trim() } : {}),
-    ...(secret ? { secret } : {}),
-  };
-}
+// ── pure ───────────────────────────────────────────────────────────────────
 
 /** Wake turns since the person's last turn. */
 export function trailingWakes(turns: readonly SessionTurn[]): number {
@@ -335,6 +320,11 @@ export interface WakeLaunch {
    *  `room:<actor>`, as the run store keeps them. */
   callback?: string;
   jobCallback?: string;
+  /** A package app's own chat: the app its person's turn ran as, so this
+   *  one opens the same thread, the jobs it starts are that app's, and its
+   *  page reads and stops it. Never with the viewer's admin rights: no page
+   *  is open to vouch for them. */
+  app?: AppRef;
   wake: WakeMark;
   /** The Concept branch the conversation is on: its first turn's
    *  (src/branches.ts). Absent: main. */
@@ -407,11 +397,13 @@ export function createWakes(deps: WakeDeps): Wakes {
   };
   const startOf = async (workflow: string, runId: string): Promise<RunEvent | undefined> =>
     (await deps.store.getRunEvents(workflow, runId).catch(() => [])).find((e) => e.type === "run.start");
-  /** A turn that came from another strut or an app: the conversation is a
-   *  relay, or a namespace the raw session id does not name. A first-party
-   *  app's turn is neither (plans/jamie-app.md §3): the person's own, on
-   *  their own session, and strut is its host. */
-  const relay = (start: RunEvent | undefined) => start?.origin === "peer" || (start?.origin === "app" && !isFirstParty(start.app));
+  /** A turn that came from another strut: the conversation is a relay. An
+   *  app's is not: strut is its host, whether it is strut's own app on the
+   *  person's own session (plans/jamie-app.md §3) or a package's on its own. */
+  const relay = (start: RunEvent | undefined) => start?.origin === "peer";
+  /** The package app a person's turn ran as (`WakeLaunch.app`). */
+  const appOf = (start: RunEvent | undefined): AppRef | undefined =>
+    start?.app && !isFirstParty(start.app) ? { name: start.app.name, version: start.app.version, ...(start.app.peer ? { peer: start.app.peer } : {}) } : undefined;
 
   /** The session's turns, and the person's latest turn: its `run.start`
    *  (context, model, origin) and the callbacks of the newest person's turn
@@ -487,6 +479,7 @@ export function createWakes(deps: WakeDeps): Wakes {
       // The turn runs on the conversation's Concept branch: its first
       // turn's, else (none committed yet) the job's starting turn's.
       const branch = anchor.turns.length ? anchor.turns[0]!.branch : launching?.branch;
+      const app = appOf(launching ?? anchor.start);
       const runId = deps.launch(flow, {
         input: { prompt: wakePrompt(template, ends), session, context: wakeContext(ctx, now()), ...(typeof agent === "string" && agent ? { agent, ...(typeof agentModel === "string" && agentModel ? { model: agentModel } : {}) } : {}) },
         ...(typeof model === "string" && model ? { params: { model } } : {}),
@@ -495,6 +488,7 @@ export function createWakes(deps: WakeDeps): Wakes {
         ...(anchor.callback ? { callback: anchor.callback } : {}),
         ...(anchor.jobCallback ? { jobCallback: anchor.jobCallback } : {}),
         ...(branch ? { branch } : {}),
+        ...(app ? { app } : {}),
         wake: wakeMarkOf(ends),
       });
       f.turn = { workflow: flow.name, runId, ends };

@@ -14,8 +14,9 @@ import { bootEnv } from "./env.js";
 
 /**
  * Chat persistence — the server-side store that makes the AI builder a
- * detached "background job" (EVAL_SPEC §8) instead of a connection-bound
- * stream. A chat session is an append-only run with the SAME launch-detached
+ * detached "background job" (docs/engine.md, "Runs launch detached")
+ * instead of a connection-bound stream. A chat session is an append-only
+ * run with the SAME launch-detached
  * + tail-the-file lifecycle strut uses for workflow runs, PLUS a resumable
  * conversation log so a turn keeps running (and can be re-driven) after the
  * browser closes.

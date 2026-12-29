@@ -4,7 +4,9 @@ import { jobsCapability, type JobsCapability } from "./jobs.js";
 import type { PeersCapability } from "./peers.js";
 import type { HistoryCapability } from "./history.js";
 import type { Channels } from "./channels.js";
+import type { InboxCapability } from "./inbox.js";
 import type { DevicesCapability } from "./devices.js";
+import type { SharedData } from "./apps/shared-data.js";
 import type { AppDatabases } from "./apps/data.js";
 import type { PackagesCapability } from "./packages/indexes.js";
 import type { TurnDoorsCapability } from "./turn-doors.js";
@@ -61,7 +63,7 @@ import type { BranchesCapability } from "./branches.js";
 import type { ConceptSources } from "./concept-sources.js";
 import type { ConceptFiles } from "./concept-seed.js";
 import type { NodeFilesCapability } from "./node-files.js";
-import type { CheckSpecInput, ClaimsResult } from "./claims-authoring.js";
+import type { CheckSpecInput, ClaimListing, ClaimsResult } from "./claims-authoring.js";
 import type { NodeVerifyResult } from "./verify.js";
 import type { StepContext } from "./core.js";
 
@@ -130,6 +132,11 @@ export interface ActorSecretReadable {
   get(actor: string, name: string): Promise<string | undefined>;
 }
 
+/** The read surface of a package-secret store (package-secrets.ts). */
+export interface PackageSecretReadable {
+  get(pkg: string, name: string): Promise<string | undefined>;
+}
+
 /** A store the capability can also WRITE (a `SecretStore`): what makes
  *  `deployment` possible. */
 interface SecretWritable extends SecretReadable {
@@ -166,6 +173,9 @@ export interface SecretScopes {
   /** The package whose own `admin: true` app this call is, shown to an
    *  admin (`adminSecrets`): the one package whose steps get `deployment`. */
   admin?: string;
+  /** A package's own value (package-secrets.ts): the fence reads it before
+   *  anyone else's, for that package's steps alone. */
+  ofPackage?: (pkg: string, name: string) => Promise<string | undefined>;
   /** The token for a repository URL's host, as this capability reads it:
    *  what `gitTokens` answers strut's own git steps. Kept on a package
    *  step's fenced view too (`keepGitTokens`), which may hold no `git`. */
@@ -186,6 +196,12 @@ const SCOPES = new WeakMap<SecretsCapability, SecretScopes>();
 /** The scopes behind a capability strut built, for the fence. */
 export function secretScopesOf(cap: SecretsCapability | undefined): Readonly<SecretScopes> | undefined {
   return cap ? SCOPES.get(cap) : undefined;
+}
+
+/** `name` as a step of the package `pkg` reads it from `cap`: the package's
+ *  own value (package-secrets.ts), else the one everybody reads. */
+export async function secretFor(cap: SecretsCapability | undefined, pkg: string, name: string): Promise<string | undefined> {
+  return (await secretScopesOf(cap)?.ofPackage?.(pkg, name)) ?? cap?.get(name);
 }
 
 /** The token for a repository URL's host as `cap` reads it: what strut's
@@ -283,6 +299,7 @@ export function secretsCapability(
   opts: {
     envFallback?: Record<string, string | undefined>;
     actors?: ActorSecretReadable;
+    packages?: PackageSecretReadable;
     /** Which secret serves a repository URL's host (src/git-hosts.ts):
      *  the box's map; default strut's own. */
     gitSecret?: GitSecretOf;
@@ -338,7 +355,7 @@ export function hideSecrets(cap: SecretsCapability, gitSecret: GitSecretOf = str
 
 function unhiddenSecrets(
   source: Record<string, string | undefined> | SecretReadable,
-  opts: { envFallback?: Record<string, string | undefined>; actors?: ActorSecretReadable },
+  opts: { envFallback?: Record<string, string | undefined>; actors?: ActorSecretReadable; packages?: PackageSecretReadable },
 ): SecretsCapability {
   let base: SecretsCapability;
   if (typeof (source as SecretReadable).get === "function") {
@@ -363,6 +380,8 @@ function unhiddenSecrets(
       },
     };
   }
+  const packages = opts.packages;
+  if (packages) SCOPES.set(base, { ...SCOPES.get(base), ofPackage: (pkg, name) => packages.get(pkg, name) });
   const actors = opts.actors;
   if (!actors) return base;
   const withActors: SecretsCapability = {
@@ -529,6 +548,12 @@ export interface ArtifactsCapability {
   /** Read the file at `relPath` under the run's dir, as bytes.
    *  (`Buffer.from(bytes).toString()` for text.) */
   read(runId: string, relPath: string): Promise<Uint8Array>;
+  /** Where the file at `relPath` is on this disk, whether or not it is
+   *  there: for a caller that streams it instead of holding its bytes (the
+   *  file route, src/file-response.ts: a file of any size). Optional:
+   *  without it, and for a file that is not at the path (one that left for
+   *  the bucket), a caller takes `read`. */
+  path?(runId: string, relPath: string): Promise<string>;
   /** Relative paths of every file under the run's dir (recursive, sorted).
    *  `[]` when the run has no artifacts. */
   list(runId: string): Promise<string[]>;
@@ -580,6 +605,9 @@ export function fileArtifactsCapability(root: string): ArtifactsCapability {
     async read(runId, relPath) {
       const abs = artifactPath(root, runId, relPath);
       return new Uint8Array(await readFile(pathInside(artifactPath(root, runId), abs)));
+    },
+    async path(runId, relPath) {
+      return pathInside(artifactPath(root, runId), artifactPath(root, runId, relPath));
     },
     async list(runId) {
       const d = artifactPath(root, runId);
@@ -642,15 +670,23 @@ export function shellCapability(start: StartProgram = startLocal): ShellCapabili
 
 // ── standard bag ───────────────────────────────────────────────────────────
 
-/** Claims on package-owned graph nodes (`kind: "node"`): what `node/add-claim`
- *  and `node/verify` call. WHO asks is the step's context as the runner made
+/** Claims on package-owned graph nodes (`kind: "node"`): what the `node/*`
+ *  claim steps call. WHO asks is the step's context as the runner made
  *  it, never the input: strut's admin page and a sealed harness may seal a
  *  claim and read sealed ones (`sealedCaller`, src/sealed.ts); a package's
  *  workflow or app is held to the graph types its package declares. A custom
- *  step holds this bound to its own context (src/packages/fence.ts). */
+ *  step holds this bound to its own context (src/packages/fence.ts).
+ *  Every call names the node, and changes only which claims are about it. */
 export interface NodeClaimsCapability {
   addClaim(input: { node: string; text: string; checks: CheckSpecInput[]; sealed?: boolean }, ctx: StepContext): Promise<ClaimsResult<{ id: string; checks: string[] }>>;
   verify(input: { node: string; version: string; input: Record<string, unknown>; claims?: readonly string[]; explicit?: boolean }, ctx: StepContext): Promise<NodeVerifyResult>;
+  /** The node's active claims, each with its checks and its status. */
+  list(input: { node: string }, ctx: StepContext): Promise<ClaimsResult<{ node: string; claims: ClaimListing[] }>>;
+  /** Share an existing claim with this node too: its checks come along. */
+  attach(input: { node: string; claim: string }, ctx: StepContext): Promise<ClaimsResult<{ id: string; attached: boolean }>>;
+  /** Take a claim off this node. About another subject too, it stays
+   *  there; about nothing else, it is retired (`retired`). */
+  remove(input: { node: string; claim: string }, ctx: StepContext): Promise<ClaimsResult<{ id: string; retired: boolean }>>;
 }
 
 /** The standard capability shape adapters rely on. Consumers extend this with
@@ -731,6 +767,10 @@ export interface StrutCapabilities {
    *  `ctx.app`'s, or the one a call with no app names. Set by the standard
    *  server. */
   appDb?: AppDatabases;
+  /** Where an app that says `data: { shared: true }` keeps its tables and its
+   *  jobs' files, when that is a linked server (src/apps/shared-data.ts).
+   *  Set where the strut was started with `STRUT_SHARED_DATA=home`. */
+  sharedData?: SharedData;
   /** The package STORE (src/packages/indexes.ts): the reads — `search`
    *  over the indexes this strut follows and the peers' installed packages,
    *  `get` a package's page, `concepts` / `concept` the Concept tree — what
@@ -863,6 +903,10 @@ export interface StrutCapabilities {
    *  what `git/repositories` and `git/pull-request` pick by host. Set by the
    *  standard server; without it those steps read strut's own entry. */
   gitHosts?: GitHostsCapability;
+  /** Durable per-actor inbox (`src/inbox.ts`, `deliver` core step): persists
+   *  messages with monotonic sequence numbers and pushes compact envelopes
+   *  onto the recipient's `GET /rooms` socket. Set by the standard server. */
+  inbox?: InboxCapability;
   /** One person's own machine (`STRUT_LOCAL_AGENTS=1`, the desktop's
    *  default): the coding agents installed here are offered to its person
    *  (`acp/agents`), each on their own login. Never on a shared server in
@@ -887,6 +931,8 @@ export function standardServices(
     /** Per-actor secrets (actor-secrets.ts): lets the runner bind `secrets`
      *  to a run's principal. */
     actorSecretStore?: ActorSecretReadable;
+    /** One package's own values (package-secrets.ts), read by its steps. */
+    packageSecretStore?: PackageSecretReadable;
     /** Which secret serves a repository URL's host (src/git-hosts.ts):
      *  `secrets.git`'s map; default strut's own. */
     gitSecret?: GitSecretOf;
@@ -898,10 +944,11 @@ export function standardServices(
   } = {},
 ): StrutCapabilities {
   const actors = opts.actorSecretStore;
+  const packages = opts.packageSecretStore ? { packages: opts.packageSecretStore } : {};
   const git = { ...(opts.gitSecret ? { gitSecret: opts.gitSecret } : {}), ...(opts.gitLocal ? { gitLocal: opts.gitLocal } : {}) };
   const secrets = opts.secretStore
-    ? secretsCapability(opts.secretStore, { envFallback: bootEnv(), ...(actors ? { actors } : {}), ...git })
-    : secretsCapability(opts.secretsSource, { ...(actors ? { actors } : {}), ...git });
+    ? secretsCapability(opts.secretStore, { envFallback: bootEnv(), ...(actors ? { actors } : {}), ...packages, ...git })
+    : secretsCapability(opts.secretsSource, { ...(actors ? { actors } : {}), ...packages, ...git });
   return {
     http: httpCapability(opts.fetchImpl),
     secrets,

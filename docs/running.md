@@ -17,8 +17,8 @@ index. A change in this area updates this file, not AGENTS.md.
 # Engine
 cd strut
 npm install
-npm test                    # ~4,800 tests; a test still running after 2 minutes fails with its name, and a file that left something open still ends
-STRUT_TEST_SHARD=1/3 npm test   # one shard of the files (node's --test-shard), as CI's unit job runs three
+npm test                    # ~7,500 tests, the longest files first; a test still running after 2 minutes fails with its name, and a file that left something open still ends
+STRUT_TEST_SHARD=1/6 npm test   # one shard of the files, as CI's unit job runs six ("The tests' shards" below)
 npm run render:concepts     # after changing the builder's rules (src/ai/prompts.ts): rewrites src/concepts/Workflow Language.md, which a test holds to them
 npm run dev                 # starts Hono server on :3000 (workspace in Neo4j — see Environment)
 STRUT_WORKSPACE_BACKEND=ladybug npm run dev   # the workspace on one LadybugDB file instead, <workspace>/graph/graph.lbug (the desktop's default; a filesystem workspace there is imported at this boot)
@@ -31,7 +31,7 @@ STRUT_WORKSPACE_BACKEND=ladybug npm run dev   # the workspace on one LadybugDB f
 # (scripts/test-graph.mjs) — a bare `tsx --test` on a graph file skips that lock.
 # One file: `npm run test:graph -- src/graph/claims.test.ts`. CI's graph job
 # runs the Neo4j half only (STRUT_TEST_LADYBUG=off: the unit job runs Ladybug)
-# in three shards (STRUT_TEST_SHARD=1/3 …, node's --test-shard), a Neo4j each.
+# in six shards (STRUT_TEST_SHARD=1/6 …, "The tests' shards" below), a Neo4j each.
 # 5.19.0 is what the swarms run: a newer 5.x parses Cypher 5.19 refuses
 # (`coalesce(all(…))`, 2026-10-22 — every node write failed on a swarm).
 docker run -d --name strut-neo4j-test -p 7688:7687 -e NEO4J_AUTH=neo4j/struttest neo4j:5.19.0
@@ -148,7 +148,7 @@ yarn build                  # vendor/ and dist/ (the library), ~2 s
 # release feed) and stakgraph, the code parser a package asks for in
 # `requires.binaries` (a pinned release, `STAKGRAPH_VERSION` in the
 # Dockerfile), on the GRAPH
-# backend beside its own Neo4j 5.26 LTS, pinned (jarvis ontology seeded, MiniLM embeddings on).
+# backend beside its own Neo4j 5.26 LTS, pinned (MiniLM embeddings on).
 # Data lives in named volumes: neo4j, workspace, models, uv cache. Neo4j's host
 # ports are offset (Browser :7475, bolt :7689; STRUT_NEO4J_HTTP_PORT /
 # STRUT_NEO4J_BOLT_PORT) to stay clear of a local Neo4j and the test:graph one.
@@ -217,6 +217,40 @@ GATEWAY_IMAGE=stakgraph-gateway:v1.6.2 docker compose -f docker-compose.yml \
 #    (VK=… for a gateway; the `-tool` cases make a SECOND request carrying the
 #    native tool's block in history — the request-path round trip)
 ```
+
+### The tests' shards (`scripts/test.mjs`, `scripts/test-graph.mjs`, `scripts/test-shards.mjs`)
+
+`npm test` is `scripts/test.mjs`: it finds the test files, takes the shard
+`STRUT_TEST_SHARD` names (every file without it) and hands them to node's
+runner in order. `deal` (`test-shards.mjs`) makes the shards: the longest file
+first, each to the shard with the least so far, by the seconds in `SECONDS`; a
+file that is not there counts as 8. A shard starts its longest file first, as
+one started last runs on alone after the rest.
+
+Node's own `--test-shard` deals files by turns. The graph suites are 1 file in
+5 and about 70% of the time (each of their tests boots a whole strut on a
+Ladybug file), so by turns the long ones met by chance: on 2026-12-23 one
+shard of six ran out of its 15 minutes while another took 6, and adding a file
+moved the heavy shard elsewhere.
+
+`npm run test:graph` (`scripts/test-graph.mjs`) deals its files the same way,
+by a table of its own, `GRAPH_SECONDS`, where a file that is not there counts
+as 13: CI's graph job runs each file's Neo4j half only, one file at a time, so
+its times are not the unit job's (`memory-picked.test.ts` is its longest, 5
+minutes, and takes 3 there). By turns its six shards took from 6 to 18 of their
+20 minutes (2026-12-24).
+
+Each shard prints its longest files, in seconds, at its end
+(`scripts/longest-files.mjs`). When a file of a minute or more is missing from
+its job's table, or a time there is far off, change it: only the balance rests
+on it. A file near the even share (8 minutes in the unit job on 2026-12-23, 9
+in the graph job) is to be split, since a shard lasts as long as its longest
+file: `dream-readers.test.ts` runs `dream.test.ts`'s suite in its second
+setting.
+
+A pull request that changes only the seeded Concept pages (`src/concepts/`)
+runs neither job's shards: CI's `concepts` job runs the files that read those
+pages, one job per database, each in full.
 
 ### Previewing an app against a live strut (`scripts/preview-app.mjs`)
 

@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -415,6 +416,7 @@ describe("acp/models", () => {
 describe("acp/prompt helpers", () => {
   it("expands presets and splits a command line", () => {
     assert.deepEqual(parseAgent("goose"), ["goose", "acp"]);
+    assert.deepEqual(parseAgent("antigravity"), ["agy", "acp"]);
     assert.deepEqual(parseAgent('node "/a b/agent.js" --x'), ["node", "/a b/agent.js", "--x"]);
   });
 
@@ -453,8 +455,33 @@ describe("acp/prompt helpers", () => {
     assert.deepEqual(sandboxed.methods, [{ id: "claude-ai-login", name: "Claude Subscription" }, { id: "console-login", name: "Anthropic Console" }]);
     const codex = signInRequired({ agent: "codex", title: "Codex", line: parseAgent("codex"), methods: [{ id: "api-key", name: "API Key" }, { id: "chat-gpt", name: "ChatGPT" }], path: bin });
     assert.equal(codex.message, "sign_in: Codex is not signed in. Sign in to it (API Key or ChatGPT), then try again.");
+    const agy = join(bin, "sub", "agy");
+    writeFileSync(agy, "#!/bin/sh\n");
+    chmodSync(agy, 0o755);
+    const antigravity = signInRequired({ agent: "antigravity", title: "Google Antigravity", line: parseAgent("antigravity"), methods: [{ id: "oauth-personal", name: "Continue with Google" }, { id: "terminal-login", name: "Log in from the terminal", type: "terminal", args: ["--login"] }], path: join(bin, "sub") });
+    assert.equal(antigravity.command, "agy login");
     assert.equal(signInMessage("Goose", []), "sign_in: Goose is not signed in. Sign in to it, then try again.");
     assert.equal(terminalCommand(["a b", "c"], { args: ["$x"], env: { OK: "1", "BAD-KEY": "2" } }), "OK=1 'a b' c '$x'");
+  });
+
+  it("a sign-in through an npx only strut carries runs in a terminal without Node: the command brings its folder", () => {
+    const root = mkdtempSync(join(tmpdir(), "acp-carried-"));
+    const [strutDir, own, theirs] = [join(root, "My Apps", "strut"), join(root, "My Apps", "strut", "node", "bin"), join(root, "theirs")];
+    for (const dir of [own, theirs]) mkdirSync(dir, { recursive: true });
+    // As the real one does: npx starts a program that looks for node on PATH.
+    writeFileSync(join(own, "npx"), '#!/bin/sh\nexec node "$@"\n');
+    writeFileSync(join(own, "node"), '#!/bin/sh\necho "carried $*"\n');
+    writeFileSync(join(theirs, "npx"), "#!/bin/sh\n");
+    for (const f of [join(own, "npx"), join(own, "node"), join(theirs, "npx")]) chmodSync(f, 0o755);
+    const line = ["npx", "-y", "agent@1"];
+    const methods = [{ id: "web", name: "Web", type: "terminal", args: ["--login"] }];
+    const command = (path: string) => signInRequired({ agent: "claude", title: "Claude Code", line, methods, path, strutDir }).command!;
+
+    const carried = command(`/nowhere:${own}`);
+    assert.equal(carried, `PATH="$PATH":'${own}' npx -y agent@1 --login`);
+    assert.equal(execFileSync("/bin/sh", ["-c", carried], { env: { PATH: "/nowhere" }, encoding: "utf8" }), "carried -y agent@1 --login\n");
+    assert.equal(command(`${theirs}:${own}`), "npx -y agent@1 --login", "the person's own npx comes first");
+    assert.equal(command("/nowhere"), "npx -y agent@1 --login", "none anywhere");
   });
 
   it("decides permission by tool kind", () => {

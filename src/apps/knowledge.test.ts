@@ -14,6 +14,7 @@ import { treeHash } from "../version.js";
 import { createRegistry } from "../steps/registry.js";
 import type { StepRegistry } from "../core.js";
 import type { GraphBackend } from "../graph/backend.js";
+import { GraphWorkspaceStore } from "../graph/workspace-store.js";
 import { createNodeSchema } from "../graph/schema-crud.js";
 import { testBackends } from "../graph/test-util.js";
 import type { KitLocation } from "./kit.js";
@@ -29,10 +30,17 @@ import {
   jumpHistory,
   pushHistory,
   removeHistoryItem,
+  removeHistoryWhere,
   stepHistory,
   updateHistoryItem,
   visibleTrail,
 } from "./knowledge/src/lib/history.js";
+import {
+  activeChildSchemas,
+  canConfirmSchemaDelete,
+  schemaDeleteGuard,
+  schemaProtection as uiSchemaProtection,
+} from "./knowledge/src/lib/schema-delete.js";
 import { groupEdgeTypes, groupLinks, isSystemType, linkLabel, matchEdgeTypes, matchNodeTypes, orderTypes, parseSearchQuery, textOf, typeDescription, typePlural } from "./knowledge/src/lib/ontology.js";
 import {
   buildRawOntology,
@@ -52,6 +60,26 @@ import {
 } from "./knowledge/src/lib/learning.js";
 import { cycleSpan, cycleWords, cyclesFor, cyclesUnavailable, runsOf, CYCLES_STEP, type DreamCycle } from "./knowledge/src/lib/cycles.js";
 import {
+  DEFAULT_ROW_LIMIT,
+  QUERY_STEP,
+  ROW_LIMIT_OPTIONS,
+  classifyQueryError,
+  formatElapsed,
+  formatRowSummary,
+  isRunShortcut,
+  parseQueryParams,
+} from "./knowledge/src/lib/query.js";
+import {
+  DEFAULT_ROW_LIMIT,
+  QUERY_STEP,
+  ROW_LIMIT_OPTIONS,
+  classifyQueryError,
+  formatElapsed,
+  formatRowSummary,
+  isRunShortcut,
+  parseQueryParams,
+} from "./knowledge/src/lib/query.js";
+import {
   DOTS_MAX, allSamples, askOf, capped, caseFor, caseLabel, costWords, countedOn, drawnOf, durationWords, heldOf, messageOf, outcomeOf, replyOf, runningWords, samplesOf, speakerLabel, spendOf, spendWords, tally, tallyWords, unopenedOf, unopenedWords, useLabel, verdictOf, workflowFor, type Sample,
 } from "./knowledge/src/lib/checks.js";
 import { readDiff, readLog, readPage, readProposalEntry } from "./views/src/lib/history.js";
@@ -66,7 +94,7 @@ import { foldConceptDiff } from "../../kit/src/folds/concept-diff.js";
  * (Ladybug) graph through the app door.
  */
 
-const c = (id: string, name = id, docs: string | null = null): Concept => ({ id, name, description: null, docs, repo: null, file: null });
+const c = (id: string, name = id, docs: string | null = null): Concept => ({ id, name, description: null, docs, repo: null, file: null, seeded: false, seededRepo: null });
 const edge = (source: string, target: string, edge_type = "PARENT_OF") => ({ source, target, edge_type });
 
 describe("strut/knowledge: selection history and arrow navigation", () => {
@@ -208,9 +236,10 @@ describe("strut/knowledge: the tree", () => {
   });
 
   it("a node's fields: name, blank text as none, docs counted only when there is something to read", () => {
-    const n = conceptOf({ ref_id: "abcdef123456", properties: { name: "Apps", description: "  ", docs: "# Apps\n\nWhat strut ships.", repo: "stakwork/strut" } });
-    assert.deepEqual(n, { id: "abcdef123456", name: "Apps", description: null, docs: "# Apps\n\nWhat strut ships.", repo: "stakwork/strut", file: null });
+    const n = conceptOf({ ref_id: "abcdef123456", properties: { name: "Apps", description: "  ", docs: "# Apps\n\nWhat strut ships.", repo: "stakwork/strut" }, seeded: true, seededRepo: "github.com/stakwork/strut" });
+    assert.deepEqual(n, { id: "abcdef123456", name: "Apps", description: null, docs: "# Apps\n\nWhat strut ships.", repo: "stakwork/strut", file: null, seeded: true, seededRepo: "github.com/stakwork/strut" });
     assert.equal(conceptOf({ ref_id: "abcdef123456" }).name, "abcdef12");
+    assert.equal(conceptOf({ ref_id: "abcdef123456" }).seeded, false);
     assert.equal(hasDocs(n), true);
     assert.equal(hasDocs(c("x", "x", "short")), false);
   });
@@ -250,6 +279,27 @@ describe("strut/knowledge: the ontology and a node's links", () => {
     assert.equal(linkLabel("PARENT_OF", "forward"), "Children");
     assert.equal(linkLabel("PARENT_OF", "reverse"), "Parents");
     assert.equal(linkLabel("WORKS_AT", "forward"), "Works at");
+    assert.equal(linkLabel("MISHEARING_OF", "forward"), "Mishearing of");
+    assert.equal(linkLabel("MISHEARING_OF", "reverse"), "Mishearings");
+
+    // Dictation mishearings appear under Mishearings / Mishearing of while other system types stay filtered out.
+    assert.equal(isSystemType("Lingo"), false);
+    assert.equal(isSystemType("Mishearing"), true);
+    assert.equal(isSystemType("Usage"), true, "how much each app is used (src/usage.ts)");
+    const lingoGroups = groupLinks([
+      n("m1", "Mishearing", "MISHEARING_OF", "reverse"),
+      n("m2", "Mishearing", "MISHEARING_OF", "reverse"),
+      n("c1", "Claim", "ABOUT", "reverse"),
+    ]);
+    assert.deepEqual(lingoGroups.map((g) => [g.label, g.nodes.map((m) => m.ref_id)]), [
+      ["Mishearings", ["m1", "m2"]],
+    ]);
+    const mishearingGroups = groupLinks([
+      n("l1", "Lingo", "MISHEARING_OF", "forward"),
+    ]);
+    assert.deepEqual(mishearingGroups.map((g) => [g.label, g.nodes.map((m) => m.ref_id)]), [
+      ["Mishearing of", ["l1"]],
+    ]);
   });
 
   it("a node's text: description (or summary) and docs (or body), blank as none", () => {
@@ -961,6 +1011,9 @@ describe("strut/knowledge: what the dream learned, cycle by cycle", () => {
     assert.equal(cycleWords(cycle("1", { lessons: [lesson("A"), lesson("B")], turns: 14 })), "2 lessons · 14 turns read");
     assert.equal(cycleWords(cycle("1", { turns: 1, more: true })), "nothing learned · 1 turn read, more waiting");
     assert.equal(cycleWords(cycle("1", { status: "error", turns: 0 })), "it did not finish");
+    // What it read of the graph, beside the turns or alone.
+    assert.equal(cycleWords(cycle("1", { lessons: [lesson("A")], turns: 2, changes: 3 })), "1 lesson · 2 turns and 3 records read");
+    assert.equal(cycleWords(cycle("1", { turns: 0, changes: 1 })), "nothing learned · 1 record read");
     assert.equal(cyclesUnavailable("knowledge/cycles is an admin's: only strut's own page, shown to an admin of this server, reads what the dream learned"), null);
     assert.equal(
       cyclesUnavailable('knowledge/cycles: this caller may not read "private", where the Concept tree is kept'),
@@ -975,6 +1028,64 @@ describe("strut/knowledge: what the dream learned, cycle by cycle", () => {
     const of = parentsByName(tree);
     assert.deepEqual([of("Beta"), of("Alpha"), of("Nope")], [["Hive", "Alpha"].sort((p, q) => p.localeCompare(q)), [], undefined]);
     assert.equal(parentsByName(undefined)("Beta"), undefined);
+  });
+});
+
+describe("strut/knowledge: admin Cypher query console helpers", () => {
+  it("parses optional JSON params: empty -> undefined, object -> params, invalid or non-object -> error", () => {
+    assert.deepEqual(parseQueryParams(""), { ok: true, params: undefined });
+    assert.deepEqual(parseQueryParams("   \n\t "), { ok: true, params: undefined });
+    assert.deepEqual(parseQueryParams('{"name": "Job", "limit": 5}'), { ok: true, params: { name: "Job", limit: 5 } });
+
+    const arr = parseQueryParams("[1, 2, 3]");
+    assert.equal(arr.ok, false);
+    assert.match(arr.error, /JSON object/i);
+
+    const prim = parseQueryParams('"hello"');
+    assert.equal(prim.ok, false);
+    assert.match(prim.error, /JSON object/i);
+
+    const bad = parseQueryParams("{bad");
+    assert.equal(bad.ok, false);
+    assert.match(bad.error, /Invalid JSON params/i);
+  });
+
+  it("classifies read-only violations, admin refusals, timeouts, and general errors clearly", () => {
+    const ro = classifyQueryError('knowledge/query: read-only Cypher: "CREATE" is not allowed. Write through the graph/* steps instead.');
+    assert.equal(ro.kind, "read-only");
+    assert.equal(ro.title, "Read-only query blocked");
+    assert.match(ro.detail, /CREATE/);
+
+    const roNeo4j = classifyQueryError("Writing in read access mode not allowed");
+    assert.equal(roNeo4j.kind, "read-only");
+
+    const adm = classifyQueryError("knowledge/query is an admin's: only strut's own page, shown to an admin of this server, runs read-only Cypher queries");
+    assert.equal(adm.kind, "admin");
+    assert.equal(adm.title, "Admin access required");
+
+    const to = classifyQueryError("Query timed out after 15000ms");
+    assert.equal(to.kind, "timeout");
+    assert.equal(to.title, "Query timed out");
+
+    const gen = classifyQueryError("knowledge/query: Parser exception: Invalid input");
+    assert.equal(gen.kind, "error");
+    assert.equal(gen.title, "Query failed");
+    assert.equal(gen.detail, "Parser exception: Invalid input");
+  });
+
+  it("formats elapsed timing, row summaries, row-limit presets, and Cmd/Ctrl+Enter shortcut", () => {
+    assert.equal(QUERY_STEP, "knowledge/query");
+    assert.equal(DEFAULT_ROW_LIMIT, 100);
+    assert.ok(ROW_LIMIT_OPTIONS.includes(100));
+    assert.equal(formatElapsed(0.4), "< 1 ms");
+    assert.equal(formatElapsed(12.6), "13 ms");
+    assert.equal(formatElapsed(1420), "1.42 s");
+    assert.equal(formatRowSummary({ rowCount: 1, truncated: false, elapsedMs: 5 }), "1 row in 5 ms");
+    assert.equal(formatRowSummary({ rowCount: 100, truncated: true, elapsedMs: 42 }), "100 rows (truncated) in 42 ms");
+    assert.equal(isRunShortcut({ key: "Enter", metaKey: true }), true);
+    assert.equal(isRunShortcut({ key: "Enter", ctrlKey: true }), true);
+    assert.equal(isRunShortcut({ key: "Enter" }), false);
+    assert.equal(isRunShortcut({ key: "a", metaKey: true }), false);
   });
 });
 
@@ -1004,13 +1115,13 @@ describe("strut/knowledge — seeded at boot beside strut/views", () => {
     assert.equal(app.manifest.title, "Knowledge");
     assert.deepEqual(app.manifest.grants.workflows, []);
     assert.deepEqual(app.manifest.grants.steps, [
-      "graph/create-node", "graph/delete-node", "graph/edit-node",
+      "graph/count", "graph/create-node", "graph/delete-node", "graph/edit-node",
       "graph/find", "graph/get-ontology", "graph/graph-edges", "graph/graph-get-batched", "graph/graph-neighbors", "graph/graph-search", "history/read",
       // The learning loop: the Concepts that carry claims; a Concept's checks and the tests of its page, which an
       // admin runs, adds to and uses; what the dream learned (an admin's), and its changes a person decides here.
       "knowledge/claims",
       "knowledge/checks", "knowledge/add-check", "knowledge/cases", "knowledge/trial", "knowledge/test", "knowledge/use", "knowledge/sample",
-      "knowledge/cycles", "proposal/list", "proposal/get", "proposal/decide",
+      "knowledge/cycles", "knowledge/query", "knowledge/schema-impact", "knowledge/delete-schema", "proposal/list", "proposal/get", "proposal/decide",
     ]);
     const info = JSON.parse(await readFile(join(app.dir, "dist", "build.json"), "utf8"));
     const views = (await first.apps.get(VIEWS_APP))!;
@@ -1106,6 +1217,21 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
     const nodes = [...found.result.nodes, ...rest.result.nodes];
     assert.deepEqual(nodes.map((n: any) => conceptOf(n).name).sort(), ["Apps", "Codebase", "Loose", "strut"]);
     assert.equal(conceptOf(nodes.find((n: any) => n.ref_id === cb)).docs, "# Codebase\n\nEvery repository the team builds.");
+
+    // Field projection: omitting `docs` returns lightweight Concept rows for the tree.
+    const slim = await call("graph/find", { node_type: "Concept", orderBy: "name", limit: 10, fields: ["name", "description"] });
+    assert.equal(slim.error, undefined, slim.error);
+    assert.equal(slim.result.nodes.length, 4);
+    const slimCb = slim.result.nodes.find((n: any) => n.ref_id === cb);
+    assert.equal(slimCb.name, "Codebase");
+    assert.equal(slimCb.properties.docs, undefined, "projected query omits docs");
+    const badField = await call("graph/find", { node_type: "Concept", fields: ["no_such_field"] });
+    assert.match(String(badField.result ?? badField.error), /has no field "no_such_field"/);
+
+    // Single-call node counts (`graph/count`) replace per-type `graph/find` storms in readOntology.
+    const counts = await call("graph/count", {});
+    assert.equal(counts.error, undefined, counts.error);
+    assert.equal(counts.result.nodes.by_type.Concept, 4);
 
     const ids = nodes.map((n: any) => n.ref_id);
     const edges = await call("graph/graph-edges", { ref_ids: ids, among: ids });
@@ -1239,6 +1365,73 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
       { toolCallId: "t-anon", messages: [] },
     )) as { error?: string };
     assert.match(anonRes.error!, /refused/i, "unauthenticated write refused");
+
+    // Admin-only read-only Cypher query through the Knowledge app door:
+    // non-admin member is refused; admin runs read-only queries with params & maxRows; write clauses are blocked.
+    const memberQuery = await call("knowledge/query", { cypher: "MATCH (n:Node {node_type: 'Concept'}) RETURN n.name AS name" });
+    assert.match(memberQuery.error!, /is an admin's/i, "member cannot run knowledge/query");
+
+    const adminQuery = await admin("knowledge/query", {
+      cypher: "MATCH (n:Node {node_type: 'Concept'}) WHERE n.deleted_at IS NULL AND n.name <> $skip RETURN n.name AS name ORDER BY name",
+      params: { skip: "Loose" },
+      maxRows: 2,
+    });
+    assert.equal(adminQuery.error, undefined, adminQuery.error);
+    assert.deepEqual(adminQuery.result.columns, ["name"]);
+    assert.equal(adminQuery.result.rowCount, 2);
+    assert.equal(adminQuery.result.truncated, true);
+    assert.equal(typeof adminQuery.result.elapsedMs, "number");
+
+    const writeQuery = await admin("knowledge/query", { cypher: "CREATE (n:Concept {name: 'Evil'}) RETURN n" });
+    assert.match(writeQuery.error!, /read-only Cypher/i, "write clause blocked");
+  });
+
+  it("links Lingo terms and their dictation Mishearing records in both directions while keeping Mishearing out of search", async () => {
+    const call = page();
+    const hemburg = (await b.nodes.write({ type: "Lingo", data: { name: "Hemburg", alt_names: ["Hemburgers"] } })).ref_id;
+    const hamburg = (await b.nodes.write({ type: "Mishearing", data: { entity_ref_id: hemburg, value: "Hamburg", form: "Hemburg" } })).ref_id;
+
+    // From the Lingo term: Mishearing appears as a reverse MISHEARING_OF neighbor and groups under "Mishearings".
+    const termNeighbors = await call("graph/graph-neighbors", { ref_id: hemburg });
+    assert.equal(termNeighbors.error, undefined, termNeighbors.error);
+    assert.deepEqual(
+      termNeighbors.result.map((n: any) => ({ ref_id: n.ref_id, node_type: n.node_type, name: n.name, edge_type: n.edge_type, direction: n.direction })),
+      [{ ref_id: hamburg, node_type: "Mishearing", name: "Hamburg", edge_type: "MISHEARING_OF", direction: "reverse" }],
+    );
+    assert.deepEqual(
+      groupLinks(termNeighbors.result).map((g) => [g.label, g.nodes.map((n) => n.name)]),
+      [["Mishearings", ["Hamburg"]]],
+    );
+
+    // Resolving both nodes via graph-get-batched returns the Lingo's incoming mishearing count and the Mishearing's details.
+    const batched = await call("graph/graph-get-batched", { ref_ids: [hemburg, hamburg] });
+    assert.equal(batched.error, undefined, batched.error);
+    const byId = new Map<string, any>(batched.result.nodes.map((n: any) => [n.ref_id, n]));
+    assert.equal(byId.get(hemburg)?.edges?.["<-MISHEARING_OF"], 1);
+    assert.equal(byId.get(hamburg)?.node_type, "Mishearing");
+    assert.equal(byId.get(hamburg)?.name, "Hamburg");
+    assert.equal(byId.get(hamburg)?.properties?.value, "Hamburg");
+    assert.equal(byId.get(hamburg)?.properties?.form, "Hemburg");
+    assert.equal(byId.get(hamburg)?.edges?.["MISHEARING_OF"], 1);
+
+    // From the Mishearing node: the Lingo term appears as a forward MISHEARING_OF neighbor and groups under "Mishearing of".
+    const mishearingNeighbors = await call("graph/graph-neighbors", { ref_id: hamburg });
+    assert.equal(mishearingNeighbors.error, undefined, mishearingNeighbors.error);
+    assert.deepEqual(
+      mishearingNeighbors.result.map((n: any) => ({ ref_id: n.ref_id, node_type: n.node_type, name: n.name, edge_type: n.edge_type, direction: n.direction })),
+      [{ ref_id: hemburg, node_type: "Lingo", name: "Hemburg", edge_type: "MISHEARING_OF", direction: "forward" }],
+    );
+    assert.deepEqual(
+      groupLinks(mishearingNeighbors.result).map((g) => [g.label, g.nodes.map((n) => n.name)]),
+      [["Mishearing of", ["Hemburg"]]],
+    );
+
+    // Mishearing stays hidden from general graph search and find.
+    const search = await call("graph/graph-search", { q: "Hamburg" });
+    assert.equal(search.error, undefined, search.error);
+    assert.ok(!search.result.some((n: any) => n.node_type === "Mishearing"));
+    const findMishearing = await call("graph/find", { node_type: "Mishearing" });
+    assert.match(findMishearing.error ?? JSON.stringify(findMishearing.result), /unknown node type/i);
   });
 
   it("reads a Concept's history and the tree between two moments through history/read (plans/concept-history.md §8 item 4)", async () => {
@@ -1288,12 +1481,15 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
     const ada = page("ada", true);
     const listed = await ada("proposal/list", { workflow: DREAM, status: "pending", input: true });
     assert.equal(listed.error, undefined, listed.error);
+    assert.equal(listed.result.admin, true, "admin page gets admin: true even when claims layer is off");
     assert.deepEqual(listed.result.proposals.map((p: any) => p.id).sort(), [edit.id, add.id].sort());
     const tree = buildTree((await ada("graph/find", { node_type: "Concept", limit: 50 })).result.nodes.map(conceptOf), []);
     assert.deepEqual([...changesByConcept(listed.result.proposals, tree)].map(([id, l]) => [tree.nodes[id]!.name, l.map((p) => p.title)]).sort(), [["Apps", ["Edit a node"]], ["Codebase", ["Add a page"]]]);
     // A member sees none of them, and may not decide one; a model-written page is never shown them either.
     const mo = page("mo");
-    assert.deepEqual((await mo("proposal/list", { workflow: DREAM, status: "pending" })).result.proposals, []);
+    const moListed = await mo("proposal/list", { workflow: DREAM, status: "pending" });
+    assert.deepEqual(moListed.result.proposals, []);
+    assert.equal(moListed.result.admin, undefined, "member page does not get admin: true");
     assert.match((await mo("proposal/decide", { id: edit.id, action: "accept" })).error!, /not yours to decide/);
 
     // What the card draws: the change over the page as it is now, through the app's own grants.
@@ -1340,9 +1536,259 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
     assert.equal(now["description"], "The apps.");
     assert.equal((await ada("knowledge/use", { ref_id: apps!.ref_id, docs: "Every app strut ships.\n\nAnd the ones it builds." })).result.status, "unchanged");
 
+    // Renaming a Concept in place through `knowledge/use`: updates name + key, refuses empty or duplicate names, and refuses non-admins.
+    assert.match((await mo("knowledge/use", { ref_id: apps!.ref_id, name: "Hacked" })).error!, /is an admin's/);
+    assert.match((await ada("knowledge/use", { ref_id: apps!.ref_id, name: "   " })).error!, /cannot be empty/);
+    const renamed = await ada("knowledge/use", { ref_id: apps!.ref_id, name: "Applications" });
+    assert.equal(renamed.error, undefined, renamed.error);
+    assert.equal(renamed.result.status, "Success");
+    const afterRename = await b.reader.getNode(apps!.ref_id);
+    assert.equal(afterRename!.name, "Applications");
+    assert.equal(afterRename!.properties["name"], "Applications");
+    assert.equal((await ada("knowledge/use", { ref_id: apps!.ref_id, name: "Applications" })).result.status, "unchanged");
+    // Duplicate name fails without overwriting the Concept.
+    const dup = await b.nodes.write({ type: "Concept", data: { name: "Existing Concept" } });
+    assert.match((await ada("knowledge/use", { ref_id: apps!.ref_id, name: "Existing Concept" })).error!, /already exists/i);
+    assert.equal((await b.reader.getNode(apps!.ref_id))!.name, "Applications");
+    assert.equal((await b.reader.getNode(dup.ref_id))!.name, "Existing Concept");
+    // Rename back to keep later assertions clean.
+    assert.equal((await ada("knowledge/use", { ref_id: apps!.ref_id, name: "Apps" })).result.status, "Success");
+
     // What the dream learned: granted, and an admin's alone (its lessons quote what people said); a member's page
     // is refused before anything is read, and sees no button. With no claims layer there is no dream to read.
     assert.equal(cyclesUnavailable((await mo(CYCLES_STEP, {})).error!), null);
     assert.equal(cyclesUnavailable((await ada(CYCLES_STEP, {})).error!), "This server keeps no claims, so there is no dream.");
+
+    // Admin-only schema impact, soft-delete, and permanent purge through the Knowledge app door.
+    await createNodeSchema(b, b.schemas, { type: "ParentArtifact", attributes: { label: "?string" }, domain: "entity" });
+    await createNodeSchema(b, b.schemas, { type: "ChildArtifact", parent: "ParentArtifact", attributes: { code: "?string" }, domain: "entity" });
+    const childNode = await b.nodes.write({ type: "ChildArtifact", data: { name: "c-one", code: "A1" } });
+    const otherNode = await b.nodes.write({ type: "ParentArtifact", data: { name: "p-one", label: "P1" } });
+    await b.schemas.createEdgeSchema("ChildArtifact", "RELATES_TO", "ParentArtifact");
+    await b.edges.write({ edge: "RELATES_TO", source_ref_id: childNode.ref_id, target_ref_id: otherNode.ref_id });
+
+    // Non-admin member is refused both schema-impact and delete-schema.
+    assert.match((await mo("knowledge/schema-impact", { type: "ChildArtifact" })).error!, /is an admin's/);
+    assert.match((await mo("knowledge/delete-schema", { type: "ChildArtifact", mode: "soft" })).error!, /is an admin's/);
+    assert.match((await mo("knowledge/delete-schema", { type: "ChildArtifact", mode: "permanent", confirm_permanent: true })).error!, /is an admin's/);
+
+    // Admin sees protected status on Strut system type and is refused deletion.
+    const sysImpact = await ada("knowledge/schema-impact", { type: "StrutRun" });
+    assert.equal(sysImpact.error, undefined, sysImpact.error);
+    assert.equal(sysImpact.result.protected, true);
+    assert.equal(sysImpact.result.system, true);
+    assert.equal(sysImpact.result.can_soft_delete, false);
+    assert.equal(sysImpact.result.can_permanent_delete, false);
+    assert.match((await ada("knowledge/delete-schema", { type: "StrutRun", mode: "soft" })).error!, /closed in-code registry/);
+
+    // Admin sees active child schemas blocking ParentArtifact deletion.
+    const parentImpact = await ada("knowledge/schema-impact", { type: "ParentArtifact" });
+    assert.equal(parentImpact.error, undefined, parentImpact.error);
+    assert.deepEqual(parentImpact.result.child_schemas, ["ChildArtifact"]);
+    assert.equal(parentImpact.result.can_soft_delete, false);
+    assert.match((await ada("knowledge/delete-schema", { type: "ParentArtifact", mode: "soft" })).error!, /active child schemas/);
+
+    // Admin previews and soft-deletes ChildArtifact.
+    const childImpact = await ada("knowledge/schema-impact", { type: "ChildArtifact" });
+    assert.equal(childImpact.error, undefined, childImpact.error);
+    assert.equal(childImpact.result.node_count, 1);
+    assert.equal(childImpact.result.edge_count, 1);
+    assert.equal(childImpact.result.can_soft_delete, true);
+
+    const softDel = await ada("knowledge/delete-schema", { type: "ChildArtifact", mode: "soft" });
+    assert.equal(softDel.error, undefined, softDel.error);
+    assert.equal(softDel.result.mode, "soft");
+    assert.equal(softDel.result.deleted_nodes, 1);
+    assert.equal(softDel.result.already_deleted, false);
+
+    // Permanent purge requires explicit confirm_permanent: true.
+    assert.match((await ada("knowledge/delete-schema", { type: "ChildArtifact", mode: "permanent" })).error!, /confirm_permanent/);
+    const purged = await ada("knowledge/delete-schema", { type: "ChildArtifact", mode: "permanent", confirm_permanent: true });
+    assert.equal(purged.error, undefined, purged.error);
+    assert.equal(purged.result.mode, "permanent");
+    assert.equal(purged.result.deleted_nodes, 1);
+    assert.equal(purged.result.purged_schema, true);
+  });
+
+  it("detects admin via proposal/list both with claims enabled and with claims disabled; non-admins stay false", async () => {
+    const kit = await kitForTests();
+    for (const claims of [false, true]) {
+      const subDir = await mkdtemp(join(tmpdir(), `strut-knowledge-admin-${claims ? "on" : "off"}-`));
+      const g = await ladybug.open();
+      try {
+        await ladybug.wipe(g);
+        const s = await createStrut({
+          workspace: new GraphWorkspaceStore(g, { materializeDir: join(subDir, "steps") }),
+          graph: g,
+          store: new MemoryRunStore(),
+          registry,
+          kit,
+          claims,
+          serveUi: false,
+          enableChat: false,
+          scheduler: false,
+          builder: false,
+          concepts: false,
+          autoResume: false,
+        });
+        try {
+          const callAs = (actor: string, admin: boolean) => {
+            const tools = buildAppTools({ apps: s.apps, registry, services: s.services, actor, admin, runStepDeps: { store: new MemoryRunStore(), workspace: s.workspace } });
+            const app = appIdentity(KNOWLEDGE_APP, "v1");
+            return async (type: string, config: Record<string, unknown> = {}) =>
+              (await (tools[STEP_RUN_TOOL] as any).execute({ type, config, app }, { toolCallId: "t", messages: [] })) as { error?: string; result?: any };
+          };
+          const adminCall = callAs("ada", true);
+          const memberCall = callAs("mo", false);
+
+          const adminProposals = await adminCall("proposal/list", { workflow: DREAM, status: "pending", input: true });
+          assert.equal(adminProposals.error, undefined, adminProposals.error);
+          assert.equal(adminProposals.result.admin, true, `claims=${claims}: admin gets admin: true`);
+
+          const memberProposals = await memberCall("proposal/list", { workflow: DREAM, status: "pending", input: true });
+          assert.equal(memberProposals.error, undefined, memberProposals.error);
+          assert.equal(memberProposals.result.admin, undefined, `claims=${claims}: member does not get admin: true`);
+
+          const adminCycles = await adminCall(CYCLES_STEP, { limit: 30 });
+          const memberCycles = await memberCall(CYCLES_STEP, { limit: 30 });
+          assert.equal(cyclesUnavailable(memberCycles.error!), null, `claims=${claims}: member is refused cycles`);
+          if (claims) {
+            assert.equal(adminCycles.error, undefined, adminCycles.error);
+            assert.deepEqual(adminCycles.result.cycles, []);
+          } else {
+            assert.equal(cyclesUnavailable(adminCycles.error!), "This server keeps no claims, so there is no dream.");
+          }
+        } finally {
+          await s.close?.().catch(() => {});
+        }
+      } finally {
+        await ladybug.close(g);
+        await rm(subDir, { recursive: true, force: true, maxRetries: 5 });
+      }
+    }
   });
 });
+
+describe("strut/knowledge: node type delete guards and confirmation helpers", () => {
+  it("flags protected Strut system types, Thing, wildcard, and internal plumbing types", () => {
+    for (const t of ["StrutRun", "strutworkflow", "Thing", "*", "Schema", "EdgeText", "Merge"]) {
+      const p = uiSchemaProtection(t);
+      assert.equal(p.protected, true, t);
+      assert.equal(p.system, true, t);
+      assert.ok(p.reason, t);
+    }
+    for (const t of ["Widget", "Person", "Concept"]) {
+      const p = uiSchemaProtection(t);
+      assert.equal(p.protected, false, t);
+      assert.equal(p.reason, null, t);
+    }
+  });
+
+  it("finds active direct child schemas and ignores soft-deleted children", () => {
+    const schemas = [
+      { type: "Vehicle", parent: "Thing", deleted: false },
+      { type: "ElectricCar", parent: "Vehicle", deleted: false },
+      { type: "Bike", parent: "Vehicle", deleted: false },
+      { type: "OldCar", parent: "Vehicle", deleted: true },
+      { type: "Person", parent: "Thing", deleted: false },
+    ];
+    assert.deepEqual(activeChildSchemas("Vehicle", schemas), ["Bike", "ElectricCar"]);
+    assert.deepEqual(activeChildSchemas("ElectricCar", schemas), []);
+  });
+
+  it("computes soft/permanent delete guards with explanations for protected, parent, and already-deleted types", () => {
+    const strutGuard = schemaDeleteGuard({ type: "StrutRun" });
+    assert.equal(strutGuard.canSoftDelete, false);
+    assert.equal(strutGuard.canPermanentDelete, false);
+    assert.match(strutGuard.disabledReason ?? "", /Strut system types/);
+
+    const parentGuard = schemaDeleteGuard({ type: "Vehicle", childSchemas: ["ElectricCar"] });
+    assert.equal(parentGuard.canSoftDelete, false);
+    assert.equal(parentGuard.canPermanentDelete, false);
+    assert.match(parentGuard.disabledReason ?? "", /ElectricCar/);
+
+    const softDeletedGuard = schemaDeleteGuard({ type: "Widget", deleted: true });
+    assert.equal(softDeletedGuard.canSoftDelete, false);
+    assert.equal(softDeletedGuard.canPermanentDelete, true);
+    assert.match(softDeletedGuard.softDeleteReason ?? "", /already soft-deleted/);
+    assert.equal(softDeletedGuard.permanentDeleteReason, null);
+
+    const normalGuard = schemaDeleteGuard({ type: "Widget" });
+    assert.equal(normalGuard.canSoftDelete, true);
+    assert.equal(normalGuard.canPermanentDelete, true);
+    assert.equal(normalGuard.disabledReason, null);
+  });
+
+  it("requires exact type name match to confirm permanent delete, and respects guard for both modes", () => {
+    const allowed = schemaDeleteGuard({ type: "Widget" });
+    assert.equal(canConfirmSchemaDelete("soft", allowed, "", "Widget"), true);
+    assert.equal(canConfirmSchemaDelete("permanent", allowed, "", "Widget"), false);
+    assert.equal(canConfirmSchemaDelete("permanent", allowed, "widget", "Widget"), false);
+    assert.equal(canConfirmSchemaDelete("permanent", allowed, "Widget", "Widget"), true);
+    assert.equal(canConfirmSchemaDelete("permanent", allowed, " Widget ", "Widget"), true);
+
+    const blocked = schemaDeleteGuard({ type: "StrutRun" });
+    assert.equal(canConfirmSchemaDelete("soft", blocked, "", "StrutRun"), false);
+    assert.equal(canConfirmSchemaDelete("permanent", blocked, "StrutRun", "StrutRun"), false);
+  });
+
+  it("removeHistoryWhere drops all entries of a deleted node type and preserves cursor", () => {
+    let h = emptyHistory<{ ref_id: string; node_type: string; name: string }>();
+    h = pushHistory(h, { ref_id: "c1", node_type: "Concept", name: "Intro" });
+    h = pushHistory(h, { ref_id: "w1", node_type: "Widget", name: "Bolt" });
+    h = pushHistory(h, { ref_id: "w2", node_type: "Widget", name: "Nut" });
+    const { history: next, current } = removeHistoryWhere(h, (e) => e.node_type === "Widget");
+    assert.deepEqual(next.entries.map((e) => e.ref_id), ["c1"]);
+    assert.equal(current?.ref_id, "c1");
+  });
+});
+
+describe("conceptSources.fromGitByRefs: uses repos.records() once per batch without view(rec)", () => {
+  it("reads open package repo URLs via records() once and never calls repos.get()", async () => {
+    const { createConceptSources } = await import("../concept-sources.js");
+    let recordsCalls = 0;
+    let getCalls = 0;
+    let isOpenCalls = 0;
+    const fakeGraph = {
+      namespace: "default",
+      dialect: {
+        node: (a: string, t: string) => `(${a}:${t})`,
+        live: (a: string) => `${a}.deleted_at IS NULL`,
+      },
+      async query() {
+        return [
+          { ref_id: "r1", name: "Canvas Planning", usid: "pkg/stadeum/canvas/Canvas Planning.md@abc123" },
+          { ref_id: "r2", name: "Canvas Upkeep", usid: "pkg/stadeum/canvas/Canvas Upkeep.md@def456" },
+          { ref_id: "r3", name: "Code Change", usid: "pkg/stadeum/code/Code Change.md@789abc" },
+        ];
+      },
+    } as any;
+    const sources = createConceptSources({
+      graph: fakeGraph,
+      dataDir: "/tmp/strut-test-concept-sources",
+      repos: () => ({
+        async records() {
+          recordsCalls++;
+          return [{ package: "stadeum/canvas", url: "https://github.com/stakwork/strut-canvas" }] as any;
+        },
+        async isOpen() {
+          isOpenCalls++;
+          throw new Error("isOpen should not be called when records() is available");
+        },
+        async get() {
+          getCalls++;
+          throw new Error("get() / view(rec) should not be called during batch classification");
+        },
+      }),
+      home: async (pkg) => (pkg === "stadeum/code" ? { repository: "github.com/stakwork/strut-code" } as any : undefined),
+    });
+    const found = await sources.fromGitByRefs(["r1", "r2", "r3"]);
+    assert.equal(recordsCalls, 1, "records() read once for the whole batch");
+    assert.equal(isOpenCalls, 0);
+    assert.equal(getCalls, 0);
+    assert.equal(found.get("r1")?.repository, "github.com/stakwork/strut-canvas");
+    assert.equal(found.get("r2")?.repository, "github.com/stakwork/strut-canvas");
+    assert.equal(found.get("r3")?.repository, "github.com/stakwork/strut-code");
+  });
+});
+

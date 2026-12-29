@@ -9,10 +9,12 @@ import { getEdges, getNeighbors, readLog, type GraphHit } from "strut/views";
 import { buildTree, conceptOf, TREE_TYPE, type Concept, type ConceptTree } from "./tree";
 import { groupEdgeTypes, groupLinks, orderTypes, typeDescription, type OntologyEdgeType, type OntologyType } from "./ontology";
 import { buildRawOntology, type GetOntologyRawPayload, type RawOntologyData } from "./raw-ontology";
+import type { DeleteSchemaMode, DeleteSchemaResult, SchemaImpact } from "./schema-delete";
 import type { EditPayload, TypeSchema } from "./attributes";
 import { DREAM, type ClaimedConcept, type PendingChange } from "./learning";
 import { CYCLES_STEP, cycleSpan, runsOf, type DreamCycle } from "./cycles";
 import type { ChecksView } from "./checks";
+import { QUERY_STEP, type QueryRequest, type QueryResult } from "./query";
 
 export const FIND = "graph/find";
 /** A page of Concepts: docs run to ~6k chars, so 200 stays far under step_run's 5 MB. */
@@ -22,7 +24,7 @@ const EDGES_IDS = 1000;
 export const MAX_CONCEPTS = 5000;
 
 interface FindPage {
-  nodes: Array<{ ref_id: string; name?: string; properties?: Record<string, unknown> }>;
+  nodes: Array<{ ref_id: string; name?: string; properties?: Record<string, unknown>; seeded?: boolean; seededRepo?: string }>;
   cursor?: string;
 }
 
@@ -72,12 +74,29 @@ export interface OntologyData {
   schemas: TypeSchema[];
 }
 
-/** The ontology: every type `graph/get-ontology` names (with attributes and edges), counted with `graph/find`. */
+/** Node counts by type in one call (`graph/count`); null if unavailable so callers can fall back. */
+async function readNodeCounts(client: StrutClient): Promise<Map<string, number> | null> {
+  try {
+    const r = await client.run("graph/count", {});
+    if (typeof r === "string" || !r || typeof r !== "object") return null;
+    const byType = (r as { nodes?: { by_type?: Record<string, number> } }).nodes?.by_type;
+    if (!byType || typeof byType !== "object") return null;
+    return new Map(Object.entries(byType).map(([k, v]) => [k, Number(v) || 0]));
+  } catch {
+    return null;
+  }
+}
+
+/** The ontology: every type `graph/get-ontology` names (with attributes and edges), counted in one `graph/count` call. */
 export async function readOntology(client: StrutClient): Promise<OntologyData> {
+  const [rawOntology, counts] = await Promise.all([
+    client.run("graph/get-ontology", { include_attributes: true, include_edges: true }),
+    readNodeCounts(client),
+  ]);
   const o = answer<{
     node_types?: Record<string, Array<{ type: string; description?: string; attributes?: Record<string, string>; inherited_attributes?: Record<string, string>; kept_by?: string }>>;
     edges?: Array<{ edge_type: string; source_type: string; target_type: string }>;
-  }>("graph/get-ontology", await client.run("graph/get-ontology", { include_attributes: true, include_edges: true }));
+  }>("graph/get-ontology", rawOntology);
   const seen = new Set<string>();
   const raw = Object.values(o.node_types ?? {})
     .flat()
@@ -102,16 +121,18 @@ export async function readOntology(client: StrutClient): Promise<OntologyData> {
       };
     })
     .sort((a, b) => (a.type === TREE_TYPE ? -1 : b.type === TREE_TYPE ? 1 : a.type.localeCompare(b.type)));
-  const counted = await Promise.all(
-    raw.map(async (t) => {
-      try {
-        const r = await client.run(FIND, { node_type: t.type, limit: 1, count: true });
-        return { type: t.type, description: typeDescription(t.description), count: typeof r === "string" ? 0 : ((r as { total?: number }).total ?? 0) };
-      } catch {
-        return { type: t.type, description: typeDescription(t.description), count: 0 };
-      }
-    }),
-  );
+  const counted = counts
+    ? raw.map((t) => ({ type: t.type, description: typeDescription(t.description), count: counts.get(t.type) ?? 0 }))
+    : await Promise.all(
+        raw.map(async (t) => {
+          try {
+            const r = await client.run(FIND, { node_type: t.type, limit: 1, count: true });
+            return { type: t.type, description: typeDescription(t.description), count: typeof r === "string" ? 0 : ((r as { total?: number }).total ?? 0) };
+          } catch {
+            return { type: t.type, description: typeDescription(t.description), count: 0 };
+          }
+        }),
+      );
   return { types: orderTypes(counted), edgeTypes: groupEdgeTypes(o.edges ?? []), schemas };
 }
 
@@ -122,26 +143,29 @@ export function useOntology() {
 
 /** The unfiltered ontology: every Schema node and edge stored in the graph (including system, empty, deleted, Thing), with raw properties and node counts. */
 export async function readRawOntology(client: StrutClient): Promise<RawOntologyData> {
-  const o = answer<GetOntologyRawPayload>(
-    "graph/get-ontology",
-    await client.run("graph/get-ontology", { include_edges: true, include_attributes: true, include_raw: true }),
-  );
+  const [rawOntology, counted] = await Promise.all([
+    client.run("graph/get-ontology", { include_edges: true, include_attributes: true, include_raw: true }),
+    readNodeCounts(client),
+  ]);
+  const o = answer<GetOntologyRawPayload>("graph/get-ontology", rawOntology);
   const allTypes = Object.values(o.node_types ?? {})
     .flat()
     .filter((t) => t?.type && !t.is_deleted);
-  const counts = new Map<string, number>();
-  await Promise.all(
-    allTypes.map(async (t) => {
-      try {
-        const r = await client.run(FIND, { node_type: t.type, limit: 1, count: true });
-        if (typeof r !== "string" && typeof (r as { total?: number }).total === "number") {
-          counts.set(t.type, (r as { total: number }).total);
+  const counts = counted ?? new Map<string, number>();
+  if (!counted) {
+    await Promise.all(
+      allTypes.map(async (t) => {
+        try {
+          const r = await client.run(FIND, { node_type: t.type, limit: 1, count: true });
+          if (typeof r !== "string" && typeof (r as { total?: number }).total === "number") {
+            counts.set(t.type, (r as { total: number }).total);
+          }
+        } catch {
+          // A schema like Thing or an unindexed system type may not be findable; keep 0.
         }
-      } catch {
-        // A schema like Thing or an unindexed system type may not be findable; keep 0.
-      }
-    }),
-  );
+      }),
+    );
+  }
   return buildRawOntology(o, counts);
 }
 
@@ -219,6 +243,30 @@ export function useDeleteNode() {
   });
 }
 
+/** Admin-only impact preview for deleting a node type (`knowledge/schema-impact`). */
+export function useSchemaImpact(type: string | null, enabled = true) {
+  const client = useStrutClient();
+  return useQuery({
+    queryKey: ["knowledge", "schema-impact", type],
+    enabled: enabled && !!type,
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async () => answer<SchemaImpact>("knowledge/schema-impact", await client.run("knowledge/schema-impact", { type: type! })),
+  });
+}
+
+/** Admin-only soft-delete or permanent purge of a node type (`knowledge/delete-schema`). */
+export function useDeleteSchema() {
+  const client = useStrutClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: { type: string; mode: DeleteSchemaMode; confirm_permanent?: boolean }) => {
+      return answer<DeleteSchemaResult>("knowledge/delete-schema", await client.run("knowledge/delete-schema", input));
+    },
+    onSuccess: () => invalidateGraph(qc),
+  });
+}
+
 /** Search every type at once, or one (`type`). */
 export function useSearch(q: string, opts: { type?: string; limit?: number } = {}) {
   const client = useStrutClient();
@@ -242,6 +290,8 @@ export interface ListedNode {
   node_type: string;
   name: string;
   description?: string;
+  seeded?: boolean;
+  seededRepo?: string;
 }
 
 /** A type's nodes by name, a page at a time (`graph/find`'s cursor). */
@@ -258,7 +308,14 @@ export function useTypeNodes(type: string, pageSize: number) {
         cursor: r.cursor,
         nodes: (r.nodes ?? []).map((n): ListedNode => {
           const desc = n.properties?.["description"];
-          return { ref_id: n.ref_id, node_type: type, name: n.name || String(n.properties?.["name"] ?? n.ref_id.slice(0, 8)), ...(typeof desc === "string" && desc ? { description: desc } : {}) };
+          return {
+            ref_id: n.ref_id,
+            node_type: type,
+            name: n.name || String(n.properties?.["name"] ?? n.ref_id.slice(0, 8)),
+            ...(typeof desc === "string" && desc ? { description: desc } : {}),
+            ...(n.seeded ? { seeded: true } : {}),
+            ...(n.seededRepo ? { seededRepo: n.seededRepo } : {}),
+          };
         }),
       };
     },
@@ -299,39 +356,50 @@ export function useChecks(name: string | undefined) {
 }
 
 /** Every Concept that carries claims (`knowledge/claims`): what the page scans for the refuted ones. */
-export function useClaimed() {
+export function useClaimed(enabled = true) {
   const client = useStrutClient();
   return useQuery({
     queryKey: ["knowledge", "claimed"],
+    enabled,
     staleTime: 60_000,
     retry: false,
     queryFn: async () => answer<{ concepts?: ClaimedConcept[] }>("knowledge/claims", await client.run("knowledge/claims", {})).concepts ?? [],
   });
 }
 
+export interface ChangesResult {
+  proposals: PendingChange[];
+  /** True when strut's own page is shown to an admin of this server (`proposal/list` `admin: true`). */
+  admin: boolean;
+}
+
 /** The changes to the tree the dream proposed that wait on a person — pending, or accepted and failed (accepted
- *  again once the cause is fixed) — each with what it would run with. An admin sees them; anyone else only their
- *  own (proposal/list). */
+ *  again once the cause is fixed) — each with what it would run with. An admin sees them (and `admin: true`,
+ *  independent of the claims layer); anyone else only their own (`proposal/list`). */
 export function useChanges() {
   const client = useStrutClient();
   return useQuery({
     queryKey: ["knowledge", "changes"],
     staleTime: 30_000,
     refetchInterval: 60_000,
-    queryFn: async () => {
+    queryFn: async (): Promise<ChangesResult> => {
       const read = (status: string) => client.run("proposal/list", { workflow: DREAM, status, input: true, limit: 200 });
-      const lists = await Promise.all(["pending", "failed"].map(async (s) => answer<{ proposals?: PendingChange[] }>("proposal/list", await read(s)).proposals ?? []));
-      return lists.flat();
+      const pages = await Promise.all(["pending", "failed"].map(async (s) => answer<{ proposals?: PendingChange[]; admin?: boolean }>("proposal/list", await read(s))));
+      return {
+        proposals: pages.flatMap((p) => p.proposals ?? []),
+        admin: pages.some((p) => p.admin === true),
+      };
     },
   });
 }
 
 /** The dream's recent cycles, newest first (`knowledge/cycles`): refused to anyone but an admin, since its lessons
  *  quote what people said. */
-export function useCycles() {
+export function useCycles(enabled = true) {
   const client = useStrutClient();
   return useQuery({
     queryKey: ["knowledge", "cycles"],
+    enabled,
     staleTime: 60_000,
     retry: false,
     queryFn: async () => answer<{ cycles?: DreamCycle[] }>(CYCLES_STEP, await client.run(CYCLES_STEP, { limit: 30 })).cycles ?? [],
@@ -370,5 +438,28 @@ export function usePageRuns(name: string | undefined) {
       if (!path) return new Set<string>();
       return runsOf((await readLog(client, { path, limit: 50 }).catch(() => ({ commits: [] }))).commits);
     },
+  });
+}
+
+/** Run one read-only Cypher debugging query through `knowledge/query` (admin-only). */
+export async function runCypherQuery(client: StrutClient, req: QueryRequest): Promise<QueryResult> {
+  const cypher = req.cypher.trim();
+  if (!cypher) throw new Error("Enter a Cypher query to run.");
+  return answer<QueryResult>(
+    QUERY_STEP,
+    await client.run(QUERY_STEP, {
+      cypher,
+      ...(req.params ? { params: req.params } : {}),
+      ...(req.maxRows !== undefined ? { maxRows: req.maxRows } : {}),
+      ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
+    }),
+  );
+}
+
+/** Mutation hook for running read-only Cypher queries in the admin Query console. */
+export function useCypherQuery() {
+  const client = useStrutClient();
+  return useMutation({
+    mutationFn: (req: QueryRequest) => runCypherQuery(client, req),
   });
 }

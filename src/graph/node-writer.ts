@@ -19,8 +19,7 @@
  *
  * Types: Strut's own come from the in-code registry; any other type
  * (Document, EvalSet, Concept, …) is resolved from the live `:Schema`
- * meta-graph by `SchemaResolver` — the same source jarvis validates against
- * — so the writer is a drop-in for jarvis on jarvis-typed data too.
+ * meta-graph by `SchemaResolver`.
  *
  * Two modes:
  *   - `create`: no-op on an existing node (returns its ref_id) — except a
@@ -56,10 +55,10 @@ import { asEngine } from "./neo4j-engine.js";
 import { SchemaResolver, fromStrut, type NodeSchema } from "./schema-resolver.js";
 import { nodeTitleFor } from "./title.js";
 import { applyTextEdits, type TextEdit } from "./text-edits.js";
-import { WrittenListeners } from "./written.js";
+import { NodeMutationListeners, WrittenListeners, type NodeMutation, type NodeMutationListener } from "./written.js";
 import { OWN_CREATED_BY, STRUT_DOMAIN_LABEL, THING_REFUSED, THING_TYPE, isGenericProperty, embeddingColumn, getStrutSchema, vectorStem } from "./strut-schemas.js";
 
-export type { PreparedNode, WriteMode, WriteOutcome };
+export type { NodeMutation, NodeMutationListener, PreparedNode, WriteMode, WriteOutcome };
 
 // ── Errors ──────────────────────────────────────────────────────────────────
 
@@ -101,7 +100,7 @@ export interface ValidatedNode {
   params: Record<string, unknown>;
 }
 
-const isOptionalType = (t: string) => t.startsWith("?");
+export const isOptionalType = (t: string) => t.startsWith("?");
 const baseOf = (t: string) => (isOptionalType(t) ? t.slice(1) : t);
 
 /**
@@ -293,8 +292,11 @@ export function composeNodeKey(schema: { type: string; key_spec: string; exact_k
 
 // ── search_text (§2: jarvis's Data_Bank) ────────────────────────────────────
 
-/** jarvis `DATA_BANK_EXCLUDED_FIELDS` — never part of kitchen-sink search
- *  text — plus the shared names of its core keys. */
+/** The fields never part of the fallback search text (`searchFieldsFor`):
+ *  jarvis's `DATA_BANK_EXCLUDED_FIELDS`, kept as strut's own, plus the
+ *  shared names of the core keys. Every node of a type with no usable
+ *  `index` is searched by this rule and `PRIORITY_FIELDS`, so changing
+ *  either changes the text strut writes for those nodes. */
 export const DATA_BANK_EXCLUDED_FIELDS = new Set([
   "ref_id", "node_key", "date_added_to_graph", "namespace", "Data_Bank", "text_embeddings", "_search_fields_used",
   "key", "search_text",
@@ -309,7 +311,7 @@ export const DATA_BANK_EXCLUDED_FIELDS = new Set([
   "status", "type", "parent", "shape", "icon", "primary_color", "secondary_color", "phase_priority", "number",
 ]);
 
-/** jarvis priority order for the kitchen-sink fallback. */
+/** The fallback's order (jarvis's, kept as strut's own). */
 const PRIORITY_FIELDS = [
   "name", "title", "episode_title", "show_title", "description", "graph_description", "type_description", "text",
   "content", "body", "code", "docs", "summary", "one_sentence_summary", "deliverables", "github_description",
@@ -326,7 +328,7 @@ export const ALT_NAMES = "alt_names";
  * among them (a Ladybug node's `alt_names`: its other names are always
  * searched, whatever its type's `index`); when the schema has no real index
  * (`["node_key"]`) or none of its index fields are usable, fall through to
- * jarvis's priority list + every other non-excluded property.
+ * the priority list + every other non-excluded property.
  */
 export function searchFieldsFor(schema: Pick<NodeSchema, "index">, values: Record<string, unknown>, also: readonly string[] = []): string[] {
   if (!(schema.index.length === 1 && schema.index[0] === "node_key")) {
@@ -351,9 +353,9 @@ export function searchFieldsFor(schema: Pick<NodeSchema, "index">, values: Recor
 
 /** `build_search_text`: values of the chosen fields, trimmed, joined with
  *  "\n" — no field-name prefixes. Null when nothing qualifies. The ONE
- *  composition: the writer, the pass (`embeddings.ts`) and jarvis's
- *  `build_search_text` all produce this text, which is why "stored
- *  search text ≠ composed text" is the pass's stale test. */
+ *  composition: the writer and the pass (`embeddings.ts`) both produce
+ *  this text, which is why "stored search text ≠ composed text" is the
+ *  pass's stale test. */
 export function buildSearchText(schema: Pick<NodeSchema, "index">, values: Record<string, unknown>, also: readonly string[] = []): { text: string | null; fields: string[] } {
   const fields = searchFieldsFor(schema, values, also);
   const parts = fields.map((f) => String(values[f]).trim()).filter(Boolean);
@@ -478,6 +480,9 @@ export class NodeWriter {
   readonly resolver: SchemaResolver;
   /** Told of each node a write CREATES for a caller (`created_by`): ./written.ts. */
   readonly created = new WrittenListeners();
+  /** Told of each node mutation (`write`, `writeMany`, `update`, `deleteNode`,
+   *  `restoreNode`, and Ladybug `merge`): for in-process cache invalidation. */
+  readonly mutated = new NodeMutationListeners();
   private readonly engine: GraphEngine;
   constructor(
     engine: EngineLike,
@@ -530,8 +535,9 @@ export class NodeWriter {
       if (by && (this.engine.kind !== "neo4j" || OWN_CREATED_BY.has(v.schema.type))) props["created_by"] = by;
       // A type that declares `title` itself (StrutApp, StrutJob: title_key
       // `title`) owns it: the caller's value is the title, or there is none.
-      // So does a jarvis type that breaks the title_key rule (Person, whose
-      // `title` is a job title): its stored `title` is left as it is. A
+      // So does a type from an older graph that breaks the title_key rule (a
+      // Person whose `title` is a job title): its stored `title` is left as
+      // it is. A
       // Neo4j graph stores no core title (no new data shapes there): its
       // readers compose one from `title_key` (`nodeTitle`).
       if (!("title" in v.schema.attributes)) {
@@ -612,6 +618,13 @@ export class NodeWriter {
         if (by && r.outcome === "created") this.created.tell({ kind: "node", ref_id: r.ref_id, namespace, by });
       });
     }
+    if (this.mutated.size) {
+      results.forEach((r, i) => {
+        if (r.outcome === "existing") return;
+        const schema = prepared[i]!.schema;
+        this.mutated.tell({ op: "write", ref_id: r.ref_id, node_type: schema.type, role: schema.role, namespace });
+      });
+    }
     this.embedRecomposed(opts.tx);
     if (this.defers(opts)) this.opts.later!(results.map((r) => r.ref_id));
     return results;
@@ -636,6 +649,7 @@ export class NodeWriter {
   async update(ref_id: string, patch: NodeUpdate, opts: WriterCallOptions = {}): Promise<NodeUpdateResult> {
     const remove = patch.remove ?? [];
     const set = this.callerData(patch.set ?? {});
+    let mutatedInfo: { node_type: string; role?: string; namespace: string } | undefined;
     const go = async (tx: GraphTx): Promise<NodeUpdateResult> => {
       // Read by the type's schema: a Concept on Neo4j that holds no
       // `created_at` of its own must not show its stamp as one.
@@ -645,6 +659,7 @@ export class NodeWriter {
       const type = raw.type ?? "?";
       const schema = await this.resolver.schema(type, tx);
       if (!schema) throw new GraphValidationError("UNKNOWN_TYPE", type, "stored node's type has no schema");
+      mutatedInfo = { node_type: schema.type, role: schema.role, namespace: String(props["namespace"]) };
       const attrs = schema.attributes;
 
       const current: Record<string, unknown> = {};
@@ -698,6 +713,9 @@ export class NodeWriter {
       return { ref_id, key, rekeyed };
     };
     const out = await (opts.tx ? go(opts.tx) : this.engine.tx(go));
+    if (this.mutated.size && mutatedInfo) {
+      this.mutated.tell({ op: "update", ref_id, ...mutatedInfo });
+    }
     this.embedRecomposed(opts.tx);
     return out;
   }
@@ -810,12 +828,19 @@ export class NodeWriter {
   async deleteNode(ref_id: string, opts: SoftDeleteOptions & { namespace?: string } = {}): Promise<SoftDeleteResult | null> {
     const { namespace, ...how } = opts;
     const ns = namespace ?? this.engine.namespace;
+    let mutatedInfo: { node_type?: string; role?: string } | undefined;
     const go = async (tx: GraphTx): Promise<SoftDeleteResult | null> => {
       const type = (await this.engine.nodeEngine.readRaw(tx, ref_id))?.type;
-      if (type && (await this.resolver.schema(type, tx))?.erase_on_delete) return this.engine.nodeEngine.erase(tx, ref_id, ns);
+      const schema = type ? await this.resolver.schema(type, tx) : null;
+      mutatedInfo = { node_type: schema?.type ?? type, role: schema?.role };
+      if (schema?.erase_on_delete) return this.engine.nodeEngine.erase(tx, ref_id, ns);
       return this.engine.nodeEngine.softDelete(ref_id, ns, {}, { ...how, tx });
     };
-    return how.tx ? go(how.tx) : this.engine.tx(go);
+    const out = await (how.tx ? go(how.tx) : this.engine.tx(go));
+    if (out && this.mutated.size) {
+      this.mutated.tell({ op: "delete", ref_id, ...mutatedInfo, namespace: ns });
+    }
+    return out;
   }
 
   /** Undo `deleteNode` on a Ladybug file, where a delete hides: the node and
@@ -823,7 +848,12 @@ export class NodeWriter {
    *  whose delete took the edges. */
   async restoreNode(ref_id: string, opts: { namespace?: string } = {}): Promise<"restored" | "live" | { merged: string } | null> {
     if (!this.engine.nodeEngine.restore) throw new GraphValidationError("WRONG_TYPE", "?", "a restore works on a LadybugDB graph only: a Neo4j delete takes the node's edges");
-    return this.engine.nodeEngine.restore(ref_id, opts.namespace ?? this.engine.namespace);
+    const ns = opts.namespace ?? this.engine.namespace;
+    const out = await this.engine.nodeEngine.restore(ref_id, ns);
+    if (out === "restored" && this.mutated.size) {
+      this.mutated.tell({ op: "restore", ref_id, namespace: ns });
+    }
+    return out;
   }
 
   /** `softDelete` for the one non-Strut node strut retires: a stale

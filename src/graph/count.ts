@@ -14,6 +14,7 @@
  * On a Concept branch the Concepts counted are the branch's.
  */
 import type { GraphBackend } from "./backend.js";
+import { NO_CUT } from "./cut.js";
 import type { Params, Row } from "./engine.js";
 import { DEFAULT_NAMESPACE } from "./bolt.js";
 import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "./claims.js";
@@ -59,10 +60,11 @@ export async function countGraph(b: GraphBackend, input: CountInput = {}): Promi
   const empty: CountResult = { namespace: ns, nodes: tally(new Map()), edges: tally(new Map()) };
 
   // A reader's list (scope.ts) applies here as on graph/find: a hidden
-  // namespace holds nothing, a hidden type is not there.
+  // namespace holds nothing, a hidden type is not there. So does a run's cut.
   const bounds = boundsOf(b);
   if (bounds && !readsNamespace(bounds.list, ns, b.namespace)) return empty;
   const query = bounds?.query ?? b.query.bind(b);
+  const cut = bounds?.cut ?? NO_CUT;
 
   // Whether a node of `type` in `at` is one this caller reads: a type the
   // ontology knows and the list does not hide, from the namespace a read of
@@ -88,9 +90,9 @@ export async function countGraph(b: GraphBackend, input: CountInput = {}): Promi
   // The namespaces a node may be read from: the one asked, and on a
   // branch the branch's, for its Concepts.
   const namespaces = [...new Set([ns, branchedNamespaceOf(b, "Concept", ns)])];
-  const params: Params = { nss: namespaces, default_ns: DEFAULT_NAMESPACE };
+  const params: Params = { nss: namespaces, default_ns: DEFAULT_NAMESPACE, ...cut.params };
   const nodeOk = (a: string) =>
-    [d.live(a), `coalesce(${a}.namespace, $default_ns) IN $nss`, ...(b.kind === "neo4j" ? [`(${a}.is_muted IS NULL OR ${a}.is_muted <> true)`] : [])].join(" AND ");
+    [d.live(a), `coalesce(${a}.namespace, $default_ns) IN $nss`, ...(b.kind === "neo4j" ? [`(${a}.is_muted IS NULL OR ${a}.is_muted <> true)`] : [])].join(" AND ") + cut.node(a);
 
   const nodeRows = await query(
     `MATCH ${any("n")} WHERE ${nodeOk("n")}
@@ -106,7 +108,7 @@ export async function countGraph(b: GraphBackend, input: CountInput = {}): Promi
   const edgeParams: Params = { ...params };
   const edgeRows = await query(
     `MATCH ${any("a")}-[r]->${any("z")}
-     WHERE ${d.edgeLive("r")} AND ${await currentFacts(b, query, edgeParams)} AND ${nodeOk("a")} AND ${nodeOk("z")}
+     WHERE ${d.edgeLive("r")} AND ${await currentFacts(b, bounds?.whole ?? query, edgeParams)} AND ${nodeOk("a")} AND ${nodeOk("z")}${cut.edge("r")}
      RETURN ${d.edgeType("r")} AS edge, ${d.typeOf("a")} AS a_type, coalesce(a.namespace, $default_ns) AS a_ns,
             ${d.typeOf("z")} AS z_type, coalesce(z.namespace, $default_ns) AS z_ns, count(*) AS c`,
     edgeParams,

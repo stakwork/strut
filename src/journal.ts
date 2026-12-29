@@ -6,7 +6,7 @@
  * and implements the `from` invalidation ("re-run from this step", §5.2).
  */
 
-import type { AppRef, Flow, OnWriteMark, PreparedJob, RunAttachment, RunEvent, RunTrial, StartedBy, Step, WakeMark } from "./core.js";
+import type { AppRef, Flow, OnWriteMark, PreparedJob, PublicVia, RunAttachment, RunEvent, RunTrial, StartedBy, Step, WakeMark } from "./core.js";
 import type { SubflowResolver } from "./runner.js";
 
 /** Completed units: last `step.end` per path wins — a resumed log may carry
@@ -41,6 +41,9 @@ export function readRunStart(
    *  rather than re-deriving it (the owner may have changed since). */
   actor?: string;
   principal?: string;
+  /** Nobody here knows that actor — a resume keeps it: the run that said so
+   *  may be gone. */
+  unknownActor?: true;
   /** The job the run was launched under (plans/jobs.md §1) — kept by a resume. */
   job?: string;
   /** The Concept branch the run is on (src/branches.ts) — kept by a resume. */
@@ -89,6 +92,8 @@ export function readRunStart(
   /** A public run a visitor's app page launched (§10): the visit's hash —
    *  a resume keeps it, so the visit still reads its run. */
   visitor?: string;
+  /** How a public run came in (`PublicVia`), kept by a resume. */
+  via?: PublicVia;
 } | null {
   const start = events.find((e) => e.type === "run.start");
   if (!start) return null;
@@ -102,6 +107,7 @@ export function readRunStart(
     ...(start.onWrite ? { onWrite: start.onWrite } : {}),
     actor: start.actor,
     principal: start.principal,
+    ...(start.unknownActor ? { unknownActor: true as const } : {}),
     job: start.job,
     ...(start.branch ? { branch: start.branch } : {}),
     ...(start.trial ? { trial: start.trial } : {}),
@@ -114,6 +120,7 @@ export function readRunStart(
     ...(typeof start.maxCostUsd === "number" ? { maxCostUsd: start.maxCostUsd } : {}),
     ...(typeof start.credit === "string" ? { credit: start.credit } : {}),
     ...(typeof start.visitor === "string" ? { visitor: start.visitor } : {}),
+    ...(start.via ? { via: start.via } : {}),
     ...(start.app ? { app: start.app } : {}),
     ...(start.startedBy ? { startedBy: start.startedBy } : {}),
     ...(start.conversation ? { conversation: start.conversation } : {}),

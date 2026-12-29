@@ -16,6 +16,9 @@
  *     scans for the rules that do not hold, without opening every page;
  *   - `opened`: which pages a run opened, read off its log — what tells
  *     "the page was never opened" from "it was opened and not followed";
+ *   - `used` and `tree`: how many of the assistant's and its jobs' turns
+ *     used each Concept, off the runs' logs, and every Concept of a tree:
+ *     what a keeper promotes by;
  *   - `addClaim`: one sentence a Concept's readers must hold to, written
  *     directly, with the STANDARD check: the `concept-check` workflow, a
  *     model judging each piece of work that opened the page (src/work.ts)
@@ -25,13 +28,20 @@
  *   - `addEvidence`: what a person SAID about a run's work, as their word
  *     against (or for) a claim — only about a run that opened the page;
  *   - `cycles`: what the dream did, afterwards — its recent runs that read
- *     something, each with its lessons (what a person said, the claim, the
- *     change). Read off the run store, so it quotes the conversations the
- *     dream read: its step (`knowledge/cycles`) answers strut's own page
- *     shown to an admin and no one else;
+ *     something, each with its lessons (what a person said or what
+ *     happened, the claim, the change). Read off the run store, so it
+ *     quotes the conversations the dream read: its step
+ *     (`knowledge/cycles`) answers strut's own page shown to an admin and
+ *     no one else;
  *   - `compare`: main against a Concept BRANCH over the same claims
  *     (plans/concept-evals.md item d) — each side's status, and what the
  *     works run on each said — so a candidate tree is measured.
+ *
+ * In a run that replays a past job (`asOf`) a page, its links and its claims
+ * are those made before the cut. A claim's status is worked out from every
+ * finding, those since the cut too, so there each reads `unknown`, and the
+ * list of every claim with its status is off. It adds no claim and records
+ * no word there.
  *
  * On a branch (`onBranch`) the door reads the branch's pages and each
  * claim's status there; a claim it adds is main's, shared (ruling 4), and a
@@ -43,6 +53,8 @@
  */
 import { toSubjectRef, type ClaimActor, type ClaimListing, type ClaimsAuthoring } from "./claims-authoring.js";
 import type { GraphBackend } from "./graph/backend.js";
+import { cutSql, readsOnly, type GraphCut } from "./graph/cut.js";
+import { pastTestRefusal } from "./job-case.js";
 import {
   compareClaimStats,
   fisherExactTwoSided,
@@ -53,7 +65,9 @@ import {
   type ConceptVersionScope,
   type EvidenceRow,
 } from "./graph/claims.js";
-import type { RunStatus, RunSummary } from "./core.js";
+import type { RunEvent, RunStatus, RunSummary } from "./core.js";
+import { JOB_WORKFLOW } from "./job-seed.js";
+import { ORCHESTRATOR_WORKFLOW } from "./orchestrator-seed.js";
 import type { RunStore } from "./store.js";
 import { conceptsOpenedIn, type Verifier } from "./verify.js";
 
@@ -120,14 +134,25 @@ export interface KnowledgeClaimed {
   claims: KnowledgeClaim[];
 }
 
-/** One lesson as the dream answers it: what a person said, the claim it
- *  wrote on a page, and the change it made to the tree. */
+/** The most turns one `used` read looks through in each workflow, newest first. */
+export const USED_TURNS_SCAN = 300;
+
+/** The workflows whose turns are handed the server's memory (`context/memory`). */
+const MEMORY_WORKFLOWS = [ORCHESTRATOR_WORKFLOW, JOB_WORKFLOW];
+
+/** One lesson as the dream answers it: what a person said, or what happened
+ *  when nobody said it, the claim it wrote on a page, and the change it made
+ *  to the tree. */
 export interface DreamLesson {
-  session: string;
-  turn: number;
-  said: string;
+  /** Where a person said it. */
+  session?: string;
+  turn?: number;
+  said?: string;
+  /** What happened, when no person's words are behind it. */
+  happened?: string;
   concept: string;
-  claim: string;
+  /** Absent when nothing is asked of later work: an event, a goal, a page moved. */
+  claim?: string;
   claim_id?: string;
   recorded?: boolean;
   /** The change, in a line (`proposed` before review became a switch). */
@@ -149,6 +174,8 @@ export interface DreamCycle {
   review: boolean;
   /** The turns it read; 0 when it failed before reading them. */
   turns: number;
+  /** The records it read that changed in the graph; absent: none. */
+  changes?: number;
   /** It stopped at its limit: the rest wait for the next dream. */
   more?: true;
   lessons: DreamLesson[];
@@ -164,18 +191,21 @@ export function cycleOf(s: RunSummary): DreamCycle | null {
   if (s.status === "waiting") return null;
   const input = isRecord(s.input) ? s.input : {};
   const out = isRecord(s.output) ? s.output : {};
-  const turns = typeof out["turns"] === "number" ? out["turns"] : 0;
-  if (s.status === "success" && turns === 0) return null;
+  const count = (k: string) => (typeof out[k] === "number" ? (out[k] as number) : 0);
+  const turns = count("turns");
+  const changes = count("changes");
+  if (s.status === "success" && turns + changes === 0) return null;
   const tree = text(out["root"]) ?? text(input["root"]) ?? "";
   const source = text(input["source"]);
   const lessons = (Array.isArray(out["lessons"]) ? out["lessons"] : []).filter(isRecord).map((l): DreamLesson => {
     const change = text(l["change"]) ?? text(l["proposed"]);
     return {
-      session: String(l["session"] ?? ""),
-      turn: typeof l["turn"] === "number" ? l["turn"] : 0,
-      said: String(l["said"] ?? ""),
+      ...(text(l["session"]) ? { session: String(l["session"]) } : {}),
+      ...(typeof l["turn"] === "number" ? { turn: l["turn"] } : {}),
+      ...(text(l["said"]) ? { said: String(l["said"]) } : {}),
+      ...(text(l["happened"]) ? { happened: String(l["happened"]) } : {}),
       concept: String(l["concept"] ?? ""),
-      claim: String(l["claim"] ?? ""),
+      ...(text(l["claim"]) ? { claim: String(l["claim"]) } : {}),
       ...(text(l["claim_id"]) ? { claim_id: String(l["claim_id"]) } : {}),
       ...(typeof l["recorded"] === "boolean" ? { recorded: l["recorded"] } : {}),
       ...(change ? { change } : {}),
@@ -190,6 +220,7 @@ export function cycleOf(s: RunSummary): DreamCycle | null {
     ...(source ? { source } : {}),
     review: (out["review"] ?? input["review"]) === true,
     turns,
+    ...(changes ? { changes } : {}),
     ...(out["more"] === true ? { more: true as const } : {}),
     lessons,
     stuck: (Array.isArray(out["stuck"]) ? out["stuck"] : []).filter((x): x is string => typeof x === "string"),
@@ -214,7 +245,10 @@ export interface CompareSide {
 
 /** A claim on main and on a branch, side by side. */
 export interface CompareClaim {
-  concept: string;
+  /** The Concept the claim is on, for a compare of pages. */
+  concept?: string;
+  /** What the claim is about, for a compare of a workflow's or a step's claims. */
+  subject?: { kind: "workflow" | "step"; name: string };
   id: string;
   text: string;
   /** True when the Claim lives in `SEALED_CLAIMS_NAMESPACE`. */
@@ -272,9 +306,14 @@ export interface CompareSuite {
 /** `compare`: main against a branch over the same claims (item d; Contract §3). */
 export interface KnowledgeCompare {
   branch: string;
+  /** The side `branch` is read against; absent: main. Its numbers are each claim's `main`. */
+  against?: string;
   /** One Concept, or a tree (its root and every Concept under it, on main); neither: every Concept that carries claims. */
   concept?: string;
   tree?: string;
+  /** Or a workflow's claims, or a step's. */
+  workflow?: string;
+  step?: string;
   /** Version scope used: `"node"` (each Concept's own version) unless `"tree"` was asked. */
   scope: ConceptVersionScope;
   claims: CompareClaim[];
@@ -290,6 +329,24 @@ export interface KnowledgeCompare {
   suite: CompareSuite;
 }
 
+/** What a stretch of turns used (`used`). */
+export interface ConceptsUsed {
+  /** The turns read. */
+  turns: number;
+  /** There were more: these are the newest. */
+  cut?: true;
+  /** A Concept's name → how many of them used it. */
+  concepts: Record<string, number>;
+}
+
+/** A Concept of a tree (`tree`). */
+export interface TreeConcept {
+  ref_id: string;
+  name: string;
+  /** The Concepts of the tree that list it. */
+  parents: string[];
+}
+
 export interface KnowledgeCapability {
   /** One Concept, by its exact name; null when there is none. */
   page(name: string): Promise<KnowledgePage | null>;
@@ -297,6 +354,19 @@ export interface KnowledgeCapability {
   claims(opts?: { includeSealed?: boolean }): Promise<KnowledgeClaimed[]>;
   /** The Concepts a run opened, by name; null when its log does not say. */
   opened(workflow: string, runId: string): Promise<string[] | null>;
+  /** The Concepts used by the assistant's and its jobs' turns that started
+   *  after `since` and by `until`: picked for the turn (`context/memory`), or
+   *  opened in it, whatever came of the pick. Read off the logs, the newest
+   *  `USED_TURNS_SCAN` runs of each. */
+  used(q: { since: string; until: string }): Promise<ConceptsUsed>;
+  /** The records a dream's run was handed (`dream/changes`), with what each
+   *  links to, by ref_id; null when its log has no such step. */
+  handed(workflow: string, runId: string): Promise<Set<string> | null>;
+  /** The root of the tree a dream's run tends, as its `dream/root` answered;
+   *  null when its log has no such step: the run is no dream. */
+  tends(workflow: string, runId: string): Promise<string | null>;
+  /** A Concept and every one under it; null when there is no such Concept. */
+  tree(root: string): Promise<TreeConcept[] | null>;
   addClaim(input: { concept: string; text: string }, by?: { runId?: string }): Promise<{ ok: true; id: string; existing?: true } | { error: string }>;
   addEvidence(input: { claim: string; workflow: string; runId: string; supports: boolean; said: string; by?: string }): Promise<{ ok: true; evidence: string; concept: string } | { error: string }>;
   /** The dream's recent cycles, newest first: its runs that read something
@@ -308,12 +378,19 @@ export interface KnowledgeCapability {
    *  or every Concept that carries claims. Each claim's status on both sides,
    *  current-version counts with Clopper–Pearson lower bound, Fisher exact `p`,
    *  per-`TestCase` fractional `pass_rate`, and suite reward rollup. */
-  compare?(input: { branch: string; concept?: string; tree?: string; scope?: ConceptVersionScope; works?: number; includeSealed?: boolean }): Promise<KnowledgeCompare | { error: string }>;
+  /** `branch` read against `against` (main when absent) over the same claims:
+   *  a Concept's, a tree's or every Concept's, or a `workflow`'s or a
+   *  `step`'s (specs/EVAL_SPEC.md §5). */
+  compare?(input: { branch: string; against?: string; concept?: string; tree?: string; workflow?: string; step?: string; scope?: ConceptVersionScope; works?: number; includeSealed?: boolean }): Promise<KnowledgeCompare | { error: string }>;
   /** The door as a run on a Concept branch has it (src/branches.ts): pages
    *  are the branch's (`namespace`), and so is each claim's status (item
    *  d); a claim added is main's, shared, and evidence is about the run it
    *  cites, on that run's branch. */
   onBranch?(namespace: string): KnowledgeCapability;
+  /** The door as a run that replays a past job has it (src/graph/cut.ts):
+   *  `page` with what was made before the cut, each claim's status
+   *  `unknown`; every claim with its status (`claims`) refused. */
+  asOf?(cut: GraphCut): KnowledgeCapability;
 }
 
 export interface KnowledgeDeps {
@@ -329,12 +406,46 @@ export interface KnowledgeDeps {
 interface DoorOn {
   /** The Concept branch it reads on; absent: main. */
   branch?: string;
+  /** A run's cut: nothing made after it. */
+  cut?: GraphCut;
   /** The graph's own namespace, where the claims and main's tree are. */
   home: string;
   added: Map<string, number>;
 }
 
 const text = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v : undefined);
+
+const MEMORY_STEP = "context/memory";
+const CHANGES_STEP = "dream/changes";
+const ROOT_STEP = "dream/root";
+
+/** Pure: the Concepts a turn used, by name: those picked for it and those it
+ *  opened, whether or not anything was picked (no decision model, or a pick
+ *  that failed). Null when there is no log to read. */
+export function conceptsUsedIn(events: readonly RunEvent[]): string[] | null {
+  if (!events.length) return null;
+  const picked = events.flatMap((e) => {
+    const out = e.type === "step.end" && e.stepType === MEMORY_STEP ? e.output : undefined;
+    return isRecord(out) && Array.isArray(out["kept"]) ? out["kept"].filter(isRecord) : [];
+  });
+  return [...new Set([...picked.flatMap((k) => (k["node_type"] === CONCEPT && typeof k["name"] === "string" ? [k["name"]] : [])), ...(conceptsOpenedIn(events) ?? [])])];
+}
+
+/** Pure: the records a run's `dream/changes` handed over, with what each
+ *  links to, by ref_id; null when it has no such step. */
+export function handedIn(events: readonly RunEvent[]): Set<string> | null {
+  const steps = events.filter((e) => e.type === "step.end" && e.stepType === CHANGES_STEP && isRecord(e.output));
+  if (!steps.length) return null;
+  const list = (o: unknown, k: string) => (isRecord(o) && Array.isArray(o[k]) ? o[k].filter(isRecord) : []);
+  const records = steps.flatMap((e) => list(e.output, "read").flatMap((t) => list(t, "records")));
+  return new Set(records.flatMap((r) => [r, ...list(r, "links")]).flatMap((n) => (typeof n["ref_id"] === "string" ? [n["ref_id"]] : [])));
+}
+
+/** Pure: the root a run's `dream/root` answered with; null when it has no such step. */
+export function tendsIn(events: readonly RunEvent[]): string | null {
+  const root = events.find((e) => e.type === "step.end" && e.stepType === ROOT_STEP && isRecord(e.output))?.output;
+  return isRecord(root) && typeof root["name"] === "string" && root["name"] ? root["name"] : null;
+}
 
 /** How many Concepts `claims` reads at once. */
 const CLAIMS_AT_ONCE = 8;
@@ -532,67 +643,76 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
   /** Where a claim's status is read: this door's branch, else main. */
   const where = on.branch ? { branch: on.branch } : {};
 
-  /** A tree on main, by its root's name: the root and every page under it
-   *  (`PARENT_OF`, one read per level); null when there is no such page. */
-  async function treeOf(root: string): Promise<Set<string> | null> {
+  /** A tree in namespace `ns`, by its root's name: the root and every page
+   *  under it (`PARENT_OF`, one read per level); null when there is no such
+   *  page. */
+  async function treeOf(root: string, ns: string): Promise<TreeConcept[] | null> {
     const d = graph.dialect;
-    const [top] = await graph.query(`MATCH ${d.node("p", CONCEPT, { namespace: "$ns", name: "$name" })} WHERE ${d.live("p")} RETURN p.ref_id AS ref LIMIT 1`, { ns: on.home, name: root });
+    const row = (r: Record<string, unknown>, parents: string[]): TreeConcept => ({ ref_id: String(r["ref"]), name: String(r["name"]), parents });
+    const [top] = await graph.query(
+      `MATCH ${d.node("p", CONCEPT, { namespace: "$ns", name: "$name" })} WHERE ${d.live("p")} RETURN p.ref_id AS ref, p.name AS name LIMIT 1`,
+      { ns, name: root },
+    );
     if (!top || typeof top["ref"] !== "string") return null;
-    const names = new Set([root]);
-    const seen = new Set<string>([top["ref"]]);
+    const seen = new Map<string, TreeConcept>([[top["ref"], row(top, [])]]);
     for (let level = [top["ref"]]; level.length; ) {
       const rows = await graph.query(
         `MATCH ${d.node("p", CONCEPT)}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT, { namespace: "$ns" })}
-         WHERE p.ref_id IN $refs AND ${d.edgeLive("r")} AND ${d.live("c")} RETURN c.ref_id AS ref, c.name AS name`,
-        { ns: on.home, refs: level },
+         WHERE p.ref_id IN $refs AND ${d.edgeLive("r")} AND ${d.live("c")} RETURN p.ref_id AS parent, c.ref_id AS ref, c.name AS name`,
+        { ns, refs: level },
       );
       level = [];
       for (const r of rows) {
-        const ref = String(r["ref"]);
-        if (seen.has(ref)) continue;
-        seen.add(ref);
-        names.add(String(r["name"]));
-        level.push(ref);
+        const parent = seen.get(String(r["parent"]))!;
+        const known = seen.get(String(r["ref"]));
+        if (known) {
+          known.parents.push(parent.name);
+          continue;
+        }
+        const c = row(r, [parent.name]);
+        seen.set(c.ref_id, c);
+        level.push(c.ref_id);
       }
     }
-    return names;
+    return [...seen.values()];
   }
 
-  return {
+  const whole: KnowledgeCapability = {
     onBranch(namespace) {
       const branch = namespace.replace(/^branch-/, "");
-      const door: KnowledgeCapability = {
-        ...createKnowledge({ ...deps, graph: { ...graph, query: graph.query.bind(graph), namespace } }, { ...on, branch }),
-        onBranch: (ns) => {
-          if (ns !== namespace) throw new Error(`this run is on Concept branch "${branch}", and stays on it`);
-          return door;
-        },
-      };
-      return door;
+      if (on.branch === branch) return door;
+      if (on.branch) throw new Error(`this run is on Concept branch "${on.branch}", and stays on it`);
+      return createKnowledge({ ...deps, graph: { ...graph, query: graph.query.bind(graph), namespace } }, { ...on, branch });
     },
+
+    asOf: (cut) => (on.cut ? door : createKnowledge(deps, { ...on, cut })),
 
     async page(name) {
       const d = graph.dialect;
+      const cut = cutSql(d.kind, on.cut);
       const [node] = await graph.query(
-        `MATCH ${d.node("p", CONCEPT, { namespace: "$ns", name: "$name" })} WHERE ${d.live("p")}
+        `MATCH ${d.node("p", CONCEPT, { namespace: "$ns", name: "$name" })} WHERE ${d.live("p")}${cut.node("p")}
          RETURN p.ref_id AS ref_id, p.name AS name, p.description AS description, p.docs AS docs LIMIT 1`,
-        { ns: graph.namespace, name },
+        { ns: graph.namespace, name, ...cut.params },
       );
       if (!node || typeof node["ref_id"] !== "string") return null;
       const ref = node["ref_id"];
-      const [children, parents, claimed, listed] = await Promise.all([
+      const subject = { kind: "concept" as const, name };
+      const [children, parents, claimed, held] = await Promise.all([
         graph.query(
           `MATCH ${d.node("p", CONCEPT, { ref_id: "$ref" })}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT)}
-           WHERE ${d.edgeLive("r")} AND ${d.live("c")} RETURN c.name AS name, c.description AS description`,
-          { ref },
+           WHERE ${d.edgeLive("r")} AND ${d.live("c")}${cut.node("c")}${cut.edge("r")} RETURN c.name AS name, c.description AS description`,
+          { ref, ...cut.params },
         ),
         graph.query(
           `MATCH ${d.node("q", CONCEPT)}-[r:\`${PARENT_OF}\`]->${d.node("p", CONCEPT, { ref_id: "$ref" })}
-           WHERE ${d.edgeLive("r")} AND ${d.live("q")} RETURN q.name AS name`,
-          { ref },
+           WHERE ${d.edgeLive("r")} AND ${d.live("q")}${cut.node("q")}${cut.edge("r")} RETURN q.name AS name`,
+          { ref, ...cut.params },
         ),
-        claims.reader.claimedSubjects("concept"),
-        claims.listClaims({ kind: "concept", name }, where),
+        claims.reader.claimedSubjects("concept", on.cut ? { cut: on.cut } : {}),
+        on.cut
+          ? claims.reader.claimsFor(subject, { cut: on.cut }).then((rows) => rows.map((c): KnowledgeClaim => ({ id: c.id, text: c.claim_text, status: "unknown", ...(c.speaker_name ? { speaker: c.speaker_name } : {}) })))
+          : claims.listClaims(subject, where).then((listed) => ("ok" in listed ? listed.claims.map(claimOf) : [])),
       ]);
       const has = new Set(claimed);
       const docs = text(node["docs"]) ?? "";
@@ -611,11 +731,12 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
             return { name: child, ...(line ? { description: line } : {}), ...(has.has(child) ? { has_claims: true as const } : {}) };
           })
           .sort((a, b) => a.name.localeCompare(b.name)),
-        claims: "ok" in listed ? listed.claims.map(claimOf) : [],
+        claims: held,
       };
     },
 
     async claims(opts = {}) {
+      if (on.cut) throw new Error(pastTestRefusal("knowledge/claims", "knowledge/page reads one Concept with its claims"));
       const sealed = opts.includeSealed ? { includeSealed: true } : {};
       const names = await claims.reader.claimedSubjects("concept", sealed);
       const out: KnowledgeClaimed[] = [];
@@ -638,6 +759,43 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
     async opened(workflow, runId) {
       return conceptsOpenedIn(await deps.store.getRunEvents(workflow, runId).catch(() => []));
     },
+
+    async handed(workflow, runId) {
+      return handedIn(await deps.store.getRunEvents(workflow, runId).catch(() => []));
+    },
+
+    async tends(workflow, runId) {
+      return tendsIn(await deps.store.getRunEvents(workflow, runId).catch(() => []));
+    },
+
+    async used({ since, until }) {
+      const out: ConceptsUsed = { turns: 0, concepts: {} };
+      const after = Date.parse(since);
+      const by = Date.parse(until);
+      for (const workflow of MEMORY_WORKFLOWS) {
+        let read = 0;
+        for (const id of await deps.store.listRuns(workflow)) {
+          const summary = await deps.store.getRunSummary(workflow, id).catch(() => null);
+          if (!summary) continue; // in flight
+          const at = Date.parse(summary.startedAt);
+          if (at <= after) break; // newest first
+          // A trial's turn is no use of the tree: it is a case run again. A
+          // branch's turn read that branch's tree.
+          if (at > by || summary.trial || (summary.branch && summary.branch !== on.branch)) continue;
+          if (read++ === USED_TURNS_SCAN) {
+            out.cut = true;
+            break;
+          }
+          const names = conceptsUsedIn(await deps.store.getRunEvents(workflow, id).catch(() => []));
+          if (!names) continue;
+          out.turns++;
+          for (const name of names) out.concepts[name] = (out.concepts[name] ?? 0) + 1;
+        }
+      }
+      return out;
+    },
+
+    tree: (root) => treeOf(root, graph.namespace),
 
     async cycles(opts = {}) {
       const limit = Math.max(1, Math.min(opts.limit ?? 20, 100));
@@ -681,7 +839,10 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
     async compare(input) {
       const branch = input.branch;
       if (!branch || (deps.branches && !(await deps.branches.get(branch)))) return { error: `no Concept branch "${branch}" — GET /branches lists them` };
-      if (input.concept && input.tree) return { error: "name a concept or a tree, not both" };
+      const against = input.against;
+      if (against && deps.branches && !(await deps.branches.get(against))) return { error: `no Concept branch "${against}" — GET /branches lists them` };
+      if (against === branch) return { error: "a compare reads two sides: name another branch to read it against, or none for main" };
+      if ([input.concept, input.tree, input.workflow, input.step].filter(Boolean).length > 1) return { error: "name one of a concept, a tree, a workflow or a step" };
       // A tree's whole-tree version is an eval's measure (a trial records it):
       // a compare reads it when asked for (`scope: "tree"`), and a tree's
       // compare otherwise reads each Concept's own, as ordinary runs record.
@@ -691,8 +852,9 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
       let names = claimed;
       if (input.concept) names = claimed.filter((n) => n === input.concept);
       else if (input.tree) {
-        const under = await treeOf(input.tree);
-        if (!under) return { error: `no Concept "${input.tree}" on main` };
+        const tree = await treeOf(input.tree, on.home);
+        if (!tree) return { error: `no Concept "${input.tree}" on main` };
+        const under = new Set(tree.map((c) => c.name));
         names = claimed.filter((n) => under.has(n));
       }
       const cap = Math.max(1, Math.min(Math.trunc(input.works ?? COMPARE_WORKS), 50));
@@ -700,33 +862,40 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
       const mainVerdicts: CaseRunVerdict[] = [];
       const branchVerdicts: CaseRunVerdict[] = [];
       const claimIds: string[] = [];
-      for (let i = 0; i < names.length; i += CLAIMS_AT_ONCE) {
-        const read = await Promise.all(
-          names
-            .slice(i, i + CLAIMS_AT_ONCE)
-            .map((concept) => claims.reader.compareFor({ kind: "concept", name: concept }, branch, cap, { ...sealed, scope }).then((rows) => ({ concept, rows }))),
-        );
-        for (const { concept, rows } of read) {
-          for (const r of rows) {
-            claimIds.push(r.claim.id);
-            mainVerdicts.push(...r.main.caseVerdicts);
-            branchVerdicts.push(...r.branch.caseVerdicts);
-            const stats = compareClaimStats(r.main.count, r.branch.count);
-            out.push({
-              concept,
-              id: r.claim.id,
-              text: r.claim.claim_text,
-              ...(r.claim.sealed ? { sealed: true as const } : {}),
-              changed: r.main.version !== r.branch.version,
-              main: sideOf(r.main, cap, scope),
-              branch: sideOf(r.branch, cap, scope),
-              outcome: stats.outcome,
-              p: stats.p,
-              shareDelta: stats.shareDelta,
-            });
-          }
+      const sides = { ...sealed, scope, ...(against ? { against } : {}) };
+      type Rows = Awaited<ReturnType<typeof claims.reader.compareFor>>;
+      const take = (rows: Rows, about: Pick<CompareClaim, "concept" | "subject">) => {
+        for (const r of rows) {
+          claimIds.push(r.claim.id);
+          mainVerdicts.push(...r.main.caseVerdicts);
+          branchVerdicts.push(...r.branch.caseVerdicts);
+          const stats = compareClaimStats(r.main.count, r.branch.count);
+          out.push({
+            ...about,
+            id: r.claim.id,
+            text: r.claim.claim_text,
+            ...(r.claim.sealed ? { sealed: true as const } : {}),
+            changed: r.main.version !== r.branch.version,
+            main: sideOf(r.main, cap, scope),
+            branch: sideOf(r.branch, cap, scope),
+            outcome: stats.outcome,
+            p: stats.p,
+            shareDelta: stats.shareDelta,
+          });
         }
-      }
+      };
+      // A workflow's or a step's claims: what a run does, the same version on both sides.
+      if (input.workflow) take(await claims.reader.compareFor({ kind: "workflow", name: input.workflow }, branch, cap, sides), { subject: { kind: "workflow", name: input.workflow } });
+      else if (input.step) take(await claims.reader.compareFor({ kind: "step", type: input.step }, branch, cap, sides), { subject: { kind: "step", name: input.step } });
+      else
+        for (let i = 0; i < names.length; i += CLAIMS_AT_ONCE) {
+          const read = await Promise.all(
+            names
+              .slice(i, i + CLAIMS_AT_ONCE)
+              .map((concept) => claims.reader.compareFor({ kind: "concept", name: concept }, branch, cap, sides).then((rows) => ({ concept, rows }))),
+          );
+          for (const { concept, rows } of read) take(rows, { concept });
+        }
       // Look up TestCase metadata (workflow + name) for cases linked to compared claims or seen in verdicts.
       const caseMeta = new Map<string, { workflow: string; name?: string }>();
       for (let i = 0; i < claimIds.length; i += CLAIMS_AT_ONCE) {
@@ -762,8 +931,11 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
       });
       return {
         branch,
+        ...(against ? { against } : {}),
         ...(input.concept ? { concept: input.concept } : {}),
         ...(input.tree ? { tree: input.tree } : {}),
+        ...(input.workflow ? { workflow: input.workflow } : {}),
+        ...(input.step ? { step: input.step } : {}),
         scope,
         claims: out,
         totals: {
@@ -800,4 +972,7 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
       return { ok: true, evidence: r.evidence, concept: about.name };
     },
   };
+  // A run that replays a past job writes nothing.
+  const door = on.cut ? readsOnly(whole, ["onBranch", "asOf", "page", "claims", "opened", "cycles", "compare"]) : whole;
+  return door;
 }

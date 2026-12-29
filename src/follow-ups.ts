@@ -73,7 +73,7 @@ export interface FollowUpsDeps {
   busy(job: string): boolean;
   /** Launch the job's next turn: its run id. Refused (`job_busy:`) while a
    *  run of the job is in flight. */
-  launch(o: { job: string; workflow: string; prompt: string; conversation?: string; actor?: string; principal?: string; model?: string }): Promise<string>;
+  launch(o: { job: string; workflow: string; prompt: string; conversation?: string; actor?: string; unknownActor?: true; principal?: string; model?: string }): Promise<string>;
   now?(): number;
   warn?(message: string): void;
 }
@@ -196,6 +196,7 @@ export function createFollowUps(deps: FollowUpsDeps): FollowUps {
           prompt: [...taken.map((f) => f.ready!), FOLLOW_UP_SENT].join("\n\n"),
           ...(lead.conversation ? { conversation: lead.conversation } : {}),
           ...(lead.actor ? { actor: lead.actor } : {}),
+          ...(lead.unknownActor ? { unknownActor: true } : {}),
           ...(lead.principal ? { principal: lead.principal } : {}),
           ...(lead.model ? { model: lead.model } : {}),
         });

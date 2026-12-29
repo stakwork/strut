@@ -336,7 +336,9 @@ for (const tb of testBackends()) describe(`sealed claims on ${tb.name}`, { skip:
     process.env["STRUT_PEER_KEY"] = "peer-secret-key";
     try {
       const app = new Hono();
-      claimsRoutes(app, { claims, verifier });
+      const asked: unknown[] = [];
+      const trials = { samples: async (workflow: string, o: unknown) => (asked.push([workflow, o]), { samples: [] }) };
+      claimsRoutes(app, { claims, verifier, trials });
 
       // Default GET /claims (no includeSealed) hides sealed claims.
       const defaultRes = await app.request("/claims?kind=workflow&name=solver-flow");
@@ -377,6 +379,14 @@ for (const tb of testBackends()) describe(`sealed claims on ${tb.name}`, { skip:
       })).json()) as { evidence: Array<{ claim: { id: string } }> };
       assert.equal(evAdmin.evidence.length, 2);
       assert.ok(evAdmin.evidence.some((e) => e.claim.id === sealed.id));
+
+      // A workflow's samples are everything its model saw: the admin key alone reads them, sealed claims or not.
+      assert.equal((await app.request("/workflows/solver-flow/samples")).status, 401);
+      assert.equal((await app.request("/workflows/solver-flow/samples", { headers: { authorization: "Bearer peer-secret-key" } })).status, 401);
+      const admin = { headers: { authorization: "Bearer admin-secret-key" } };
+      assert.equal((await app.request("/workflows/solver-flow/samples?transcripts=1&includeSealed=true&branch=main&limit=5", admin)).status, 200);
+      assert.equal((await app.request("/workflows/solver-flow/samples?limit=201", admin)).status, 400);
+      assert.deepEqual(asked, [["solver-flow", { limit: 5, branch: "main", includeSealed: true, transcripts: true }]]);
     } finally {
       if (prevKey === undefined) delete process.env["STRUT_API_KEY"];
       else process.env["STRUT_API_KEY"] = prevKey;
@@ -556,6 +566,20 @@ for (const tb of testBackends()) describe(`sealed claims on ${tb.name}`, { skip:
     assert.equal(sealedEvidence.length, 3, "every verify ran the sealed claim's check, whoever asked");
     // A verify no run surrounds is kept as a run of its own: the evidence names a run on record.
     for (const e of sealedEvidence) assert.ok(e.source?.run_id && (await store.getRunSummary(e.source.run_key ?? "", e.source.run_id)), "its source run is on record");
+
+    // Reading, sharing and taking off: to anyone but a sealed caller the sealed claim is not there.
+    await backend.nodes.write({ type: "EnvTask", data: { name: "t2" } }, "upsert");
+    const sealedId = (sealedClaim as { id: string }).id;
+    const plainList = await nodeClaims.list({ node }, plainCtx);
+    assert.ok("ok" in plainList, JSON.stringify(plainList));
+    assert.deepEqual(plainList.claims.map((c) => c.id), [(openClaim as { id: string }).id]);
+    const harnessList = await nodeClaims.list({ node }, harnessCtx);
+    assert.ok("ok" in harnessList && harnessList.claims.some((c) => c.id === sealedId && c.sealed), "a sealed harness reads it");
+    const plainAttach = await nodeClaims.attach({ node: "EnvTask/t2", claim: sealedId }, plainCtx);
+    assert.ok("error" in plainAttach && /not found/.test(plainAttach.error), JSON.stringify(plainAttach));
+    const plainRemove = await nodeClaims.remove({ node, claim: sealedId }, plainCtx);
+    assert.ok("error" in plainRemove && /is not on EnvTask\/t1/.test(plainRemove.error), JSON.stringify(plainRemove));
+    assert.ok(await claims.reader.getClaim(sealedId, { includeSealed: true }), "and it stands");
   });
 
   it("regular users pay nothing: a person's edit reads nothing extra, sealed claims live only in sealed things, and the reserved namespace is checked at boot", async () => {

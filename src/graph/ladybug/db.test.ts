@@ -3,9 +3,9 @@
  * probes, pinned. Skipped with the reason when the addon or its extensions
  * are not here.
  */
-import { after, before, describe, it } from "node:test";
+import { after, before, describe, it, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync, mkdirSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,8 +13,10 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { LADYBUG_EDGE_TYPES, nodeColumns, ontologySeed } from "./registry.js";
-import { CORE_RENAME_MIGRATION, MIGRATIONS, NAMESPACES_MIGRATION, ONE_WAY_MIGRATIONS, SCHEMA_RULES_MIGRATION, SEARCH_TEXT_ONE_LINE_MIGRATION, backupPath, ddlStatements, indexCalls, openLadybug, type LadybugHandle } from "./db.js";
+import { gunzipSync } from "node:zlib";
+import { EDGE_COLUMNS, LADYBUG_EDGE_TYPES, nodeColumns, ontologySeed } from "./registry.js";
+import { CORE_RENAME_MIGRATION, FTS_REBUILT_MIGRATION, MIGRATIONS, NAMESPACES_MIGRATION, ONE_WAY_MIGRATIONS, SCHEMA_RULES_MIGRATION, SEARCH_TEXT_ONE_LINE_MIGRATION, STATEMENTS_MAX, appliedLogPath, backupPath, ddlStatements, indexCalls, loadLadybug, openLadybug, type LadybugHandle } from "./db.js";
+import { EXTENSION_NAMES, pinnedExtensions } from "./extensions.js";
 import { openGraphBackend } from "../backend.js";
 import { testBackends } from "../test-util.js";
 
@@ -188,6 +190,176 @@ describe("ladybug handle", { skip }, () => {
       await again.close();
     }
   });
+  // Made by strut on ladybug 0.21.2: 30 nodes, closed, opened, one of them
+  // edited and one added, then killed. Its log names that engine's extensions
+  // under /tmp/strut-ladybug-storage-v47, which this engine cannot load.
+  it("a file an older engine wrote and was killed on opens with every write, copied aside first", async () => {
+    const fixture = (ext: string) => gunzipSync(readFileSync(new URL(`../fixtures/ladybug-storage-v47.lbug${ext}.gz`, import.meta.url)));
+    const file = join(dir, "older", "graph.lbug");
+    mkdirSync(join(dir, "older"), { mode: 0o700 });
+    writeFileSync(file, fixture(""));
+    writeFileSync(`${file}.wal`, fixture(".wal"));
+    const named = "/tmp/strut-ladybug-storage-v47";
+    rmSync(named, { recursive: true, force: true });
+    mkdirSync(named);
+    writeFileSync(join(named, "libfts.lbug_extension"), "the older engine's");
+    try {
+      const c = await openLadybug(file);
+      try {
+        assert.equal((await c.query("MATCH (n:Node {node_type: 'T'}) RETURN count(n) AS c"))[0]!["c"], 31);
+        assert.equal((await c.query("MATCH (n:Node {ref_id: 'n7'}) RETURN n.search_text AS t"))[0]!["t"], "apple");
+        const found = async (word: string) => (await c.query("CALL QUERY_FTS_INDEX('Node', 'node_fts', $word, top := 100) RETURN node.ref_id AS id", { word })).length;
+        assert.deepEqual([await found("quince"), await found("apple"), await found("pear")], [1, 1, 29]);
+      } finally {
+        await c.close();
+      }
+      assert.deepEqual(readdirSync(named), ["libfts.lbug_extension"], "nothing is left beside it");
+      assert.equal(readFileSync(join(named, "libfts.lbug_extension"), "utf-8"), "the older engine's", "the older engine's extension is back");
+      const copy = backupPath(file, "storage_v47");
+      assert.ok(readFileSync(copy).equals(fixture("")) && readFileSync(`${copy}.wal`).equals(fixture(".wal")), "the older strut's file, as it left it");
+      assert.equal(statSync(copy).mode & 0o777, 0o600);
+      const beside = readdirSync(join(dir, "older")).sort();
+      await (await openLadybug(file)).close();
+      assert.deepEqual(readdirSync(join(dir, "older")).sort(), beside, "once");
+
+      // As a new Docker image does: this engine's extensions, where the older one had its own.
+      const image = join(dir, "image", "graph.lbug");
+      mkdirSync(join(dir, "image"), { mode: 0o700 });
+      writeFileSync(image, fixture(""));
+      writeFileSync(`${image}.wal`, fixture(".wal"));
+      const given = process.env["STRUT_LADYBUG_EXTENSION_DIR"];
+      const pinned = given ? undefined : await pinnedExtensions(h.version);
+      for (const name of EXTENSION_NAMES) {
+        const lib = `lib${name}.lbug_extension`;
+        copyFileSync(pinned && "files" in pinned ? pinned.files[name] : join(given!, lib), join(named, lib));
+      }
+      const i = await openLadybug(image, { extensionDir: named });
+      assert.equal((await i.query("MATCH (n:Node {node_type: 'T'}) RETURN count(n) AS c"))[0]!["c"], 31);
+      await i.close();
+    } finally {
+      rmSync(named, { recursive: true, force: true });
+    }
+  });
+  // The full-text index after a hard kill. Ladybug does not replay a change to
+  // a node it had already indexed, so the file is closed once with the nodes in it.
+  const inChild = (body: string) =>
+    spawnSync(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "-e",
+        `import { openLadybug } from ${JSON.stringify(fileURLToPath(new URL("./db.js", import.meta.url)))};
+         ${body}`,
+      ],
+      { env: process.env, encoding: "utf-8" },
+    );
+  const seeded = async (name: string) => {
+    const file = join(dir, name, "graph.lbug");
+    const c = await openLadybug(file);
+    await c.withWrite((tx) => tx.run("UNWIND range(1, 9) AS i CREATE (:Node {ref_id: 'n' + string(i), node_type: 'T', search_text: CASE WHEN i < 4 THEN 'apple' WHEN i < 7 THEN 'pear' END})"));
+    await c.close();
+    return file;
+  };
+  const found = async (g: LadybugHandle, word: string) => (await g.query("CALL QUERY_FTS_INDEX('Node', 'node_fts', $word) RETURN node.ref_id AS id", { word })).map((r) => String(r["id"])).sort();
+  const deletesAll = (g: LadybugHandle) => g.withWrite((tx) => tx.run("MATCH (n:Node {node_type: 'T'}) DETACH DELETE n"));
+
+  it("after a kill, a node changed to words the index already has is found by them, and deletes", async () => {
+    const file = await seeded("stale");
+    const child = inChild(`const h = await openLadybug(${JSON.stringify(file)});
+      await h.withWrite((tx) => tx.run("MATCH (n:Node) WHERE n.ref_id IN ['n4', 'n5'] SET n.search_text = 'apple'"));
+      process.kill(process.pid, "SIGKILL");`);
+    assert.equal(child.signal, "SIGKILL", child.stderr);
+    const again = await openLadybug(file);
+    try {
+      assert.deepEqual(await found(again, "apple"), ["n1", "n2", "n3", "n4", "n5"]);
+      assert.deepEqual(await found(again, "pear"), ["n6"]);
+      await deletesAll(again);
+    } finally {
+      await again.close();
+    }
+  });
+
+  it("a kill during a checkpoint leaves no .wal, and the index is still rebuilt, even when the first open after it dies", async () => {
+    for (const openDies of [false, true]) {
+      const file = await seeded(`checkpoint-${openDies}`);
+      const child = inChild(`const h = await openLadybug(${JSON.stringify(file)});
+        await h.withWrite((tx) => tx.run("MATCH (n:Node {node_type: 'T'}) WHERE n.search_text IS NULL SET n.search_text = 'apple'"));
+        process.kill(process.pid, "SIGKILL");`);
+      assert.equal(child.signal, "SIGKILL", child.stderr);
+      // A checkpoint renames the WAL first; a kill right after leaves this.
+      renameSync(`${file}.wal`, `${file}.wal.checkpoint`);
+      if (openDies) {
+        await assert.rejects(openLadybug(file, { extensionDir: join(dir, "nowhere") }), /extension/);
+        assert.equal(existsSync(`${file}.wal.checkpoint`), false, "the engine folded it in: only strut's own mark is left");
+      }
+      const again = await openLadybug(file);
+      try {
+        assert.deepEqual(await found(again, "apple"), ["n1", "n2", "n3", "n7", "n8", "n9"]);
+        await deletesAll(again);
+      } finally {
+        await again.close();
+      }
+      assert.deepEqual(readdirSync(join(file, "..")), ["graph.lbug"], "nothing left beside the file");
+    }
+  });
+
+  it("a kill after a checkpoint removed .shadow but not .wal.checkpoint: the file opens with every write", async () => {
+    const file = await seeded("applied");
+    const c = await openLadybug(file);
+    await c.withWrite((tx) => tx.run("MATCH (n:Node) WHERE n.ref_id IN ['n4', 'n5'] SET n.search_text = 'apple'"));
+    // The engine renames the WAL, adds the checkpoint's record to it and
+    // unlinks it: a second link keeps it as a kill before the unlink would.
+    linkSync(`${file}.wal`, join(dir, "applied.wal"));
+    await c.close();
+    renameSync(join(dir, "applied.wal"), `${file}.wal.checkpoint`);
+
+    const again = await openLadybug(file);
+    try {
+      assert.deepEqual(await found(again, "apple"), ["n1", "n2", "n3", "n4", "n5"]);
+      assert.deepEqual(await found(again, "pear"), ["n6"]);
+      await deletesAll(again);
+    } finally {
+      await again.close();
+    }
+    assert.deepEqual(readdirSync(join(file, "..")), ["graph.lbug"]);
+  });
+
+  it("the same kill of an older engine, whose file this one refuses: its finished log is moved aside", async () => {
+    // Made as the fixture above, on ladybug 0.21.2.
+    const fixture = (ext: string) => gunzipSync(readFileSync(new URL(`../fixtures/ladybug-storage-v47-applied.lbug${ext}.gz`, import.meta.url)));
+    const file = join(dir, "older-applied", "graph.lbug");
+    mkdirSync(join(dir, "older-applied"), { mode: 0o700 });
+    writeFileSync(file, fixture(""));
+    writeFileSync(`${file}.wal.checkpoint`, fixture(".wal.checkpoint"));
+    const c = await openLadybug(file);
+    try {
+      assert.equal((await c.query("MATCH (n:Node {node_type: 'T'}) RETURN count(n) AS c"))[0]!["c"], 31);
+      assert.deepEqual(await found(c, "apple"), ["n7"]);
+      assert.deepEqual(await found(c, "quince"), ["late"]);
+    } finally {
+      await c.close();
+    }
+    assert.deepEqual(readFileSync(appliedLogPath(file)), fixture(".wal.checkpoint"), "moved aside, not deleted");
+  });
+
+  it("a file an older build left broken and closed is rebuilt once; a healthy one is not", async () => {
+    const file = await seeded("once");
+    const c = await openLadybug(file);
+    await c.exclusive((w) => w("MATCH (m:Migration {migration_id: $id}) DELETE m", { id: FTS_REBUILT_MIGRATION }));
+    await c.close();
+    const warned: string[] = [];
+    const warn = console.warn;
+    console.warn = (m: string) => void warned.push(m);
+    try {
+      for (let i = 0; i < 2; i++) await (await openLadybug(file)).close();
+    } finally {
+      console.warn = warn;
+    }
+    assert.deepEqual(warned, ["[graph] building the full-text index again, once for this file"]);
+  });
+
   it("close() folds the WAL into the file, so a restart replays nothing", async () => {
     const file = join(dir, "clean", "graph.lbug");
     const c = await openLadybug(file);
@@ -197,6 +369,236 @@ describe("ladybug handle", { skip }, () => {
     const again = await openLadybug(file);
     await again.close();
     assert.equal(existsSync(backupPath(file, CORE_RENAME_MIGRATION)), false, "a file this build made needs no backup");
+  });
+
+  it("close() lets the reads in hand end before it rewrites the file, and refuses the ones after", async (t) => {
+    const c = await openLadybug(join(dir, "reads", "graph.lbug"));
+    await c.withWrite((tx) => tx.run("CREATE (:Node {ref_id: 'a', name: 'one'})"));
+    const [ro, other] = [await c.readOnly(), await c.readOnly()];
+    // The addon's statements running when the CHECKPOINT is asked: a read
+    // beside it can end the process (a segfault in the addon).
+    const { Connection } = await loadLadybug();
+    let running = 0;
+    const beside: number[] = [];
+    for (const m of ["query", "prepare", "execute"] as const) {
+      const real = Connection.prototype[m] as (...a: unknown[]) => Promise<unknown>;
+      t.mock.method(Connection.prototype, m, function (this: unknown, ...a: unknown[]) {
+        if (a[0] === "CHECKPOINT") beside.push(running);
+        running++;
+        return real.apply(this, a).finally(() => running--);
+      });
+    }
+    const name = "MATCH (n:Node {ref_id: $id}) RETURN n.name AS name";
+    const reads = [c.query("MATCH (n:Node {ref_id: 'a'}) RETURN n.name AS name"), c.query(name, { id: "a" }), ro.query(name, { id: "a" }), other.run(name, { id: "a" }).then((r) => r.rows)];
+    const closed = c.close();
+    assert.equal(c.close(), closed, "one close, however often it is asked");
+    assert.deepEqual(await Promise.all(reads), Array(4).fill([{ name: "one" }]), "the reads in hand are answered");
+    await closed;
+    assert.deepEqual(beside, [0], "one CHECKPOINT, no read beside it");
+    for (const late of [() => c.query("RETURN 1 AS n"), () => ro.query("RETURN 1 AS n"), () => other.run("RETURN 1 AS n"), () => c.withWrite((tx) => tx.run("RETURN 1 AS n"))]) await assert.rejects(late, /the graph is closing/);
+    await Promise.all([ro.close(), other.close()]);
+  });
+
+  /** The addon's statements as they run: how many CHECKPOINTs were asked, how
+   *  many statements ran beside one (each can end the process: a segfault in
+   *  the addon), and what the WAL held as each COMMIT ended. A read of
+   *  `SLOW` is in hand until `slow()` answers. */
+  const SLOW = "RETURN 'slow' AS n";
+  async function watchStatements(t: TestContext, file: string, slow: () => Promise<unknown> = async () => undefined) {
+    const { Connection } = await loadLadybug();
+    const seen = { checkpoints: 0, beside: 0, afterCommit: [] as number[], wal: () => statSync(`${file}.wal`, { throwIfNoEntry: false })?.size ?? 0 };
+    let running = 0;
+    let folding = false;
+    for (const m of ["query", "prepare", "execute"] as const) {
+      const real = Connection.prototype[m] as (...a: unknown[]) => Promise<unknown>;
+      t.mock.method(Connection.prototype, m, async function (this: unknown, ...a: unknown[]) {
+        const fold = a[0] === "CHECKPOINT";
+        if (fold) {
+          seen.checkpoints++;
+          seen.beside += running;
+          folding = true;
+        } else if (folding) seen.beside++;
+        running++;
+        try {
+          const out = await real.apply(this, a);
+          if (a[0] === "COMMIT") seen.afterCommit.push(seen.wal());
+          if (a[0] === SLOW) await slow();
+          return out;
+        } finally {
+          running--;
+          if (fold) folding = false;
+        }
+      });
+    }
+    return seen;
+  }
+  /** About 12 kB of WAL; a node with no name to speak of takes 6. */
+  const addNode = (g: LadybugHandle, id: string) => g.withWrite((tx) => tx.run("CREATE (:Node {ref_id: $id, name: $name})", { id, name: "n".repeat(6000) }));
+
+  it("a large WAL is folded in between two writes, never inside a COMMIT, and a read that runs on puts it off without holding up the others", async (t) => {
+    const file = join(dir, "fold", "graph.lbug");
+    const c = await openLadybug(file, { checkpointBytes: 10_000 });
+    let end!: () => void;
+    const seen = await watchStatements(t, file, () => new Promise<void>((r) => (end = r)));
+    // The engine's own checkpoint is due at every COMMIT now, were it on.
+    await c.exclusive((w) => w("CALL checkpoint_threshold=1"));
+    await c.exclusive(async () => undefined); // behind the checkpoint of what the open wrote
+    const opened = seen.checkpoints;
+    const slow = c.query(SLOW);
+    await addNode(c, "a");
+    assert.equal((await c.query("MATCH (n:Node {ref_id: 'a'}) RETURN count(n) AS c"))[0]!["c"], 1, "answered with the slow read still in hand");
+    await addNode(c, "b");
+    assert.ok(seen.afterCommit.length === 2 && seen.afterCommit.every((bytes) => bytes > 10_000), `a COMMIT folded the WAL beside a read: ${seen.afterCommit}`);
+    assert.equal(seen.checkpoints, opened, "put off while the slow read is in hand");
+    end();
+    assert.deepEqual(await slow, [{ n: "slow" }]);
+    await addNode(c, "c");
+    await c.exclusive(async () => undefined);
+    assert.deepEqual([seen.checkpoints, seen.beside, seen.wal() < 10_000], [opened + 1, 0, true], `the WAL holds ${seen.wal()} bytes`);
+    await c.close();
+  });
+
+  it("reads of every kind, and writes that read, all end beside a checkpoint after each write", async (t) => {
+    const file = join(dir, "busy", "graph.lbug");
+    const c = await openLadybug(file, { checkpointBytes: 1 });
+    const seen = await watchStatements(t, file);
+    const [ro, other] = [await c.readOnly(), await c.readOnly()];
+    const count = "MATCH (n:Node) WHERE n.ref_id STARTS WITH 'w' RETURN count(n) AS c";
+    const writes = Array.from({ length: 12 }, (_, i) =>
+      c.withWrite(async (tx) => {
+        const before = Number((await c.query(count))[0]!["c"]);
+        await tx.run("CREATE (:Node {ref_id: $id})", { id: `w${i}` });
+        return before;
+      }),
+    );
+    let writing = true;
+    const read = async (f: () => Promise<unknown>) => {
+      while (writing) await f();
+    };
+    const reads = [read(() => c.query(count)), read(() => c.query("MATCH (n:Node {ref_id: $id}) RETURN n.name AS name", { id: "w1" })), read(() => ro.query(count)), read(() => other.run(count))];
+    assert.deepEqual(await Promise.all(writes), Array.from({ length: 12 }, (_, i) => i), "each write read what the ones before it made");
+    writing = false;
+    await Promise.all(reads);
+    await c.exclusive(async () => undefined);
+    assert.ok(seen.checkpoints >= 12, `${seen.checkpoints} checkpoints`);
+    assert.equal(seen.beside, 0, "no statement ran beside one");
+    await Promise.all([ro.close(), other.close()]);
+    await c.close();
+  });
+
+  it("reads that overlap without end do not keep the checkpoint off for good", async (t) => {
+    const file = join(dir, "overlap", "graph.lbug");
+    const c = await openLadybug(file, { checkpointBytes: 10_000 });
+    const seen = await watchStatements(t, file, () => delay(300));
+    let stop = false;
+    const loop = async (after: number) => {
+      await delay(after);
+      while (!stop) await c.query(SLOW);
+    };
+    const loops = [loop(0), loop(150)];
+    for (let i = 0; seen.checkpoints === 0 && i < 300; i++) await addNode(c, `o${i}`);
+    stop = true;
+    await Promise.all(loops);
+    assert.deepEqual([seen.checkpoints, seen.beside], [1, 0]);
+    await c.close();
+  });
+
+  it("a checkpoint that fails fails no write, and is not asked again until the WAL has grown as much again", async (t) => {
+    const c = await openLadybug(join(dir, "failed", "graph.lbug"), { checkpointBytes: 10_000 });
+    const { Connection } = await loadLadybug();
+    const real = Connection.prototype.query as (...a: unknown[]) => Promise<unknown>;
+    let asked = 0;
+    t.mock.method(Connection.prototype, "query", function (this: unknown, ...a: unknown[]) {
+      return a[0] === "CHECKPOINT" && ++asked === 1 ? Promise.reject(new Error("no space left on device")) : real.apply(this, a);
+    });
+    const warned = t.mock.method(console, "warn", () => undefined);
+    await addNode(c, "a");
+    await c.withWrite((tx) => tx.run("CREATE (:Node {ref_id: 'small'})"));
+    await c.exclusive(async () => undefined);
+    assert.equal(asked, 1, "not again at the next write");
+    assert.deepEqual(warned.mock.calls.map((w) => w.arguments[0]), ["[graph] checkpoint failed: Error: no space left on device"]);
+    await addNode(c, "b");
+    await c.exclusive(async () => undefined);
+    assert.equal(asked, 2);
+    assert.equal((await c.query("MATCH (n:Node) WHERE n.ref_id IN ['a', 'small', 'b'] RETURN count(n) AS c"))[0]!["c"], 3);
+    await c.close();
+  });
+
+  it("a read asked as the connections close is refused, and the process lives", () => {
+    // In a process of its own: without the refusal the addon runs one of these
+    // reads on a connection that is gone, and the process ends on SIGSEGV. The
+    // moment is one microtask wide, so a read is asked at each one before it.
+    const child = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "-e",
+        `import { loadLadybug, openLadybug } from ${JSON.stringify(fileURLToPath(new URL("./db.js", import.meta.url)))};
+         const { Connection } = await loadLadybug();
+         const h = await openLadybug(${JSON.stringify(join(dir, "late", "graph.lbug"))});
+         const real = Connection.prototype.close;
+         const late = [];
+         Connection.prototype.close = async function () {
+           for (let i = 0; i < 10; i++) {
+             late.push(h.query("RETURN 1 AS n").then(() => "answered", (e) => e.message));
+             await null;
+           }
+           return real.call(this);
+         };
+         await h.close();
+         console.log([...new Set(await Promise.all(late))].join("; "));`,
+      ],
+      { env: process.env, encoding: "utf-8" },
+    );
+    assert.deepEqual([child.signal, child.status, child.stdout.trim()], [null, 0, "the graph is closing"], child.stderr);
+  });
+
+  it("prepares a statement once on a connection and runs it again with each call's parameters: no call leaves one for the collector", async () => {
+    // A statement holds what its last run read until a GC finds it, and the
+    // engine keeps the memory: prepared per call, the graph grew on every read.
+    const lbug = await loadLadybug();
+    const proto = lbug.Connection.prototype;
+    const prepare = proto.prepare;
+    const prepared: string[] = [];
+    proto.prepare = function (this: InstanceType<typeof lbug.Connection>, statement: string) {
+      prepared.push(statement);
+      return prepare.call(this, statement);
+    };
+    const g = await openLadybug(join(dir, "prepared", "graph.lbug"));
+    try {
+      const times = (text: string) => prepared.filter((t) => t === text).length;
+      await g.withWrite((tx) => tx.run("UNWIND range(1, 5) AS i CREATE (:Node {ref_id: concat('p', string(i)), name: string(i)})"));
+      const read = "MATCH (n:Node) WHERE n.ref_id = $id RETURN n.name AS name";
+      for (let i = 0; i < 50; i++) assert.deepEqual(await g.query(read, { id: `p${(i % 5) + 1}` }), [{ name: String((i % 5) + 1) }]);
+      assert.equal(times(read), 1, "a read, once on the read connection");
+      const write = "MATCH (n:Node) WHERE n.ref_id = $id SET n.title = $title";
+      for (let i = 1; i <= 5; i++) await g.withWrite((tx) => tx.run(write, { id: `p${i}`, title: `t${i}` }));
+      assert.equal(times(write), 1, "a write, once on the write connection");
+      assert.deepEqual(await g.query("MATCH (n:Node) WHERE n.ref_id IN $ids RETURN n.title AS t ORDER BY t", { ids: ["p1", "p5"] }), [{ t: "t1" }, { t: "t5" }]);
+
+      // One naming a column the file lacks runs once the column is there, and
+      // the others are still right: after a schema change Ladybug prepares them again itself.
+      const later = "MATCH (n:Node) WHERE n.ref_id = $id RETURN n.prepared_later AS v";
+      await assert.rejects(g.query(later, { id: "p1" }), /prepared_later/);
+      await g.exclusive((w) => w("ALTER TABLE Node ADD IF NOT EXISTS `prepared_later` STRING DEFAULT 'there'"));
+      assert.deepEqual(await g.query(later, { id: "p1" }), [{ v: "there" }]);
+      assert.deepEqual(await g.query(read, { id: "p2" }), [{ name: "2" }]);
+
+      // One the engine cannot read is not kept: it is prepared again at the next call.
+      const unreadable = "MATCH (n:Node WHERE n.ref_id = $x RETURN n";
+      for (let i = 0; i < 2; i++) await assert.rejects(g.query(unreadable, { x: 1 }), /Parser exception/);
+      assert.equal(times(unreadable), 2);
+
+      // At most STATEMENTS_MAX are kept on a connection: past that the least recently run goes.
+      for (let i = 0; i < STATEMENTS_MAX; i++) await g.query(`MATCH (n:Node) WHERE n.ref_id = $id RETURN ${i} AS k`, { id: "p1" });
+      assert.deepEqual(await g.query(read, { id: "p3" }), [{ name: "3" }]);
+      assert.equal(times(read), 2, "let go, then prepared again");
+    } finally {
+      proto.prepare = prepare;
+      await g.close();
+    }
   });
 
   it("close() frees the native database: a GC during the next open of the file leaves that open's WAL alone", async () => {
@@ -323,7 +725,7 @@ describe("a file written with the old core column names (plans/graph-memory-plan
       assert.equal((await h.query("MATCH (n:Node) WHERE n.namespace IS NOT NULL AND n.node_type = 'Schema' RETURN count(n) AS c"))[0]!["c"], 0, "seeded rows too");
       assert.equal((await h.query("MATCH (n:Node) WHERE n.node_type <> 'Schema' AND (n.namespace IS NULL OR n.namespace = 'default') RETURN count(n) AS c"))[0]!["c"], 0);
       assert.ok(!String(checkSchema["a"]).includes("created_by") && (await columnsOf(h, "Node")).has("created_by"), "created_by is a core column");
-      for (const c of ["namespace", "created_by", "updated_at", "deleted_at"]) assert.ok(versionOf.has(c), `VERSION_OF.${c}`);
+      for (const c of ["namespace", "created_by", "updated_at", "deleted_at", "deleted_from", "deleted_until"]) assert.ok(versionOf.has(c), `VERSION_OF.${c}`);
       const moved = (await h.query("MATCH ()-[r:VERSION_OF {ref_id: $id}]->() RETURN r.namespace AS ns, r.updated_at AS at", { id: ref["edge"] }))[0]!;
       assert.deepEqual([moved["ns"], moved["at"]], ["private", 1_790_000_000_000], "an edge takes its source's namespace");
       assert.equal((await h.query("MATCH (m:Migration {migration_id: $id}) RETURN count(m) AS c", { id: NAMESPACES_MIGRATION }))[0]!["c"], 1);
@@ -380,6 +782,37 @@ describe("a file written with the old core column names (plans/graph-memory-plan
       assert.deepEqual((await b.schemas.edgeSchema("MENTORS", "Person", "Concept"))!.rule, { cardinality: "one" });
     } finally {
       await b.close();
+    }
+  });
+});
+
+describe("a file an older strut opened after a newer one (a rollback)", { skip }, () => {
+  it("an edge type made there is written to again: its table gets the columns it lacks at the next open", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "strut-lbug-rollback-"));
+    const open = () => openGraphBackend({ kind: "ladybug", path: join(dir, "graph.lbug"), namespace: "private" }, { embeddings: false, skipBoot: true });
+    const cols = async (b: Awaited<ReturnType<typeof open>>) => new Set((await b.query("CALL table_info('MADE_THERE') RETURN name")).map((r) => String(r["name"])));
+    try {
+      const older = await open();
+      // As that build makes one, on a file this one had already opened.
+      const had = Object.entries(EDGE_COLUMNS).filter(([k]) => !k.startsWith("deleted_") || k === "deleted_at");
+      await older.query(`CREATE REL TABLE MADE_THERE(FROM Node TO Node, ${had.map(([k, t]) => `\`${k}\` ${t}`).join(", ")})`);
+      await older.schemas.createEdgeSchema("Person", "MADE_THERE", "Person");
+      assert.ok(!(await cols(older)).has("deleted_from"));
+      await older.close();
+
+      const b = await open();
+      try {
+        for (const c of ["deleted_from", "deleted_until"]) assert.ok((await cols(b)).has(c), c);
+        const [a, c] = (await b.nodes.writeMany(["Ann", "Cal"].map((name) => ({ type: "Person", data: { name } })))).map((n) => n.ref_id);
+        const edge = { edge: "MADE_THERE", source_ref_id: a!, target_ref_id: c! };
+        const { ref_id } = await b.edges.write(edge);
+        await b.edges.delete(ref_id);
+        assert.equal((await b.edges.write(edge)).ref_id, ref_id, "and brought back");
+      } finally {
+        await b.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

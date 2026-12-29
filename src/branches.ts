@@ -12,7 +12,9 @@
  *     nothing (`from: "empty"`). A copy is the page's attributes and docs
  *     with no source stamp (`unique_source_id`): nothing reads it as a
  *     seeded or a package's page. Its identity is its key in the branch's
- *     namespace, the same key as the page it was copied from.
+ *     namespace, the same key as the page it was copied from. Main may be
+ *     written meanwhile: the record keeps the commit that holds the pages as
+ *     copied (`fork`), and a merge reads both sides' changes from it.
  *   - A RUN on a branch (`RunOptions.branch`, the launch's `branch`) reads and
  *     writes Concepts there and nowhere else; the rest of the graph is live
  *     (`bindBranch`, src/graph/branch.ts). A run it starts is on it too, and
@@ -22,8 +24,16 @@
  *     it is in flight. A run that waits on a dropped branch fails when woken.
  *     Its git branch is kept, out of the name's way (`kept`).
  *
+ * A branch may also hold PARAMS (specs/EVAL_SPEC.md §4): overrides of
+ * workflows' `params`, keyed by workflow name, set when it is made and fixed
+ * from then on. Every run on it gets them as its `paramOverrides`, under its
+ * own (`overridesOn`): a branch whose only difference is the builder's model
+ * is a candidate model. They narrow what a workflow may do, never widen it
+ * (the door that makes one checks, createStrut's `POST /branches`).
+ *
  * The record of which branches exist is a file per branch,
- * `<dataDir>/branches/<name>.json`: name, namespace, when, who, from what.
+ * `<dataDir>/branches/<name>.json`: name, namespace, when, who, from what,
+ * its params.
  * Claims are shared (ruling 4) and follow a page onto a branch by name
  * (item d): a work on a branch is judged by main's claims on the branch's
  * page of that name, its evidence carries the branch, and a Concept's
@@ -62,6 +72,25 @@ export interface ConceptBranch {
   /** What the copy wrote: pages and `PARENT_OF` links. */
   pages: number;
   links: number;
+  /** The commit its git branch started with, its pages as copied (src/history.ts
+   *  `branched`): what a merge reads the branch's changes, and main's, from.
+   *  Null when the history did not record it (it was off, or failed): never
+   *  merged. Absent on a branch made before it was kept. */
+  fork?: string | null;
+  /** Overrides of workflows' `params`, by workflow name, for every run on it. */
+  params?: BranchParams;
+}
+
+/** A branch's params: by workflow name, each a set of that workflow's `params` knobs. */
+export type BranchParams = Record<string, Record<string, unknown>>;
+
+/** A run's `paramOverrides` on a branch: the branch's params under the run's
+ *  own, workflow by workflow and knob by knob, the run's winning. */
+export function overridesOn(branch: BranchParams | undefined, run: BranchParams | undefined): BranchParams | undefined {
+  if (!branch || !Object.keys(branch).length) return run;
+  const out: BranchParams = {};
+  for (const wf of new Set([...Object.keys(branch), ...Object.keys(run ?? {})])) out[wf] = { ...branch[wf], ...run?.[wf] };
+  return out;
 }
 
 /** `ctx.services.branches`, which `createStrut` sets on a graph workspace. */
@@ -71,7 +100,10 @@ export interface BranchesCapability {
   load(): Promise<void>;
   list(): Promise<ConceptBranch[]>;
   get(name: string): Promise<ConceptBranch | null>;
-  create(input: { name: string; from?: "main" | "empty"; by?: string }): Promise<ConceptBranch>;
+  create(input: { name: string; from?: "main" | "empty"; by?: string; params?: BranchParams }): Promise<ConceptBranch>;
+  /** The pages it holds whose text is not main's (changed or added), by name:
+   *  what a run on it reads that a run on main does not. */
+  changes(name: string): Promise<Array<{ name: string; docs: string }>>;
   /** The pages it removed, and where its git branch is kept (`refs/dropped/<name>/<time>`) when the history keeps one. */
   drop(name: string): Promise<BranchDrop>;
   /** What the branch changed since its fork, onto main (item e,
@@ -146,6 +178,21 @@ export function createBranches(deps: BranchesDeps): BranchesCapability {
     return count;
   };
 
+  /** When a node or an edge was made, and when it was gone, as this graph
+   *  stores the writers' stamps (src/graph/cut.ts). */
+  const stamps = [graph.kind === "neo4j" ? "date_added_to_graph" : "created_at", "deleted_from", "deleted_until"];
+  const stampsOf = (x: string) => `[${stamps.map((s) => `${x}.${s}`).join(", ")}] AS at`;
+  /** Each copy dated as what it copies, not now: a run that replays a past
+   *  job reads a branch's pages as main's were then (src/graph/cut.ts). */
+  const dated = async (match: string, x: string, rows: Array<Record<string, unknown> & { at: unknown }>) => {
+    const at = (i: number) => (graph.kind === "neo4j" ? `toInteger(row.at${i})` : `CAST(row.at${i} AS INT64)`);
+    // One statement per stamp: most have only the first.
+    for (const [i, stamp] of stamps.entries()) {
+      const known = rows.flatMap(({ at: was, ...row }) => (Array.isArray(was) && typeof was[i] === "number" ? [{ ...row, [`at${i}`]: was[i] as number }] : []));
+      if (known.length) await graph.tx((tx) => tx.run(`UNWIND $rows AS row MATCH ${match} SET ${x}.${stamp} = ${at(i)}`, { rows: known }));
+    }
+  };
+
   /** The live tree, copied into `ns`. */
   const copy = async (ns: string): Promise<{ pages: number; links: number }> => {
     const schema = await graph.schemas.schema(CONCEPT);
@@ -153,40 +200,47 @@ export function createBranches(deps: BranchesDeps): BranchesCapability {
     const d = graph.dialect;
     // Every attribute of the page but its source stamp: a copy is nobody's seed or package.
     const fields = [...new Set(["ref_id", "name", ...Object.keys(schema.attributes)])].filter((f) => f !== "unique_source_id");
-    const rows = await graph.query(`MATCH ${d.node("c", CONCEPT, { namespace: "$ns" })} WHERE ${d.live("c")} RETURN ${d.project("c", fields)} AS p`, { ns: graph.namespace });
+    const rows = await graph.query(`MATCH ${d.node("c", CONCEPT, { namespace: "$ns" })} WHERE ${d.live("c")} RETURN ${d.project("c", fields)} AS p, ${stampsOf("c")}`, { ns: graph.namespace });
     const pages = rows
-      .map((r) => r["p"] as Record<string, unknown>)
-      .filter((p) => typeof p["name"] === "string" && p["name"])
-      .map((p) => {
+      .map((r) => ({ p: r["p"] as Record<string, unknown>, at: r["at"] }))
+      .filter(({ p }) => typeof p["name"] === "string" && p["name"])
+      .map(({ p, at }) => {
         const data: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(p)) if (k !== "ref_id" && v !== null && v !== undefined) data[k] = v;
-        return { from: String(p["ref_id"]), data };
+        return { from: String(p["ref_id"]), data, at };
       });
     const to = new Map<string, string>();
     for (let i = 0; i < pages.length; i += CHUNK) {
       const chunk = pages.slice(i, i + CHUNK);
       const out = await graph.nodes.writeMany(chunk.map((p) => ({ type: CONCEPT, data: p.data })), "upsert", { namespace: ns, embed: "later" });
       chunk.forEach((p, k) => to.set(p.from, out[k]!.ref_id));
+      await dated(d.node("n", CONCEPT, { ref_id: "row.ref" }), "n", chunk.map((p, k) => ({ ref: out[k]!.ref_id, at: p.at })));
     }
     const ups = await graph.query(
       `MATCH ${d.node("p", CONCEPT, { namespace: "$ns" })}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT, { namespace: "$ns" })}
-       WHERE ${d.edgeLive("r")} AND ${d.live("p")} AND ${d.live("c")} RETURN p.ref_id AS p, c.ref_id AS c`,
+       WHERE ${d.edgeLive("r")} AND ${d.live("p")} AND ${d.live("c")} RETURN p.ref_id AS p, c.ref_id AS c, ${stampsOf("r")}`,
       { ns: graph.namespace },
     );
     const links = ups
-      .map((r) => ({ source_ref_id: to.get(String(r["p"])), target_ref_id: to.get(String(r["c"])) }))
-      .filter((l): l is { source_ref_id: string; target_ref_id: string } => !!l.source_ref_id && !!l.target_ref_id);
+      .map((r) => ({ from: to.get(String(r["p"])), to: to.get(String(r["c"])), at: r["at"] }))
+      .filter((l): l is { from: string; to: string; at: unknown } => !!l.from && !!l.to);
     for (let i = 0; i < links.length; i += CHUNK) {
-      await graph.edges.writeMany(links.slice(i, i + CHUNK).map((l) => ({ edge: PARENT_OF, ...l })));
+      const chunk = links.slice(i, i + CHUNK);
+      await graph.edges.writeMany(chunk.map((l) => ({ edge: PARENT_OF, source_ref_id: l.from, target_ref_id: l.to })));
+      await dated(`${d.node("p", CONCEPT, { ref_id: "row.from" })}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT, { ref_id: "row.to" })}`, "r", chunk);
     }
     return { pages: pages.length, links: links.length };
   };
 
-  /** Whether the graph holds a branch: set before a create writes a page,
-   *  read again from the records once a drop or a failed create is done. */
-  const mark = async (held?: boolean) => {
-    if (graph.branches) graph.branches.held = held ?? (await cap.list()).length > 0;
-  };
+  /** Creates in progress: a branch's pages are there before its record is. */
+  let making = 0;
+  /** Whether the graph holds a branch: read again before a create writes a
+   *  page, and once a create or a drop is done. One at a time: an older read
+   *  never lands over a newer one. */
+  const mark = () =>
+    withLock("branches-held", async () => {
+      if (graph.branches) graph.branches.held = making > 0 || (await cap.list()).length > 0;
+    });
 
   /** Drop, inside the branch's lock. */
   const dropLocked = async (name: string): Promise<BranchDrop> => {
@@ -224,7 +278,7 @@ export function createBranches(deps: BranchesDeps): BranchesCapability {
 
     get: read,
 
-    async create({ name, from = "main", by }) {
+    async create({ name, from = "main", by, params }) {
       const problem = name === RESERVED ? `"${RESERVED}" is the history's own branch: name the Concept branch otherwise` : branchNameProblem(name);
       if (problem) throw new BranchError(400, problem);
       if (from !== "main" && from !== "empty") throw new BranchError(400, `from is "main" (a copy of the live tree) or "empty"`);
@@ -235,36 +289,53 @@ export function createBranches(deps: BranchesDeps): BranchesCapability {
         await graph.reader.registerNamespace(namespace);
         // What a create cut off before its record left behind.
         await purge(namespace);
-        await mark(true);
-        let made: { pages: number; links: number };
+        making++;
         try {
-          made = from === "main" ? await copy(namespace) : { pages: 0, links: 0 };
+          await mark();
+          const made = from === "main" ? await copy(namespace) : { pages: 0, links: 0 };
+          // Its git branch, from main's commit now (item c): before the record,
+          // so no run is on the branch until its git branch is there, and the
+          // fork holds the pages as copied, whatever main did since.
+          const fork = await deps.history?.branched(name, { cause: `branch ${name} from ${from}`, ...(by ? { actor: by } : {}) }).catch((err: unknown) => {
+            console.warn(`[branches] ${name}: the history did not record it: ${err instanceof Error ? err.message : String(err)}`);
+            return undefined;
+          });
+          const branch: ConceptBranch = {
+            name,
+            namespace,
+            createdAt: (deps.now?.() ?? new Date()).toISOString(),
+            ...(by ? { createdBy: by } : {}),
+            from,
+            ...made,
+            fork: fork ?? null,
+            ...(params && Object.keys(params).length ? { params } : {}),
+          };
+          await mkdir(dir, { recursive: true });
+          await writeFile(`${fileOf(name)}.tmp`, JSON.stringify(branch, null, 2) + "\n", "utf-8");
+          await rename(`${fileOf(name)}.tmp`, fileOf(name));
+          return branch;
         } catch (err) {
           await purge(namespace).catch(() => {});
-          await mark().catch(() => {});
           throw err;
+        } finally {
+          making--;
+          await mark();
         }
-        const branch: ConceptBranch = {
-          name,
-          namespace,
-          createdAt: (deps.now?.() ?? new Date()).toISOString(),
-          ...(by ? { createdBy: by } : {}),
-          from,
-          ...made,
-        };
-        // Its git branch, from main's commit now (item c): before the record,
-        // so no run is on the branch until its git branch is there.
-        await deps.history?.branched(name, { cause: `branch ${name} from ${from}`, ...(by ? { actor: by } : {}) }).catch((err: unknown) => {
-          console.warn(`[branches] ${name}: the history did not record it: ${err instanceof Error ? err.message : String(err)}`);
-        });
-        await mkdir(dir, { recursive: true });
-        await writeFile(`${fileOf(name)}.tmp`, JSON.stringify(branch, null, 2) + "\n", "utf-8");
-        await rename(`${fileOf(name)}.tmp`, fileOf(name));
-        return branch;
       });
     },
 
     drop: (name) => withLock(`branch:${name}`, () => dropLocked(name)),
+    async changes(name) {
+      const branch = await read(name);
+      if (!branch) throw new BranchError(404, `no branch "${name}"`);
+      const d = graph.dialect;
+      const pagesOf = async (ns: string) => {
+        const rows = await graph.query(`MATCH ${d.node("c", CONCEPT, { namespace: "$ns" })} WHERE ${d.live("c")} RETURN c.name AS name, c.docs AS docs`, { ns });
+        return new Map(rows.filter((r) => typeof r["name"] === "string" && r["name"]).map((r) => [String(r["name"]), typeof r["docs"] === "string" ? r["docs"] : ""]));
+      };
+      const [mine, main] = await Promise.all([pagesOf(branch.namespace), pagesOf(graph.namespace)]);
+      return [...mine].filter(([page, docs]) => main.get(page) !== docs).map(([page, docs]) => ({ name: page, docs }));
+    },
 
     async merge(name, o = {}) {
       return withLock(`branch:${name}`, async () => {

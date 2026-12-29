@@ -6,6 +6,7 @@
 
 import { parseWalkthrough, type WalkthroughFrame } from "@strut/kit/folds";
 import { appLink, servedFile } from "./artifacts";
+import { inFlight } from "./chat";
 import type { JobHold, JobView, LastVerify, LedgerClaim, TokenUsage } from "./types";
 
 export type Tone = "running" | "ok" | "attention" | "failed" | "muted" | "merged";
@@ -40,7 +41,23 @@ export function jobLook(status: string | undefined, ask?: unknown): Look {
 /** Whether the Stop action shows on a job card: the run is in flight, its
  *  workflow is known (for `run/cancel`), and the thread is not read-only. */
 export function canStopJob(status: string | undefined, workflow: string | undefined, readOnly: boolean): boolean {
-  return !readOnly && !!workflow && (status === "running" || status === "paused" || status === "pending" || status === "cancelling");
+  return !readOnly && !!workflow && inFlight(status);
+}
+
+/** Whether a card follows its job live (`job/updates`' long-poll, `job/get`
+ *  every few seconds): only once its run is read and still going. A card
+ *  whose run is not read yet shows as running but waits: a long thread
+ *  mounts one card per turn, and each following at once held a connection
+ *  for 25 s, so the page's other reads (another chat) queued until they
+ *  timed out. */
+export function followsLive(run: { status?: string } | undefined): boolean {
+  return run !== undefined && inFlight(run.status);
+}
+
+/** Whether a job currently holds a live turn or workdir lock (`job/get`). */
+export function isJobRunning(view: Pick<JobView, "busy" | "runs"> | null | undefined): boolean {
+  if (!view) return false;
+  return Boolean(view.busy) || !!view.runs?.some((r) => inFlight(r.status));
 }
 
 /**

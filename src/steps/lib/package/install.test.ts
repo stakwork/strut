@@ -16,7 +16,7 @@ import type { z } from "zod";
 import { createStrut, type Strut } from "../../../createStrut.js";
 import type { RunEvent, StepContext } from "../../../core.js";
 import { MemoryRunStore } from "../../../store.js";
-import { WorkspaceManager } from "../../../workspace.js";
+import { WorkspaceManager, type WorkflowMetadata } from "../../../workspace.js";
 import { buildRegistryTools } from "../../core/agent.js";
 import type { Proposal } from "../../../proposals.js";
 import type { IndexInfo } from "../../../packages/index.js";
@@ -170,7 +170,10 @@ describe("package/install — an agent asks, a person accepts", () => {
     assert.deepEqual(result.missing.secrets, ["LINEAR_API_KEY"]);
     const installed = (await (await strut.app.request("/packages", { headers: auth })).json()) as { packages: Array<{ package: string; version?: string; door?: string }> };
     assert.deepEqual(installed.packages.map((p) => [p.package, p.version, p.door]), [["acme/linear", "1.4.0", "install"]]);
-    assert.equal((await strut.app.request("/workflows/acme%2Flinear%2Fsync", { headers: auth })).status, 200);
+    const sync = await strut.app.request("/workflows/acme%2Flinear%2Fsync", { headers: auth });
+    assert.equal(sync.status, 200);
+    const [v1] = Object.values(((await sync.json()) as WorkflowMetadata).versions);
+    assert.deepEqual([v1?.source, v1?.job, v1?.runId], ["install", "j1", "r1"], "the job and the run that proposed it");
     // The record is spent: the door opens to it no more.
     await assert.rejects(door().install("acme/linear", { proposal: id }), /package_install_needs_person: .*is applied/);
     // The session is told on its next turn, as for any proposal.

@@ -27,6 +27,10 @@ export interface GraphNode {
   properties: Record<string, unknown>;
   /** `{ EDGE_TYPE: count }`. */
   edges: Record<string, number>;
+  /** On a Concept whose text comes from git (strut's own or a package's). */
+  seeded?: boolean;
+  /** The repository that Concept comes from (`host/owner/name`), when known. */
+  seededRepo?: string;
 }
 
 export interface GraphNeighbor {
@@ -37,6 +41,8 @@ export interface GraphNeighbor {
   /** forward: the asked node → this one. */
   direction: "forward" | "reverse";
   edges: Record<string, number>;
+  seeded?: boolean;
+  seededRepo?: string;
 }
 
 /** What graph-edges answers: the edges, the nodes above along the lineage edge, and whether the edges were cut. */
@@ -53,6 +59,8 @@ export interface GraphHit {
   description?: string;
   edges?: Record<string, number>;
   file?: string;
+  seeded?: boolean;
+  seededRepo?: string;
 }
 
 /** A graph step answers a problem as a string (no graph wired, a bad

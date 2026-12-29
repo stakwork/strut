@@ -3,6 +3,7 @@ import type { CardField } from "../../../core.js";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { PACKAGE_NAME } from "../../../packages/format.js";
+import { publishedFrom } from "../../../workspace.js";
 import { followRef } from "./_shared.js";
 
 /**
@@ -65,11 +66,13 @@ export default defineStep({
     return { title: `Follow ${pkg} from ${cfg.from}`, summary: `Every release ${cfg.from} gets of it installs here by itself.`, fields, actions };
   },
   // What the person reads once it applied.
-  outcome(out: { package?: string; from?: string; status?: string; version?: string; error?: string; waiting?: { secrets: string[] }; held?: Array<{ package: string; by: string }> }) {
+  outcome(out: { package?: string; from?: string; status?: string; version?: string; error?: string; waiting?: { secrets: string[] }; held?: Array<{ package: string; by: string; for?: string }> }) {
     const what = `${out?.package ?? "It"}${out?.from ? ` from ${out.from}` : ""}`;
     if (out?.status === "error") return `Following ${what}, but its first read failed: ${out.error ?? "unknown"}.`;
     if (out?.status === "waiting") return `Following ${what}: it waits for ${out.waiting?.secrets.join(", ") ?? "a secret"} to be set.`;
-    if (out?.status === "held") return `Following ${what}, but ${out.held?.map((h) => `${h.package} is held by ${h.by}`).join(", ") ?? "another subscription holds it"}.`;
+    const other = out?.held?.find((h) => h.for);
+    if (out?.status === "held" && other) return `Following ${what}, but ${other.for} needs a different ${other.package} than the one here, so this version isn't in yet.`;
+    if (out?.status === "held") return `Following ${what}, but ${out.held?.map((h) => `${h.package} is already here from somewhere else`).join(", ") ?? "another subscription holds it"}.`;
     return `Following ${what}${out?.version ? `: ${out.version} runs here` : ""}.`;
   },
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
@@ -82,6 +85,6 @@ export default defineStep({
     if (!followRef(cfg.from) && !cfg.package) throw new Error("package_follow_invalid: from a linked strut server, name the package (publisher/name) to follow");
     const door = ctx.services?.packages?.follow;
     if (!door) throw new Error("package/follow needs strut's package door (ctx.services.packages.follow); the standard strut server provides it.");
-    return door({ from: cfg.from, ...(cfg.package ? { package: cfg.package } : {}) }, { proposal: ctx.proposal.id, ...(ctx.actor ? { actor: ctx.actor } : {}) });
+    return door({ from: cfg.from, ...(cfg.package ? { package: cfg.package } : {}) }, { proposal: ctx.proposal.id, ...publishedFrom(ctx) });
   },
 });

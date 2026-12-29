@@ -21,6 +21,29 @@ export function conceptsReadBy(concepts: readonly RunConcept[] | undefined): Run
   return (concepts ?? []).filter((c) => c.uses.some(isRead));
 }
 
+/** What the working card says while a turn runs: the newest of the page it
+ *  read ("Reading Billing"), the job it started ("Started a job: Fix the
+ *  login bug") and what strut says it is doing (`doing`: its newest tool
+ *  call, "Searching the web", or "Writing the reply"); null before any, for
+ *  the card's own words. A job whose view has not loaded yet has no start
+ *  time: it has only just appeared, so it counts as the newest. */
+export function workingLine(turn: Pick<ConversationTurn, "concepts" | "jobs" | "doing">, jobsById?: ReadonlyMap<string, JobView>): string | null {
+  const lines: Array<{ text: string; at: number }> = [];
+  const page = conceptsReadBy(turn.concepts).at(-1);
+  if (page) lines.push({ text: `Reading ${page.name}`, at: Date.parse(page.at) });
+  if (turn.doing?.text) lines.push({ text: turn.doing.text, at: Date.parse(turn.doing.at) });
+  const started = turn.jobs.at(-1);
+  if (started) {
+    const view = jobsById?.get(started.job);
+    const at = view?.runs.find((r) => r.runId === started.runId)?.at;
+    lines.push({ text: view?.title ? `Started a job: ${view.title}` : "Started a job", at: at ? Date.parse(at) : Infinity });
+  }
+  // Newest wins; on a tie, the later in the list (the job, then `doing`).
+  let newest: (typeof lines)[number] | undefined;
+  for (const l of lines) if (!newest || !(l.at < newest.at)) newest = l;
+  return newest?.text ?? null;
+}
+
 /** One step of a job run's plan, and the Concepts read while it was under way. */
 export interface PlanStep {
   text: string;

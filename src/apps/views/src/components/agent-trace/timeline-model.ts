@@ -55,7 +55,7 @@ export type InspectorTarget =
       runId?: string;
       workflow?: string;
     }
-  | { kind: "concept"; refId: string; name: string; nodeType?: string; peer?: string; injected?: boolean; listed?: number }
+  | { kind: "concept"; refId: string; name: string; nodeType?: string; peer?: string; injected?: boolean; listed?: number; seeded?: boolean; seededRepo?: string }
   | { kind: "walk"; rootRefId: string; nodes: AccessedNode[] }
   | { kind: "deliverable"; artifact: TraceDeliverable; jobTitle?: string }
   | { kind: "claim"; claim: TraceClaim; jobTitle?: string };
@@ -65,6 +65,8 @@ export interface InjectedConcept {
   name: string;
   peer?: string;
   listed?: number;
+  seeded?: boolean;
+  seededRepo?: string;
   step?: TraceHarnessStep;
 }
 
@@ -137,6 +139,29 @@ export function hasRecentWorkText(step: Pick<TraceHarnessStep, "output">): boole
   }
   return false;
 }
+
+/** A step that puts Concepts in the turn's own prompt, those the session has not. */
+const isTurnSection = (step: Pick<TraceHarnessStep, "stepType">) => step.stepType === "context/memory" || step.stepType === "context/pages";
+
+/** A step that hands the agent Concepts. */
+const isConceptStep = (step: Pick<TraceHarnessStep, "stepType">) => step.stepType === "context/concept" || isTurnSection(step);
+
+/** Whether this turn carried what the step rendered: `context/concept` goes in
+ *  the system prompt, which a continued session keeps from its first turn;
+ *  `context/memory` and `context/pages` in the turn's own, "" while the session already has it. */
+const injectsConcept = (step: Pick<TraceHarnessStep, "stepType" | "output">, keptSystem: boolean) =>
+  isTurnSection(step) ? hasRecentWorkText(step) : !keptSystem;
+
+/** The Concepts whose text a `context/memory` or `context/pages` step put in this
+ *  turn's prompt (its `sent`): the root on a turn that got it, a picked one.
+ *  It opened others too, which the session already has. Undefined when the
+ *  output does not say (a preview cut short). */
+const sentConcepts = (step: Pick<TraceHarnessStep, "stepType" | "output">): string[] | undefined =>
+  isTurnSection(step) && isRecord(step.output) && Array.isArray(step.output.sent) ? step.output.sent.filter((r): r is string => typeof r === "string") : undefined;
+
+/** One of those that put only picked lines in the prompt, no
+ *  Concept's text: a step of the run like any other. */
+const onlyLines = (step: Pick<TraceHarnessStep, "stepType" | "output">) => sentConcepts(step)?.length === 0 && hasRecentWorkText(step);
 
 /**
  * Pure structural / control-flow / data-plumbing step types that fold into a
@@ -222,6 +247,8 @@ export function groupHarnessSteps(steps: readonly TraceHarnessStep[], runId: str
  * Extract Session Setup / Turn Setup / Job Setup from a folded `AgentTraceModel`:
  * - `context/concept` steps → injected root Concepts (with `listed` TOC count),
  *   omitted on Turn 2+ when the session kept Turn 1's saved system prompt (`keptSystem`)
+ * - `context/memory` and `context/pages` steps → the Concepts whose text they put in the prompt (`sent`);
+ *   one that put only picked lines there stays among the other steps
  * - `context/recent` step → `recentWork` ONLY when it produced non-empty `text`
  * - First root agent session's `system` → `systemPrompt` (omitted when `keptSystem`)
  * Remaining workflow steps are returned chronologically in `otherHarnessSteps`.
@@ -241,13 +268,18 @@ export function extractRunSetup(model: AgentTraceModel): { setup: RunSetup; othe
   };
 
   for (const step of model.harnessSteps ?? []) {
-    if (step.stepType === "context/concept") {
-      if (keptSystem) continue;
+    if (isConceptStep(step)) {
+      if (!injectsConcept(step, keptSystem)) continue;
+      if (onlyLines(step)) {
+        otherHarnessSteps.push(step);
+        continue;
+      }
       trackTime(step);
       const out = isRecord(step.output) ? step.output : undefined;
       const inp = isRecord(step.input) ? step.input : undefined;
       const listed = typeof out?.listed === "number" ? out.listed : undefined;
-      const nodes = step.nodes?.length ? step.nodes : [];
+      const sent = sentConcepts(step);
+      const nodes = (step.nodes ?? []).filter((n) => !sent || sent.includes(n.ref_id));
       if (nodes.length > 0) {
         for (const n of nodes) {
           const key = n.ref_id || n.name || "";
@@ -258,6 +290,8 @@ export function extractRunSetup(model: AgentTraceModel): { setup: RunSetup; othe
             name: n.name || n.ref_id,
             ...(n.peer ? { peer: n.peer } : {}),
             ...(listed !== undefined ? { listed } : {}),
+            ...(n.seeded ? { seeded: true } : {}),
+            ...(n.seededRepo ? { seededRepo: n.seededRepo } : {}),
             step,
           });
         }
@@ -571,8 +605,8 @@ export function findFirstErrorSpan(model: AgentTraceModel, runId: string): { id:
 export function modelHasConcepts(model: AgentTraceModel): boolean {
   const keptSystem = model.agents.length > 0 && model.agents.every((a) => a.session.keptSystem === true);
   for (const step of model.harnessSteps ?? []) {
-    if (step.stepType === "context/concept") {
-      if (!keptSystem) return true;
+    if (isConceptStep(step)) {
+      if (injectsConcept(step, keptSystem)) return true;
       continue;
     }
     if (step.nodes?.some((n) => n.node_type === "Concept")) return true;
@@ -613,7 +647,7 @@ export function findActiveReplaySpan(
   };
 
   for (const step of model.harnessSteps ?? []) {
-    if (step.stepType === "context/concept") continue;
+    if (isConceptStep(step) && !onlyLines(step)) continue;
     if (step.stepType === "context/recent" && step.status !== "error" && !step.error && !hasRecentWorkText(step)) continue;
     if (step.startedAt !== null) {
       consider({ id: `${runId}:harness:${step.path}`, at: step.startedAt });

@@ -184,6 +184,23 @@ describe("following a package another strut keeps", () => {
     assert.equal((await propose(desk, "cy", "package/commit", { package: "acme/tool", message: "Theirs" })).approver, "admin");
   });
 
+  it("the first install of what a job asked to follow is that job's; a release that comes by itself is no job's", async () => {
+    await commitOnBox("A tool");
+    const followed = await acceptAsAdmin(desk, await propose(desk, "bo", "package/follow", { from: "box", package: "acme/tool" }));
+    assert.equal(followed.status, "applied", JSON.stringify(followed.result));
+    const madeBy = async () => {
+      const meta = (await desk.workspace.getWorkflowMetadata("acme/tool/sync"))!;
+      const { actor, job, runId } = meta.versions[meta.active]!;
+      return [actor, job, runId];
+    };
+    assert.deepEqual(await madeBy(), ["bo", "j1", "r1"]);
+    await boxWs.publishWorkflow("acme/tool/sync", "v2", FLOW("acme/tool/sync", "Sync it all"));
+    await commitOnBox("All");
+    assert.equal((await desk.app.request(`/packages/subscriptions/${(followed.result?.output as { subscription: string }).subscription}/sync`, { method: "POST", headers: auth })).status, 200);
+    assert.equal(await said(desk, "acme/tool/sync"), "Sync it all");
+    assert.deepEqual(await madeBy(), ["bo", undefined, undefined]);
+  });
+
   it("a follower on Released moves to Latest before its first edit, and an item that changed in the move is read again", async () => {
     const first = await commitOnBox("A tool");
     assert.equal((await box.app.request("/packages/channels/stable", json({ package: "acme/tool", digest: first.digest }, "PUT"))).status, 200);

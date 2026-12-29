@@ -118,7 +118,9 @@ test("the starter templates' journeys (journeys/home.yaml, `open: .`) pass on a 
     assert.equal(out.recorded, false, "plain files keep no claims");
     assert.deepEqual([out.passed, out.failed], [1, 0], dump(out));
     const [line] = out.apps[0]!.journeys;
-    assert.deepEqual([line!.journey, line!.status, line!.verdict], ["home", "supported", "Every step held."], name);
+    assert.deepEqual([line!.journey, line!.status], ["home", "supported"], name);
+    // A template whose page calls the server says so after it (`calls`): the game's does.
+    assert.match(line!.verdict ?? "", /^Every step held\.( The page made .+\.)?$/, name);
     assert.ok(line!.claim, name);
     const frames = await framesOf(line!.walkthrough);
     assert.ok(frames.length >= 2, `${name}: ${frames.length} frames`);

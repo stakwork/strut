@@ -2,7 +2,8 @@ import { z } from "zod";
 import { accessedNodesOf, defineStep, type StepContext, withAccessedNodes } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { nodeTitle } from "../../../graph/title.js";
-import { graphCtx, errText, deriveNodeName, edgeCountMap, deletedOut, type GraphBackend } from "./_shared.js";
+import { graphCtx, errText, deriveNodeName, edgeCountMap, deletedOut, seededMapFor, type GraphBackend } from "./_shared.js";
+import { strutRepository } from "../../../packages/origin.js";
 import { stepFailed } from "../../../public-call.js";
 import { boundsOf } from "../../../graph/scope.js";
 import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "../../../graph/claims.js";
@@ -104,10 +105,10 @@ export default defineStep({
  *  else's read pays nothing for it (a verify reads it then, if it needs it).
  *  Read past the caller's list (hashes only, and the caller was just allowed
  *  the node). Best effort: no version, no observation. */
-async function conceptVersion(b: GraphBackend, raw: { ref_id: string; node_type?: string }, tree: boolean): Promise<{ version?: string; treeVersion?: string }> {
+export async function conceptVersion(b: GraphBackend, raw: { ref_id: string; node_type?: string }, tree: boolean): Promise<{ version?: string; treeVersion?: string }> {
   if (raw.node_type !== "Concept") return {};
   try {
-    const g = { query: boundsOf(b)?.query ?? b.query.bind(b), dialect: b.dialect };
+    const g = { query: boundsOf(b)?.whole ?? b.query.bind(b), dialect: b.dialect };
     const [version, treeVersion] = await Promise.all([readConceptVersion(g, raw.ref_id), tree ? readConceptTreeVersion(g, raw.ref_id) : null]);
     return { ...(version ? { version } : {}), ...(treeVersion ? { treeVersion } : {}) };
   } catch {
@@ -122,7 +123,7 @@ const edgeName = (type: string) => type.trim().toUpperCase().replace(/ /g, "_");
 /** One hop along the edge `children` names, from a graph or from the files:
  *  the nodes on the other side, sorted by name, at most `cap`; `more` when
  *  there were more. */
-type Hop = (ref_id: string, direction: "forward" | "reverse", cap: number) => Promise<{ nodes: Array<{ ref_id: string; name: string }>; more: boolean }>;
+type Hop<N = { ref_id: string; name: string }> = (ref_id: string, direction: "forward" | "reverse", cap: number) => Promise<{ nodes: N[]; more: boolean }>;
 
 /** Each listed child with the names of its own children: the second level
  *  of the table of contents. */
@@ -161,7 +162,14 @@ async function pathsTo(ref_id: string, hop: Hop): Promise<string[][]> {
   );
 }
 
-const cutDescription = (d: string) => (d.length > CHILD_DESCRIPTION_MAX ? `${d.slice(0, CHILD_DESCRIPTION_MAX)}…` : d);
+/** Where a node sits, and its table of contents two levels deep; `more`
+ *  when it has children past CHILD_CAP. */
+export async function contentsOf<N extends { ref_id: string; name: string }>(ref_id: string, hop: Hop<N>): Promise<{ paths: string[][]; children: Array<N & { children?: string[]; children_truncated?: boolean }>; more: boolean }> {
+  const [top, paths] = await Promise.all([hop(ref_id, "forward", CHILD_CAP), pathsTo(ref_id, hop)]);
+  return { paths, children: await withGrandchildren(top.nodes, hop), more: top.more };
+}
+
+export const cutDescription = (d: string) => (d.length > CHILD_DESCRIPTION_MAX ? `${d.slice(0, CHILD_DESCRIPTION_MAX)}…` : d);
 
 /**
  * A Concept page strut ships, from its FILE (`ctx.services.conceptFiles`), in
@@ -169,7 +177,9 @@ const cutDescription = (d: string) => (d.length > CHILD_DESCRIPTION_MAX ? `${d.s
  * the page. So a server with no graph still has the pages its agents'
  * instructions are (`context/concept` reads through here), and the pages
  * under them open with the same call. `ref_id` is the file's (`file:…`),
- * which only this lookup takes.
+ * which only this lookup takes. In a test on a past job, a page the graph
+ * holds and the job had not is not answered from its file either
+ * (`conceptFilesAsOf`, src/job-case.ts).
  */
 async function shipped(cfg: Lookup, ctx: StepContext<StrutCapabilities> | undefined): Promise<unknown | undefined> {
   const files = ctx?.services?.conceptFiles;
@@ -294,6 +304,8 @@ async function fromGraph(cfg: Lookup, ctx: unknown): Promise<unknown> {
     } catch {
       // edges stays {}
     }
+    const stepCtx = ctx as StepContext<StrutCapabilities> | undefined;
+    const seeded = raw.node_type === "Concept" ? (await seededMapFor(stepCtx, [raw.ref_id])).get(raw.ref_id) : undefined;
     const out = {
       ref_id: raw.ref_id,
       node_type: raw.node_type,
@@ -304,9 +316,10 @@ async function fromGraph(cfg: Lookup, ctx: unknown): Promise<unknown> {
       properties: raw.properties,
       edges,
       ...deletedOut((raw.properties ?? {})["deleted_at"]),
+      ...(seeded ?? {}),
     };
     // Provenance: the node that was asked for — never its table of contents.
-    const read = [{ ref_id: raw.ref_id, node_type: raw.node_type, name: out.name, ...(await conceptVersion(b, raw, !!(ctx as StepContext | undefined)?.trial)) }];
+    const read = [{ ref_id: raw.ref_id, node_type: raw.node_type, name: out.name, ...(await conceptVersion(b, raw, !!stepCtx?.trial)), ...(seeded ?? {}) }];
     if (!cfg.children) return withAccessedNodes(out, read);
 
     // Along one edge type: where this node sits, and its table of contents
@@ -339,9 +352,10 @@ async function fromGraph(cfg: Lookup, ctx: unknown): Promise<unknown> {
       nodes.sort((a, c) => a.name.localeCompare(c.name) || a.ref_id.localeCompare(c.ref_id));
       return { nodes: nodes.slice(0, cap), more: nodes.length > cap };
     };
-    const [top, paths] = await Promise.all([hop(raw.ref_id, "forward", CHILD_CAP), pathsTo(raw.ref_id, hop)]);
-    const children = await withGrandchildren(top.nodes, hop);
-    return withAccessedNodes({ ...out, ...(paths.length ? { paths } : {}), children, ...(top.more ? { children_truncated: true } : {}) }, read);
+    const { paths, children: top, more } = await contentsOf(raw.ref_id, hop);
+    const childSeeded = await seededMapFor(stepCtx, top.filter((n) => n.node_type === "Concept").map((n) => n.ref_id));
+    const children = top.map((c) => ({ ...c, ...(childSeeded.get(c.ref_id) ?? {}) }));
+    return withAccessedNodes({ ...out, ...(paths.length ? { paths } : {}), children, ...(more ? { children_truncated: true } : {}) }, read);
   } catch (e) {
     return errText("graph/graph-get", e);
   }

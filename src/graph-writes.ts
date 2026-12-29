@@ -198,6 +198,8 @@ export interface NodeWrite {
 export interface WriteBy {
   runId: string;
   actor?: string;
+  /** Nobody here knows them (`StepContext.unknownActor`). */
+  unknownActor?: true;
   /** The writing run's job, when it has one. */
   job?: string;
   mark?: OnWriteMark;
@@ -283,6 +285,7 @@ export function graphReporter(o: {
    *  records (and by whom). */
   history?: Pick<HistoryCapability, "waiting" | "touch" | "skipped">;
   actor?: string;
+  unknownActor?: true;
   /** The Concept branch the writes are on (src/branches.ts). */
   branch?: string;
   /** Told each send's node writes, folded (`netOps`): a package's `on:`
@@ -375,7 +378,7 @@ export function graphReporter(o: {
       const by = o.runId ?? o.id;
       if (nodes.length && by) {
         try {
-          o.onWrites.fire(nodes, { runId: by, ...(o.actor ? { actor: o.actor } : {}), ...(o.job ? { job: o.job } : {}), ...(o.onWrite ? { mark: o.onWrite } : {}) });
+          o.onWrites.fire(nodes, { runId: by, ...(o.actor ? { actor: o.actor } : {}), ...(o.unknownActor ? { unknownActor: true } : {}), ...(o.job ? { job: o.job } : {}), ...(o.onWrite ? { mark: o.onWrite } : {}) });
         } catch (err) {
           console.warn(`[graph-writes] on: for ${by} not fired: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -604,6 +607,7 @@ export function bindGraph<TServices>(
     id?: string;
     job?: string;
     actor?: string;
+    unknownActor?: true;
     /** The run's own `on:` mark (src/packages/on.ts). */
     onWrite?: OnWriteMark;
     /** A trial: its writes start nothing (`onWrites` is not told). */
@@ -641,6 +645,7 @@ export function bindGraph<TServices>(
     ...(typeReader ? { reader: typeReader } : {}),
     ...(bag.history ? { history: bag.history } : {}),
     ...(o.actor ? { actor: o.actor } : {}),
+    ...(o.unknownActor ? { unknownActor: true } : {}),
     ...(branch ? { branch } : {}),
     ...(onWrites ? { onWrites } : {}),
     ...(o.onWrite ? { onWrite: o.onWrite } : {}),

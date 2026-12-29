@@ -20,11 +20,12 @@ export const LOOK_STREAM_PATH = "/apps/look/stream";
  *  that stopped reading. The next paint sends another. */
 export const LOOK_STREAM_BUFFER_MAX = 4 * 1024 * 1024;
 
-/** The app a stream opens, and as whom. */
+/** The app a stream opens, and as whom: an admin of this server, or a member. */
 export interface LookTarget {
   name: string;
   version: string;
   actor?: string;
+  admin?: boolean;
   link?: Record<string, string>;
 }
 

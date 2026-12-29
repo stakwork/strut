@@ -4,12 +4,14 @@
 // composer's "/Concept" trigger and its model picker. Nothing here imports
 // React or the kit.
 
-import type { AccountLinks, AgentList, AgentModelList, ConversationListItem, ConversationTurn, ModelCatalog, WakeMark } from "./types";
+import type { AccountLinks, AgentList, AgentModelList, ConversationListItem, ConversationTurn, ModelCatalog, PromptCacheMode, PromptCachePolicy, WakeMark } from "./types";
 
+/** What the person sees beside a reply, wherever the thread is. */
+const READ_HERE =
+  "your reply is read in full, and each job you start shows under it as a card the person opens — its reply, what it made, its checks, and any question it stopped on (`Asks:`). When a job stops for the person's answer, its card already shows the question: stay silent with `[silent]` unless you have something new to add beyond its card, and never repeat its question in `ask` or `text`. ";
 /** Where this conversation is read, as the orchestrator's `context.where`
- *  says it (plans/jamie-app.md §1.3): what the person sees beside the reply. */
-export const WHERE =
-  "In the assistant app: your reply is read in full, and each job you start shows under it as a card the person opens — its reply, what it made, its checks, and any question it stopped on (`Asks:`). When a job stops for the person's answer, its card already shows the question: stay silent with `[silent]` unless you have something new to add beyond its card, and never repeat its question in `ask` or `text`. A secret your question names (`ask.secret`) gets a masked box under it. ";
+ *  says it (plans/jamie-app.md §1.3). */
+export const WHERE = `In the assistant app: ${READ_HERE}A secret your question names (\`ask.secret\`) gets a masked box under it. `;
 
 /** "Wed 4 Nov 2026, 14:02, Europe/London. ": the time where the person is,
  *  as Hive writes it (`orchestratorContextLine`) — UTC when the zone is
@@ -61,10 +63,18 @@ export function withoutAsk(text: string, ask: string | undefined): string {
   return out || text;
 }
 
-/** The orchestrator's `input.context` for a turn sent now. */
-export function turnContext(now: Date, timeZone?: string): { line: string; where: string; timeZone?: string } {
+/** The orchestrator's `input.context` for a turn sent now. It is told `line`
+ *  alone on a person's turn, and `where` again on a wake (src/wake.ts). */
+export function turnContext(now: Date, timeZone?: string, where = WHERE): { line: string; where: string; timeZone?: string } {
   const zone = timeZone?.trim();
-  return { line: timeLine(now, zone) + WHERE, where: WHERE, ...(zone ? { timeZone: zone } : {}) };
+  return { line: timeLine(now, zone) + where, where, ...(zone ? { timeZone: zone } : {}) };
+}
+
+/** `WHERE` for a thread inside another app (`JamieEmbed`): the app, the
+ *  place in it the person is at, and what else the app says about it. */
+export function whereInApp(app: string, place?: string, about?: string): string {
+  const said = [place ? `They are at: ${place}.` : "", about?.trim() ?? ""].filter(Boolean).join(" ");
+  return `In the app "${app}", beside what it shows: ${READ_HERE}A secret your question names (\`ask.secret\`) gets a masked box in Jamie, which a button under the question opens. A change that needs their approval is made in Jamie too, not from here. ${said ? `${said} ` : ""}`;
 }
 
 /** A local day's key: the list groups by the viewer's own days. */
@@ -105,6 +115,18 @@ export function newConversationId(viewer: string, random: () => number = Math.ra
   let hex = "";
   for (let i = 0; i < 12; i++) hex += Math.floor(random() * 16).toString(16);
   return `${viewer}/${hex}`;
+}
+
+/** True when `conversation/get` answered that the session has no turns yet. */
+export function isConversationNotFoundError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  return /\bNo conversation\b/.test(msg);
+}
+
+/** A new chat's id inside another app: strut keeps it under
+ *  `app/<app>/<viewer>/`, so it names no viewer. */
+export function newAppSessionId(random: () => number = Math.random): string {
+  return newConversationId("chat", random).replace("/", "-");
 }
 
 /** The composer's unsent text, kept per viewer (`useAppState`; a framed page
@@ -380,14 +402,31 @@ export function sentModel(pick: string, catalog: ModelCatalog | undefined): stri
 }
 
 /** What a turn the page launches carries: `{ params: { model, reasoning }
- *  }`, each when set — no model for Default, and an effort only on a
- *  conversation's first message (`effortLocked`). A person's message and the
+ *  }`, each when set — no model for Default, and an effort whenever effort
+ *  is unlocked (`resolveEffortState`). A person's message and the
  *  job turns the cards send (Fix, a captcha's answer, a stored secret) alike
  *  — and the jobs a message starts get its model from strut — so a
  *  conversation and its jobs run on one model. */
 export function modelParams(model: string, effort = ""): { params?: { model?: string; reasoning?: string } } {
   const params = { ...(model ? { model } : {}), ...(effort ? { reasoning: effort } : {}) };
   return Object.keys(params).length ? { params } : {};
+}
+
+/** Canonical `<provider>/<modelId>` the composer names: a model pick as it
+ *  is, `""` for Default and for a coding agent's pick (where the Effort chip
+ *  is hidden). Default is not the catalog's default: a turn on Default sends
+ *  no `params.model`, so it runs on its workflow's own `params.model`, which
+ *  only strut knows. Its lock is the conversation's (`cacheModel`,
+ *  `cacheMode`, `cacheExpiresAt`), as strut keeps it. */
+export function selectedModelName(pick: string): string {
+  return pickedAgent(pick) ? "" : pick;
+}
+
+/** Prompt cache policy for a canonical model name from `llm/models`, or
+ *  undefined when the catalog has not loaded or omits `cache`. */
+export function modelCachePolicy(model: string, catalog: ModelCatalog | undefined): PromptCachePolicy | undefined {
+  if (!model || !catalog) return undefined;
+  return catalog.models.find((m) => m.name === model)?.cache;
 }
 
 // ── the composer's effort picker ───────────────────────────────────────────
@@ -415,8 +454,9 @@ export function validEffort(pick: unknown): string {
  *    for this chat (`override`) if any, else the viewer's remembered default;
  *  - a started conversation locked to its held effort (`fixed`): what the
  *    conversation holds (`held`, else `DEFAULT_EFFORT` for one from before efforts);
- *  - a started conversation whose prompt cache ran out (`!fixed`): an explicit
- *    pick for this chat (`override`), else what the conversation held. */
+ *  - an unlocked started conversation (`!fixed` — best-effort/no-cache model,
+ *    model switched, or timed cache expired): an explicit pick for this chat
+ *    (`override`), else what the conversation currently holds. */
 export function turnEffort(
   remembered: unknown,
   opts: { draft: boolean; fixed: boolean; loaded: boolean; turns?: number; held?: string; override?: string | null },
@@ -428,12 +468,60 @@ export function turnEffort(
   return opts.override ? validEffort(opts.override) : conv;
 }
 
-/** The effort is a conversation's, chosen with its first message and held
- *  while its prompt cache is warm (strut holds it to that too): locked once
- *  it has a turn, and while an open conversation is still being read, until
- *  the cache ran out (`cacheExpired`). */
-export function effortLocked(draft: boolean, turns: number | undefined, cacheExpired = false): boolean {
-  return !draft && turns !== 0 && !cacheExpired;
+/** Why the effort control is locked. */
+export type EffortLockReason = "loading" | "running" | "cache";
+
+export interface EffortControlState {
+  locked: boolean;
+  lockReason?: EffortLockReason;
+  /** Active timed-cache expiry to count down in the tooltip; set only when
+   *  locked by a live warm cache for the currently selected model. */
+  cacheExpiresAt?: string;
+  /** Selected model's cache mode, used for the unlocked tooltip copy. */
+  cacheMode?: PromptCacheMode;
+}
+
+/** Resolve the Effort chip's lock state, active countdown, and cache mode from
+ *  the conversation state and the composer's currently selected model
+ *  (`selectedModel`, `""` for Default, which then follows the conversation's
+ *  own cache, and `cacheMode`, that model's or on Default the conversation's):
+ *  - Draft or 0-turn conversations: unlocked.
+ *  - Loading (`!loaded`) or in-flight turn (`running`): locked with no countdown.
+ *  - Warm guaranteed timed cache (`cacheExpiresAt` in the future, selected
+ *    model is timed, and matches `cacheModel` or legacy record without
+ *    `cacheModel`): locked with live countdown.
+ *  - Best-effort (`implicit`), no-cache (`none`), expired timed cache, or
+ *    switched to a different model: unlocked with no countdown. */
+export function resolveEffortState(opts: {
+  draft: boolean;
+  loaded: boolean;
+  turns?: number;
+  running?: boolean;
+  cacheModel?: string;
+  cacheExpiresAt?: string;
+  cacheExpired?: boolean;
+  selectedModel?: string;
+  cacheMode?: PromptCacheMode;
+}): EffortControlState {
+  const cacheMode = opts.cacheMode;
+  if (opts.draft) return { locked: false, ...(cacheMode ? { cacheMode } : {}) };
+  if (!opts.loaded) return { locked: true, lockReason: "loading", ...(cacheMode ? { cacheMode } : {}) };
+  if (opts.turns === 0) return { locked: false, ...(cacheMode ? { cacheMode } : {}) };
+  if (opts.running) return { locked: true, lockReason: "running", ...(cacheMode ? { cacheMode } : {}) };
+
+  const hasWarmExpiry = !!opts.cacheExpiresAt && !Number.isNaN(Date.parse(opts.cacheExpiresAt)) && !opts.cacheExpired;
+  const isTimedModel = cacheMode !== "implicit" && cacheMode !== "none";
+  const sameModel = !opts.selectedModel || !opts.cacheModel || opts.selectedModel === opts.cacheModel;
+
+  if (hasWarmExpiry && isTimedModel && sameModel) {
+    return {
+      locked: true,
+      lockReason: "cache",
+      cacheExpiresAt: opts.cacheExpiresAt,
+      ...(cacheMode ? { cacheMode } : {}),
+    };
+  }
+  return { locked: false, ...(cacheMode ? { cacheMode } : {}) };
 }
 
 /** Has the conversation's prompt cache run out (its `cacheExpiresAt`) by
@@ -456,12 +544,22 @@ export function cacheCountdown(expiresAt: string | undefined, now: number): stri
 }
 
 /** Tooltip for the locked effort chip: explains why effort is held and, while
- *  the prompt cache has a live expiration time, counts down to when it opens. */
-export function effortLockedTooltip(expiresAt: string | undefined, now: number): string {
+ *  locked by a live timed prompt cache, counts down to when it opens. */
+export function effortLockedTooltip(expiresAt: string | undefined, now: number, reason: EffortLockReason = "cache"): string {
+  if (reason === "running") return "Effort is held while this turn is running";
+  if (reason === "loading") return "Effort is held while the conversation loads";
   const left = cacheCountdown(expiresAt, now);
   return left
     ? `Effort is held while the prompt cache is warm (expires in ${left})`
     : "Effort is held while the conversation's prompt cache is warm";
+}
+
+/** Tooltip for the unlocked effort chip, tailored to the selected model's
+ *  prompt cache behavior. */
+export function effortUnlockedTooltip(mode: PromptCacheMode | undefined): string {
+  if (mode === "timed") return "Effort: how hard Jamie thinks. Held while the prompt cache is warm.";
+  if (mode === "implicit") return "Effort: how hard Jamie thinks. Changing effort mid-chat clears the prompt cache.";
+  return "Effort: how hard Jamie thinks.";
 }
 
 /** Where a host's conversation is continued, as a person reads it: a Sphinx
@@ -470,10 +568,28 @@ export function hostPlace(host: string): string {
   return host === "sphinx" ? "a Sphinx tribe" : host;
 }
 
+/** An app as its chat's place: its name without its publisher's. */
+export function appPlace(app: string): string {
+  return app.slice(app.lastIndexOf("/") + 1);
+}
+
 /** Whether the list offers Connect: once `account/links` has answered, and
  *  unless it says the host links Peel in its own settings
  *  (`"jamieConnect": false`). Nothing before the answer, so the icon never
  *  shows and then goes. */
 export function offersConnect(answer: Pick<AccountLinks, "jamieConnect"> | undefined): boolean {
   return answer !== undefined && answer.jamieConnect !== false;
+}
+
+/** Whether pressing Enter in the composer sends the message (desktop) or
+ *  inserts a newline (Shift+Enter, IME composition, or a coarse-pointer /
+ *  touch device where the person taps Send). */
+export function enterSends(e: { key: string; shiftKey: boolean; isComposing?: boolean }, touch: boolean): boolean {
+  return e.key === "Enter" && !e.shiftKey && !e.isComposing && !touch;
+}
+
+/** The textarea's `enterKeyHint`: "enter" on touch screens so mobile keyboards
+ *  label the Return key for a newline, "send" on desktop where Enter sends. */
+export function composerEnterKeyHint(touch: boolean): "enter" | "send" {
+  return touch ? "enter" : "send";
 }

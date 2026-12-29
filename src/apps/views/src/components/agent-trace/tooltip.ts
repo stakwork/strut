@@ -4,6 +4,7 @@
 // summaries, specifics). Pure, no DOM — tested directly under node:test.
 import type { TraceHarnessStep, TraceTurn } from "@strut/kit";
 import { humanizeKey } from "../../lib/readable";
+import { seededConceptTooltip } from "../../lib/seeded-concept";
 
 const MAX_TOOLTIP_CHARS = 700;
 const MAX_LIST_ITEMS = 5;
@@ -717,10 +718,13 @@ export function conceptTooltip(info: {
   injected?: boolean;
   listed?: number;
   uses?: readonly string[];
+  seeded?: boolean;
+  seededRepo?: string;
 }): string {
   const kind = info.nodeType || "Concept";
   const peerSuffix = info.peer ? ` (@${info.peer})` : "";
   const lines: string[] = [`${kind}: ${info.name}${peerSuffix}`];
+  if (info.seeded) lines.push(seededConceptTooltip(info.seededRepo));
   if (info.description) lines.push(cut(oneLine(info.description), 220));
   const meta: string[] = [];
   if (info.injected) meta.push("Injected into prompt");

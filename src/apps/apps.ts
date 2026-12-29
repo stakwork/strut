@@ -62,7 +62,7 @@ import { isSealedStep } from "../sealed.js";
 import { servicesPastVisitor, servicesPastWorker } from "../step-lint.js";
 import { treeHash } from "../version.js";
 import { packagePrefixOf } from "../package-lookup.js";
-import { newestVersion, versionLabelOrder, type AppListEntry, type AppRecord, type AppRelease, type AppReleaseSummary, type Upstream, type VersionSource, type WorkspaceStore } from "../workspace.js";
+import { newestVersion, publishedBy, versionLabelOrder, type AppListEntry, type AppRecord, type AppRelease, type AppReleaseSummary, type PublishedBy, type Upstream, type VersionSource, type WorkspaceStore } from "../workspace.js";
 import type { GraphBackend } from "../graph/backend.js";
 import { buildApp, readBuildInfo, type BuildDeps, type BuildInfo, type BuildResult, type InstalledApp } from "./build.js";
 import { copyAppDir, isEmptyDir, isPreviewLabel, listAppFiles, reservedAppName, validateAppName } from "./files.js";
@@ -83,7 +83,7 @@ export const DEFAULT_TEMPLATE = "default";
 
 /** Never a direct grant from a model-written manifest (§5.1): a paid or
  *  shell-shaped step runs inside a workflow the app launches. */
-export const PAID_OR_SHELL_STEPS: readonly string[] = ["llm", "agent", "image", "exec", "remote/run-workflow", "remote/call", "remote/buy-credit"];
+export const PAID_OR_SHELL_STEPS: readonly string[] = ["llm", "agent", "image", "decide", "context/memory", "context/pages", "exec", "remote/run-workflow", "remote/call", "remote/buy-credit"];
 
 /** What `next`'s `hosts:` lets a host do that `active`'s does not: a host it
  *  does not name, a step its entry does not list (as written, globs
@@ -124,11 +124,23 @@ export interface AppView extends Omit<AppRecord, "releases"> {
    *  `step:app/report-error` runs stamped with this app, newest first, at
    *  most `APP_ERRORS_MAX`. Absent when the capability has no run store. */
   errors?: AppError[];
+  /** What visitors' pages said went wrong, yesterday and today: messages
+   *  alone, and whoever opened the page wrote them (`AppMonitor.visitorErrors`).
+   *  For the app's owner and an admin alone (`AppReader`); absent when there
+   *  are none. */
+  visitorErrors?: string[];
   /** What the app's pages cost the server (./monitor.ts): calls, failures,
    *  data by step type, and the warnings — absent without a monitor. */
   usage?: AppUsageBrief;
   /** The sealed workflows a person granted the app (./grants.ts). */
   granted: AppGrant[];
+}
+
+/** Who reads an app (`AppsCapability.get`), as the door they came by knows
+ *  them: an admin of this strut server, or the person `actor` names. */
+export interface AppReader {
+  actor?: string;
+  admin?: boolean;
 }
 
 /** A listed app, with the live version's warning count (./monitor.ts) when it has any. */
@@ -169,11 +181,10 @@ export interface AppDirView {
 
 export type PublishSurface = "person" | "ai";
 
-export interface AppPublishOptions {
+export interface AppPublishOptions extends PublishedBy {
   /** Who is publishing: the meta surface (`app/publish`) or a person (`POST /apps`). */
   surface: PublishSurface;
   publisher?: string;
-  actor?: string;
   /** Who pays for the version's summary (./summary.ts): a run's principal
    *  (`app/publish`). Default: `actor`. */
   principal?: string;
@@ -183,8 +194,8 @@ export interface AppPublishOptions {
   /** `false`: record the version without making it active (a package update
    *  landing beside a fork, plans/marketplace.md §4). */
   activate?: boolean;
-  /** Known content: stamp the version that holds it with `source`, `actor`
-   *  and `upstream` (`PublishOptions.stamp`: a package door's apply). */
+  /** Known content: stamp the version that holds it with `source` and
+   *  `upstream` (`PublishOptions.stamp`: a package door's apply). */
   stamp?: boolean;
 }
 
@@ -335,7 +346,9 @@ export function watchAppWrites(ws: WorkspaceStore, wrote: (name: string) => void
 export interface AppsCapability {
   /** Every app, each with its live version's warning count when it has any. */
   list(): Promise<AppListing[]>;
-  get(name: string, version?: string): Promise<AppView | null>;
+  /** One app at a version. `reader`: who it is read for, which decides
+   *  `visitorErrors`; with none, they are left out. */
+  get(name: string, version?: string, reader?: AppReader): Promise<AppView | null>;
   /** One version's manifest (the live one's by default), its label, and
    *  whether strut seeded it — all the app door (`step_run`) needs, on
    *  every call: off the workspace's record alone, remembered until the
@@ -435,7 +448,7 @@ export interface AppsDeps {
   errors?: (app: string, max: number) => Promise<AppError[]>;
   /** The monitor `step_run` counts into (./monitor.ts): `get` carries its
    *  brief, `list` its warning count. Absent, neither. */
-  monitor?: Pick<AppMonitor, "brief" | "warningCount" | "forget" | "calls">;
+  monitor?: Pick<AppMonitor, "brief" | "warningCount" | "forget" | "calls" | "visitorErrors">;
   /** The graph an app's declared types are checked against and registered
    *  on (./graph-types.ts). Absent: an app that declares any does not build. */
   graph?: GraphBackend;
@@ -845,7 +858,7 @@ export function createApps(deps: AppsDeps): AppsCapability {
       });
     },
 
-    async get(name, version) {
+    async get(name, version, reader) {
       const rec = await workspace.getApp(name, version);
       if (!rec) return null;
       const { path } = await ensure(name, rec.version);
@@ -855,6 +868,8 @@ export function createApps(deps: AppsDeps): AppsCapability {
       const stale = missing || (await isStale(path, build));
       const inertGrants = await inert(rec.manifest);
       const errors = deps.errors ? await errorsOf(name) : undefined;
+      const theirs = reader?.admin === true || (!!reader?.actor && reader.actor === rec.owner);
+      const visitorErrors = (theirs && deps.monitor?.visitorErrors(name)) || [];
       const { releases, ...record } = rec;
       return {
         ...record,
@@ -866,6 +881,7 @@ export function createApps(deps: AppsDeps): AppsCapability {
         stale,
         inertGrants,
         ...(errors ? { errors } : {}),
+        ...(visitorErrors.length ? { visitorErrors } : {}),
         ...(deps.monitor ? { usage: deps.monitor.brief(name) } : {}),
         granted: await grants.list(name),
       };
@@ -953,8 +969,8 @@ export function createApps(deps: AppsDeps): AppsCapability {
       const publisher = opts.publisher ?? (opts.surface === "ai" ? "ai" : undefined);
       const r = await workspace.publishApp(name, built.hash, built.manifest, {
         ...(publisher !== undefined ? { publisher } : {}),
-        ...(opts.actor ? { actor: opts.actor } : {}),
         ...(opts.source ? { source: opts.source } : {}),
+        ...publishedBy(opts),
         ...(opts.upstream !== undefined ? { upstream: opts.upstream } : {}),
         ...(opts.reactivateKnown !== undefined ? { reactivateKnown: opts.reactivateKnown } : {}),
         ...(opts.activate !== undefined ? { activate: opts.activate } : {}),

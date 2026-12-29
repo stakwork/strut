@@ -1459,7 +1459,8 @@ export function buildTools(deps: AiDeps): ToolSet {
       ? {
           graph_walk: graphWalkTool({
             reader: builderGraph!.reader,
-            // As graph/walk's run(): jev when TYPESAFE_AI_API_KEY is set, else
+            // As graph/walk's run(): Gemini Decision where Google can answer,
+            // else jev when TYPESAFE_AI_API_KEY is set, else
             // the deployment's language model — keys via the secrets capability.
             evaluate:
               deps.walkEvaluate ??

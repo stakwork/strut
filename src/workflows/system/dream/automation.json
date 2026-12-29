@@ -1,1 +1,1 @@
-{ "name": "Dream", "trigger": { "every": "day", "at": ["04:00"] } }
+{ "name": "Dream", "trigger": { "every": "interval", "minutes": 60 }, "formerTriggers": [{ "every": "day", "at": ["04:00"] }] }

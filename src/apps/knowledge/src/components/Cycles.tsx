@@ -50,9 +50,9 @@ export function CyclesView({ tree, onClose, lead }: { tree?: ConceptTree; onClos
 
 /** The cycles about one Concept, in its card: a lesson's claim is on it, or the cycle changed its page. Nothing
  *  when there are none, or the viewer may not read them. */
-export function ConceptCycles({ name, tree }: { name: string; tree?: ConceptTree }) {
+export function ConceptCycles({ name, tree, wide = false }: { name: string; tree?: ConceptTree; wide?: boolean }) {
   const q = useCycles();
-  const runs = usePageRuns(q.data?.length ? name : undefined);
+  const runs = usePageRuns(wide && q.data?.length ? name : undefined);
   const parentsOf = useMemo(() => parentsByName(tree), [tree]);
   const mine = useMemo(() => cyclesFor(q.data ?? [], name, runs.data), [q.data, name, runs.data]);
   if (!mine.length) return null;
@@ -97,11 +97,17 @@ function CycleCard({ cycle, parentsOf, showTree, only }: { cycle: DreamCycle; pa
         <ul className="space-y-2.5">
           {lessons.map((l, i) => (
             <li key={`${l.session}-${l.turn}-${i}`} className="space-y-0.5 text-sm" data-testid="cycle-lesson">
-              <p className="break-words italic text-muted-foreground">“{readableText(l.said)}”</p>
-              <p className="break-words">
-                <span className="text-xs text-muted-foreground">Claim on {l.concept}: </span>
-                {readableText(l.claim)}
-              </p>
+              {l.said ? (
+                <p className="break-words italic text-muted-foreground">“{readableText(l.said)}”</p>
+              ) : (
+                l.happened && <p className="break-words text-muted-foreground">{readableText(l.happened)}</p>
+              )}
+              {l.claim && (
+                <p className="break-words">
+                  <span className="text-xs text-muted-foreground">Claim on {l.concept}: </span>
+                  {readableText(l.claim)}
+                </p>
+              )}
               {l.change && (
                 <p className="break-words">
                   <span className="text-xs text-muted-foreground">{cycle.review ? "Proposed: " : "Changed: "}</span>

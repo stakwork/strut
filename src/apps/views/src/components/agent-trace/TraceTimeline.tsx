@@ -12,6 +12,8 @@ import { cn } from "@/lib/utils";
 import { clipName, fmtDuration, fmtTokens, toolLabel } from "../../lib/format";
 import type { ReplayClock } from "../../lib/replay-clock";
 import { ConceptNodeIcon } from "../ConceptNodeIcon";
+import { SeededConceptIcon } from "../SeededConceptIcon";
+import { useSeededConcepts } from "../../lib/graph";
 import { AGENT_TRACE_INTERVAL_MS } from "./AgentTrace";
 import {
   extractRunSetup, findActiveReplaySpan, findFirstCompactionSpan, findFirstErrorSpan, formatOffset, groupAgentRows, groupHarnessSteps, inspectorTargetKey, timingPercent,
@@ -138,6 +140,8 @@ function ConceptPill({
   peer,
   injected,
   listed,
+  seeded,
+  seededRepo,
   selected,
   onClick,
 }: {
@@ -145,6 +149,8 @@ function ConceptPill({
   peer?: string;
   injected?: boolean;
   listed?: number;
+  seeded?: boolean;
+  seededRepo?: string;
   selected?: boolean;
   onClick: (e: MouseEvent) => void;
 }) {
@@ -152,7 +158,7 @@ function ConceptPill({
     <button
       type="button"
       onClick={onClick}
-      title={conceptTooltip({ name, peer, injected, listed })}
+      title={conceptTooltip({ name, peer, injected, listed, seeded, seededRepo })}
       data-testid="trace-concept-pill"
       className={cn(
         "inline-flex max-w-full cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] font-medium transition-colors",
@@ -164,6 +170,7 @@ function ConceptPill({
     >
       <ConceptNodeIcon size={11} className="shrink-0" />
       <span className="truncate">{clipName(name, 36)}</span>
+      <SeededConceptIcon seeded={seeded} repository={seededRepo} size={10} className="text-current opacity-75" />
       {typeof listed === "number" && listed > 0 && (
         <span className="shrink-0 text-[10px] font-normal opacity-75">({listed} listed)</span>
       )}
@@ -261,6 +268,32 @@ export function TraceTimeline({
   const { setup, otherHarnessSteps } = useMemo(
     () => (model ? extractRunSetup(model) : { setup: { injectedConcepts: [], startedAt: null, durationMs: null }, otherHarnessSteps: [] }),
     [model],
+  );
+
+  // For historical run logs that predate `AccessedNode.seeded`, batch-resolve
+  // local Concept ref_ids once via `graph/graph-get-batched`.
+  const missingConceptRefs = useMemo(() => {
+    const refs: string[] = [];
+    for (const c of setup.injectedConcepts) {
+      if (!c.peer && !c.seeded && c.refId) refs.push(c.refId);
+    }
+    for (const a of model?.agents ?? []) {
+      for (const r of a.rows) {
+        if (r.kind === "node" && r.node.node_type === "Concept" && !r.node.peer && !r.node.seeded && r.node.ref_id) {
+          refs.push(r.node.ref_id);
+        }
+      }
+    }
+    return refs;
+  }, [setup.injectedConcepts, model]);
+  const seededLookup = useSeededConcepts(missingConceptRefs);
+  const seededOf = useCallback(
+    (refId: string, seeded?: boolean, seededRepo?: string): { seeded?: boolean; seededRepo?: string } => {
+      if (seeded) return { seeded: true, ...(seededRepo ? { seededRepo } : {}) };
+      const hit = seededLookup.data?.get(refId);
+      return hit ? { seeded: true, ...(hit.seededRepo ? { seededRepo: hit.seededRepo } : {}) } : {};
+    },
+    [seededLookup.data],
   );
 
   const effectiveOrigin = originMs ?? model?.summary.startedAt ?? setup.startedAt ?? null;
@@ -498,27 +531,32 @@ export function TraceTimeline({
                     Injected
                   </span>
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5" data-testid="trace-injected-concepts">
-                    {setup.injectedConcepts.map((c) => (
-                      <ConceptPill
-                        key={c.refId || c.name}
-                        name={c.name}
-                        {...(c.peer ? { peer: c.peer } : {})}
-                        injected
-                        {...(c.listed !== undefined ? { listed: c.listed } : {})}
-                        selected={selectedKey === `concept:${c.refId || c.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSelect?.({
-                            kind: "concept",
-                            refId: c.refId,
-                            name: c.name,
-                            ...(c.peer ? { peer: c.peer } : {}),
-                            injected: true,
-                            ...(c.listed !== undefined ? { listed: c.listed } : {}),
-                          });
-                        }}
-                      />
-                    ))}
+                    {setup.injectedConcepts.map((c) => {
+                      const sm = seededOf(c.refId, c.seeded, c.seededRepo);
+                      return (
+                        <ConceptPill
+                          key={c.refId || c.name}
+                          name={c.name}
+                          {...(c.peer ? { peer: c.peer } : {})}
+                          injected
+                          {...(c.listed !== undefined ? { listed: c.listed } : {})}
+                          {...sm}
+                          selected={selectedKey === `concept:${c.refId || c.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelect?.({
+                              kind: "concept",
+                              refId: c.refId,
+                              name: c.name,
+                              ...(c.peer ? { peer: c.peer } : {}),
+                              injected: true,
+                              ...(c.listed !== undefined ? { listed: c.listed } : {}),
+                              ...sm,
+                            });
+                          }}
+                        />
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -912,23 +950,28 @@ export function TraceTimeline({
               {label}
             </span>
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-              {nodes.map((n) => (
-                <ConceptPill
-                  key={n.ref_id || n.name}
-                  name={n.name || n.ref_id}
-                  {...(n.peer ? { peer: n.peer } : {})}
-                  selected={selectedKey === `concept:${n.ref_id || n.name}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelect?.({
-                      kind: "concept",
-                      refId: n.ref_id,
-                      name: n.name || n.ref_id,
-                      ...(n.peer ? { peer: n.peer } : {}),
-                    });
-                  }}
-                />
-              ))}
+              {nodes.map((n) => {
+                const sm = seededOf(n.ref_id, n.seeded, n.seededRepo);
+                return (
+                  <ConceptPill
+                    key={n.ref_id || n.name}
+                    name={n.name || n.ref_id}
+                    {...(n.peer ? { peer: n.peer } : {})}
+                    {...sm}
+                    selected={selectedKey === `concept:${n.ref_id || n.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelect?.({
+                        kind: "concept",
+                        refId: n.ref_id,
+                        name: n.name || n.ref_id,
+                        ...(n.peer ? { peer: n.peer } : {}),
+                        ...sm,
+                      });
+                    }}
+                  />
+                );
+              })}
             </div>
           </div>
         </div>

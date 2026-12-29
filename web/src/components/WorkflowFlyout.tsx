@@ -73,6 +73,7 @@ export function WorkflowFlyout(props: {
   viewVersion: string | null;
   onViewVersion: (version: string | null) => void;
   onActivateVersion: (version: string) => Promise<void>;
+  onOpenJob: (job: string) => void;
   /** Unpublished canvas edits — making a version active discards them. */
   dirty: boolean;
   /** Every run of the workflow, all versions — the footer's totals. */
@@ -211,6 +212,7 @@ export function WorkflowFlyout(props: {
           onView={props.onViewVersion}
           onActivate={props.onActivateVersion}
           dirty={props.dirty}
+          onOpenJob={props.onOpenJob}
         />
       )}
 

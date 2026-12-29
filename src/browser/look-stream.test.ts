@@ -12,7 +12,7 @@ import { WebSocket } from "ws";
 import { createStrut, type Strut } from "../createStrut.js";
 import { WorkspaceManager } from "../workspace.js";
 import { MemoryRunStore } from "../store.js";
-import { personToken } from "../auth.js";
+import { personToken, signInTicket } from "../auth.js";
 import { kitForTests } from "../test-util/app-kit.js";
 import { BrowserService, type AppStream } from "./service.js";
 import { closeReason, LOOK_STREAM_PATH } from "./look-stream.js";
@@ -22,12 +22,12 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** A browser whose `streamApp` is the test's: what it was asked, the frames
  *  it sends, how it fails or ends. Nothing connects to a real browser. */
 class StandIn extends BrowserService {
-  asked: Array<{ name: string; version: string; actor?: string; link?: Record<string, string> }> = [];
+  asked: Array<{ name: string; version: string; actor?: string; admin?: boolean; link?: Record<string, string> }> = [];
   closed = 0;
   refuse?: string;
   endNow?: (why: string) => void;
   send?: (jpeg: Buffer) => void;
-  override async streamApp(input: { name: string; version: string; actor?: string; link?: Record<string, string> }, onFrame: (jpeg: Buffer) => void): Promise<AppStream> {
+  override async streamApp(input: { name: string; version: string; actor?: string; admin?: boolean; link?: Record<string, string> }, onFrame: (jpeg: Buffer) => void): Promise<AppStream> {
     this.asked.push(input);
     if (this.refuse) throw new Error(this.refuse);
     this.send = onFrame;
@@ -80,13 +80,15 @@ describe("GET /apps/look/stream", () => {
     process.env["STRUT_PEER_KEY"] = "peer-key";
     dir = await mkdtemp(join(tmpdir(), "strut-look-stream-"));
     strut = await createStrut({ workspace: new WorkspaceManager(join(dir, "ws")), store: new MemoryRunStore(), kit: await kitForTests(), services: { browser }, ...QUIET });
-    const src = join(dir, "src", "board");
-    for (const [rel, text] of Object.entries({ "app.yaml": "title: Board\n", "src/App.tsx": "export default function App() { return <p>board</p>; }\n" })) {
-      await mkdir(join(src, dirname(rel)), { recursive: true });
-      await writeFile(join(src, rel), text, "utf8");
+    for (const [name, yaml] of [["board", "title: Board\n"], ["desk", "title: Desk\nadmin: true\n"]] as const) {
+      const src = join(dir, "src", name);
+      for (const [rel, text] of Object.entries({ "app.yaml": yaml, "src/App.tsx": `export default function App() { return <p>${name}</p>; }\n` })) {
+        await mkdir(join(src, dirname(rel)), { recursive: true });
+        await writeFile(join(src, rel), text, "utf8");
+      }
+      const published = await strut.apps.publish(src, name, { surface: "person" });
+      assert.ok(published.ok, published.ok ? "" : published.errors.join("\n"));
     }
-    const published = await strut.apps.publish(src, "board", { surface: "person" });
-    assert.ok(published.ok, published.ok ? "" : published.errors.join("\n"));
     const port = await strut.listen(0, "127.0.0.1");
     base = `ws://127.0.0.1:${port}${LOOK_STREAM_PATH}`;
   });
@@ -127,6 +129,22 @@ describe("GET /apps/look/stream", () => {
     await s.closed;
     for (let i = 0; i < 50 && !browser.closed; i++) await sleep(10);
     assert.equal(browser.closed, 1);
+  });
+
+  it("the page is an admin's for the key's own holder and an admin's session; a member's for a person the key names and for a person's token, which open no admin's app", async () => {
+    const ticket = signInTicket("ada-1", "admin")!.ticket;
+    const signedIn = await strut.app.request("/auth/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ticket }) });
+    const cookie = signedIn.headers.get("set-cookie")!.split(";")[0]!;
+    const member = { authorization: `Bearer ${personToken("ann-2")!.token}` };
+    for (const [headers, admin] of [[key, true], [{ cookie }, true], [{ ...key, "x-strut-actor": "tom-1" }, undefined], [member, undefined]] as Array<[Record<string, string>, true | undefined]>) {
+      const before = browser.asked.length;
+      const s = await open(`${base}?app=board`, headers);
+      for (let i = 0; i < 100 && browser.asked.length === before; i++) await sleep(10);
+      assert.equal(browser.asked.at(-1)?.admin, admin, JSON.stringify(Object.keys(headers)));
+      s.ws.close();
+      await s.closed;
+      assert.equal(await statusOf(`${base}?app=desk`, headers), admin ? 101 : 403, "an admin's app");
+    }
   });
 
   it("a person's token opens it as the token's own actor", async () => {

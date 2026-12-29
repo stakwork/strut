@@ -79,6 +79,10 @@ export interface JobSeedOptions {
    *  delete. A delta can only CLOSE a workflow to peers, never open one:
    *  opening is the template's statement. */
   peer?: false;
+  /** The root of this server's memory (`params.memoryConcept`, what
+   *  `context/memory` reads), on `job` and `orchestrator`: createStrut names
+   *  the one its `concepts` seeds, `Personal` or `Organization`. */
+  memoryConcept?: string;
 }
 
 export const JOB_WORKFLOW = "job";
@@ -101,7 +105,7 @@ const JOB_YAML = new URL("./workflows/job.yaml", import.meta.url);
  *  host's section is appended (the builder's rules, src/builder-seed.ts),
  *  so the hash covers it. */
 export async function templateWithDelta(template: URL, opts?: JobSeedOptions, fill?: (system: string) => string): Promise<string> {
-  const doc = yaml.load(await readFile(template, "utf-8")) as { peer?: boolean | "person"; params: { tools: string[]; approve?: string[]; system: string; model?: string } };
+  const doc = yaml.load(await readFile(template, "utf-8")) as { peer?: boolean | "person"; params: { tools: string[]; approve?: string[]; system: string; model?: string; memoryConcept?: string } };
   if (fill) doc.params.system = fill(doc.params.system);
   if (opts?.peer === false) delete doc.peer;
   // A tool the template already grants is not listed twice (a host that
@@ -110,6 +114,7 @@ export async function templateWithDelta(template: URL, opts?: JobSeedOptions, fi
   if (opts?.approve?.length) (doc.params.approve ??= []).push(...opts.approve);
   if (opts?.model === null) delete doc.params.model;
   else if (opts?.model) doc.params.model = opts.model;
+  if (opts?.memoryConcept) doc.params.memoryConcept = opts.memoryConcept;
   if (opts?.system?.trim()) doc.params.system = `${doc.params.system.trimEnd()}\n\n${opts.system.trim()}\n`;
   return yaml.dump(doc, { lineWidth: -1, noRefs: true });
 }

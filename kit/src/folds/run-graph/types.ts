@@ -26,6 +26,10 @@ export interface RunGraphNodeRef {
   name?: string;
   /** Set for a node in ANOTHER workspace's graph: that workspace's slug (strut's peer id). */
   peer?: string;
+  /** True when this Concept is sourced from git (strut's own or a package's). */
+  seeded?: true;
+  /** Repository the seeded Concept comes from (`host/owner/name`), when known. */
+  seededRepo?: string;
 }
 
 export type RunGraphAccess = "read" | "write";
@@ -76,6 +80,10 @@ export interface RunGraphNode {
   ancestor?: true;
   /** Set for a node in ANOTHER workspace's graph — a peer's run touched it: that workspace's slug. */
   peer?: string;
+  /** True when this Concept is sourced from git (strut's own or a package's). */
+  seeded?: true;
+  /** Repository the seeded Concept comes from (`host/owner/name`), when known. */
+  seededRepo?: string;
 }
 
 /** A peer workspace whose graph a run reached through another strut, and whether it was read for this viewer. */

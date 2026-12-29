@@ -383,7 +383,7 @@ export interface SignedInRules {
  * Why a SIGNED-IN visitor's call is refused, or null — checked after the
  * app's own grants (`grantRefusal`), like `visitorRefusal`, which it widens
  * by exactly §5.1's list:
- * - `app/state` (its own) and `app/report-error`;
+ * - `app/state` (its own);
  * - a graph write (the declared-type check is the door's, `graphWriteRefusal`)
  *   and `graph/find` on a type the app declares;
  * - `run/launch` of a granted workflow whose closure spends nothing (as the
@@ -408,7 +408,7 @@ export async function signedInRefusal(
   if (anonymous === null) return null;
   if (!surface.apps.some((a) => a.name === app.name) || live !== app.version) return anonymous;
   if (type.startsWith("graph/") && config["namespace"] !== undefined) return `${type}: a visitor reads and writes this server's own namespace — leave out \`namespace\``;
-  if (type === "app/state" || type === "app/report-error" || type === "app/upload" || GRAPH_WRITES.has(type)) return null;
+  if (type === "app/state" || type === "app/upload" || GRAPH_WRITES.has(type)) return null;
   if (rules.worker?.(type) || type === "people/names") return null;
   if (type === "graph/find") {
     const t = config["node_type"];

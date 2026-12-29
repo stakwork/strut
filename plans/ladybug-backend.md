@@ -577,6 +577,11 @@ the suite skips and says so, never silently.
   needs it.
 - **A stale `.wal`** beside a missing file fails every query; the handle
   checks before open, the test helper removes both.
+- **A hard kill leaves the full-text index stale**: the WAL's replay brings
+  back a changed or deleted node but not its index entries, and a kill during a
+  checkpoint leaves the WAL as `.wal.checkpoint`, folded in at the first
+  query. The handle builds the index again after any such exit
+  (`dropStaleFts`), and keeps `<path>.fts-stale` beside the file until it has.
 - **A `Database` reserves `maxDBSize` of address space** (its VM region) on
   open, read-only or not, and `close()` does not return it: at the addon's
   default 8 TB a process fits eight to ten, so both handles pass 1 TB

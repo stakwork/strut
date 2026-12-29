@@ -20,7 +20,7 @@ import type { AppRef, McpServer, PeerOpen, RunEvent, RunSummary, RunTrial } from
 import type { ArtifactRef } from "./artifact-refs.js";
 import type { AttachmentInput } from "./ai/attachments.js";
 import { slimEvent } from "./run-step.js";
-import type { PartialRunSummary } from "./store.js";
+import { localRuns, type PartialRunSummary, type RunStore } from "./store.js";
 import type { Provenance, ProvenanceSubject } from "./provenance.js";
 
 /** `run/list`'s filter: one workflow's runs, or — `job` alone — a job's
@@ -76,13 +76,17 @@ export interface RunLaunchQuery {
   attachments?: AttachmentInput[];
   /** The conversation a JOB turn belongs to (`POST …/run { conversation }`,
    *  plans/jamie-app.md §1.2): its wake goes there when the turn ends.
-   *  Strut's own app alone names one, and only one its viewer may
-   *  continue (§2.2): a captcha's answer is a job turn the page launches. */
+   *  A page names one: strut's own app one its viewer may continue (§2.2),
+   *  a package's one of its own chats with them. A captcha's answer is a
+   *  job turn the page launches. */
   conversation?: string;
   /** A new chat's first turn: the graph node the chat is about, linked as
    *  the person when strut writes the chat's record (src/about.ts). A
    *  page's own call alone; a chat already on file keeps its links. */
   about?: string;
+  /** Wake the chat this turn is in when a job it starts ends (src/wake.ts):
+   *  a package page's to ask for. Strut's own app always does. */
+  wake?: boolean;
 }
 
 /** Who is launching, and for what — from the calling step's context. */
@@ -101,6 +105,12 @@ export interface RunCaller {
    *  `cancel` alone: a run a paired device launched is cancelled by that
    *  device, an admin, or a caller with no actor (the key, an automation). */
   admin?: boolean;
+  /** The asking run is a trial (`ctx.trial`, set by the runner's
+   *  `bindTrial`): so is the run it launches, and with a `cut` it reads only
+   *  the runs of then and its own (`runSeen`). */
+  trial?: RunTrial;
+  /** With `trial`: the asking run's job, each sample's own. */
+  trialJob?: string;
 }
 
 export interface RunLaunchBy extends RunCaller {
@@ -110,8 +120,6 @@ export interface RunLaunchBy extends RunCaller {
   /** The launching run's Concept branch (`ctx.branch`): the run it
    *  launches is on it too (src/branches.ts). */
   branch?: string;
-  /** The launching run is a trial (`ctx.trial`): so is the run it launches. */
-  trial?: RunTrial;
 }
 
 export interface RunLaunchResult {
@@ -280,6 +288,63 @@ export function launchedAt(run: { runId: string; startedAt?: string | undefined 
   return Number.isFinite(t) ? t : undefined;
 }
 
+/** The run that asks for others, when it is a trial's. */
+export type TrialCaller = Pick<RunCaller, "trial" | "trialJob">;
+
+/** Whether a run is of the asking trial's own sample: the same case, under the
+ *  same job. One that says no job is taken for its own, so a run another
+ *  sample of the case launched under none (a custom workflow's `run/launch`)
+ *  is too. */
+export const ofSample = (run: { trial?: RunTrial | undefined; job?: string | undefined } | null | undefined, by: TrialCaller): boolean =>
+  !!by.trial && run?.trial?.case === by.trial.case && (run.job ?? by.trialJob) === by.trialJob;
+
+/** What a trial may read of a run. With a `cut`: of one launched before it,
+ *  what it had logged by `then`; of its own sample's, `all`, whatever its
+ *  time; of any other, nothing. The run of the past job being tested, and its
+ *  answer, are not there. With no cut, all of every run. */
+export async function runSeen(store: Pick<RunStore, "getRunStart">, by: TrialCaller | undefined, workflow: string, runId: string): Promise<"all" | "then" | false> {
+  const cut = by?.trial?.cut;
+  if (!by || !cut) return "all";
+  const before = (at: number | undefined) => at === undefined || at < Date.parse(cut);
+  const at = launchedAt({ runId });
+  if (at !== undefined && before(at)) return "then";
+  // A run launched since is on this disk if it is the sample's own: no archived log is restored to ask.
+  const start = await localRuns(store).getRunStart(workflow, runId).catch(() => null);
+  if (ofSample(start, by)) return "all";
+  return at === undefined && before(start?.ts ? Date.parse(start.ts) : undefined) ? "then" : false;
+}
+
+/** The runs of a store as a trial reads them (`runSeen`): one it may not is
+ *  not there, and one still going at the cut has its events up to then and no
+ *  summary, as it had. The store itself with no cut. */
+export function runsAsOf(store: RunReads, by: TrialCaller | undefined): RunReads {
+  if (!by?.trial?.cut) return store;
+  const cut = Date.parse(by.trial.cut);
+  const since = (at: string | undefined) => !!at && Date.parse(at) >= cut;
+  const seen = (workflow: string, runId: string) => runSeen(store, by, workflow, runId);
+  const view: RunReads & { local(): RunReads } = {
+    async listRuns(workflow) {
+      const out: string[] = [];
+      for (const id of await store.listRuns(workflow)) if (await seen(workflow, id)) out.push(id);
+      return out;
+    },
+    getRunStart: async (workflow, runId) => ((await seen(workflow, runId)) ? store.getRunStart(workflow, runId) : null),
+    async getRunSummary(workflow, runId) {
+      const what = await seen(workflow, runId);
+      const summary = what ? await store.getRunSummary(workflow, runId) : null;
+      return what === "then" && since(summary?.finishedAt) ? null : summary;
+    },
+    async getRunEvents(workflow, runId) {
+      const what = await seen(workflow, runId);
+      const events = what ? await store.getRunEvents(workflow, runId) : [];
+      return what === "then" ? events.filter((e) => !since(e.ts)) : events;
+    },
+    local: () => runsAsOf(localRuns(store), by),
+  };
+  return view;
+}
+type RunReads = Pick<RunStore, "listRuns" | "getRunStart" | "getRunSummary" | "getRunEvents">;
+
 /** A summary as a list row: its payloads dropped. */
 export function listEntryOf(summary: RunSummary): RunListEntry {
   const { input: _i, output: _o, stepCounts: _s, ...rest } = summary;
@@ -300,7 +365,8 @@ const CONTENT_TYPES: Record<string, string> = {
   js: "text/javascript", mjs: "text/javascript", ts: "text/typescript", tsx: "text/typescript", jsx: "text/javascript",
   json: "application/json", yaml: "text/yaml", yml: "text/yaml", xml: "application/xml", svg: "image/svg+xml",
   png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp",
-  mp4: "video/mp4", webm: "video/webm", mp3: "audio/mpeg", wav: "audio/wav", pdf: "application/pdf",
+  mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime", mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4", ogg: "audio/ogg",
+  pdf: "application/pdf",
   log: "text/plain", diff: "text/plain", patch: "text/plain", sql: "text/plain", py: "text/plain", sh: "text/plain",
 };
 

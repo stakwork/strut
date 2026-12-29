@@ -226,15 +226,15 @@ export class WorkerEmbedder implements Embedder {
 //
 // plans/semantic-search.md §1 — the one repair job for everything semantic
 // search needs, for every node type the live `:Schema` meta-graph marks for
-// search, whoever wrote the node (strut, stakgraph's ingest over bolt,
-// jarvis, an import). A node is STALE when its stored `Data_Bank` is not
+// search, whoever wrote the node (strut, stakgraph's ingest over bolt, an
+// import). A node is STALE when its stored `Data_Bank` is not
 // the text the writer would compose today from the schema's `index`
 // fields, or its vector is missing — one comparison that catches a node
 // never embedded, one embedded before its Schema's `index` widened, a
 // field filled in or edited since, and a text another writer reset. The
 // pass writes what the writer writes and nothing else: `Data_Bank`,
-// `text_embeddings`, `_search_fields_used` (jarvis's record, kept for
-// parity) and the resolver's domain label. A type marked `embed: false` is
+// `text_embeddings`, `_search_fields_used` (the fields that made the text,
+// as jarvis recorded them) and the resolver's domain label. A type marked `embed: false` is
 // never embedded, and a vector found on one is removed.
 //
 // It pages by `node_key` (an index seek per page, never a scan), decides
@@ -321,7 +321,7 @@ const CODE_DOMAIN_LABEL = "Domain_codeartifact";
 interface Marked {
   type: string;
   index: string[];
-  /** The resolver's domain label, none for a hidden type or domain. */
+  /** The resolver's domain label, none for a type with no domain. */
   label: string | undefined;
   /** `vector_index` properties with their own `{stem}_embeddings`. */
   vectorIndex: string[];
@@ -341,8 +341,8 @@ interface PageRow {
 /**
  * The stale decision for one page row — pure. `values` holds the index
  * fields ALONE, never the node's other properties: the writer's
- * composition falls through to jarvis's catch-all text when none of the
- * index fields is usable, and with nothing else to find it composes
+ * composition falls through to its fallback text when none of the index
+ * fields is usable, and with nothing else to find it composes
  * nothing, which is what "a node whose index fields are all blank is left
  * alone" rests on. A list-valued field renders as the writer renders it.
  */

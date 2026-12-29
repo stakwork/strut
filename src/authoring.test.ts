@@ -183,10 +183,10 @@ describe("authoring capability (the meta surface)", () => {
   });
 
   it("publishWorkflow with an actor: an ownerless workflow is adopted by them; one with an owner keeps it", async () => {
-    const pub = (await authoring.publishWorkflow("found-pets", logFlow("found-pets", "v1"), undefined, undefined, undefined, "ann")) as any;
+    const pub = (await authoring.publishWorkflow("found-pets", logFlow("found-pets", "v1"), undefined, undefined, undefined, { actor: "ann" })) as any;
     assert.equal(pub.ok, true, JSON.stringify(pub));
     assert.equal((await strut.workspace.getWorkflowMetadata("found-pets"))?.owner, "ann");
-    await authoring.publishWorkflow("found-pets", logFlow("found-pets", "v2"), undefined, undefined, undefined, "bo");
+    await authoring.publishWorkflow("found-pets", logFlow("found-pets", "v2"), undefined, undefined, undefined, { actor: "bo" });
     assert.equal((await strut.workspace.getWorkflowMetadata("found-pets"))?.owner, "ann", "the owner stays");
     await authoring.publishWorkflow("no-one", logFlow("no-one", "v1"));
     assert.equal((await strut.workspace.getWorkflowMetadata("no-one"))?.owner, undefined, "no actor, no owner");

@@ -31,7 +31,7 @@
 import { randomUUID } from "node:crypto";
 import type { EdgeSchemaRow, EdgeSchemaWalk, Params, Row, SchemaRow } from "../engine.js";
 import { GraphValidationError } from "../node-writer.js";
-import { EDGE_COLUMNS, SCHEMA_COLUMNS, SCHEMA_TYPE, TEMPORAL_EDGE_COLUMNS, columnTypeOf, edgeColumnsOf, ontologySeed, type ColumnType } from "./registry.js";
+import { EDGE_COLUMNS, EDGE_TEXT_TYPE, SCHEMA_COLUMNS, SCHEMA_TYPE, TEMPORAL_EDGE_COLUMNS, columnTypeOf, edgeColumnsOf, ontologySeed, type ColumnType } from "./registry.js";
 
 export type Run = (cypher: string, params?: Params) => Promise<Row[]>;
 
@@ -148,6 +148,10 @@ function parseAttributes(raw: unknown): Record<string, string> {
 export function toSchemaRow(n: Record<string, unknown>): SchemaRow {
   const props: Record<string, unknown> = {};
   for (const k of ["type", "ref_id", ...CORE]) if (n[k] !== undefined && n[k] !== null) props[k] = n[k];
+  if (n["deleted_at"] !== undefined && n["deleted_at"] !== null) {
+    props["deleted_at"] = Number(n["deleted_at"]);
+    props["is_deleted"] = true;
+  }
   Object.assign(props, parseAttributes(n["attributes"]));
   return { type: String(n["type"]), ref_id: typeof n["ref_id"] === "string" ? n["ref_id"] : undefined, props };
 }
@@ -162,9 +166,9 @@ export async function schemaRow(run: Run, type: string, live = false): Promise<S
   return rows.length ? toSchemaRow(rows[0]!["n"] as Record<string, unknown>) : null;
 }
 
-/** Every live Schema but the wildcard, by type. */
-export async function schemaRows(run: Run): Promise<SchemaRow[]> {
-  const rows = await run(`MATCH ${S("n")} WHERE n.deleted_at IS NULL AND n.type <> '${WILDCARD}' RETURN n ORDER BY n.type`);
+/** Every Schema but the wildcard, by type (live only unless `includeDeleted`). */
+export async function schemaRows(run: Run, includeDeleted = false): Promise<SchemaRow[]> {
+  const rows = await run(`MATCH ${S("n")} WHERE ${includeDeleted ? "" : "n.deleted_at IS NULL AND "}n.type <> '${WILDCARD}' RETURN n ORDER BY n.type`);
   return rows.map((r) => toSchemaRow(r["n"] as Record<string, unknown>));
 }
 
@@ -440,6 +444,95 @@ export async function extendSchemaRow(run: Run, catalog: Catalog, type: string, 
 /** Hard-delete a Schema and its edges. Its columns stay: a column is never dropped. */
 export async function deleteSchemaRow(run: Run, type: string): Promise<void> {
   await run(`MATCH ${S("n")} WHERE n.type = $t DETACH DELETE n`, { t: type });
+}
+
+/** Active (non-deleted) direct child schemas linked via CHILD_OF (`is_parent`). */
+export async function childSchemaRows(run: Run, type: string): Promise<string[]> {
+  const rows = await run(
+    `MATCH ${S("c")}-${SE("r")}->${S("p")}
+     WHERE p.type = $t AND ${PARENT("r")} AND c.deleted_at IS NULL AND c.type <> '${WILDCARD}'
+     RETURN DISTINCT c.type AS type ORDER BY type`,
+    { t: type },
+  );
+  return rows.map((r) => String(r["type"])).filter(Boolean);
+}
+
+/** Instance and incident edge counts for `type` across all namespaces. */
+export async function schemaRowStats(run: Run, type: string): Promise<{ live_nodes: number; deleted_nodes: number; edges: number }> {
+  const nodeRows = await run(
+    `MATCH (n:Node {node_type: $t}) RETURN n.deleted_at IS NULL AS live, count(n) AS c`,
+    { t: type },
+  );
+  let live_nodes = 0;
+  let deleted_nodes = 0;
+  for (const r of nodeRows) {
+    if (r["live"] === true) live_nodes += Number(r["c"] ?? 0);
+    else deleted_nodes += Number(r["c"] ?? 0);
+  }
+  let edges = 0;
+  if (live_nodes + deleted_nodes > 0) {
+    const edgeRows = await run(
+      `MATCH (n:Node {node_type: $t})-[r]-() WHERE label(r) <> '${SCHEMA_EDGE}' AND r.deleted_at IS NULL RETURN count(DISTINCT r) AS edges`,
+      { t: type },
+    );
+    edges = Number(edgeRows[0]?.["edges"] ?? 0);
+  }
+  return { live_nodes, deleted_nodes, edges };
+}
+
+/** Tombstone a Schema row (`deleted_at`) and soft-delete all its live instances. */
+export async function softDeleteSchemaRow(
+  run: Run,
+  type: string,
+  now: number,
+): Promise<{ ref_id: string | null; deleted_at: number; deleted_nodes: number; deleted_edges: number }> {
+  const sRows = await run(
+    `MATCH ${S("s")} WHERE s.type = $t
+     SET s.deleted_at = coalesce(s.deleted_at, CAST($now AS INT64))
+     RETURN s.ref_id AS ref_id, s.deleted_at AS deleted_at`,
+    { t: type, now },
+  );
+  const ref_id = typeof sRows[0]?.["ref_id"] === "string" ? (sRows[0]["ref_id"] as string) : null;
+  const deleted_at = Number(sRows[0]?.["deleted_at"] ?? now);
+  const nRows = await run(
+    `MATCH (n:Node {node_type: $t}) WHERE n.deleted_at IS NULL
+     SET n.deleted_at = coalesce(n.deleted_at, CAST($now AS INT64))
+     RETURN count(n) AS deleted_nodes`,
+    { t: type, now },
+  );
+  return {
+    ref_id,
+    deleted_at,
+    deleted_nodes: Number(nRows[0]?.["deleted_nodes"] ?? 0),
+    deleted_edges: 0,
+  };
+}
+
+/** Permanently detach-delete all instances (and their EdgeText search/vector rows)
+ *  and the Schema row itself. */
+export async function purgeSchemaRow(
+  run: Run,
+  type: string,
+): Promise<{ ref_id: string | null; deleted_nodes: number; deleted_edges: number }> {
+  const sRows = await run(`MATCH ${S("s")} WHERE s.type = $t RETURN s.ref_id AS ref_id`, { t: type });
+  const ref_id = typeof sRows[0]?.["ref_id"] === "string" ? (sRows[0]["ref_id"] as string) : null;
+  const instanceRows = await run(`MATCH (n:Node {node_type: $t}) RETURN n.ref_id AS ref_id`, { t: type });
+  const refs = instanceRows.map((r) => String(r["ref_id"])).filter(Boolean);
+  let deleted_edges = 0;
+  if (refs.length > 0) {
+    const edgeRows = await run(
+      `MATCH (n:Node {node_type: $t})-[r]-() WHERE label(r) <> '${SCHEMA_EDGE}' RETURN count(DISTINCT r) AS edges`,
+      { t: type },
+    );
+    deleted_edges = Number(edgeRows[0]?.["edges"] ?? 0);
+    await run(
+      `MATCH (e:Node {node_type: '${EDGE_TEXT_TYPE}'}) WHERE e.source_ref_id IN $refs OR e.target_ref_id IN $refs DETACH DELETE e`,
+      { refs },
+    );
+    await run(`MATCH (n:Node {node_type: $t}) DETACH DELETE n`, { t: type });
+  }
+  await run(`MATCH ${S("s")} WHERE s.type = $t DETACH DELETE s`, { t: type });
+  return { ref_id, deleted_nodes: refs.length, deleted_edges };
 }
 
 /** `(child)-[:CHILD_OF]->(parent)` between two Schemas. False when it was

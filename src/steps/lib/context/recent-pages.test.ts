@@ -24,6 +24,7 @@ import workflowsRecent from "../meta/recent-workflows.js";
 const ctxOf = (services: unknown, actor?: string) => ({ runId: "r", path: "p", services, ...(actor ? { actor } : {}) }) as unknown as StepContext<StrutCapabilities>;
 
 describe("app/recent", () => {
+  const app = (id: string) => ({ type: "StrutApp", id });
   const apps = [
     { name: "strut/earnings", title: "Earnings", admin: true },
     { name: "strut/jamie", title: "Jamie" },
@@ -41,18 +42,18 @@ describe("app/recent", () => {
   it("a person with no history gets the server's apps, an admin's left out, so the Knowledge app is named by its title", async () => {
     const out = await appRecent.run({}, ctxOf(services, "bob"));
     assert.deepEqual(out.items, [
-      { name: "acme/board", what: "Board, on this server" },
-      { name: "strut/jamie", what: "Jamie, on this server" },
-      { name: "strut/knowledge", what: "Knowledge, on this server: Concepts, claims and their trials" },
+      { name: "acme/board", what: "Board, on this server", node: app("acme/board") },
+      { name: "strut/jamie", what: "Jamie, on this server", node: app("strut/jamie") },
+      { name: "strut/knowledge", what: "Knowledge, on this server: Concepts, claims and their trials", node: app("strut/knowledge") },
     ]);
   });
 
   it("the apps the person opened come first, then the ones they made, then the rest", async () => {
     const out = await appRecent.run({}, ctxOf(services, "ann"));
-    assert.deepEqual(out.items.map((i) => [i.name, i.what, i.at]), [
-      ["strut/jamie", "Jamie, you opened it", "2026-11-24T10:00:00.000Z"],
-      ["acme/board", "Board, you made it", undefined],
-      ["strut/knowledge", "Knowledge, on this server: Concepts, claims and their trials", undefined],
+    assert.deepEqual(out.items.map((i) => [i.name, i.what, i.at, i.mark, i.mine]), [
+      ["strut/jamie", "Jamie, you opened it", "2026-11-24T10:00:00.000Z", "you opened it 2026-11-24", undefined],
+      ["acme/board", "Board, you made it", undefined, undefined, true],
+      ["strut/knowledge", "Knowledge, on this server: Concepts, claims and their trials", undefined, undefined, undefined],
     ]);
   });
 
@@ -60,10 +61,11 @@ describe("app/recent", () => {
     const origins: Record<string, string> = { "strut/jamie": "strut's own, from github.com/stakwork/strut", "strut/knowledge": "strut's own, from github.com/stakwork/strut", "acme/board": "repo github.com/acme/board, opened here" };
     const out = await appRecent.run({}, ctxOf({ apps: { ...services.apps, origin: async (name: string) => origins[name] } }, "bob"));
     assert.deepEqual(out.items, [
-      { name: "acme/board", what: "Board, on this server, repo github.com/acme/board, opened here" },
-      { name: "strut/jamie", what: "Jamie, on this server, strut's own, from github.com/stakwork/strut" },
-      { name: "strut/knowledge", what: "Knowledge, on this server, strut's own, from github.com/stakwork/strut: Concepts, claims and their trials" },
+      { name: "acme/board", what: "Board, on this server, repo github.com/acme/board, opened here", node: app("acme/board"), mark: origins["acme/board"] },
+      { name: "strut/jamie", what: "Jamie, on this server, strut's own, from github.com/stakwork/strut", node: app("strut/jamie"), mark: origins["strut/jamie"], shipped: true },
+      { name: "strut/knowledge", what: "Knowledge, on this server, strut's own, from github.com/stakwork/strut: Concepts, claims and their trials", node: app("strut/knowledge"), mark: origins["strut/knowledge"], shipped: true },
     ]);
+    assert.equal(out.total, 3, "all of them, for this person");
   });
 
   it("the ones opened the same day by name, so a page calling every minute moves none up", async () => {
@@ -98,12 +100,16 @@ describe("meta/recent-workflows", () => {
 
   it("the step says whose each is, and when it last ran", async () => {
     const authoring = { recentWorkflows: (actor: string | undefined, limit: number) => recentWorkflows(workspace, store, actor, limit) };
+    const workflow = (id: string) => ({ type: "StrutWorkflow", id });
     const out = await workflowsRecent.run({}, ctxOf({ authoring }, "bob"));
     assert.deepEqual(out.items, [
-      { name: "busy", what: "on this server, Runs a lot", at: "2026-11-24T09:00:00.000Z" },
-      { name: "old", what: "on this server", at: "2026-11-01T09:00:00.000Z" },
-      { name: "never", what: "on this server" },
+      { name: "busy", what: "on this server, Runs a lot", at: "2026-11-24T09:00:00.000Z", node: workflow("busy") },
+      { name: "old", what: "on this server", at: "2026-11-01T09:00:00.000Z", node: workflow("old") },
+      { name: "never", what: "on this server", node: workflow("never") },
     ]);
+    const many = { recentWorkflows: async () => Array.from({ length: 11 }, (_, i) => ({ name: `w${i}`, mine: false })) };
+    const cut = await workflowsRecent.run({}, ctxOf({ authoring: many }, "bob"));
+    assert.deepEqual([cut.items.length, cut.total], [8, 11]);
   });
 
   it("the step shows the ones run the same day by name, so a schedule every few minutes moves none up", async () => {
@@ -117,6 +123,22 @@ describe("meta/recent-workflows", () => {
 });
 
 describe("job/recent", () => {
+  it("says how many are the person's in all, unless that takes too long to count", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "job-recent-"));
+    try {
+      const jobs = jobsCapability(dataDir);
+      for (let i = 0; i < 11; i++) await jobs.recordRun(`j-${i}`, { workflow: "job", runId: `r${i}`, actor: i === 5 ? "bob" : "ann", title: `Job ${i}` });
+      const recent = async (more: object, actor: string) => {
+        const out = await jobRecent.run({}, ctxOf({ jobs: createJobIndex({ dataDir, store: new MemoryRunStore(), ...more }) }, actor));
+        return [out.items.length, out.total];
+      };
+      assert.deepEqual([await recent({}, "ann"), await recent({}, "bob"), await recent({}, "cat")], [[8, 10], [1, 1], [0, 0]]);
+      assert.deepEqual(await recent({ searchBudgetMs: 0 }, "ann"), [8, undefined]);
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
   it("the person's jobs, newest used first, with the repositories each checked out; never another person's", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "job-recent-"));
     try {

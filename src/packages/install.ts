@@ -59,7 +59,7 @@ import type { ClaimsAuthoring } from "../claims-authoring.js";
 import type { PageClaim } from "../claims-schemas.js";
 import { walkSteps } from "../closure.js";
 import { conceptEdited, declaredAttributes, findConcepts, parseConceptFile, retireConcepts, seedConcepts, type ConceptFile } from "../concept-seed.js";
-import type { SecretsCapability, ShellCapability } from "../capabilities.js";
+import { secretFor, type SecretsCapability, type ShellCapability } from "../capabilities.js";
 import type { Step, StepRegistry } from "../core.js";
 import { hasTemplates } from "../expr.js";
 import type { GraphBackend } from "../graph/backend.js";
@@ -70,16 +70,17 @@ import { formatStepLint, lintStepSource } from "../step-lint.js";
 import { baseType } from "../step-ref.js";
 import { stepFileType, stepLoadError, type StepSources } from "../steps/registry.js";
 import { contentHash, treeHash } from "../version.js";
-import { assertValidWorkflowYaml, ensureEsmScope, readClaimsBlock, type Upstream, type VersionSource } from "../workspace.js";
+import { assertValidWorkflowYaml, ensureEsmScope, publishedBy, readClaimsBlock, type PublishedBy, type Upstream, type VersionSource } from "../workspace.js";
 import { loadYaml } from "../yaml.js";
 import { fileRefPath, resolvePackage, type CachedPackage } from "./cache.js";
 import { gitHostOfRef } from "./git-source.js";
+import { elsewhere, notePlaces, placeOf, readPlaces, type Followed } from "./places.js";
 import { FORGE_STEPS, gitHostProblems, STRUT_GIT_HOSTS, type GitSecretOf } from "../git-hosts.js";
 import { humanProviderProblems } from "../human-provider.js";
 import { MANIFEST_FILE, readableSecrets, strutGrants, type DeclaredImage, type PackageItem } from "./format.js";
 import { strutGrantProblem } from "../job-seed.js";
 import type { InstallProgress } from "./progress.js";
-import { checkPackageTypes, checkPrivateDomains, registerPackageTypes, type CheckedTypes } from "./graph-types.js";
+import { checkPackageTypes, checkPrivateDomains, packageTypeStamps, registerPackageTypes, stampPackageTypes, type CheckedTypes } from "./graph-types.js";
 import {
   conceptHash,
   conceptPrefix,
@@ -184,7 +185,10 @@ export interface PackageInstallReport {
   }>;
 }
 
-export interface InstallOptions {
+/** With the run that installs and its job (`publishedFrom`), an accepted
+ *  proposal's: recorded on every version written. `actor` owns the new
+ *  workflows. */
+export interface InstallOptions extends PublishedBy {
   /** The digest `ref` must resolve to. */
   digest?: string;
   /** A `pk:` ref's catalog URL (src/packages/pk.ts). */
@@ -193,8 +197,6 @@ export interface InstallOptions {
    *  resolved it already (serve mode): recorded as it is when the cache
    *  holds the digest, so nothing is fetched twice. */
   commit?: string;
-  /** Recorded on every version written; owns the new workflows. */
-  actor?: string;
   /** Who writes it (`install` unless said): the distro's door applies a
    *  release with no ask and updates (§12). Code only: no route takes it. */
   door?: PackageDoor;
@@ -233,6 +235,10 @@ export interface InstallOptions {
    *     stays as it is: the next push carries it.
    *  `locked` names items as `kind:name`. */
   team?: TeamInstall;
+  /** A subscription's: where its packages come from. One that would replace
+   *  a package from somewhere else is refused before a write, `package_held`
+   *  (./places.ts). Absent: the ref asked for is noted as the place. */
+  from?: Followed;
   /** A workflow with a run in flight: one the release drops refuses the update. */
   busy?(workflow: string): boolean;
   /** Drops a retired workflow's schedules. */
@@ -306,12 +312,22 @@ export async function installPackages(deps: PackageDeps, refs: PackageRef[], opt
   opts.progress?.({ phase: "resolving" });
   const before = new Map((await listInstalledPackages(deps)).map((p) => [p.package, p]));
   const members = await resolveSet(deps, refs, before, door, opts.actor);
+  if (opts.from) {
+    const places = await readPlaces(deps.cache.root);
+    for (const m of members) {
+      const here = before.get(m.info.manifest.package);
+      const by = here && elsewhere(here, m.info.digest, places, opts.from);
+      if (by) throw new Error(`package_held: this release needs a different ${here.package} than the one here, which came from ${by}`);
+    }
+  }
   const registry = await deps.getRegistry();
   // The apps are copied out of the cache to build (a build writes `dist/`),
   // and the steps to a trial directory to load.
   const scratch = join(deps.cache.root, ".install", randomBytes(8).toString("hex"));
   try {
-    return await installSet(deps, members, registry, before, scratch, { ...opts, door });
+    const result = await installSet(deps, members, registry, before, scratch, { ...opts, door });
+    await notePlaces(deps.cache.root, members.map((m) => m.info.manifest.package), opts.from ?? { place: placeOf(refs[0]!.ref), by: refs[0]!.ref });
+    return result;
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
@@ -394,7 +410,7 @@ async function installSet(
       at,
     };
   };
-  const publish = { source: opts.door, ...(opts.actor ? { actor: opts.actor } : {}) };
+  const publish = { source: opts.door, ...publishedBy(opts) };
   const reports = new Map(members.map((m) => [m.info.manifest.package, [] as PackageInstallReport["items"]]));
   const wrote: Wrote[] = [];
   const conceptsWritten = new Map<string, Array<{ name: string; file: string }>>(); // package → the pages it wrote
@@ -596,6 +612,22 @@ async function installSet(
   } catch (err) {
     await takeBack(deps, wrote, conceptsWritten);
     throw err;
+  }
+
+  // Each release's types carry its stamp, so a package of graph types alone
+  // is listed as installed (installed.ts); a type its earlier release
+  // declared and this one does not loses it. Once everything else is in, as
+  // the versions' stamps: a failed install leaves its package unlisted (its
+  // types stay, as types always do).
+  if (deps.graph) {
+    await stampPackageTypes(
+      deps.graph,
+      members.map((m) => ({
+        package: m.info.manifest.package,
+        stamp: { package: m.info.manifest.package, version: m.info.manifest.version, digest: m.info.digest, source: m.source, ...(m.commit ? { commit: m.commit } : {}), door: opts.door, at },
+        types: m.info.items.filter((i) => i.kind === "type").map((i) => i.name),
+      })),
+    );
   }
 
   // The repo's door: the versions whose content is the commit's, stamped
@@ -1371,7 +1403,7 @@ async function missingFor(deps: PackageDeps, members: Member[], actor: string | 
   const has = pathLookup(deps.path);
   for (const m of members) {
     const req = m.info.manifest.requires ?? {};
-    for (const name of req.secrets ?? []) if (!hasValue(await view?.get(name).catch(() => undefined))) secrets.add(name);
+    for (const name of req.secrets ?? []) if (!hasValue(await secretFor(view, m.info.manifest.package, name).catch(() => undefined))) secrets.add(name);
     const lacked = await lackedTools(req, has);
     for (const bin of lacked.binaries) binaries.add(bin);
     for (const r of lacked.runtimes) runtimes.add(r);
@@ -1397,7 +1429,8 @@ export interface UninstallResult {
  * while a forked step of the package stays (it may import them) are kept and
  * listed. `busy` names a workflow with a run in flight, which refuses the
  * whole uninstall; `forget` drops a deleted workflow's schedules. A package
- * the distro installed is removed only through the distro's `door`.
+ * the distro installed is removed only through the distro's `door`, which a
+ * person has once the subscription that brought it is gone.
  */
 export async function uninstallPackage(
   deps: PackageDeps,
@@ -1440,6 +1473,13 @@ export async function uninstallPackage(
     retire.splice(0, retire.length, ...retire.filter((r) => !held.has(r.name)));
     const retired = schema ? new Set(await retireConcepts(deps.graph, schema, { dir: "", prefix: conceptPrefix(pkg) }, retire)) : new Set<string>();
     for (const name of pages.map((i) => i.name).filter((n) => retired.has(n))) result.removed.push({ kind: "concept", name });
+  }
+  // Its graph types stay (a type is never removed: nodes may be of it); they
+  // stop carrying its stamp, so it is no longer listed for them.
+  if (deps.graph) {
+    const types = (await packageTypeStamps(deps.graph)).filter((t) => t.stamps.some((s) => s.package === pkg)).map((t) => t.type);
+    for (const name of types) result.kept.push({ kind: "type", name, reason: "a graph type stays: nodes may be of it" });
+    if (types.length) await stampPackageTypes(deps.graph, [{ package: pkg, types: [] }]);
   }
   return result;
 }

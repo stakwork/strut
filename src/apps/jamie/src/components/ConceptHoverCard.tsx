@@ -4,7 +4,7 @@
 import { useState, type ReactNode } from "react";
 import { ArrowUpRight, Loader2 } from "lucide-react";
 import { useHost } from "@strut/kit";
-import { ConceptNodeIcon, useNode } from "strut/views";
+import { ConceptNodeIcon, SeededConceptIcon, useNode } from "strut/views";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { cn } from "@/lib/utils";
 import { conceptLink } from "../lib/jobs";
@@ -14,6 +14,8 @@ export interface HoverableConcept {
   ref_id: string;
   name: string;
   peer?: string;
+  seeded?: boolean;
+  seededRepo?: string;
 }
 
 export function ConceptHoverCard({
@@ -51,6 +53,11 @@ export function ConceptHoverCard({
             <div className="flex min-w-0 items-center gap-1.5">
               <ConceptNodeIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
               <span className="truncate text-xs font-medium text-foreground">{concept.name}</span>
+              <SeededConceptIcon
+                seeded={concept.seeded ?? node.data?.seeded}
+                repository={concept.seededRepo ?? node.data?.seededRepo}
+                size={12}
+              />
             </div>
             {concept.peer && (
               <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">

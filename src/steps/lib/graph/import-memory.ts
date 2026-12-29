@@ -347,7 +347,7 @@ export default defineStep({
       const userIds = new Set(entities.filter((e) => e["type"] === userType).map((e) => String(e["ref_id"])));
       const held = new Set(facts.filter((f) => f["expired_at"] == null && f["object"]).map((f) => `${f["subject"]}|${f["predicate"]}|${f["object"]}`));
       // Schema rows are the file's, whatever the reader's list.
-      const schemaQuery = boundsOf(b)?.query ?? b.query.bind(b);
+      const schemaQuery = boundsOf(b)?.whole ?? b.query.bind(b);
       const ready = new Map<string, { edge: string } | string>();
       // The temporal edge type a predicate becomes between two types: its
       // name uppercased, or IS_<name> when a plain edge type holds that name

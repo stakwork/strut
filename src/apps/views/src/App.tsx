@@ -58,7 +58,17 @@ function PrdDemo() {
           </button>
         ))}
       </div>
-      <PrdCard key={`${canvas}-${round}`} prd={canvas ? CANVAS_CAKE_CARD : CAKE_CARD} version={round + 1} onGo={(message) => setSent(message)} />
+      <PrdCard
+        key={`${canvas}-${round}`}
+        prd={canvas ? CANVAS_CAKE_CARD : CAKE_CARD}
+        version={round + 1}
+        onGo={(message) => setSent(message)}
+        onAnalyzeOption={async ({ option }) => ({
+          short: option.length > 24 ? `${option.slice(0, 21).trim()}…` : option,
+          pros: ["Fits your exact workflow"],
+          cons: ["Custom option to confirm with the job"],
+        })}
+      />
       {sent && (
         <div className="flex flex-col gap-1">
           <div className="flex items-center gap-2 text-xs text-muted-foreground">

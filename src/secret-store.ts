@@ -46,6 +46,9 @@ export interface SecretStore {
   get(name: string): Promise<string | undefined>;
   /** Create or overwrite a secret. */
   set(name: string, value: string): Promise<void>;
+  /** `set` for several secrets in one write: a crash or a failed write keeps
+   *  all of them or none. Optional: a store without it is given each alone. */
+  setMany?(values: Record<string, string>): Promise<void>;
   /** Delete a secret. Returns true if it existed. */
   delete(name: string): Promise<boolean>;
   /** List secret NAMES + metadata — never values. */
@@ -190,6 +193,15 @@ function encrypt(value: string, salt: Buffer): { iv: string; tag: string; ct: st
   return { iv: iv.toString("base64"), tag: tag.toString("base64"), ct: ct.toString("base64") };
 }
 
+/** A stored value the current `STRUT_SECRET_KEY` doesn't open: it was
+ *  written under another key, or the file was changed. */
+export class UnreadableSecretError extends Error {
+  constructor(name: string, cause: unknown) {
+    super(`secret_unreadable: ${name} was stored with another ${ENV_KEY}; set it again`, { cause });
+    this.name = "UnreadableSecretError";
+  }
+}
+
 function decrypt(enc: EncryptedValue, salt: Buffer): string {
   const key = deriveKey(salt);
   const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(enc.iv, "base64"));
@@ -273,20 +285,29 @@ export class FileSecretStore implements SecretStore {
     const data = await this.load();
     const enc = data.secrets[name];
     if (!enc) return undefined;
-    return decrypt(enc, Buffer.from(data.salt, "base64"));
+    try {
+      return decrypt(enc, Buffer.from(data.salt, "base64"));
+    } catch (err) {
+      throw new UnreadableSecretError(name, err);
+    }
   }
 
   async set(name: string, value: string): Promise<void> {
-    assertValidSecretName(name);
+    await this.setMany({ [name]: value });
+  }
+
+  /** A failed save leaves the file as it was. This process keeps the new
+   *  values, and the next save writes them. */
+  async setMany(values: Record<string, string>): Promise<void> {
+    Object.keys(values).forEach(assertValidSecretName);
     const data = await this.load();
     const salt = Buffer.from(data.salt, "base64");
     const now = new Date().toISOString();
-    const existing = data.secrets[name];
-    data.secrets[name] = {
-      ...encrypt(value, salt),
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-    };
+    const added = Object.entries(values).map(([name, value]) => [
+      name,
+      { ...encrypt(value, salt), createdAt: data.secrets[name]?.createdAt ?? now, updatedAt: now },
+    ]);
+    Object.assign(data.secrets, Object.fromEntries(added));
     await this.save(data);
   }
 
@@ -318,10 +339,15 @@ export class MemorySecretStore implements SecretStore {
   }
 
   async set(name: string, value: string): Promise<void> {
-    assertValidSecretName(name);
+    await this.setMany({ [name]: value });
+  }
+
+  async setMany(values: Record<string, string>): Promise<void> {
+    Object.keys(values).forEach(assertValidSecretName);
     const now = new Date().toISOString();
-    const existing = this.map.get(name);
-    this.map.set(name, { value, createdAt: existing?.createdAt ?? now, updatedAt: now });
+    for (const [name, value] of Object.entries(values)) {
+      this.map.set(name, { value, createdAt: this.map.get(name)?.createdAt ?? now, updatedAt: now });
+    }
   }
 
   async delete(name: string): Promise<boolean> {

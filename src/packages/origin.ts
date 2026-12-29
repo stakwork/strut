@@ -56,10 +56,13 @@ export function strutRepository(): string | undefined {
   }
 }
 
+/** How the line of an item strut seeded starts. */
+export const STRUTS_OWN = "strut's own";
+
 /** The line's words for one item (the module comment). `followed`: its
  *  package came by a subscription, with the `git+` ref it follows if any. */
 export function itemOrigin(item: { seeded?: boolean; package?: string }, repo?: { url: string }, own?: string, followed?: { ref?: string }): string | undefined {
-  if (item.seeded) return own ? `strut's own, from ${own}` : "strut's own";
+  if (item.seeded) return own ? `${STRUTS_OWN}, from ${own}` : STRUTS_OWN;
   if (!item.package) return undefined;
   if (repo) return `repo ${repoAddress(repo.url)}, opened here`;
   if (followed) return `package ${item.package}, followed${followed.ref ? ` from ${followedFrom(followed.ref)}` : ""}`;

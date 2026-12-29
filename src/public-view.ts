@@ -87,7 +87,8 @@ function readNote(type: string, custom: boolean): string {
 const PARAM_REF = /^\{\{\s*params\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$/;
 
 /** The Concept roots one flow's `context/concept` steps name, and the names
- *  only a run decides. */
+ *  only a run decides. Never the root a `context/memory` step names: a
+ *  server's memory is its own, and going public brings none of it along. */
 function conceptRootsOf(flow: { steps: unknown[]; params?: Record<string, unknown> }): { roots: string[]; perRun: string[] } {
   const roots: string[] = [];
   const perRun: string[] = [];

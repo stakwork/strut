@@ -127,6 +127,17 @@ export function actorSegment(actor: string): string {
   return actor.length <= 40 && SEGMENT_RE.test(actor) ? actor : `u${createHash("sha256").update(actor).digest("hex").slice(0, 16)}`;
 }
 
+/** Prefix for sessions opened by a non-first-party app (`app/<name>/<viewer>/`). */
+export function appSessionPrefix(app: string, actor?: string): string {
+  return `${APP_NAMESPACE}${app}/${actor ? `${actorSegment(actor)}/` : ""}`;
+}
+
+/** The app `viewer`'s chat `id` is in (`app/<name>/<viewer>/…`), or undefined. */
+export function appOfSession(id: string, viewer: string): string | undefined {
+  const end = id.startsWith(APP_NAMESPACE) ? id.indexOf(`/${actorSegment(viewer)}/`, APP_NAMESPACE.length) : -1;
+  return end > 0 ? id.slice(APP_NAMESPACE.length, end) : undefined;
+}
+
 /** Where a session `id` opens in a run an APP launched (`ctx.app`): under
  *  `app/<name>/<viewer>/`, so a page — code a model wrote — never opens a
  *  thread that is not its viewer's in this app: the person's own
@@ -141,7 +152,7 @@ export function appSessionId(id: string, app: string, actor?: string, job?: stri
   if (job && id === job) return id;
   if (firstParty && actor && (id === actor || id.startsWith(`${actor}/`))) return id;
   if (firstParty && actor && continues && id === continues) return id;
-  const prefix = `${APP_NAMESPACE}${app}/${actor ? `${actorSegment(actor)}/` : ""}`;
+  const prefix = appSessionPrefix(app, actor);
   return id.startsWith(prefix) ? id : `${prefix}${id}`;
 }
 
@@ -152,6 +163,49 @@ export function encodeId(id: string): string {
 }
 
 // ── records ────────────────────────────────────────────────────────────────
+
+/** A turn's reply and question in its output (a job's, the assistant's): `output.object ?? output`,
+ *  `text`, `ask` as a string or `{ message }`, and `ask.secret` (a secret NAME). */
+export function replyOf(output: unknown): { text?: string; ask?: string; secret?: string } {
+  const o = output && typeof output === "object" ? (output as Record<string, unknown>) : undefined;
+  const obj = o?.["object"] && typeof o["object"] === "object" ? (o["object"] as Record<string, unknown>) : o;
+  const text = typeof obj?.["text"] === "string" ? obj["text"] : typeof output === "string" ? output : undefined;
+  const a = obj?.["ask"];
+  const ask = typeof a === "string" ? a : a && typeof a === "object" ? (a as Record<string, unknown>)["message"] : undefined;
+  // `ask.secret`: the NAME of a secret the person is asked to type into a
+  // box under the question (never a value; the model never sees one).
+  const named = a && typeof a === "object" ? (a as Record<string, unknown>)["secret"] : undefined;
+  const secret = typeof named === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(named.trim()) ? named.trim() : undefined;
+  return {
+    ...(text?.trim() ? { text: text.trim() } : {}),
+    ...(typeof ask === "string" && ask.trim() ? { ask: ask.trim() } : {}),
+    ...(secret ? { secret } : {}),
+  };
+}
+
+/** A long text as its start and its end: what was pasted sits between. */
+export function gist(text: string, max: number): string {
+  const t = text.trim();
+  if (t.length <= max) return t;
+  const tail = Math.floor(max / 3);
+  return `${t.slice(0, max - tail)} … ${t.slice(-tail)}`;
+}
+
+/** What a turn was asked and what it answered, each cut to its gist. */
+export interface Exchange {
+  said?: string;
+  answered?: string;
+}
+const EXCHANGE_MAX = 600;
+
+/** A turn's `exchange`: `said` the message it answers, `output` its answer.
+ *  Undefined with neither. */
+export function exchangeOf(said: string | undefined, output: unknown): Exchange | undefined {
+  const { text, ask } = replyOf(output);
+  const answered = [text, ask].filter(Boolean).join("\n");
+  const out = { ...(said?.trim() ? { said: gist(said, EXCHANGE_MAX) } : {}), ...(answered ? { answered: gist(answered, EXCHANGE_MAX) } : {}) };
+  return Object.keys(out).length ? out : undefined;
+}
 
 /** What the step knows about a turn; the store adds where it sits. */
 export interface NewTurn {
@@ -178,10 +232,19 @@ export interface NewTurn {
    *  host tells it from a person's message. Absent on a person's turn. */
   wake?: true;
   /** What the workflow asked to keep on the line (the agent step's `tags`),
-   *  read back by a later run of it, never by the step: the hash of the
-   *  Recent Work section the turn's prompt carried (`context/recent`).
+   *  read back by a later run of it, never by the step: the hashes of the
+   *  Recent Work section and of the server's memory the turn's prompt
+   *  carried (`context/recent`, `context/memory`).
    *  Absent when none were given. */
   tags?: Record<string, string>;
+  /** On a turn that compacted: the tags of what its compaction carried over
+   *  (the agent step's `carry`), so a step that leaves out what the thread
+   *  has seen knows the copy after the boundary. Absent when it carried
+   *  nothing, and on every other turn. */
+  carried?: Record<string, string>;
+  /** The turn in a few words, off its line alone: what a step that reads the
+   *  next message takes it to answer (`context/memory`: "yes, do it"). */
+  exchange?: Exchange;
   provider: string;
   /** Canonical `provider/id`. */
   model: string;
@@ -191,6 +254,13 @@ export interface NewTurn {
   cost?: number;
   /** The context after the turn's last model call. */
   context?: { used: number; limit: number };
+  /** When the turn's last model call started (ISO): what prompt-cache
+   *  expiration is measured from. Absent on scripted turns (`reply`), ACP
+   *  turns, and turns recorded before this field. */
+  cacheAt?: string;
+  /** Scripted turn (`reply`, e.g. `conversation/start`): made 0 model calls
+   *  and wrote no prompt cache. */
+  scripted?: true;
   /** Where the NEXT turn's replay begins: an absolute index into
    *  `messages.jsonl`, set by a turn that compacted the thread
    *  (plans/compaction.md) to the index of its `[compaction]` message.

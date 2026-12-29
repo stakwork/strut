@@ -15,6 +15,7 @@ import type { Scope } from "./auth.js";
 import { hostOfSession } from "./session-store.js";
 import { buildCard, cutValue, type ProposalCard } from "./proposal-card.js";
 import { fenceRefused } from "./packages/fence.js";
+import { perFolder } from "./folder-maps.js";
 
 /**
  * Proposals (plans/proposals.md): a tool call a person approves before it
@@ -73,8 +74,10 @@ export interface Proposal {
   /** Who proposed it. `conversation` is the thread the work belongs to,
    *  which decides where the proposal shows (`visibleTo`): the session the
    *  root run's launch named, or, for a job's run, the session of the turn
-   *  that started it (`startedBy`). Records from before it have none. */
-  by: { workflow: string; runId: string; path: string; job?: string; session?: string; conversation?: string; actor?: string; principal?: string; branch?: string };
+   *  that started it (`startedBy`). Records from before it have none.
+   *  `test`: a test's run did (`StepContext.test`), so what its accept
+   *  publishes names no job, as if the run had published it. */
+  by: { workflow: string; runId: string; path: string; job?: string; test?: true; session?: string; conversation?: string; actor?: string; principal?: string; branch?: string };
   /** `admin`: an accept by an ADMIN of this strut server (plans/member-rights.md),
    *  as the decision said: what a door that treats a member's yes otherwise
    *  reads (package/commit's release here, package-homes Decided 16). */
@@ -105,6 +108,10 @@ export interface ProposalBrief {
   decidedAt?: string;
   /** Replaced by a newer proposal while it waited: a host may leave it out. */
   replacedBy?: string;
+  /** The conversation thread this proposal belongs to, when any (`threadOf`). */
+  session?: string;
+  /** The job whose run made this proposal, when any. */
+  job?: string;
 }
 
 export type NewProposal = Pick<Proposal, "step" | "input" | "rationale" | "title" | "summary" | "card" | "approver" | "by" | "replaces">;
@@ -203,6 +210,7 @@ export function threadOf(p: Pick<Proposal, "by">): string | undefined {
 }
 
 export function briefOf(p: Proposal): ProposalBrief {
+  const session = threadOf(p);
   return {
     id: p.id,
     step: p.step,
@@ -216,6 +224,8 @@ export function briefOf(p: Proposal): ProposalBrief {
     createdAt: p.createdAt,
     ...(p.decision ? { decidedAt: p.decision.at } : {}),
     ...(p.replacedBy ? { replacedBy: p.replacedBy } : {}),
+    ...(session ? { session } : {}),
+    ...(p.by.job ? { job: p.by.job } : {}),
   };
 }
 
@@ -288,7 +298,7 @@ interface RootIndex {
   loaded?: Promise<void>;
 }
 
-const indexes = new Map<string, RootIndex>();
+const indexes = perFolder("proposals.indexes", new Map<string, RootIndex>());
 const inflight = new Map<string, Promise<Proposal[]>>();
 
 const entryOf = (p: Proposal): IndexEntry => ({
@@ -664,6 +674,7 @@ export async function proposeCall(
       runId: ctx.runId,
       path: ctx.path,
       ...(ctx.job ? { job: ctx.job } : {}),
+      ...(ctx.test ? { test: true as const } : {}),
       // A proposal made on a Concept branch applies on it (src/branches.ts).
       ...(ctx.branch ? { branch: ctx.branch } : {}),
       ...(opts.session ? { session: opts.session } : {}),
@@ -992,6 +1003,7 @@ async function proposalContext(p: Proposal, input: unknown, by: string | undefin
     services: bound,
     registry: deps.registry,
     ...(p.by.job ? { job: p.by.job } : {}),
+    ...(p.by.test ? { test: true } : {}),
     ...(p.by.branch ? { branch: p.by.branch } : {}),
     ...(by ? { actor: by } : {}),
     ...(p.by.principal ? { principal: p.by.principal } : {}),

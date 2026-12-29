@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
-  assess, fillers, heardOnly, lexiconFrom, mishearings, questions, recall, retraction, rewrite, saidAlike, soundsAlike,
+  appearsOutsideCodeAndUrls, applyEdits, assess, compileLingoMatcher, fillers, filterUnknownTerms, footnoteEdits, formatLingoFootnote, heardOnly, lexiconFrom, mishearings, questions, recall, retraction, rewrite, saidAlike, soundsAlike,
   type Fixer, type JudgeQuestion, type Lexicon, type NameQuestion, type Retraction, type ScoreSentence,
 } from "./lingo.js";
 
@@ -440,5 +440,154 @@ describe("lingo: strut's memory steps", () => {
     assert.equal(read.mishearing, "heard_as");
     assert.equal(lexiconFrom({ ...reply, person_type: "Person" }).personType, "Person");
     assert.equal(heardOnly("a bit coin", read).text, "a Bitcoin");
+  });
+});
+
+describe("lingo: compileLingoMatcher", () => {
+  const matcher = compileLingoMatcher([
+    { heard: "stadium", written: "Stadeum" },
+    { heard: "stret", written: "Strut" },
+    { heard: "stack work", written: "Stakwork" },
+    { heard: "stack", written: "Stak" },
+    { heard: "&", written: "ignored" },
+  ]);
+
+  it("matches single-word and multi-word pairs longest-first, whole words, case-insensitive, never across punctuation", () => {
+    assert.deepEqual(
+      matcher.match("Check Stadium and the Stack Work team, plus a stack. Work on stret."),
+      [{ from: "Stack Work", to: "Stakwork", at: 22 }],
+      "default omits single-word pairs",
+    );
+    const text = "Check Stadium and the Stack Work team, plus a stack. Work on stret and Stadeum.";
+    const edits = matcher.match(text, { oneWord: true });
+    assert.equal(
+      applyEdits(text, edits, false),
+      "Check Stadeum and the Stakwork team, plus a Stak. Work on Strut and Stadeum.",
+    );
+  });
+
+  it("skips fenced code blocks, inline code, URLs, and slash-separated paths when skipCodeAndUrls is set", () => {
+    const text = [
+      "Open stadium and `stadium` and ``stack work`` in the app.",
+      "```ts",
+      "const host = 'stadium';",
+      "const org = 'stack work';",
+      "```",
+      "~~~bash",
+      "echo stret",
+      "~~~",
+      "See https://stadium.example.com/stack and http://example.com/stret and www.stadium.org and mailto:stadium@example.com.",
+      "Check /stadium, ./stadium, ../stack, src/stadium/index.ts, and stadium/ too.",
+      "Then ask stack work about stret.",
+    ].join("\n");
+
+    const edits = matcher.match(text, { oneWord: true, skipCodeAndUrls: true });
+    const out = applyEdits(text, edits, false);
+    assert.deepEqual(edits.map((e) => [e.from, e.to]), [
+      ["stadium", "Stadeum"],
+      ["stack work", "Stakwork"],
+      ["stret", "Strut"],
+    ]);
+    assert.ok(out.includes("Open Stadeum and `stadium` and ``stack work`` in the app."));
+    assert.ok(out.includes("const host = 'stadium';"));
+    assert.ok(out.includes("const org = 'stack work';"));
+    assert.ok(out.includes("echo stret"));
+    assert.ok(out.includes("https://stadium.example.com/stack"));
+    assert.ok(out.includes("www.stadium.org"));
+    assert.ok(out.includes("mailto:stadium@example.com"));
+    assert.ok(out.includes("Check /stadium, ./stadium, ../stack, src/stadium/index.ts, and stadium/ too."));
+    assert.ok(out.includes("Then ask Stakwork about Strut."));
+  });
+
+  it("never matches a multi-word phrase partially inside inline code or a slash path", () => {
+    const text = "run `stack` work or /stack work or stack /work, then stack work";
+    const edits = matcher.match(text, { oneWord: false, skipCodeAndUrls: true });
+    assert.deepEqual(edits.map((e) => [e.from, e.to]), [["stack work", "Stakwork"]]);
+    assert.equal(applyEdits(text, edits, false), "run `stack` work or /stack work or stack /work, then Stakwork");
+  });
+
+  it("handles unclosed fenced code blocks without matching inside them", () => {
+    const text = "Fix stadium first:\n```js\nconst x = 'stadium';";
+    const edits = matcher.match(text, { oneWord: true, skipCodeAndUrls: true });
+    assert.equal(applyEdits(text, edits, false), "Fix Stadeum first:\n```js\nconst x = 'stadium';");
+  });
+
+  it("formats replacements with inline autocorrection footnotes via formatLingoFootnote and footnoteEdits", () => {
+    assert.equal(
+      formatLingoFootnote("Stadeum", "stadium"),
+      "Stadeum (autocorrection, user originally typed: stadium)",
+    );
+
+    const single = "make sure we save that data in stadium";
+    const singleEdits = matcher.match(single, { oneWord: true, skipCodeAndUrls: true });
+    assert.equal(
+      applyEdits(single, footnoteEdits(singleEdits), false),
+      "make sure we save that data in Stadeum (autocorrection, user originally typed: stadium)",
+    );
+
+    const multi = "Ask Stack Work about stadium and stret, not `stadium`.";
+    const multiEdits = matcher.match(multi, { oneWord: true, skipCodeAndUrls: true });
+    assert.equal(
+      applyEdits(multi, footnoteEdits(multiEdits), false),
+      "Ask Stakwork (autocorrection, user originally typed: Stack Work) about Stadeum (autocorrection, user originally typed: stadium) and Strut (autocorrection, user originally typed: stret), not `stadium`.",
+    );
+
+    // Removals (empty `to`) are left untouched.
+    assert.deepEqual(footnoteEdits([{ from: "um", to: "", at: 0 }]), [{ from: "um", to: "", at: 0 }]);
+  });
+});
+
+describe("lingo: filterUnknownTerms", () => {
+  it("keeps unfamiliar words outside code and URLs, deduplicates, and filters known Lingo terms case-insensitively", () => {
+    const prompt = "Can we deploy Zorbex and Zorbex's worker on Stadeum? Also ask Glitch Mob.";
+    const filtered = filterUnknownTerms(
+      [
+        { word: "Zorbex", suggestion: "Internal deployment tool" },
+        { word: "zorbex", suggestion: "duplicate" },
+        { word: "Stadeum", suggestion: "Known platform" },
+        { word: "Glitch Mob" },
+        { word: "   " },
+        { word: "NotInPrompt" },
+      ],
+      prompt,
+      ["stadeum", "Stakwork"],
+    );
+    assert.deepEqual(filtered, [
+      { word: "Zorbex", suggestion: "Internal deployment tool" },
+      { word: "Glitch Mob" },
+    ]);
+  });
+
+  it("excludes terms that only appear inside inline code, fenced code blocks, URLs, or slash paths", () => {
+    const prompt = [
+      "Check `blarg`, https://qux.example.com/flim, and src/glorp/index.ts.",
+      "```ts",
+      "const x = snorf;",
+      "```",
+      "Meanwhile, `blarg` is separate from wumpus and `wumpus`.",
+    ].join("\n");
+
+    assert.equal(appearsOutsideCodeAndUrls(prompt, "blarg"), false);
+    assert.equal(appearsOutsideCodeAndUrls(prompt, "qux"), false);
+    assert.equal(appearsOutsideCodeAndUrls(prompt, "flim"), false);
+    assert.equal(appearsOutsideCodeAndUrls(prompt, "glorp"), false);
+    assert.equal(appearsOutsideCodeAndUrls(prompt, "snorf"), false);
+    assert.equal(appearsOutsideCodeAndUrls(prompt, "https://qux.example.com/flim"), false);
+    assert.equal(appearsOutsideCodeAndUrls(prompt, "src/glorp/index.ts"), false);
+    assert.equal(appearsOutsideCodeAndUrls(prompt, "wumpus"), true);
+
+    assert.deepEqual(
+      filterUnknownTerms(
+        [
+          { word: "blarg" },
+          { word: "qux" },
+          { word: "glorp" },
+          { word: "snorf" },
+          { word: "wumpus", suggestion: "Test creature" },
+        ],
+        prompt,
+      ),
+      [{ word: "wumpus", suggestion: "Test creature" }],
+    );
   });
 });

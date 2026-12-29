@@ -110,6 +110,8 @@ export function matches(
 export interface EventBy {
   runId: string;
   actor?: string;
+  /** Nobody here knows them (`StepContext.unknownActor`). */
+  unknownActor?: true;
   mark?: OnWriteMark;
 }
 

@@ -135,11 +135,18 @@ describe("proposals index", () => {
       const page = await run({ limit: 5 }, { app: { name: "x" }, actor: "alice" });
       assert.deepEqual([page.value.proposals.map((p) => p.id), page.value.more], [[mine.id], undefined]);
       assert.deepEqual(page.reads.map(idOf), [mine.id]);
-      // Strut's own page, called by the page itself: an admin also sees what no conversation made.
+      // Strut's own page, called by the page itself: an admin also sees what no conversation made, and gets `admin: true`.
       const own = await run({ limit: 3 }, { app: { name: "jamie", firstParty: true, admin: true }, actor: "alice", workflow: RUN_STEP_FLOW });
-      assert.deepEqual([own.value.proposals.length, own.value.more, own.reads.length], [3, true, 4]);
+      assert.deepEqual([own.value.proposals.length, own.value.more, own.reads.length, (own.value as { admin?: boolean }).admin], [3, true, 4, true]);
       const member = await run({ limit: 3 }, { app: { name: "jamie", firstParty: true }, actor: "alice", workflow: RUN_STEP_FLOW });
       assert.deepEqual(member.reads.map(idOf), [mine.id]);
+      assert.equal((member.value as { admin?: boolean }).admin, undefined);
+      // Third-party app page, non-page call, and non-app call never get `admin: true`.
+      const thirdParty = await run({ limit: 3 }, { app: { name: "ext", firstParty: false, admin: true }, actor: "alice", workflow: RUN_STEP_FLOW });
+      assert.equal((thirdParty.value as { admin?: boolean }).admin, undefined);
+      const fromFlow = await run({ limit: 3 }, { app: { name: "jamie", firstParty: true, admin: true }, actor: "alice", workflow: "some-flow" });
+      assert.equal((fromFlow.value as { admin?: boolean }).admin, undefined);
+      assert.equal((value as { admin?: boolean }).admin, undefined);
     });
 
     it("waiting reads only the pending proposals of that step in that thread", async () => {

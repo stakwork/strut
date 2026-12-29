@@ -135,6 +135,19 @@ describe("strut/views — AgentTrace hover tooltips", () => {
     assert.match(cTip, /Injected into prompt · 24 listed/);
     assert.doesNotMatch(cTip, /\{"/);
 
+    const seededTip = conceptTooltip({
+      name: "Job",
+      seeded: true,
+      seededRepo: "github.com/stakwork/strut",
+    });
+    assert.match(seededTip, /Seeded Concept \(from git: github\.com\/stakwork\/strut\) — stored and edited in GitHub\./);
+
+    const seededNoRepoTip = conceptTooltip({
+      name: "Job",
+      seeded: true,
+    });
+    assert.match(seededNoRepoTip, /Seeded Concept \(from git\) — stored and edited in GitHub\./);
+
     const hTip = harnessStepTooltip({
       stepType: "context/concept",
       status: "success",
@@ -424,6 +437,39 @@ describe("strut/views — TraceTimeline model", () => {
     assert.ok(hit);
     assert.equal(hit.id, "r-comp:compaction:orchestrator/turn:0");
     assert.equal(hit.compaction.summary, "Open summary text");
+  });
+
+  it("a context/memory root shows on the turn whose prompt carried it, a continued one too, and not while the session already has it", () => {
+    const turn = (text: string): TraceEvent[] => [
+      { type: "run.start", ts: "2026-12-17T10:00:00.000Z" },
+      { type: "step.start", path: "wf/memory", stepType: "context/memory", ts: "2026-12-17T10:00:00.050Z", input: { name: "Organization" } },
+      { type: "step.end", path: "wf/memory", stepType: "context/memory", ts: "2026-12-17T10:00:00.100Z", output: { text, hash: "m" }, nodes: [{ ref_id: "c-org", node_type: "Concept", name: "Organization" }] },
+      { type: "step.start", path: "wf/agent", stepType: "agent", ts: "2026-12-17T10:00:00.200Z", input: { system: "You are Jamie.", prompt: "Follow up" } },
+      { type: "step.end", path: "wf/agent", stepType: "agent", ts: "2026-12-17T10:00:01.000Z", output: { text: "Done!", session: { id: "s1", turn: 1, offset: 4, keptSystem: true } } },
+      { type: "run.end", ts: "2026-12-17T10:00:01.100Z" },
+    ];
+    for (const [text, names] of [["[Memory: …]", ["Organization"]], ["", []]] as const) {
+      const model = foldAgentTrace(turn(text));
+      const { setup, otherHarnessSteps } = extractRunSetup(model);
+      assert.deepEqual(setup.injectedConcepts.map((c) => c.name), names);
+      assert.deepEqual(otherHarnessSteps, []);
+      assert.equal(modelHasConcepts(model), names.length > 0);
+    }
+  });
+
+  it("of what a context/memory or context/pages step opened, only the Concepts whose text it sent this turn show; picked lines alone are a step like any other", () => {
+    const nodes = [{ ref_id: "c-org", node_type: "Concept", name: "Organization" }, { ref_id: "c-ref", node_type: "Concept", name: "Refunds" }];
+    for (const stepType of ["context/memory", "context/pages"]) for (const [sent, names, steps] of [[["c-org", "c-ref"], ["Organization", "Refunds"], 0], [["c-ref"], ["Refunds"], 0], [[], [], 1]] as const) {
+      const model = foldAgentTrace([
+        { type: "run.start", ts: "2026-12-17T10:00:00.000Z" },
+        { type: "step.start", path: "wf/memory", stepType, ts: "2026-12-17T10:00:00.050Z", input: { name: "Organization" } },
+        { type: "step.end", path: "wf/memory", stepType, ts: "2026-12-17T10:00:00.100Z", output: { text: "[Memory: …]", hash: "m", sent: [...sent] }, nodes },
+        { type: "run.end", ts: "2026-12-17T10:00:01.100Z" },
+      ]);
+      const { setup, otherHarnessSteps } = extractRunSetup(model);
+      assert.deepEqual(setup.injectedConcepts.map((c) => c.name), names);
+      assert.equal(otherHarnessSteps.length, steps);
+    }
   });
 
   it("extractRunSetup omits injected root Concepts, System Prompt, and empty Recent Work on Turn 2+ (keptSystem)", () => {

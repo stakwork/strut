@@ -5,12 +5,12 @@ import {
 } from "@ai-sdk/google";
 import { createOpenAI, OpenAIResponsesProviderOptions } from "@ai-sdk/openai";
 import { createXai } from "@ai-sdk/xai";
-import { ImageModel, LanguageModel, wrapImageModel, wrapLanguageModel } from "ai";
+import { Experimental_DecisionModel, ImageModel, LanguageModel, wrapImageModel, wrapLanguageModel } from "ai";
 import { Logger } from "./logger.js";
 import { createOpenRouter, OpenRouterChatSettings } from "@openrouter/ai-sdk-provider";
 import { env } from "./env.js";
 
-export type Provider = "anthropic" | "google" | "openai" | "openrouter" | "xai" | "maple" | "numes" | "tokenfactory";
+export type Provider = "anthropic" | "google" | "openai" | "openrouter" | "xai" | "maple" | "numes" | "tokenfactory" | "tinker";
 
 /**
  * Optional LLM gateway URL (e.g. Bifrost: https://github.com/maximhq/bifrost,
@@ -43,18 +43,21 @@ export const GATEWAY_PATHS: Record<Provider, string> = {
   maple: "/openai/v1",
   numes: "/openai/v1",
   tokenfactory: "/openai/v1",
+  tinker: "/openai/v1",
 };
 
 /**
  * The version path on a provider's OWN endpoint (BASE_URL_ENV), so a bare
  * root gets it: Maple's proxy ("http://maple:8080" → /v1), Numes' API
  * ("https://api.numes.ai" → /api/v1), Token Factory's gateway
- * ("https://gateway.trytokenfactory.dev" → /v1).
+ * ("https://gateway.trytokenfactory.dev" → /v1), Tinker Serving
+ * ("https://serving.thinkingmachines.dev" → /prod/oai/api/v1).
  */
 const ENDPOINT_PATHS: Partial<Record<Provider, string>> = {
   maple: "/v1",
   numes: "/api/v1",
   tokenfactory: "/v1",
+  tinker: "/prod/oai/api/v1",
 };
 
 export function getGatewayBaseURL(provider: Provider | string): string | undefined {
@@ -175,17 +178,18 @@ export const PROVIDERS: Provider[] = [
   "maple",
   "numes",
   "tokenfactory",
+  "tinker",
 ];
 
 // shortcuts to latest models
-export type ModelName = "sonnet" | "opus" | "haiku" | "argon" | "carbon" | "neon" | "hydrogen" | "gpt" | "kimi" | "glm" | "grok" | "maple" | "numes" | "tokenfactory";
+export type ModelName = "sonnet" | "opus" | "haiku" | "argon" | "carbon" | "neon" | "hydrogen" | "gpt" | "kimi" | "glm" | "grok" | "maple" | "numes" | "tokenfactory" | "tinker";
 
 type ModelId = string;
 
 export const MODELS: Record<Provider, Partial<Record<ModelName, ModelId>>> = {
   anthropic: {
     sonnet: "claude-sonnet-5-5",
-    opus: "claude-opus-5-5",
+    opus: "claude-opus-5-6",
     haiku: "claude-haiku-4-5",
   },
   google: {
@@ -221,6 +225,12 @@ export const MODELS: Record<Provider, Partial<Record<ModelName, ModelId>>> = {
   tokenfactory: {
     tokenfactory: "glm-5.3",
   },
+  // Tinker Serving ids are "<org>/<model>:peft:<ctx>:serving" (plus optional
+  // ";tinker://<run-id>/sampler_weights/<name>" for trained LoRA checkpoints),
+  // named "tinker/<id>"; "tinker" alone is the default serving model.
+  tinker: {
+    tinker: "Qwen/Qwen4-35B-A3B:peft:262144:serving",
+  },
 };
 
 export const DEFAULT_MODELS: Record<Provider, string> = {
@@ -233,6 +243,7 @@ export const DEFAULT_MODELS: Record<Provider, string> = {
   maple: MODELS.maple.maple!,
   numes: MODELS.numes.numes!,
   tokenfactory: MODELS.tokenfactory.tokenfactory!,
+  tinker: MODELS.tinker.tinker!,
 };
 
 // Light/cheap models for batch operations (descriptions, learnings, etc.)
@@ -245,6 +256,7 @@ const LIGHT_MODELS: Record<Provider, string> = {
   maple: "gemma4-31b",
   numes: "z-ai/glm-5.3-flash",
   tokenfactory: "minimax-m3.1-flash",
+  tinker: "thinkingmachines/Inkling-2-Mini:peft:262144:serving",
 };
 
 export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -596,6 +608,48 @@ export const TOKENFACTORY_MODELS: Record<string, TokenFactoryModel> = {
   "kimi-k3-abliterated": { context: 917_504, maxOutput: 64_000, pricing: FREE },
 };
 
+export interface TinkerModel {
+  context: number;
+  maxOutput: number;
+  pricing?: TokenPricing;
+}
+
+/**
+ * Thinking Machines Lab — Tinker Serving: OpenAI-compatible serving API at
+ * `https://serving.thinkingmachines.dev/prod/oai/api/v1` (Chat Completions).
+ * Serves base models (`<org>/<model>:peft:<ctx>:serving`) and trained LoRA
+ * checkpoints whose ids append `;tinker://<run-id>/sampler_weights/<name>`.
+ */
+export const TINKER_MODELS: Record<string, TinkerModel> = {
+  "Qwen/Qwen4-35B-A3B:peft:262144:serving": { context: 262_144, maxOutput: 24_576 },
+  "thinkingmachines/Inkling-2-Mini:peft:262144:serving": { context: 262_144, maxOutput: 24_576 },
+};
+
+/** True for a Tinker LoRA checkpoint model id (`<base>;tinker://...` or `tinker://...`). */
+export function isTinkerCheckpointId(modelName: string): boolean {
+  return modelName.includes(";tinker://") || modelName.startsWith("tinker://");
+}
+
+/** Base serving model id for a Tinker model (strips `;tinker://...` checkpoint suffix). */
+export function tinkerBaseModel(modelId: string): string {
+  const semi = modelId.indexOf(";");
+  return semi > 0 ? modelId.slice(0, semi) : modelId;
+}
+
+/** Context window for a Tinker model id: TINKER_MODELS lookup on its base id,
+ *  then `:peft:<context>:` embedded in the id, else DEFAULT_CONTEXT_LIMITS.tinker. */
+function tinkerContextLimit(modelId: string): number {
+  const base = tinkerBaseModel(modelId);
+  const listed = TINKER_MODELS[base]?.context;
+  if (listed) return listed;
+  const m = /:peft:(\d+)(?::|$)/.exec(base);
+  if (m) {
+    const parsed = Number(m[1]);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return DEFAULT_CONTEXT_LIMITS.tinker;
+}
+
 export function getLightModelForProvider(provider: Provider): string {
   return LIGHT_MODELS[provider];
 }
@@ -663,11 +717,15 @@ export function getProviderForModel(modelName?: ModelName | string): Provider {
       return "numes";
     case "tokenfactory":
       return "tokenfactory";
+    case "tinker":
+      return "tinker";
     // Full model IDs
     case "claude-sonnet-5-5":
     case "claude-sonnet-5":
+    case "claude-opus-5-6":
     case "claude-opus-5-5":
     case "claude-opus-5":
+    case "claude-fable-5-2":
     case "claude-opus-4-6":
     case "claude-haiku-4-5":
       return "anthropic";
@@ -691,6 +749,9 @@ export function getProviderForModel(modelName?: ModelName | string): Provider {
       // parse above, so this only catches direct-API ids.
       if (typeof modelName === "string" && modelName.toLowerCase().startsWith("grok")) {
         return "xai";
+      }
+      if (typeof modelName === "string" && isTinkerCheckpointId(modelName)) {
+        return "tinker";
       }
       if (
         env.LLM_PROVIDER &&
@@ -740,11 +801,13 @@ export const API_KEY_ENV: Record<Provider, string> = {
   maple: "MAPLE_API_KEY",
   numes: "NUMES_API_KEY",
   tokenfactory: "TOKENFACTORY_API_KEY",
+  tinker: "TINKER_API_KEY",
 };
 
 /**
  * A provider with an endpoint of its own, never the LLM gateway's (Maple's
- * proxy, which the deployment runs; Numes' API; Token Factory's gateway): the env var NAME its base
+ * proxy, which the deployment runs; Numes' API; Token Factory's gateway;
+ * Tinker Serving): the env var NAME its base
  * URL is read from — through the host's getSecret first, like the key
  * (resolve.ts) — and the URL when none is set. A caller's `baseUrl` wins
  * over both. The full URL, version path included.
@@ -753,11 +816,13 @@ export const BASE_URL_ENV: Partial<Record<Provider, string>> = {
   maple: "MAPLE_BASE_URL",
   numes: "NUMES_BASE_URL",
   tokenfactory: "TOKENFACTORY_BASE_URL",
+  tinker: "TINKER_BASE_URL",
 };
 export const DEFAULT_BASE_URLS: Partial<Record<Provider, string>> = {
   maple: "http://localhost:8080/v1",
   numes: "https://api.numes.ai/api/v1",
   tokenfactory: "https://gateway.trytokenfactory.dev/v1",
+  tinker: "https://serving.thinkingmachines.dev/prod/oai/api/v1",
 };
 
 /**
@@ -1103,6 +1168,7 @@ function connect(provider: Provider | string, opts?: string | GetModelOptions): 
       "maple",
       "numes",
       "tokenfactory",
+      "tinker",
     ];
     if (knownShortcuts.includes(opts.modelName) && PROVIDERS.includes(provider as Provider)) {
       modelId = getModelForProvider(provider as Provider, opts.modelName as ModelName);
@@ -1282,15 +1348,16 @@ export function getModel(
     }
     case "maple":
     case "numes":
-    case "tokenfactory": {
-      // Chat Completions (`.chat`): neither Maple's proxy, Numes nor Token
-      // Factory speaks the Responses API, which is what `createOpenAI()(id)`
-      // calls. The model's provider stays "openai.chat", so a host that
-      // treats chat-completions models alike (strut moves tool-result images
-      // beside the results) does the same here. Through a gateway (a caller's
-      // baseUrl) the model id names the provider, as for xai: Bifrost picks
-      // its custom provider of that name. A cost the response reports is put
-      // back on the call's usage (withReportedCost).
+    case "tokenfactory":
+    case "tinker": {
+      // Chat Completions (`.chat`): neither Maple's proxy, Numes, Token
+      // Factory nor Tinker Serving speaks the Responses API, which is what
+      // `createOpenAI()(id)` calls. The model's provider stays "openai.chat",
+      // so a host that treats chat-completions models alike (strut moves
+      // tool-result images beside the results) does the same here. Through a
+      // gateway (a caller's baseUrl) the model id names the provider, as for
+      // xai: Bifrost picks its custom provider of that name. A cost the
+      // response reports is put back on the call's usage (withReportedCost).
       const costs = new Map<string, number>();
       const client = createOpenAI({
         apiKey,
@@ -1337,10 +1404,10 @@ export function getModel(
   }
 }
 
-// ── Media models: images today, video next ──────────────────────────────────
+// ── Media models: images and decisions today, video next ───────────────────
 //
 // Every provider SDK is one object that hands out a model of each kind it
-// makes (`imageModel`, `videoModel`, …). What is shared is the connection
+// makes (`imageModel`, `decisionModel`, `videoModel`, …). What is shared is the connection
 // (`connect`: key, gateway, headers, fetch); what differs per kind and per
 // provider — which providers make it, and how the call rides a gateway — is
 // one table, `MEDIA_MODELS`. A kind is one more key in it and one more
@@ -1352,9 +1419,12 @@ export function getModel(
 // there, and is refused before anything is sent; so is an edit (source
 // images in the prompt) to one whose entry has no `routedEdits`.
 
-/** What a model of each media kind is. */
+/** What a model of each media kind is. A decision model answers typed
+ *  questions (boolean, choice, score) about one state with probabilities and
+ *  writes no text: `experimental_decide` (src/evaluate.ts). */
 export interface MediaModels {
   image: Exclude<ImageModel, string>;
+  decision: Exclude<Experimental_DecisionModel, string>;
 }
 
 export type MediaKind = keyof MediaModels;
@@ -1411,7 +1481,33 @@ const MEDIA_MODELS: { [K in MediaKind]: Partial<Record<Provider, MediaRoute<Medi
       reportsCost: true,
     },
   },
+  decision: {
+    google: {
+      // Gemini's Decisions API (POST /v1beta/decisions).
+      direct: (c) => createGoogleGenerativeAI(clientSettings(c)).decisionModel(c.modelId),
+      // Bifrost (core v1.16) serves OpenAI's Decisions API on the compatible
+      // route and hands a `gemini/` model to its gemini provider, which calls
+      // the same /v1beta/decisions.
+      routed: (c, base) => createOpenAI(clientSettings(c, base)).decisionModel(`gemini/${c.modelId}`),
+    },
+  },
 };
+
+/** Whether a model is a decision model, which answers only through its
+ *  provider's Decisions API (`getMediaModel("decision", …)`), never a chat
+ *  call: Gemini Decision (`gemini-decision-2`). */
+export function isDecisionModel(provider: Provider | string, modelId: string): boolean {
+  return provider === "google" && /^gemini-decision-/.test(modelId);
+}
+
+/** The files a decision model is shown as files, by media type ("image/*":
+ *  every image). Gemini's Decisions API takes images, audio, video and PDFs;
+ *  through a gateway the OpenAI-compatible client sends a file only as an
+ *  image URL: png, jpeg, webp, gif. */
+export function decisionMedia(provider: Provider | string, routed: boolean): string[] {
+  if (provider !== "google") return [];
+  return routed ? ["image/png", "image/jpeg", "image/webp", "image/gif"] : ["image/*", "audio/*", "video/*", "application/pdf"];
+}
 
 /** The client settings a connection gives: the key, the headers, the fetch,
  *  and a gateway's route (`base`) when the call goes through one. A direct
@@ -1460,7 +1556,7 @@ export function getMediaModel<K extends MediaKind>(
   }
   if (opts?.baseUrl && !route.routed) {
     throw new Error(
-      `${provider} ${kind} models cannot go through this deployment's LLM gateway (it has no ${kind} generation for ${provider}). ` +
+      `${provider} ${kind} models cannot go through this deployment's LLM gateway (it has no ${kind} route for ${provider}). ` +
         `Through the gateway: ${routed.join(", ")}`,
     );
   }
@@ -1514,8 +1610,10 @@ const MODEL_CONTEXT_LIMITS: Record<string, number> = {
   // Anthropic — 1M is the default and the max on the 5-series; Haiku 4.5 is 200k.
   "claude-sonnet-5-5": 1_000_000,
   "claude-sonnet-5": 1_000_000,
+  "claude-opus-5-6": 1_000_000,
   "claude-opus-5-5": 1_000_000,
   "claude-opus-5": 1_000_000,
+  "claude-fable-5-2": 1_000_000,
   "claude-opus-4-6": 1_000_000,
   "claude-haiku-4-5": 200_000,
   // Google — Gemini's "1M" is 2^20.
@@ -1534,6 +1632,7 @@ const MODEL_CONTEXT_LIMITS: Record<string, number> = {
   // OpenRouter — values from the OpenRouter model catalog
   // (https://openrouter.ai/api/v1/models, context_length).
   "stealth/ox-alpha": 1_048_576,
+  "anthropic/claude-opus-5.6": 1_000_000,
   "anthropic/claude-opus-5.5": 1_000_000,
   "anthropic/claude-opus-5": 1_000_000,
   "anthropic/claude-sonnet-5.5": 1_000_000,
@@ -1588,6 +1687,8 @@ const DEFAULT_CONTEXT_LIMITS: Record<Provider, number> = {
   numes: 131_072,
   // An unlisted Token Factory model: its smallest listed (qwen3.8-27b).
   tokenfactory: 196_608,
+  // An unlisted Tinker Serving model without `:peft:<ctx>:` in its id.
+  tinker: 262_144,
 };
 
 // Conservative fallback if both model and provider lookups miss
@@ -1595,12 +1696,13 @@ const FALLBACK_CONTEXT_LIMIT = 128_000;
 
 /**
  * Get the context window size (max input tokens) for a given model: Maple's,
- * Numes' or Token Factory's table, else the datasheet (`loadModelCatalog`), else this file's.
+ * Numes', Token Factory's or Tinker's table, else the datasheet (`loadModelCatalog`), else this file's.
  */
 export function getContextLimit(modelId: string, provider: Provider): number {
   if (provider === "maple") return MAPLE_MODELS[modelId]?.context ?? DEFAULT_CONTEXT_LIMITS.maple;
   if (provider === "numes") return NUMES_MODELS[modelId]?.context ?? DEFAULT_CONTEXT_LIMITS.numes;
   if (provider === "tokenfactory") return TOKENFACTORY_MODELS[modelId]?.context ?? DEFAULT_CONTEXT_LIMITS.tokenfactory;
+  if (provider === "tinker") return tinkerContextLimit(modelId);
   return (
     getCatalogEntry(provider, modelId)?.maxInputTokens ??
     MODEL_CONTEXT_LIMITS[modelId] ??
@@ -1656,11 +1758,27 @@ const TOKEN_PRICING: Record<Provider, TokenPricing> = {
     inputTokenPrice: 0.6,
     outputTokenPrice: 2.4,
   },
+  // Tinker Serving does not publish a fixed flat per-token rate here;
+  // reported cost from the response is used when present.
+  tinker: {
+    inputTokenPrice: 0,
+    outputTokenPrice: 0,
+  },
 };
 
 export function getTokenPricing(provider: Provider): TokenPricing {
   return TOKEN_PRICING[provider];
 }
+
+export {
+  promptCachePolicy,
+  splitCanonicalModel,
+  PROMPT_CACHE_TTL_MS,
+  OPENAI_TIMED_CACHE_TTL_MS,
+  type PromptCacheMode,
+  type PromptCachePolicy,
+  type PromptCacheTtl,
+} from "./cache.js";
 
 // ── The model catalog: prices and limits as data ────────────────────────────
 //
@@ -1800,8 +1918,18 @@ export function getModelPrice(provider: Provider, modelId: string): TokenPricing
   if (provider === "maple") return MAPLE_MODELS[modelId]?.pricing;
   if (provider === "numes") return NUMES_MODELS[modelId]?.pricing ?? getCatalogEntry(provider, modelId)?.pricing;
   if (provider === "tokenfactory") return TOKENFACTORY_MODELS[modelId]?.pricing;
-  return getCatalogEntry(provider, modelId)?.pricing;
+  if (provider === "tinker") return TINKER_MODELS[tinkerBaseModel(modelId)]?.pricing;
+  return getCatalogEntry(provider, modelId)?.pricing ?? (provider === "google" ? GEMINI_DECISION_PRICES[modelId] : undefined);
 }
+
+/** Gemini Decision's price until the datasheet has a row for it: input
+ *  only, $0.10 per million tokens (Google, 2026-12-15); it makes no output
+ *  tokens. An unlisted one falls to Google's flat rate, so a cost is never
+ *  under-reported. */
+const GEMINI_DECISION_PRICES: Record<string, TokenPricing> = {
+  "gemini-decision-1": { inputTokenPrice: 0.1, outputTokenPrice: 0 },
+  "gemini-decision-2": { inputTokenPrice: 0.1, outputTokenPrice: 0 },
+};
 
 /** An image model's prices from the datasheet. Never OpenRouter's: its
  *  rows there are not what OpenRouter charges (gemini-2.5-flash-image's
@@ -1933,13 +2061,13 @@ function anthropicSupportsAdaptiveThinking(modelName?: string): boolean {
   return major >= 5 || (major === 4 && minor >= 6);
 }
 
-// Anthropic models where thinking cannot be turned off (Opus 5.5, Sonnet 5.5,
+// Anthropic models where thinking cannot be turned off (Opus 5.5 and 5.6, Sonnet 5.5,
 // the Fable line): `{ type: "disabled" }` is rejected with a 400 at every
 // effort level.
 function anthropicRejectsDisabledThinking(modelName?: string): boolean {
   if (!modelName) return false;
   const m = modelName.toLowerCase();
-  return m.includes("opus-5-5") || m.includes("sonnet-5-5") || m.includes("fable");
+  return m.includes("opus-5-5") || m.includes("opus-5-6") || m.includes("sonnet-5-5") || m.includes("fable");
 }
 
 // The model id getModel() builds for this name: no name is the provider
@@ -2072,6 +2200,10 @@ export function getProviderOptions(
       // Under `openai`, as for Numes. Every model takes any effort, so none
       // and high are sent as they are; a model that always thinks (GLM,
       // MiniMax) still does when sent none.
+      if (!thinkingSpeed) return { openai: {} satisfies OpenAIResponsesProviderOptions };
+      return { openai: { reasoningEffort: fast ? "none" : "high" } };
+    case "tinker":
+      // Under `openai`, as for Numes and Token Factory.
       if (!thinkingSpeed) return { openai: {} satisfies OpenAIResponsesProviderOptions };
       return { openai: { reasoningEffort: fast ? "none" : "high" } };
     default:

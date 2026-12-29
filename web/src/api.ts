@@ -1,5 +1,6 @@
 import type { ConnectionRequest } from "@strut/kit/wallet";
 import { fileScopeOf, isPeerPath, type AccessedNode, type RunApp, type TokenUsage, type WorkersView } from "@strut/kit/folds";
+import { hostSignIn } from "./host-signin";
 import { takeTicket } from "./ticket";
 import { vouchedEmbedOrigin } from "./embed";
 import { claimAnswerOf, type ClaimAnswer } from "./visitor-pay";
@@ -40,11 +41,14 @@ export { isArtifactPath, fileScopeOf } from "@strut/kit/folds";
  *  gets the bare path: no token minted here opens the read-through, the
  *  listing's is the peer's, and the key never rides there — the viewer
  *  shows such a file from its bytes (`useFileBlob`). */
-export function artifactUrl(path: string, token = ""): string {
+export function artifactUrl(path: string, token = "", bust?: string | number): string {
   if (isPeerPath(path)) return `${BASE}${path}`;
   const key = token ? "" : getApiKey();
-  const q = token ? `?t=${encodeURIComponent(token)}` : key ? `?key=${encodeURIComponent(key)}` : "";
-  return `${BASE}${path}${q}`;
+  const params: string[] = [];
+  if (token) params.push(`t=${encodeURIComponent(token)}`);
+  else if (key) params.push(`key=${encodeURIComponent(key)}`);
+  if (bust !== undefined && bust !== "") params.push(`_r=${encodeURIComponent(String(bust))}`);
+  return params.length ? `${BASE}${path}?${params.join("&")}` : `${BASE}${path}`;
 }
 
 /** A scope's listing: the files under it, as the listing route spells them
@@ -60,13 +64,14 @@ const fileScopes = new Map<string, Promise<FileScope>>();
 /** The listing of the scope a served-file path (or the scope itself)
  *  belongs to. Rejects for a path that is not a served file, and when the
  *  listing cannot be read — on an open server the bare URL still works, on
- *  a gated one the 401 opens Settings. */
-export function fileScope(path: string): Promise<FileScope> {
+ *  a gated one the 401 opens Settings. Pass `{ fresh: true }` to bypass the
+ *  in-memory and HTTP caches (e.g. when the viewer reloads). */
+export function fileScope(path: string, opts?: { fresh?: boolean }): Promise<FileScope> {
   const scope = fileScopeOf(path);
   if (!scope) return Promise.reject(new Error(`not a served file: ${path}`));
-  let p = fileScopes.get(scope);
+  let p = opts?.fresh ? undefined : fileScopes.get(scope);
   if (!p) {
-    p = apiFetch(scope).then(async (res) => {
+    p = apiFetch(scope, opts?.fresh ? { cache: "no-store" } : undefined).then(async (res) => {
       if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
       const body = (await res.json()) as { files?: unknown; token?: unknown };
       return {
@@ -74,7 +79,7 @@ export function fileScope(path: string): Promise<FileScope> {
         token: typeof body.token === "string" ? body.token : "",
       };
     });
-    p.catch(() => fileScopes.delete(scope));
+    p.catch(() => { if (fileScopes.get(scope) === p) fileScopes.delete(scope); });
     fileScopes.set(scope, p);
   }
   return p;
@@ -99,23 +104,27 @@ export async function fetchArtifactText(path: string, init?: RequestInit): Promi
 /** An artifact's bytes, read with the UI's own credential — for a peer's
  *  file (`isPeerPath`), which no `?t=` link opens. `type`, when given, is
  *  the type they are kept as: a PDF a frame renders must be one. */
-export async function fetchArtifactBlob(path: string, type?: string): Promise<Blob> {
-  const res = await apiFetch(path);
+export async function fetchArtifactBlob(path: string, type?: string, init?: RequestInit): Promise<Blob> {
+  const res = await apiFetch(path, init);
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
   const blob = await res.blob();
   return type ? new Blob([blob], { type }) : blob;
 }
 
-/** Save an artifact: its bytes read with the UI's credential, handed to the
- *  browser as a download named after the file. A peer's file opens no other
- *  way from here. */
+/** Save an artifact as a file named after it. This server's own file is a
+ *  LINK the browser follows (`artifactUrl`, the scope's read token on it):
+ *  the browser writes it to disk as it arrives and shows how far it is,
+ *  whatever its size. A PEER's file opens no such link (`isPeerPath`): its
+ *  bytes are read with the UI's credential, so all of it is held in memory
+ *  before the browser is handed it. */
 export async function downloadArtifact(path: string): Promise<void> {
-  const url = URL.createObjectURL(await fetchArtifactBlob(path));
+  const peer = isPeerPath(path);
+  const url = peer ? URL.createObjectURL(await fetchArtifactBlob(path)) : artifactUrl(path, await fileToken(path));
   const a = document.createElement("a");
   a.href = url;
   try { a.download = decodeURIComponent(path.split("/").pop() || "file"); } catch { a.download = "file"; }
   a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  if (peer) setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 // ── API key ────────────────────────────────────────────────────────────────
@@ -279,6 +288,8 @@ export function apiHeaders(): Record<string, string> {
 // The server refused the key (or the lack of one). The app is told once per
 // key — every poll would say it again — and opens Settings → Connection.
 let refused = false;
+/** No session answered for this page when it loaded, and it came with no ticket. */
+let openedSignedOut = false;
 let onRefused: (() => void) | null = null;
 export function onUnauthorized(fn: (() => void) | null): void {
   onRefused = fn;
@@ -299,6 +310,15 @@ function noteRefusal(res: Response): Response {
   if (res.status === 401 && !refused) {
     refused = true;
     setSession(null); // a session the server refused has run out
+    // The shell, opened with no session (or a key that no longer works): the
+    // host signs the person in and sends them back (./host-signin). Not a
+    // page whose session ran out while it was open, which may hold unsaved
+    // work, nor one that just came back with a ticket: asking would loop.
+    const away = openedSignedOut && onRefused ? hostSignIn() : null;
+    if (away) {
+      location.replace(away);
+      return res;
+    }
     // A person a host signed in has no key to paste: their host signs them in again.
     if (signedInByHost()) onHostSignInEnded?.();
     else onRefused?.();
@@ -469,23 +489,35 @@ function servedVisit(): boolean {
  * (if any) is traded: `GET /auth/session` — the cookie is HttpOnly, so the
  * server is the one that knows whether it is a member's (./page
  * `pickPage`). Null for a browser that holds the key (the operator's), or
- * with no session; the marker follows the answer.
+ * with no session; the marker follows the answer. Peel's web view holds its
+ * link's token instead: a member's page.
  */
 export const pageSession: Promise<SessionInfo | null> = ticketSignIn.then(async (signedIn) => {
+  const session = await askSession(signedIn);
+  openedSignedOut = !session && signedIn === "none";
+  return session;
+});
+
+/** `pageSession`, once the ticket is settled. Exported for tests. */
+export async function askSession(signedIn: TicketSignIn): Promise<SessionInfo | null> {
   if (signedIn === "refused" || servedVisit()) return null;
-  if (!getSession() && getApiKey()) return null;
+  // Peel opens this page with its link's token in the key's place: the
+  // server says whose it is. The token stays the credential, so no marker.
+  const linked = !getSession() && getApiKey().startsWith("strut-person.");
+  if (!linked && !getSession() && getApiKey()) return null;
   try {
-    const res = await fetch(`${BASE}/auth/session`, { headers: { "x-strut-ui": "1" } });
+    const res = await fetch(`${BASE}/auth/session`, { headers: authHeaders() });
     if (!res.ok) return null;
     const body = (await res.json().catch(() => null)) as SessionInfo | null;
     // A visitor's session is the public apps' (./visitor-signin), never this page's.
     if (typeof body?.exp !== "number" || body.role === "visitor") return null;
+    if (linked) return markerOf(body);
     setSession(markerOf(body));
     return getSession();
   } catch {
     return null;
   }
-});
+}
 
 // ── Speech-to-text (src/audio) ─────────────────────────────────────────────
 
@@ -592,6 +624,9 @@ export interface WorkflowMeta {
     description?: string;
     source?: string;
     actor?: string;
+    /** The job and the run that made it. */
+    job?: string;
+    runId?: string;
     /** The package this version came from — or, on a fork, derives from. */
     upstream?: Upstream;
   }>;
@@ -710,6 +745,9 @@ export interface WorkflowVersionStats {
   source?: string;
   /** Who published it, when known. */
   actor?: string;
+  /** The job and the run that made it. */
+  job?: string;
+  runId?: string;
   /** Finished runs that executed this version's content, by status. */
   runs: number;
   success: number;
@@ -1337,6 +1375,77 @@ export const getJob = (id: string, opts: { nodes?: boolean; limit?: number } = {
  *  (`{ pod: "https://…" }`) — what the side panel beside an app frames. */
 export const getJobUrls = (id: string) =>
   fetchJSON<{ job: string; urls: Record<string, string> }>(`/jobs/${encodeURIComponent(id)}/urls`);
+
+export type ArtifactEditStatus = "pending" | "in_progress" | "applied" | "failed";
+export type ArtifactEditTargetKind = "text" | "element";
+
+export interface ArtifactEditRecord {
+  editId: string;
+  refId: string;
+  jobId: string;
+  artifactId: string;
+  path: string;
+  seq: number;
+  targetKind: ArtifactEditTargetKind;
+  targetQuote?: string;
+  targetSelector?: string;
+  comment: string;
+  authorActor: string;
+  authorName: string;
+  status: ArtifactEditStatus;
+  createdAt: string;
+  appliedAt?: string;
+  conversationId?: string;
+  runId?: string;
+  summary?: string;
+}
+
+export interface CreateArtifactEditRequest {
+  path: string;
+  artifactId?: string;
+  title?: string;
+  targetKind: ArtifactEditTargetKind;
+  targetQuote?: string;
+  targetSelector?: string;
+  comment: string;
+  conversationId?: string;
+}
+
+/** `GET /jobs/:id/artifact-edits`: chronological sequenced edit history for a job's artifact. */
+export const listArtifactEdits = (
+  jobId: string,
+  query: { path?: string; artifactId?: string; status?: ArtifactEditStatus } = {},
+) => {
+  const p = new URLSearchParams();
+  if (query.path) p.set("path", query.path);
+  if (query.artifactId) p.set("artifactId", query.artifactId);
+  if (query.status) p.set("status", query.status);
+  const qs = p.toString();
+  return fetchJSON<{ edits: ArtifactEditRecord[] }>(
+    `/jobs/${encodeURIComponent(jobId)}/artifact-edits${qs ? `?${qs}` : ""}`,
+  );
+};
+
+/** `POST /jobs/:id/artifact-edits`: append a sequenced live-edit request for a job's artifact. */
+export const createArtifactEdit = (jobId: string, body: CreateArtifactEditRequest) =>
+  fetchJSON<{ edit: ArtifactEditRecord; runId?: string; queued?: boolean }>(`/jobs/${encodeURIComponent(jobId)}/artifact-edits`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
+/** `GET /link-preview`: safe metadata and frameability for a web URL opened in
+ *  the app side panel. */
+export interface LinkPreviewResponse {
+  url: string;
+  host: string;
+  title: string | null;
+  description: string | null;
+  favicon: string | null;
+  frameable: boolean;
+}
+
+export const getLinkPreview = (url: string) =>
+  fetchJSON<LinkPreviewResponse>(`/link-preview?url=${encodeURIComponent(url)}`);
 
 /** A stored model message, as a transcript endpoint serves it. */
 export interface StoredMessage {
@@ -2109,7 +2218,7 @@ export type ProposalStatus = "pending" | "accepted" | "rejected" | "applied" | "
 export interface CardField {
   label: string;
   value: string;
-  kind?: "text" | "code" | "markdown" | "ref";
+  kind?: "text" | "code" | "markdown" | "ref" | "diff";
   danger?: boolean;
   /** Folded under "Details": a setting most people need not read. */
   detail?: boolean;
@@ -2262,6 +2371,9 @@ export interface AppView {
   stale: boolean;
   inertGrants: string[];
   errors?: AppError[];
+  /** What visitors' pages said went wrong, yesterday and today: for the
+   *  app's owner and an admin. */
+  visitorErrors?: string[];
 }
 
 // ── What an app's pages cost the server (src/apps/monitor.ts) ───────────────
@@ -2317,7 +2429,7 @@ export interface AppVersionsResponse {
   name: string;
   active: string;
   /** `source: "seed"`: strut makes this version live at every start (it cannot be held). */
-  versions: Record<string, { createdAt: string; hash: string; source?: string; actor?: string; publisher?: string; summary?: string }>;
+  versions: Record<string, { createdAt: string; hash: string; source?: string; actor?: string; job?: string; runId?: string; publisher?: string; summary?: string }>;
   /** The live release's id, or `latest` while following. */
   live: string;
   releases: AppRelease[];
@@ -3035,8 +3147,10 @@ export interface SubscriptionInfo {
   error?: string;
   /** The secrets a package of it waits for before it goes in. */
   waiting?: { secrets: string[] };
-  /** Packages another subscription holds, left to it (`by`: `subscription:<id>`). */
-  held?: Array<{ package: string; by: string }>;
+  /** What is left out for a package that is here: one another subscription
+   *  holds (`by`: `subscription:<id>`), or that came from somewhere else.
+   *  `for`: what needs another build of it. */
+  held?: Array<{ package: string; by: string; for?: string }>;
   warnings?: string[];
   /** Each package it installed, and the items edited here since (a bundle's: every part's). */
   packages: Array<{ package: string; version?: string; digest?: string; diverged: string[] }>;

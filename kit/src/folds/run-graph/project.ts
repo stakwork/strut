@@ -119,6 +119,8 @@ function nodesOf(value: unknown, home?: string): RunGraphNodeRef[] {
       ...(typeof item.node_type === "string" && item.node_type ? { node_type: item.node_type } : {}),
       ...(typeof item.name === "string" && item.name.trim() ? { name: item.name.trim() } : {}),
       ...(peer ? { peer } : {}),
+      ...(item.seeded ? { seeded: true as const } : {}),
+      ...(typeof item.seededRepo === "string" && item.seededRepo.trim() ? { seededRepo: item.seededRepo.trim() } : {}),
     });
   }
   return nodes;

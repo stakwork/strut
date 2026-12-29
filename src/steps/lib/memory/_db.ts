@@ -3,7 +3,7 @@
 // user's old memories onto the workspace graph. Leading underscore: imported
 // by siblings, skipped by registry discovery.
 //
-// It never opens the old file itself. The file and its WAL are copied to a
+// It never opens the old file itself. The file and its log are copied to a
 // folder of their own, and the copy is opened, brought up to the last schema
 // the old memory had and read, so the original stays as it was.
 //
@@ -92,12 +92,18 @@ export function oldMemory(path: string): Promise<Query> {
   return q;
 }
 
+/** Copies the database at `path` with what a killed process left beside it:
+ *  the WAL holds the latest writes, and is `.wal.checkpoint` after a kill
+ *  during a checkpoint, which may need its `.shadow` to open at all. */
+export function copyDatabase(path: string, copy: string): void {
+  for (const end of ["", ".wal", ".wal.checkpoint", ".shadow"]) if (!end || existsSync(path + end)) copyFileSync(path + end, copy + end);
+}
+
 async function openCopy(path: string): Promise<Query> {
   const dir = mkdtempSync(join(tmpdir(), "strut-old-memory-"));
-  // Owner-only by mkdtemp (0700). The WAL holds the latest writes: without it they are lost.
+  // Owner-only by mkdtemp (0700).
   const copy = join(dir, "graph.lbug");
-  copyFileSync(path, copy);
-  if (existsSync(`${path}.wal`)) copyFileSync(`${path}.wal`, `${copy}.wal`);
+  copyDatabase(path, copy);
   process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
   const lbug = await loadLadybug();
   const db = new lbug.Database(copy, 0, true, false, ladybugMaxDbSize());

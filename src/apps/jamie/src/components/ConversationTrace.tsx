@@ -655,10 +655,13 @@ export function ConversationTrace({
         </div>
       </div>
 
-      {/* Filter pills + Search cleanly below */}
+      {/* Filter pills + Search cleanly below (single row in expanded modal, stacked in sidebar) */}
       <div
         data-snapshot="omit"
-        className="flex shrink-0 flex-col gap-2 border-b border-border/60 bg-background px-3.5 py-2.5"
+        className={cn(
+          "flex shrink-0 border-b border-border/60 bg-background px-3.5 py-2.5",
+          expanded ? "flex-row flex-wrap items-center justify-between gap-2.5" : "flex-col gap-2",
+        )}
       >
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter trace">
           {(
@@ -691,7 +694,7 @@ export function ConversationTrace({
           ))}
         </div>
 
-        <div className="relative w-full">
+        <div className={cn("relative", expanded ? "w-64 sm:w-72 shrink-0" : "w-full")}>
           <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/75" />
           <input
             type="search"

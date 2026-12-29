@@ -1,5 +1,19 @@
 # Ontology: one native seed, runtime types, no Jarvis library in strut
 
+> **Jarvis is gone (Evan, 2026-12-19): "we are no longer using jarvis at
+> all".** Hive stopped running about 2026-12-17, and with it every swarm
+> that ran jarvis. The compatibility kept for a graph jarvis shares (ruling
+> 4, §8) came out with `fix/remove-jarvis-compat`: the fixture and its
+> seeder, jarvis's edge allowlist and every read of its `About` node
+> (hidden domains and types too), the per-domain attribute indexes, the
+> `HiveWorkspaceMember` speaker edges, `PUBLISHED_BY → Person`. Every
+> Neo4j graph is now read and seeded as one strut alone holds: one keyword
+> index over the search text, an edge needs a rule. A graph jarvis once
+> wrote keeps its rows as ordinary runtime types (§8, "No data
+> migration"). Kept: the Neo4j storage names (`Data_Bank`, `node_key`,
+> `date_added_to_graph`, `Domain_*`), the names and key specs the seed
+> types took from jarvis's library, and the fallback search-text lists.
+
 > **Status (2026-11-05): ruled (Evan, the same day; §9).** Built: item 1
 > (#536); items 2 and 4 (#537, item 4 on graphs without jarvis only); item 3
 > after stakwork/stakgraph#1845, its prerequisite. Its checks: the reconcile
@@ -244,6 +258,9 @@ the library on.
 
 ## 8. What changes for swarms: nothing, and why
 
+> 2026-12-19: moot. No swarm runs jarvis any more, and the compatibility
+> this section kept is gone (the note at the top). Kept as the record.
+
 A swarm's ontology is Jarvis's own rows in its graph. Strut's resolver
 reads them live, so every type a workflow on a swarm uses
 (`HiveWorkspace`, the code types, Jarvis's Claim and Concept) resolves as
@@ -295,5 +312,7 @@ it does today. Each item, checked against the code on 2026-11-05:
 4. **Delete Jarvis's seed from strut, as long as it is safe**: swarms must
    keep working exactly as today, since workflows there run on Jarvis's
    types. §8 is the safety case, and item 3 waits on its two checks.
+   (2026-12-19: no swarm runs jarvis any more, so the swarm compatibility
+   went too; see the note at the top.)
 5. **The four types keep Jarvis's domains** (Epistemic, General) on a fresh
    box, for parity with swarms.

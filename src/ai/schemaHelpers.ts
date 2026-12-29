@@ -64,43 +64,54 @@ function toJsonSchema(schema: z.ZodTypeAny, io: "input" | "output"): Record<stri
 // zod v4 def layout: `_def.type` is a lowercase kind string ("object",
 // "optional", "default", ...), an object's `_def.shape` is a plain record,
 // a default's `_def.defaultValue` is the VALUE (not a thunk), and `.refine`
-// no longer wraps the schema (transforms become a "pipe" whose input is
-// `_def.in`).
+// no longer wraps the schema (`.transform()` becomes a "pipe" whose input is
+// `_def.in`, while `z.preprocess()` becomes a "pipe" whose `_def.in` is a
+// "transform" and target schema is `_def.out`).
+function unwrapPipe(def: { in: z.ZodTypeAny; out: z.ZodTypeAny }): z.ZodTypeAny {
+  return (def.in._def as any)?.type === "transform" ? def.out : def.in;
+}
+
 function getObjectShape(s: z.ZodTypeAny): Record<string, z.ZodTypeAny> | null {
   const def = s._def as any;
   if (def.type === "object") return def.shape;
-  if (def.type === "pipe") return getObjectShape(def.in);
+  if (def.type === "pipe") return getObjectShape(unwrapPipe(def));
   return null;
 }
 
 function describeField(name: string, s: z.ZodTypeAny): FieldDesc {
   let required = true;
   let defaultVal: unknown;
+  let description: string | undefined;
+  let meta: Record<string, any> = {};
   let inner = s;
   for (;;) {
+    // `.describe()` / `.meta()` register on whichever layer they were called
+    // on (outer wrapper, intermediate optional/default/pipe, or inner schema),
+    // with outer layers taking precedence.
+    description ??= (inner as any).description;
+    const layerMeta = (inner as any).meta?.();
+    if (layerMeta) meta = { ...layerMeta, ...meta };
+
     const def = inner._def as any;
     if (def.type === "optional") {
       required = false;
       inner = def.innerType;
     } else if (def.type === "default" || def.type === "prefault") {
       required = false;
-      defaultVal = def.defaultValue;
+      if (defaultVal === undefined) defaultVal = def.defaultValue;
       inner = def.innerType;
     } else if (def.type === "nullable") {
       required = false;
       inner = def.innerType;
+    } else if (def.type === "pipe") {
+      inner = unwrapPipe(def);
     } else break;
   }
   const kind = (inner._def as any).type as string;
-  // `.describe()` / `.meta()` register on the schema they're called on — the
-  // outer wrapper (`z.string().optional().describe(…)`) or the inner
-  // (`z.string().describe(…).optional()`) — so check both.
-  const description: string | undefined = (s as any).description ?? (inner as any).description;
   const base: FieldDesc = { name, kind: "json", required, default: defaultVal };
   if (description) base.description = description;
   if (kind === "enum") return { ...base, kind: "enum", enumValues: (inner as any).options };
   if (kind === "string") {
-    const meta = { ...((inner as any).meta?.() ?? {}), ...((s as any).meta?.() ?? {}) };
     const suggest = meta.suggest;
     const lookup = meta.lookup && typeof meta.lookup.typeField === "string" ? { typeField: meta.lookup.typeField } : undefined;
     return { ...base, kind: "string", ...(suggest ? { suggest } : {}), ...(lookup ? { lookup } : {}) };

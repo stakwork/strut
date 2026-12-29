@@ -39,6 +39,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { GraphBackend } from "./backend.js";
+import { NO_CUT, backFrom } from "./cut.js";
 import type { GraphTx } from "./engine.js";
 import { copyEdge, deleteEdges, edgesOf, hideRows, markUndone, mergesBy, mergesSince, mergedInto, readMergeRow, showRows, storedEdge, writeMergeRow, type StoredEdge } from "./ladybug/merge.js";
 import { HIDDEN_TYPES, MERGE_TYPE } from "./ladybug/registry.js";
@@ -166,11 +167,13 @@ export async function duplicatePairs(b: GraphBackend, namespace: string, tx?: Gr
   ladybugOnly(b, "graph duplicates");
   // Under a reader list (scope.ts) the list applies here, as in resolve: a
   // namespace it does not read holds nothing, a type it hides is left out,
-  // and the query is the unscoped one (the list refuses raw queries).
+  // and the query is the unscoped one (the list refuses raw queries). So does
+  // a run's cut: a node made after it is in no pair.
   const bounds = boundsOf(b);
   if (bounds && !readsNamespace(bounds.list, namespace, b.namespace)) return [];
   const run = tx ? tx.run.bind(tx) : bounds?.query ?? b.query.bind(b);
-  const types = (await run(`MATCH (n:Node {namespace: $ns}) WHERE n.deleted_at IS NULL RETURN DISTINCT n.node_type AS t`, { ns: namespace })).map((r) => String(r["t"]));
+  const cut = bounds?.cut ?? NO_CUT;
+  const types = (await run(`MATCH (n:Node {namespace: $ns}) WHERE n.deleted_at IS NULL${cut.node("n")} RETURN DISTINCT n.node_type AS t`, { ns: namespace, ...cut.params })).map((r) => String(r["t"]));
   const entityTypes: string[] = [];
   for (const t of types) {
     const schema = await b.schemas.schema(t, tx);
@@ -178,9 +181,9 @@ export async function duplicatePairs(b: GraphBackend, namespace: string, tx?: Gr
   }
   if (!entityTypes.length) return [];
   const rows = await run(
-    `MATCH (n:Node {namespace: $ns}) WHERE n.deleted_at IS NULL AND n.node_type IN $types AND n.title IS NOT NULL
+    `MATCH (n:Node {namespace: $ns}) WHERE n.deleted_at IS NULL AND n.node_type IN $types AND n.title IS NOT NULL${cut.node("n")}
      RETURN n.ref_id AS ref_id, n.node_type AS type, n.title AS title, n.${ALT_NAMES} AS alts, n.is_owner AS owner ORDER BY n.created_at, n.ref_id`,
-    { ns: namespace, types: entityTypes },
+    { ns: namespace, types: entityTypes, ...cut.params },
   );
   const owner = rows.find((r) => r["owner"] === true);
   const entities: Named[] = rows.map((r) => named({ ref_id: String(r["ref_id"]), name: String(r["title"]), node_type: String(r["type"]) }, Array.isArray(r["alts"]) ? (r["alts"] as unknown[]).map(String) : []));
@@ -381,6 +384,10 @@ export async function mergeNodes(b: GraphBackend, input: MergeInput, opts: { now
   });
   // The moved facts' rows are embedded now, after the commit.
   if (out.moved.length && b.embedder) await b.nodeEngine.embedPendingRows?.(b.embedder);
+  if (b.nodes.mutated.size) {
+    const schema = await b.schemas.schema(out.merged.node_type).catch(() => null);
+    b.nodes.mutated.tell({ op: "delete", ref_id: dup, node_type: out.merged.node_type, role: schema?.role });
+  }
   return out;
 }
 
@@ -435,7 +442,7 @@ export async function unmergeNodes(b: GraphBackend, input: UnmergeInput, opts: {
   // the node it kept, which its reader must see.
   const found = await readMergeRow(boundsOf(b)?.query ?? b.query.bind(b), String(input.merge ?? ""));
   if (!found || !(await b.reader.getNode(found.kept_ref_id))) throw new MergeError("NOT_FOUND", `no merge ${input.merge} that this caller can see`);
-  return b.tx(async (tx) => {
+  const out = await b.tx(async (tx) => {
     const run = tx.run.bind(tx);
     const rec = await readMergeRow(run, found.ref_id);
     if (!rec) throw new MergeError("NOT_FOUND", `no merge ${input.merge}`);
@@ -500,10 +507,14 @@ export async function unmergeNodes(b: GraphBackend, input: UnmergeInput, opts: {
       await tx.run(`MATCH (n:Node {ref_id: $r}) SET n.updated_at = ${u === null ? "NULL" : "CAST($u AS INT64)"}`, { r: rec.kept_ref_id, ...(u === null ? {} : { u }) });
     }
     await showRows(tx, moves.rows, at);
-    await tx.run(`MATCH (n:Node {ref_id: $r}) SET n.deleted_at = NULL, n.deleted_reason = NULL`, { r: rec.duplicate_ref_id });
+    await tx.run(`MATCH (n:Node {ref_id: $r}) SET ${backFrom("n", "$now")}, n.deleted_reason = NULL`, { r: rec.duplicate_ref_id, now });
     await markUndone(tx, rec.ref_id, by, now);
     return { merge: rec.ref_id, kept: rec.kept_ref_id, restored: rec.duplicate_ref_id, removed: moves.moved.map((m) => m.to) };
   });
+  if (b.nodes.mutated.size) {
+    b.nodes.mutated.tell({ op: "restore", ref_id: out.restored, namespace: found.namespace });
+  }
+  return out;
 }
 
 export { mergedInto };

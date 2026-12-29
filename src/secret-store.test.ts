@@ -1,6 +1,6 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -155,6 +155,53 @@ describe("FileSecretStore", () => {
     assert.equal(list.length, 1);
     assert.equal(list[0].name, "TOK");
     assert.ok(!JSON.stringify(list).includes("abc123"));
+  });
+});
+
+// ── several secrets in one write ────────────────────────────────────────────
+
+describe("setMany", () => {
+  let tempDir: string;
+  beforeEach(async () => {
+    tempDir = join(tmpdir(), `strut-secrets-many-${randomUUID()}`);
+    await mkdir(tempDir, { recursive: true });
+  });
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it("keeps every value, or none when one can't be kept", async () => {
+    for (const s of [new MemorySecretStore(), new FileSecretStore(tempDir)]) {
+      await s.set("A", "a1");
+      const [before] = await s.list();
+      await s.setMany({ A: "a2", B: "b2" });
+      assert.deepEqual([await s.get("A"), await s.get("B")], ["a2", "b2"]);
+      assert.equal((await s.list())[0].createdAt, before.createdAt);
+
+      await assert.rejects(s.setMany({ A: "a3", "bad-name": "x" }), /invalid secret name/);
+      assert.equal(await s.get("A"), "a2");
+    }
+    const reopened = new FileSecretStore(tempDir);
+    assert.deepEqual([await reopened.get("A"), await reopened.get("B")], ["a2", "b2"]);
+  });
+
+  it("a failed write leaves the file as it was, and the next write saves the values", async () => {
+    const dir = join(tempDir, "data");
+    const s = new FileSecretStore(dir);
+    await s.setMany({ A: "a1", B: "b1" });
+
+    // A file where the data dir was: every write fails.
+    await rename(dir, `${dir}.away`);
+    await writeFile(dir, "");
+    await assert.rejects(s.setMany({ A: "a2", B: "b2" }));
+    await rm(dir);
+    await rename(`${dir}.away`, dir);
+
+    const reopened = new FileSecretStore(dir);
+    assert.deepEqual([await reopened.get("A"), await reopened.get("B")], ["a1", "b1"]);
+    await s.set("C", "c");
+    const after = new FileSecretStore(dir);
+    assert.deepEqual([await after.get("A"), await after.get("B")], ["a2", "b2"]);
   });
 });
 

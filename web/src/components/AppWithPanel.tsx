@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import * as api from "../api";
-import { appToolInput, frameableHold, holdAddress, holdNavigation, namesApp, pageOpen, panelAppTabAddress, panelTarget, type PanelTarget } from "../app-links";
+import { appToolInput, frameableHold, frameableWebUrl, holdAddress, holdNavigation, namesApp, pageOpen, panelAppTabAddress, panelOpens, panelTarget, webNavigation, type PanelTarget } from "../app-links";
 import { STATE_LABEL, appVersionRows, isHeld, isSeeded, liveRelease, modeChange, panelChip, panelKey, rowChange, when, type LiveChange } from "../app-versions";
 import { errorMessage } from "../helpers";
 import { ArrowLeftIcon, ArrowRightIcon, CloseIcon, ExternalIcon, ReloadIcon } from "../icons";
@@ -30,7 +30,9 @@ import { WidthResizer } from "./FlyoutResizer";
 // pod's app): the panel reads the address from the job (`GET
 // /jobs/:id/urls`), never from the link, and frames it under a browser's
 // bar that never shows the address's token and loads nothing in the frame
-// off the address's own origin.
+// off the address's own origin. A fourth is a web page (`?url=https://…`),
+// only just after the person's click (`panelOpens`): the app wrote the
+// address, and loading it sends the address to its site.
 // Everything else — a link to the app on screen, an app asked for as the
 // page (`open=page`), a workflow, a run, a job — goes to the
 // caller's `onNavigate` as before. The panel's own app links the same way:
@@ -51,10 +53,14 @@ export function AppWithPanel(props: AppHostProps) {
   const splitRef = useRef<HTMLDivElement>(null);
   if (props.visitor) return <AppHost {...props} />;
   const outer = props.onNavigate;
+  /** What an app's link asks for, the panel's own app's too. A web page nobody clicked for is dropped. */
+  const open = (target: PanelTarget) => {
+    if (panelOpens(target, navigator.userActivation)) setPanel(target);
+  };
   const onNavigate = (params: Record<string, string>) => {
     const target = panelTarget(params, [props.app]);
     if (target) {
-      setPanel(target);
+      open(target);
       return true;
     }
     return outer ? outer(params) : false;
@@ -76,14 +82,16 @@ export function AppWithPanel(props: AppHostProps) {
             maxWidth={() => (splitRef.current?.clientWidth ?? window.innerWidth) - MAIN_MIN}
           />
           {"artifact" in panel
-            ? <ArtifactViewer path={panel.artifact} {...(panel.title ? { title: panel.title } : {})} solo onClose={() => setPanel(null)} />
+            ? <ArtifactViewer path={panel.artifact} {...(panel.title ? { title: panel.title } : {})} {...(panel.gallery ? { gallery: panel.gallery } : {})} {...(panel.conversation ? { conversationId: panel.conversation } : {})} solo onClose={() => setPanel(null)} />
             : "hold" in panel
             ? <PanelHold key={`${panel.job}/${panel.hold}`} job={panel.job} hold={panel.hold} onClose={() => setPanel(null)} />
+            : "url" in panel
+            ? <PanelWeb key={panel.url} url={panel.url} onClose={() => setPanel(null)} />
             : <PanelApp
                 target={panel}
                 beside={props.app}
                 theme={props.theme}
-                onTarget={setPanel}
+                onTarget={open}
                 onNavigate={outer}
                 onClose={() => setPanel(null)}
               />}
@@ -224,6 +232,178 @@ function HoldBrowser(props: { url: string; also: string[]; title: string; onClos
   );
 }
 
+/** An external web URL in the side panel (`?url=https://…`): Back, Forward,
+ *  Reload, editable address bar, Open in new tab (next to Close), and ✕.
+ *  Checks `/link-preview` first: when the site allows framing, loads it in a
+ *  sandboxed iframe; when it sends `X-Frame-Options` / `frame-ancestors`
+ *  refusing embedding (such as GitHub), shows a clean preview card with
+ *  favicon, title, description, and an Open in new tab button instead of a
+ *  broken browser error frame. */
+function PanelWeb(props: { url: string; onClose: () => void }) {
+  const [entries, setEntries] = useState<string[]>([props.url]);
+  const [index, setIndex] = useState(0);
+  const [reloads, setReloads] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const current = entries[index] ?? props.url;
+  const [address, setAddress] = useState(props.url);
+  const [preview, setPreview] = useState<api.LinkPreviewResponse | null | undefined>(undefined);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    let on = true;
+    setPreview(undefined);
+    setLoading(true);
+    setCopied(false);
+    const safe = frameableWebUrl(current, location.origin);
+    if (!safe) {
+      setPreview(null);
+      setLoading(false);
+      return;
+    }
+    api.getLinkPreview(safe).then(
+      (r) => {
+        if (!on) return;
+        setPreview(r);
+        if (!r.frameable) setLoading(false);
+      },
+      () => {
+        if (!on) return;
+        setPreview(null);
+        setLoading(false);
+      },
+    );
+    return () => {
+      on = false;
+    };
+  }, [current, reloads]);
+
+  const show = (list: string[], at: number) => {
+    const next = list[at] ?? props.url;
+    setEntries(list);
+    setIndex(at);
+    setAddress(next);
+  };
+
+  const visit = (input: string) => {
+    const to = webNavigation(input);
+    if (!to) {
+      setAddress(current);
+      return;
+    }
+    show([...entries.slice(0, index + 1), to], index + 1);
+  };
+
+  const host = (() => {
+    try {
+      return new URL(current).hostname;
+    } catch {
+      return current;
+    }
+  })();
+
+  const copyCurrent = () => {
+    void navigator.clipboard?.writeText(current).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    }).catch(() => undefined);
+  };
+
+  const canFrame = !!preview?.frameable && !!frameableWebUrl(current, location.origin);
+
+  return (
+    <div class="app-panel-app">
+      <div class="app-panel-head hold-bar">
+        <button class="copy-btn" onClick={() => show(entries, index - 1)} disabled={index === 0} aria-label="Back" title="Back"><ArrowLeftIcon size={13} /></button>
+        <button class="copy-btn" onClick={() => show(entries, index + 1)} disabled={index >= entries.length - 1} aria-label="Forward" title="Forward"><ArrowRightIcon size={13} /></button>
+        <button
+          class={`copy-btn hold-reload${loading ? " is-loading" : ""}`}
+          onClick={() => {
+            setReloads((n) => n + 1);
+            setLoading(true);
+          }}
+          aria-label="Reload"
+          title="Reload"
+        >
+          <ReloadIcon />
+        </button>
+        <form
+          class="hold-address"
+          onSubmit={(e) => {
+            e.preventDefault();
+            visit(address);
+          }}
+        >
+          <input
+            class="hold-address-input"
+            value={address}
+            onInput={(e) => setAddress(e.currentTarget.value)}
+            onFocus={(e) => e.currentTarget.select()}
+            aria-label="Address"
+            spellcheck={false}
+            autocomplete="off"
+            autocapitalize="off"
+          />
+        </form>
+        <a
+          class="copy-btn"
+          href={current}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Open in new tab"
+          title="Open in new tab"
+        >
+          <ExternalIcon size={12} />
+        </a>
+        <button class="copy-btn" onClick={props.onClose} aria-label="Close" title="Close"><CloseIcon /></button>
+      </div>
+      <div class="app-panel-body">
+        {preview === undefined ? (
+          <div class="empty">Loading {host}…</div>
+        ) : canFrame ? (
+          <iframe
+            key={`${index}:${reloads}`}
+            class="app-panel-frame"
+            src={current}
+            title={preview.title || host}
+            sandbox={HOLD_SANDBOX}
+            referrerpolicy="no-referrer"
+            allow="clipboard-write; fullscreen"
+            onLoad={() => setLoading(false)}
+          />
+        ) : (
+          <div class="web-panel-fallback">
+            <div class="web-panel-card">
+              <div class="web-panel-host-row">
+                {preview?.favicon && preview.favicon.startsWith("data:image/") && (
+                  <img class="web-panel-favicon" src={preview.favicon} alt="" />
+                )}
+                <span class="web-panel-host">{preview?.host || host}</span>
+              </div>
+              {preview?.title && <div class="web-panel-title">{preview.title}</div>}
+              {preview?.description && <p class="web-panel-desc">{preview.description}</p>}
+              <div class="web-panel-url" title={current}>{current}</div>
+              <p class="web-panel-note">{preview?.host || host} doesn’t allow embedding in a side panel.</p>
+              <div class="web-panel-actions">
+                <a
+                  class="btn btn-sm btn-primary"
+                  href={current}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Open in new tab
+                </a>
+                <button type="button" class="btn btn-sm" onClick={copyCurrent}>
+                  {copied ? "Copied" : "Copy link"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /** Another app in the panel: looked up by its key (the version to show),
  *  under a bar with its title and ✕. */
 function PanelApp(props: {
@@ -239,6 +419,7 @@ function PanelApp(props: {
 }) {
   // Read again after a change to what is live: the chip and the version shown follow.
   const [again, setAgain] = useState(0);
+  const [reload, setReload] = useState(0);
   const { app, entry } = useListedApp(props.target.app, again);
   const mayRelease = useMayRelease();
   const toolInput = appToolInput(props.target.input);
@@ -295,6 +476,15 @@ function PanelApp(props: {
           <span class="app-panel-sub">{app ? `${app.peer ? `@${app.peer} · ` : ""}${app.name} ${app.version}` : ""}</span>
         )}
         <span class="app-panel-actions">
+          <button
+            type="button"
+            class="copy-btn"
+            onClick={() => { setAgain((n) => n + 1); setReload((n) => n + 1); }}
+            aria-label="Reload"
+            title="Reload"
+          >
+            <ReloadIcon size={12} />
+          </button>
           <ShareLinkButton url={panelAppTabAddress(location.href, props.target)} label={`Share ${title}`} size={12} />
           <a
             class="copy-btn"
@@ -333,6 +523,7 @@ function PanelApp(props: {
           ? <AppHost
               key={`${app.peer ?? ""}/${app.name}@${app.version}`}
               app={app}
+              reload={reload}
               onNavigate={onNavigate}
               {...(props.theme ? { theme: props.theme } : {})}
               {...(toolInput ? { toolInput } : {})}

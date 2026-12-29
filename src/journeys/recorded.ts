@@ -26,8 +26,11 @@ import type { JourneyMode } from "./play.js";
 /** The step types that call a model. */
 export const RECORDED_STEPS: readonly string[] = ["llm", "agent"];
 
-/** Secrets a model step may read in a throwaway strut: model keys alone. */
-export const MODEL_SECRET = /^(ANTHROPIC|OPENAI|OPENROUTER|GOOGLE_GENERATIVE_AI|GEMINI|XAI|GROQ|MISTRAL|DEEPSEEK|MAPLE|NUMES|TOKENFACTORY)_API_KEY$|^STRUT_LLM_(MODEL|PROVIDER)$/;
+/** Secrets a model step may read in a throwaway strut: model keys alone —
+ *  the built-in providers' keys, the default model, and the providers the
+ *  host added (`STRUT_PROVIDERS`, each record carrying its own key), so a
+ *  model on a record runs there too. */
+export const MODEL_SECRET = /^(ANTHROPIC|OPENAI|OPENROUTER|GOOGLE_GENERATIVE_AI|GEMINI|XAI|GROQ|MISTRAL|DEEPSEEK|MAPLE|NUMES|TOKENFACTORY|TINKER)_API_KEY$|^STRUT_LLM_(MODEL|PROVIDER)$|^STRUT_PROVIDERS$/;
 
 export interface Recording {
   /** `<step path>#<n>` → the step's output. */

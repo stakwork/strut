@@ -3,7 +3,10 @@
  * branches.ts holds the lock and the drop). What the branch changed since
  * its fork — `base..<branch>` under `concepts/` in the history (src/
  * history.ts): pages edited, added or removed, and their `PARENT_OF` links,
- * which a page's file holds as its `parents` — is applied to main:
+ * which a page's file holds as its `parents` — is applied to main. The fork
+ * is the commit that holds the pages as the branch copied them (its record's
+ * `fork`), so a page main changed while they were copied is main's change,
+ * never the branch's:
  *
  *   - CONFLICT: a page main ALSO changed since the fork (`base..main`) to
  *     anything but what the branch has refuses the whole merge, naming those
@@ -25,6 +28,7 @@ import { posix } from "node:path";
 import { declaredAttributes, findConcepts, parseConceptFile, type ConceptFile } from "./concept-seed.js";
 import type { ConceptSources, PageSource, ProposedCheckout, SkippedPage } from "./concept-sources.js";
 import type { GraphBackend } from "./graph/backend.js";
+import { madeAt } from "./graph/edge-writer.js";
 import type { History } from "./history.js";
 import type { Proposal } from "./proposals.js";
 
@@ -44,8 +48,8 @@ export interface MergePage {
 /** What a merge does, or did. */
 export interface MergeResult {
   branch: string;
-  /** The fork point (main's commit when the branch was made), the branch's
-   *  last commit, and main's commit the merge read. */
+  /** The fork point (the commit holding the pages as the branch copied them),
+   *  the branch's last commit, and main's commit the merge read. */
   base: string;
   head: string;
   main: string;
@@ -111,7 +115,7 @@ const fields = (out: string) => out.split("\0").filter(Boolean);
  * Read what the branch changed since its fork and sort it: conflicts
  * (thrown), ordinary pages, pages from git. Nothing is written.
  */
-export async function planMerge(deps: MergeDeps, branch: { name: string; createdAt: string; from: string }, actor?: string): Promise<{ base: string; head: string; main: string; pages: Planned[] }> {
+export async function planMerge(deps: MergeDeps, branch: { name: string; createdAt: string; from: string; fork?: string | null }, actor?: string): Promise<{ base: string; head: string; main: string; pages: Planned[] }> {
   const history = deps.history;
   if (!history) throw new MergeRefused(409, `merge_needs_history: a merge reads what branch "${branch.name}" changed since its fork from the history, which is off on this strut server (STRUT_HISTORY=0, or no git)`);
   if (branch.from === "empty") {
@@ -124,12 +128,18 @@ export async function planMerge(deps: MergeDeps, branch: { name: string; created
   const main = await rev("refs/heads/main");
   const head = await rev(`refs/heads/${branch.name}`);
   if (!main || !head) throw new MergeRefused(409, `merge_needs_history: branch "${branch.name}" has no git branch in the history to read what it changed`);
-  const base = (await history.git(["merge-base", main, head])).trim();
-  // A git branch made after the branch (the history was off then) starts
-  // at a later main: its fork point would not be the branch's.
-  const forkAt = Number((await history.git(["show", "-s", "--format=%ct", base])).trim());
-  if (forkAt * 1000 > Date.parse(branch.createdAt) + 2_000) {
-    throw new MergeRefused(409, `merge_needs_history: branch "${branch.name}"'s git branch was made after it (the history was off then), so what it changed since its fork is not known — run the trial again on a fresh branch`);
+  let base: string;
+  if (branch.fork !== undefined) {
+    base = branch.fork === null ? "" : await rev(branch.fork);
+    if (!base) throw new MergeRefused(409, `merge_needs_history: the commit branch "${branch.name}" started with is not in the history, so what it changed since its fork is not known — run the trial again on a fresh branch`);
+  } else {
+    // Its record is from before the fork was kept: where its git branch leaves
+    // main, unless that is later than the branch, a git branch made for it afterwards.
+    base = (await history.git(["merge-base", main, head])).trim();
+    const forkAt = Number((await history.git(["show", "-s", "--format=%ct", base])).trim());
+    if (forkAt * 1000 > Date.parse(branch.createdAt) + 2_000) {
+      throw new MergeRefused(409, `merge_needs_history: branch "${branch.name}"'s git branch was made after it (the history was off then), so what it changed since its fork is not known — run the trial again on a fresh branch`);
+    }
   }
   const show = async (rev: string, path: string) => history.git(["show", `${rev}:${path}`]).catch(() => undefined);
   const parse = (path: string, text: string | undefined) => (text === undefined ? undefined : parseConceptFile(posix.basename(path), text, ""));
@@ -192,16 +202,17 @@ export async function landPages(graph: GraphBackend, pages: Planned[]): Promise<
     if (!p.after) continue;
     const child = live.get(p.after.name)!;
     const was = p.change === "edited" ? (p.before?.parents ?? []) : [];
+    const dropped = was.filter((x) => !p.after!.parents.includes(x)).map((x) => live.get(x)).filter((x): x is string => !!x);
+    const ups = dropped.length ? await graph.tx((tx) => graph.edgeEngine.liveEdgesOf(tx, child, PARENT_OF, false)) : null;
+    const gone = (ups?.edges ?? []).filter((e) => dropped.includes(e.other));
+    // Out of one place and into another is a move: the new link is dated as the old one.
+    const moved = madeAt(...gone);
     for (const parent of p.after.parents.filter((x) => !was.includes(x))) {
       const from = live.get(parent);
       if (!from) notes.push(`${p.after.name} is under ${parent} on the branch, and main has no page ${parent}: not linked`);
-      else await graph.edges.write({ edge: PARENT_OF, source_ref_id: from, target_ref_id: child });
+      else await graph.edges.write({ edge: PARENT_OF, source_ref_id: from, target_ref_id: child, ...moved });
     }
-    const dropped = was.filter((x) => !p.after!.parents.includes(x)).map((x) => live.get(x)).filter((x): x is string => !!x);
-    if (dropped.length) {
-      const ups = await graph.tx((tx) => graph.edgeEngine.liveEdgesOf(tx, child, PARENT_OF, false));
-      for (const e of ups?.edges ?? []) if (dropped.includes(e.other)) await graph.edges.delete({ ref_id: e.edge_ref_id, edge: PARENT_OF });
-    }
+    for (const e of gone) await graph.edges.delete({ ref_id: e.edge_ref_id, edge: PARENT_OF });
   }
   for (const p of pages) {
     if (p.change !== "removed" || !p.before) continue;
@@ -218,7 +229,7 @@ export async function landPages(graph: GraphBackend, pages: Planned[]): Promise<
  */
 export async function mergeBranch(
   deps: MergeDeps,
-  branch: { name: string; createdAt: string; from: string },
+  branch: { name: string; createdAt: string; from: string; fork?: string | null },
   o: { actor?: string; run?: string; by?: Proposal["by"]; dryRun?: boolean } = {},
 ): Promise<MergeResult> {
   const plan = await planMerge(deps, branch, o.actor);

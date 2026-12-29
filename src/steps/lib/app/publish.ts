@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
+import { publishedFrom } from "../../../workspace.js";
 import { requireApps, resolveAppPath } from "./_shared.js";
 
 export default defineStep({
@@ -22,7 +23,7 @@ export default defineStep({
     return requireApps(ctx.services).publish(dir, cfg.name, {
       surface: "ai",
       source: "agent",
-      ...(ctx.actor ? { actor: ctx.actor } : {}),
+      ...publishedFrom(ctx),
       // The run's payer pays for the version's summary.
       ...(ctx.principal ? { principal: ctx.principal } : {}),
     });

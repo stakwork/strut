@@ -6,10 +6,16 @@ import { STRUT_EDGES, STRUT_SCHEMAS } from "../strut-schemas.js";
 import { EDGE_COLUMNS, EDGE_TYPE_COLUMNS, GENERIC_COLUMNS, LADYBUG_EDGES, LADYBUG_EDGE_TYPES, LADYBUG_SCHEMAS, LADYBUG_STRUT_TYPES, SCHEMA_COLUMNS, ladybugEdge, ladybugSchema, nodeColumns, ontologySeed } from "./registry.js";
 
 describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, ruling 6 as amended 2026-10-28)", () => {
-  it("holds exactly the twenty-two types, and the Strut ones without Thing's vestiges or per-stem vectors", () => {
+  it("holds exactly the seeded types, and the Strut ones without Thing's vestiges or per-stem vectors", () => {
     assert.deepEqual(
       LADYBUG_SCHEMAS.map((s) => s.type),
-      [...LADYBUG_STRUT_TYPES, "Claim", "Check", "Evidence", "TestCase", "Concept", "Person", "Plan", "PlanStep", "Lingo", "EdgeText", "Merge", "Mishearing"],
+      [
+        ...LADYBUG_STRUT_TYPES,
+        "Claim", "Check", "Evidence", "TestCase", "Concept", "Person", "Plan", "PlanStep", "Usage", "Error",
+        "Content", "Video", "Article", "SocialMediaPost", "WebPage", "TextContent", "Image",
+        "Account", "Topic",
+        "Lingo", "EdgeText", "Merge", "Mishearing",
+      ],
     );
     for (const t of ["StrutAgentSession", "StrutToolCall", "StrutChat", "StrutTurn", "Self", "Thing", "Document"]) assert.equal(ladybugSchema(t), null, t);
     assert.equal(ladybugSchema("strutrun")?.type, "StrutRun", "case-insensitive");
@@ -29,7 +35,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
     assert.equal(claim.attributes["belief_valid_from"], "?datetime");
     const testCase = ladybugSchema("TestCase")!;
     assert.equal(testCase.key_spec, "testcase-id");
-    assert.deepEqual(Object.keys(testCase.attributes).sort(), ["case_input", "case_params", "case_workflow", "id", "name"]);
+    assert.deepEqual(Object.keys(testCase.attributes).sort(), ["case_cut", "case_input", "case_pages", "case_params", "case_read", "case_start", "case_workflow", "id", "name"]);
     assert.equal(testCase.embed, false, "found from its claims, never by search");
     const check = ladybugSchema("Check")!;
     assert.equal(check.attributes["created_at"], undefined, "when a check was written is the core created_at");
@@ -61,8 +67,9 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
   it("edges: the kept Strut rows, the six claim edges, the Concept tree — and nothing to a dropped type", () => {
     const kept = new Set(LADYBUG_SCHEMAS.map((s) => s.type));
     for (const e of LADYBUG_EDGES) {
-      assert.ok(kept.has(e.source) && kept.has(e.target), `${e.source}-[${e.edge}]->${e.target}`);
+      assert.ok(kept.has(e.source) && (kept.has(e.target) || e.target === "Thing"), `${e.source}-[${e.edge}]->${e.target}`);
     }
+    assert.deepEqual(LADYBUG_EDGES.filter((e) => e.target === "Thing"), [{ edge: "ABOUT", source: "Concept", target: "Thing" }], "a page may be about any node");
     for (const e of STRUT_EDGES) {
       const inFile = kept.has(e.source) && kept.has(e.target);
       assert.equal(ladybugEdge(e.edge, e.source, e.target) !== null, inFile, `${e.source}-[${e.edge}]->${e.target}`);
@@ -74,17 +81,21 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
     assert.equal(ladybugEdge("CHILD_OF", "Concept", "StrutRun"), null);
     assert.equal(ladybugEdge("ACCESSED", "StrutToolCall", "Concept"), null);
     assert.ok(ladybugEdge("ACCESSED", "StrutRun", "Concept"), "what a run read, from the run itself");
-    assert.ok(ladybugEdge("PUBLISHED_BY", "StrutStepVersion", "Person"), "the Strut row to Person, now that the file has Person");
+    assert.equal(ladybugEdge("PUBLISHED_BY", "StrutStepVersion", "Person"), null, "a row nothing wrote, gone");
     assert.equal(ladybugEdge("RELATED_TO", "Concept", "Concept"), null, "no jarvis allowlist");
-    assert.deepEqual(LADYBUG_EDGE_TYPES, ["ABOUT", "ACCESSED", "ACTIVE_VERSION", "AFTER", "CHILD_OF", "DELIVERED", "DEPENDS_ON", "DERIVED_FROM", "EVIDENCED_BY", "EXECUTED", "FIRST_STEP", "HAS_ARTIFACT", "HAS_CHILD_STEP", "HAS_SOURCE", "HAS_STEP", "IN_JOB", "IN_RUN", "LAUNCHED", "NEXT", "PARENT_OF", "PRODUCED_BY", "PROMOTED_FROM", "PUBLISHED_BY", "STARTED", "STEP_TYPE", "SUPERSEDES", "TESTS", "USES_STEP", "USES_WORKFLOW", "VERSION_OF"]);
+    assert.deepEqual(LADYBUG_EDGE_TYPES, ["ABOUT", "ACCESSED", "ACTIVE_VERSION", "AFTER", "APPLIED_BY", "AUTHORED", "AUTHORED_BY", "CAUSED", "CHILD_OF", "DELIVERED", "DEPENDS_ON", "DERIVED_FROM", "EVIDENCED_BY", "EXECUTED", "FIRST_STEP", "FIXED", "HAS_ACCOUNT", "HAS_ARTIFACT", "HAS_CHILD_STEP", "HAS_EDIT", "HAS_SOURCE", "HAS_STEP", "IN_JOB", "IN_RUN", "LAUNCHED", "NEXT", "NEXT_EDIT", "PARENT_OF", "PRODUCED_BY", "PROMOTED_FROM", "PUBLISHED", "RELATED_TO", "STARTED", "STEP_TYPE", "SUPERSEDES", "TESTS", "USES_STEP", "USES_WORKFLOW", "VERSION_OF"]);
     assert.ok(ladybugEdge("FIRST_STEP", "StrutWorkflowVersion", "StrutWorkflowStep"));
     assert.ok(ladybugEdge("NEXT", "StrutWorkflowStep", "StrutWorkflowStep"));
     assert.ok(ladybugEdge("STEP_TYPE", "StrutWorkflowStep", "StrutStep"));
     assert.ok(ladybugEdge("HAS_CHILD_STEP", "StrutWorkflowStep", "StrutWorkflowStep"));
     assert.ok(ladybugEdge("LAUNCHED", "Person", "StrutRun"), "who launched a run themself");
     assert.ok(ladybugEdge("STARTED", "Person", "StrutJob"), "who started a job");
+    for (const t of ["StrutWorkflow", "StrutApp", "StrutArtifact"]) assert.ok(ladybugEdge("ABOUT", "Error", t), `where an error happened: ${t}`);
+    assert.ok(ladybugEdge("CAUSED", "StrutArtifact", "Error") && ladybugEdge("CAUSED", "StrutJob", "Error") && ladybugEdge("FIXED", "StrutJob", "Error"));
+    for (const v of ["StrutWorkflowVersion", "StrutStepVersion", "StrutAppVersion"]) assert.ok(ladybugEdge("PUBLISHED", "Person", v) && ladybugEdge("PUBLISHED", "StrutJob", v), `who and what published a version: ${v}`);
     // A job's plan (plans/plan-nodes.md): the job that keeps it, its items, their order, the jobs that did them.
     assert.ok(ladybugEdge("IN_JOB", "Plan", "StrutJob") && ladybugEdge("HAS_STEP", "Plan", "PlanStep") && ladybugEdge("AFTER", "PlanStep", "PlanStep") && ladybugEdge("IN_JOB", "PlanStep", "StrutJob"));
+    assert.ok(ladybugEdge("ABOUT", "Usage", "StrutApp") && ladybugEdge("ABOUT", "Usage", "StrutWorkflow"));
     // Apps (plans/apps.md §1.3): the version → app pair and the workflows a version's grants name.
     assert.ok(ladybugEdge("VERSION_OF", "StrutAppVersion", "StrutApp") && ladybugEdge("ACTIVE_VERSION", "StrutApp", "StrutAppVersion") && ladybugEdge("USES_WORKFLOW", "StrutAppVersion", "StrutWorkflow"));
   });
@@ -110,9 +121,9 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
     for (const [k, t] of Object.entries(SCHEMA_COLUMNS)) assert.equal(cols[k], t, `the Schema field ${k}`);
     assert.equal(cols["attributes"], "STRING", "a type's declared attributes are one JSON column");
     assert.equal(cols["aliases"], "STRING[]");
-    assert.ok(Object.keys(cols).length > 80 && Object.keys(cols).length < 200, `${Object.keys(cols).length} columns`);
-    assert.deepEqual(Object.keys(EDGE_COLUMNS), ["ref_id", "edge_key", "namespace", "created_by", "created_at", "updated_at", "deleted_at", "weight", "importance"]);
-    assert.deepEqual(EDGE_TYPE_COLUMNS, { EVIDENCED_BY: { strength: "DOUBLE", context: "STRING" }, HAS_SOURCE: { context: "STRING", start_time: "INT64", end_time: "INT64", post_url: "STRING" } }, "the claim columns, on the claim edges only");
+    assert.ok(Object.keys(cols).length > 80 && Object.keys(cols).length < 250, `${Object.keys(cols).length} columns`);
+    assert.deepEqual(Object.keys(EDGE_COLUMNS), ["ref_id", "edge_key", "namespace", "created_by", "created_at", "updated_at", "deleted_at", "deleted_from", "deleted_until", "weight", "importance"]);
+    assert.deepEqual(EDGE_TYPE_COLUMNS, { EVIDENCED_BY: { strength: "DOUBLE", context: "STRING" }, HAS_SOURCE: { context: "STRING", start_time: "INT64", end_time: "INT64", post_url: "STRING" }, CAUSED: { how: "STRING", at: "INT64" }, FIXED: { how: "STRING", at: "INT64" } }, "the claim columns and an error's, on their own edges only");
     assert.ok(!("cardinality" in SCHEMA_COLUMNS), "cardinality is an edge type's rule, never a node type's");
     assert.equal(SCHEMA_COLUMNS["identifiers"], "STRING[]");
   });
@@ -142,7 +153,35 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
 
   it("the seed's stamp is pinned: a new stamp re-seeds every file's Schema rows at its next open", () => {
     // Change this only with a change to the seed's content you mean to ship.
-    assert.equal(ontologySeed().id, "ladybug_ontology_seed:93d69175f6751e37");
+    assert.equal(ontologySeed().id, "ladybug_ontology_seed:19510fbb9b145960");
+  });
+
+  it("seeds Content, its kinds of media, Account, and Topic with descriptions and edges", () => {
+    const content = ladybugSchema("Content")!;
+    assert.equal(content.key_spec, "ref_id");
+    assert.deepEqual(content.identifiers ?? [], [], "url is a field, never an identifier");
+    assert.equal(content.embed, true);
+    assert.equal(content.parent, "Thing");
+    assert.ok(content.type_description);
+    assert.equal(ladybugSchema("Video")!.parent, "Content");
+    assert.equal(ladybugSchema("SocialMediaPost")!.parent, "Content");
+    for (const t of ["YouTubeVideo", "XPost", "SocialMediaAccount"]) assert.equal(ladybugSchema(t), null, `${t}: a package's`);
+    assert.equal(ladybugSchema("Account")!.key_spec, "account-platform-handle");
+    const topic = ladybugSchema("Topic")!;
+    assert.equal(topic.parent, "Thing");
+    assert.equal(topic.key_spec, "topic-name");
+    assert.equal(topic.role, "entity");
+    assert.equal(topic.embed, true);
+    assert.ok(topic.type_description);
+    assert.ok(ladybugEdge("AUTHORED_BY", "Content", "Account"));
+    assert.ok(ladybugEdge("HAS_ACCOUNT", "Person", "Account"));
+    assert.ok(ladybugEdge("RELATED_TO", "Content", "Topic"));
+    const seededContent = ontologySeed().schemas.find((s) => s["type"] === "Content")!;
+    assert.equal(seededContent["domain"], "Content");
+    assert.equal(seededContent["type_description"], content.type_description);
+    const seededTopic = ontologySeed().schemas.find((s) => s["type"] === "Topic")!;
+    assert.equal(seededTopic["domain"], "Content");
+    assert.equal(seededTopic["type_description"], topic.type_description);
   });
 
   it("holds the types and edge rules both engines seed (seed-types.ts), in place", () => {

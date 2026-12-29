@@ -61,16 +61,48 @@ two (`resolveRunCap`, src/run-cap.ts).
 The host mints, once per person and deployment, a delegation for
 `strut-agent` (60 days, a cumulative ceiling) and pushes it with that
 person's virtual key and the gateway URL: `PUT /llm/delegations/:actor
-{ macaroon, apiKey, baseUrl }` (`GET` lists `{ actor, exp, delegationId, v }`,
-`v` the macaroon's format so the host can re-mint an old one, and a record
+{ macaroon, apiKey, baseUrl }`, `macaroon` holding the token whatever its
+format (`GET` lists `{ actor, exp, delegationId, v, layers? }`,
+`v` the token's format so the host can re-mint an old one, and a record
 stored before v2 reads as 1; `DELETE` removes; all behind `requireApiKey`).
-The PUT checks the shape and that it has not expired. Per run strut appends
+`layers`, on a v2 or a Baklava one, is what its two layers say of themselves,
+the org's then the person's: `{ runId, nonce, iat, exp }` each, never the
+proof or secret. The host mints THE SAME delegation in the other format from
+them, so what was spent, revoked or killed still is; a run already going is in
+the new format from its next call. A token that cannot be read has no `layers`,
+and only the deployment key is shown them: a peer or a person who lists gets
+the rest.
+`GET /llm/mothership` says which formats this strut takes (`{ enabled: true,
+delegations: ["v1", "v2", "baklava"] }`; with no `delegations`, an older
+strut: v1 and v2). The PUT checks the shape and that it has not expired. Per run strut appends
 one link (the run id, the cap, 8 h) and per step a second one that names
 `<workflow>.<step>` — the gateway bills the last name — and sends
 `x-macaroon`, `x-bf-dim-session-id: <workflow>` and `x-bf-dim-root-agent:
 strut-agent`. A chat turn is one link billed as `strut-assistant`. The
 format is the delegation's `v`:
 
+- **Baklava**, `v: 3` (Stadeum, the mothership gateway, to replace v2;
+  `@stakwork/baklava`, a copy in third_party/baklava whose README says why it
+  is a dev dependency): text that starts `bklv1_`, where a macaroon starts
+  `eyJ`. A draft format nobody outside has reviewed: strut can hold and extend
+  one, and the host mints none until the gateway is told to take them. The app
+  is `mothership`. The delegation is two layers, as v2's two blocks: the org's
+  to the person (`run_id`, `user_id`, `agents`) and the person's to strut
+  (`run_id` = the delegation id, `agent: strut-agent`, `max_usd_micros` = the
+  ceiling). Strut's own are `Token.passOn`, each for a fresh Ed25519 key,
+  `proof: "carry"`, times in whole seconds: a job's and a run's say how many
+  more may follow (`pass`, one less than the layer before), a step's, a chat
+  turn's and a grant's say none (`pass: 0`), so nothing can be added to those.
+  Caps are whole millionths of a dollar, rounded down. One that comes to 0
+  makes no token (0 is refused at the gateway, and a missing cap is no cap): a
+  job with less than that left is spent (`job_budget_spent:`). Every layer's
+  caps apply and none can be dropped, as on v2. The gateway's refusals are 401s
+  coded `baklava_<code>`, and `token_format_not_accepted` for a format it is
+  not set to take. A name in a layer (`run_id`, `agent`) is 1 to 256 printable
+  ASCII characters with no space or `/`, else `baklava_unknown_term`: a step
+  nested so deep that its name is longer is billed as the first 256. A run id
+  with any other character reads percent-encoded at the gateway
+  (`app-summary:acme%2Fcrm.3`), and one over 256 so fails before the call.
 - **v2** (Stadeum, the mothership gateway; gatekey 1.x): a chain of signed
   blocks plus a proof key. The delegation is two blocks: the org's grant to
   the person (`user_id`, `agents: [strut-agent]`) and the person's to strut
@@ -94,9 +126,10 @@ format is the delegation's `v`:
 Delegations live in a second encrypted `FileSecretStore`
 file, `mothership.json` beside `secrets.json`: never on the services bag (no
 step can read another user's macaroon), never in the Secrets list. Tests:
-`src/mothership.test.ts` verifies the built chain with gatekey's own
-verifier, both versions — the TS mirror of the gateway's Go one;
-`src/test-util/mint-delegation.ts` mints both. The default server builds it when
+`src/mothership.test.ts` checks the built chain as the gateway does, with
+gatekey's own verifiers and, for Baklava, its `Verifier` under the gateway's
+rules (`src/test-util/gateway-check.ts`: one test body for v2 and Baklava);
+`src/test-util/mint-delegation.ts` mints all three. The default server builds it when
 `STRUT_MOTHERSHIP=1`; `docker-compose.gateway.yml` + `npm run test:gateway`
 run the whole path locally (see "Running"). A chat's model pick is validated
 through the same hook, so a strut behind the gateway needs no provider keys.
@@ -148,8 +181,8 @@ limit still gets a grant), an expiry no later than `hours` from now (at most
 24; or the person's authorization, when sooner), billed as the grant's
 `name` (written as a step's agent name is, `[A-Za-z0-9_.-]`, at most 64). Then it
 asks the host for a virtual key under the person's gateway customer:
-`POST <STRUT_MOTHERSHIP_GRANTS_URL>` with the deployment key
-(`Authorization: Bearer <STRUT_API_KEY>`) and `x-strut-actor`, body
+`POST <STRUT_MOTHERSHIP_GRANTS_URL>` with the grants key
+(`Authorization: Bearer <STRUT_MOTHERSHIP_GRANTS_TOKEN>`, else `<STRUT_API_KEY>`) and `x-strut-actor`, body
 `{ name, macaroon, max_cost_usd, expires_at }`; it answers `{ id, key,
 address }`, the key joined as `<virtual key>.<macaroon>` and the address
 the gateway's public route (`https://mothership.<box>`). `env` is the
@@ -162,9 +195,9 @@ would send the key to openrouter.ai; OpenRouter's models are on the OpenAI
 route as `openrouter/<org>/<id>`. `revoke` is `DELETE <url>/<id>`
 with the deployment key and no person (a job's sweep releases with none); a
 404 is fine. The `id` is the host's, and is what a step keeps (a job's
-hold), never the key. On v2 the grant's block binds whoever holds the key:
-the pod's code cannot drop it to spend under the person's delegation
-(`invalid_proof`). On v1 it does not (gatekey 0.x carries each link's HMAC,
+hold), never the key. On v2 and Baklava the grant's block binds whoever holds
+the key: the pod's code cannot drop it to spend under the person's delegation
+(`invalid_proof`, `baklava_bad_signature`). On v1 it does not (gatekey 0.x carries each link's HMAC,
 so the pod can present the person's bare delegation), which is why the cap
 and the expiry are sent to the host too, and the key's own budget and
 deletion hold it. No grant: a
@@ -205,7 +238,12 @@ grant's spend is outside the run's own cap. Tests: `src/mothership.test.ts`
   `pricing` (USD per million tokens) only where strut knows the model's own
   rate (today Maple's, Numes' and Token Factory's; aieo's flat per-provider rate is not a price, and
   prices and windows are to come from bifrost's datasheet:
-  plans/aieo-in-strut.md §6–7), and whether it is `available`: listed in
+  plans/aieo-in-strut.md §6–7), its prompt-cache policy `cache` (`promptCachePolicy`,
+  `src/aieo/cache.ts`: `mode: "timed" | "implicit" | "none"`, guaranteed `ttlMs`
+  for Anthropic 5m/1h and OpenAI GPT-5.6+ 30m, `effortInvalidates` — best-effort
+  providers Google Gemini 4, xAI, older OpenAI, OpenRouter non-Anthropic, Maple,
+  Numes and Token Factory are `"implicit"`, while `openrouter/anthropic/*` and
+  custom/gateway-only providers are `"none"`), and whether it is `available`: listed in
   `STRUT_MODELS` when the host sets it (`listed: true`; the pickers then
   show only those), else its provider has a key (never values); plus the
   default. The step editor offers the same catalog as a datalist on
@@ -214,8 +252,13 @@ grant's spend is outside the run's own cap. Tests: `src/mothership.test.ts`
   providers — or the host's listed models — so the builder only authors
   runnable `model:` values. Jamie's picker drops a remembered pick the
   list no longer has: the turn then sends no `params.model`. A job a turn
-  starts or continues runs on the turn's `params.model` (the job launcher
-  reads it off the turn's `run.start`; no pick, the job's own), and Jamie's
+  starts or continues runs on the turn's model: its `params.model` (the job
+  launcher reads it off the turn's `run.start`), else the model strut's own
+  agent ran that turn on (`ctx.turnModel`, which the `agent` step puts on
+  its tools' context and job/start and job/continue hand the launcher), so
+  a turn on the connected model never starts a job on the job workflow's own
+  default (`claude-sonnet-5-5`, which a Mac with only a Google key cannot
+  run; 2026-12-28). Jamie's
   cards send their job turns (Fix, a captcha's answer, a stored secret) on
   the viewer's pick, so a conversation and its jobs run on one model.
 
@@ -234,6 +277,13 @@ grant's spend is outside the run's own cap. Tests: `src/mothership.test.ts`
   built-in's calls off the gateway. A value that does not parse is
   ignored whole with a warning, as `STRUT_MODELS` is, and every other
   provider keeps working.
+  A record with `nameRun: true` (strut's field, kept beside aieo's by
+  `namingRun`) names the run on each call a step makes: `x-strut-run` (the
+  run id) and `x-strut-step` (the step's event path), on that call's copy
+  of the record (`runHeaders`). A trainer's proxy joins the tokens it served
+  to the run's verdicts that way (specs/EVAL_SPEC.md §9, `GET
+  /workflows/:name/samples`). Off by default, and never on a built-in
+  provider, so calls through the Mothership and the gateway are unchanged.
 
 - **`image` core step** (`src/steps/core/image.ts`, specs/SPEC.md §4.1.6a).
   ONE image from a prompt with any image model, through the AI SDK's
@@ -319,6 +369,87 @@ grant's spend is outside the run's own cap. Tests: `src/mothership.test.ts`
   A 5 MB (2600×2600) JPEG edits on xAI, OpenRouter (FLUX.2 klein) and OpenAI,
   direct and through the gateway: no downscale.
 
+- **`decide` core step** (`src/steps/core/decide.ts`, specs/SPEC.md §4.1.6b).
+  Typed questions about one state, answered by a DECISION model:
+  `{ state, questions: { <name>: { type: boolean | choice | score,
+  instructions, criteria? } }, attachments?, model?, provider? }` →
+  `{ answers, model, usage, cost, unseen? }`, each answer `{ type: boolean, probability }`, `{ type:
+  choice, choice, probabilities? }` or `{ type: score, score,
+  probabilities? }`. No text is written: it is the judgment in a workflow's
+  control flow (route, gate, rank), branched on with an `if`. It is the AI
+  SDK's `experimental_decide` through `src/evaluate.ts` (`modelEvaluate`),
+  the decider `graph/walk` already used, on the model
+  `resolveEvaluationModel` (llm.ts) picks: a decision model aieo knows
+  (`isDecisionModel`: Gemini Decision, `google/gemini-decision-2`) through
+  `resolveMediaModel("decision", …)`; TypeSafe's `jev`; else any language
+  model wrapped in the SDK's `DecisionLanguageModel` (one structured-output
+  call, no probabilities for choice or score).
+
+  **Files** (`attachments`, as the agent step's: default `true`, the files
+  the run was launched with — a screenshot a person attached in a chat that
+  started the job — `false` none, a list those files of the run; here and in
+  `graph/walk`, whose every hop shows them): read by `attachedFiles`
+  (src/ai/attachments.ts), turned into parts after the state by
+  `decisionParts` (src/evaluate.ts), each named `[attachment] <name>
+  (<type>)` and then shown as a file when the resolved model takes its type
+  (`ResolvedEvaluationModel.media`: Gemini Decision directly images, PDFs,
+  audio and video, aieo `decisionMedia`; through a gateway png, jpeg, webp
+  and gif, the only file the OpenAI-compatible client sends being an image
+  URL; jev png and jpeg; the language-model adapter images), else as its
+  text (text, Word), else named in `unseen` and left out — a person's PDF
+  never fails a walk on a gateway that cannot carry it. Live 2026-12-18: a
+  checkout screenshot ("Payment failed, card declined") beside "why does
+  this keep happening?" moved "is it Billing?" from 0.32 to 0.99 and the
+  walk's start from Auth to Billing, for ~1,100 more input tokens
+  ($0.0001), directly and through the Mothership alike. `decisionState`
+  sends a JSON list as one value: the SDK reads a bare array as parts.
+
+  No model (here, in
+  `graph/walk` and the builder's walk tool): `DEFAULT_DECISION_MODEL`,
+  Gemini Decision, where Google can answer (`googleReachable`: a gateway
+  hook on the call, or a Google key in the secret store or env, and never
+  when the host's `STRUT_MODELS` names no `google/` model, which stadeum
+  writes only for the providers its gateway has a key for); else jev when
+  its key is set (those two are `defaultDecisionModel`, all that
+  `context/memory` and `context/pages` take unasked: a language model is a generative call per
+  hop, in front of every turn); else the deployment's language model. Through a stadeum
+  gateway whose admin has saved a model list, each person's virtual key
+  allows only the listed models, and that list comes from
+  `GET /llm/models`, which has no decision model: the call is refused
+  ("not allowed for virtual key") until stadeum allows it. Not in
+  `GET /llm/models` (chat models). Spends like `llm`: `SPENDING_STEPS`,
+  `PAID_OR_SHELL`, `PAID_OR_SHELL_STEPS`, verify's paid steps,
+  `ALWAYS_IN_REACH`.
+
+  **Gemini Decision** (released 2026-12-15): Gemini's Decisions API,
+  `POST /v1beta/decisions` with the Gemini key, not `generateContent`; a
+  question's type is `noul` (boolean), `choice` or `score`; 2 to 255 options
+  or levels; questions are answered in parallel against the shared input,
+  which is billed once: $0.10 per million input tokens, no output tokens
+  (`GEMINI_DECISION_PRICES` in aieo until the datasheet has the row; the
+  Mothership's datasheet has had `gemini/gemini-decision-2` at `1e-7` per
+  token, `mode: decisions`, since its 2026-12-07 image). `@ai-sdk/google`
+  ≥ 4.0.141 calls it natively (`decisionModel`); before that its
+  `evaluationModel` was a structured-output wrapper. A reply whose answers
+  are not exactly the questions asked fails the call, and a refusal of any
+  one question fails all of them (`Experimental_DecisionRefusalError`).
+  **Through the gateway** a grant sends it to the OpenAI-compatible route's
+  OpenAI Decisions API, `<gateway>/openai/v1/decisions`, the model named
+  `gemini/gemini-decision-2` (`@ai-sdk/openai`'s `decisionModel`); Bifrost
+  (core v1.16, transports v2.6.0) hands it to its gemini provider, which
+  calls `/v1beta/decisions`. Probed live 2026-12-18 against
+  `ghcr.io/stakwork/mothership:stable`: 200 in ~200 ms, the gateway's log
+  priced the call as strut did, but the Mothership's own budget hook counted
+  it as $0 (`callUsageOf` in its `internal/hooks/llm_posthook.go` reads
+  only chat, responses and image results), so a decision call is not yet
+  held to a person's cap. A refusal is explained as any model's is
+  (`explainingDecision`, llm.ts): the SDK has no wrapper for a decision
+  model, so it is the model itself with its call replaced; wrapped as an
+  image model, as it was until 2026-12-24, no decision went through the
+  Mothership at all. A virtual key needs `key_ids: ["*"]` on its
+  gemini entry, as Stadeum writes it, or the gateway answers
+  `no_key_supports_model`.
+
 ## Files
 
 What each file and folder in this area is, in the order of the tree.
@@ -329,11 +460,11 @@ the npm package `aieo` (plans/aieo-in-strut.md), built from `src/aieo/` for the 
 
 ### `src/aieo/`
 
-aieo, the model layer (moved from stakwork/stakgraph's mcp/src/aieo, history kept): model names → a working AI SDK client (resolve.ts: aliases, `provider/id`, the OpenRouter prefix trap; provider.ts: keys and their companion headers, each provider's client and quirks — thinking rules, Maple's reasoning efforts, gateway paths — output caps, context windows, prices, `computeSessionCost`; the MODEL CATALOG, bifrost's datasheet as data — `loadModelCatalog`, the gateway's key rule, `getModelPrice`, consulted after Maple's and Numes' own tables and before the hand-kept ones, and an image model's prices (`getImagePrice`: image tokens or per image, never OpenRouter's rows, which are not what it charges; `computeImageCost`); `STRUT_MODEL_CATALOG`; MEDIA MODELS — `getMediaModel(kind, provider)` / resolve.ts `resolveMediaModel`: one `connect` (key, gateway, headers, fetch) shared with `getModel`, and one table, `MEDIA_MODELS`, of which providers make each kind (`image`: openai, google, xai, openrouter) and how each rides a gateway's OpenAI-compatible route — openrouter as the gateway's `openrouter-images` custom provider, Bifrost's own having no image generation — and which of them the gateway also EDITS for (`routedEdits`: openai, google); `mediaProviders(kind, edit?)`; a response's reported cost (`usage.cost`, xAI's ticks) put on the call's provider metadata, `mediaCostOf`; a kind is one more key in the table), the web tools (search.ts: native Anthropic or Exa; fetch.ts: native or a guarded HTTP fetch, citations), usage, and the helpers its npm users call (`callModel`, `ConversationStorage`). Strut imports it only through `loadAieo()` (llm.ts), lazily: its index loads every provider SDK. Its own env reads go through `env.ts` (`useEnv`), the one file env.test.ts lets read `process.env`. Its five suites sit beside the sources; the npm package is `aieo/` at the root
+aieo, the model layer (moved from stakwork/stakgraph's mcp/src/aieo, history kept): model names → a working AI SDK client (resolve.ts: aliases, `provider/id`, the OpenRouter prefix trap; cache.ts: pure, zero-dependency `promptCachePolicy(provider, modelId, requestedTtl?)` and `splitCanonicalModel` — single source of truth for per-provider prompt-cache behavior: Anthropic timed 5m/1h, OpenAI GPT-5.6+ timed 30m, Google/xAI/pre-5.6 OpenAI/OpenRouter non-Anthropic/Maple/Numes/Token Factory implicit best-effort, `openrouter/anthropic/*` and custom/gateway providers/ACP none — re-exported from provider.ts and index.ts; provider.ts: keys and their companion headers, each provider's client and quirks — thinking rules, Maple's reasoning efforts, gateway paths — output caps, context windows, prices, `computeSessionCost`; the MODEL CATALOG, bifrost's datasheet as data — `loadModelCatalog`, the gateway's key rule, `getModelPrice`, consulted after Maple's and Numes' own tables and before the hand-kept ones, and an image model's prices (`getImagePrice`: image tokens or per image, never OpenRouter's rows, which are not what it charges; `computeImageCost`); `STRUT_MODEL_CATALOG`; MEDIA MODELS — `getMediaModel(kind, provider)` / resolve.ts `resolveMediaModel`: one `connect` (key, gateway, headers, fetch) shared with `getModel`, and one table, `MEDIA_MODELS`, of which providers make each kind (`image`: openai, google, xai, openrouter; `decision`: google, Gemini Decision, with `isDecisionModel` saying which names are one) and how each rides a gateway's OpenAI-compatible route — openrouter as the gateway's `openrouter-images` custom provider, Bifrost's own having no image generation — and which of them the gateway also EDITS for (`routedEdits`: openai, google); `mediaProviders(kind, edit?)`; a response's reported cost (`usage.cost`, xAI's ticks) put on the call's provider metadata, `mediaCostOf`; a kind is one more key in the table), the web tools (search.ts: native Anthropic or Exa; fetch.ts: native or a guarded HTTP fetch, citations), usage, and the helpers its npm users call (`callModel`, `ConversationStorage`). Strut imports it only through `loadAieo()` (llm.ts), lazily: its index loads every provider SDK (`src/aieo/cache.ts` alone has zero dependencies so strut can import it synchronously). Its own env reads go through `env.ts` (`useEnv`), the one file env.test.ts lets read `process.env`. Its six suites sit beside the sources; the npm package is `aieo/` at the root
 
 ### `src/llm.ts`
 
-resolveModel()/listModelOptions()/loadAieo(): strut's glue over aieo's resolve.ts (src/aieo/) — the chat, agent + llm steps resolve model NAME → provider/id/LanguageModel/output cap here; keys via ctx.services.secrets (store → env); backs GET /llm/models. Also the `llmAuth` seam (plans/mothership-cost-control.md §1): a host hook that returns {apiKey, baseUrl, headers} per call, consulted before the client is built; `stepAuth(ctx)` builds a step's call context. `resolveMediaModel(kind, opts)`: the same for a media model (the `image` step) — the grant's gateway when it routes that kind for the provider (for an `edit`, edits it), else direct only where the grant allows (`direct`), else refused before anything is sent
+resolveModel()/resolveCanonicalModel()/listModelOptions()/loadAieo(): strut's glue over aieo's resolve.ts (src/aieo/) — the chat, agent + llm steps resolve model NAME → provider/id/LanguageModel/output cap here; keys via ctx.services.secrets (store → env); backs GET /llm/models (each `ModelOption` carries `cache` from `promptCachePolicy`). `resolveCanonicalModel` is the keyless canonical resolver (built-in providers/aliases, `STRUT_PROVIDERS`, gateway-only `STRUT_MODELS`) used for conversation launch effort-lock checks. Also the `llmAuth` seam (plans/mothership-cost-control.md §1): a host hook that returns {apiKey, baseUrl, headers} per call, consulted before the client is built; `stepAuth(ctx)` builds a step's call context. `resolveMediaModel(kind, opts)`: the same for a media model (the `image` step, a decision model) — the grant's gateway when it routes that kind for the provider (for an `edit`, edits it), else direct only where the grant allows (`direct`), else refused before anything is sent
 
 ### `src/media.ts`
 
@@ -345,7 +476,7 @@ what a MEDIA step shares (`image` now, `video` next): `saveMedia` — the file w
 
 ### `src/mothership.ts`
 
-OPT-IN Mothership cost control (plans/mothership-cost-control.md §3): createMothership({ dataDir, grantsUrl? }) → { llmAuth, grants?, mount }. `grants` is `ctx.services.llm` (model calls for a machine outside strut, a key the host makes per grant: "Grants" above). The host pushes one standing delegation per person (PUT /llm/delegations/:actor); strut extends it with a link per run and per step so the gateway bills user × workflow × step and caps the run. `openDelegation` picks the format by the macaroon's `v`: v2 (gatekey 1.x, signed blocks with a proof key) here, v1 in src/mothership-v1.ts; both hand back a `Link` (`extend`, `encode`). Delegations live in a second encrypted file (mothership.json), never on the services bag. A public run's own cap (`LlmAuthContext.maxCostUsd`, from `ctx.maxCostUsd` through `stepAuth`) makes the run link carry the smaller of it and the workflow's (src/run-cap.ts). Core never imports it
+OPT-IN Mothership cost control (plans/mothership-cost-control.md §3): createMothership({ dataDir, grantsUrl? }) → { llmAuth, grants?, mount }. `grants` is `ctx.services.llm` (model calls for a machine outside strut, a key the host makes per grant: "Grants" above). The host pushes one standing delegation per person (PUT /llm/delegations/:actor); strut extends it with a link per run and per step so the gateway bills user × workflow × step and caps the run. `openDelegation` picks the format: Baklava (`bklv1_…`, `@stakwork/baklava`) and v2 (gatekey 1.x, signed blocks with a proof key) here, v1 in src/mothership-v1.ts; each hands back a `Link` (`extend`, `encode`). Delegations live in a second encrypted file (mothership.json), never on the services bag. A public run's own cap (`LlmAuthContext.maxCostUsd`, from `ctx.maxCostUsd` through `stepAuth`) makes the run link carry the smaller of it and the workflow's (src/run-cap.ts). Core never imports it
 
 ### `src/mothership-v1.ts`
 

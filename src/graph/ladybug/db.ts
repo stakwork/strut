@@ -22,15 +22,25 @@
  * `ALTER TABLE ADD IF NOT EXISTS`, so a new attribute in the seed lands on
  * the next open), the two indexes, the append-only `MIGRATIONS` and the
  * one-time ones (`renameCoreColumns`, `addSchemaRuleColumns`,
- * `moveToNamespaces`, `writeEdgeRows`), then the
+ * `moveToNamespaces`, `addDeletedSpan`, `writeEdgeRows`), then the
  * ontology seed (`registry.ts`), add-only, once per version of the seed
  * (its `Migration` stamp).
+ *
+ * A file an older engine wrote is copied aside before this one opens it
+ * (`backUp`): it is in this engine's format from then on.
+ *
+ * A read running beside a CHECKPOINT, or on a connection as it closes,
+ * crashes the addon and the process with it. So the engine's automatic
+ * checkpoint, which runs inside a COMMIT beside whatever is reading, is off
+ * once the file is open: the handle folds the WAL in itself, in the writes'
+ * queue, with the reads held (`foldLog`). `close()` lets the queued writes
+ * and the reads in hand end, refuses what is asked after, then folds it in.
  *
  * A failed statement inside a transaction ENDS it (the engine rolls back
  * and the next statement would run auto-commit), so a transaction that saw
  * one error refuses every later statement with that error.
  */
-import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { GraphTx, Params, Row } from "../engine.js";
 import { EDGE_COLUMNS, EDGE_CORE_COLUMNS, LADYBUG_EDGE_TYPES, edgeColumnsOf, nodeColumns, type ColumnType } from "./registry.js";
@@ -52,15 +62,32 @@ export interface ReadOnlyHandle {
   query: Query;
   /** One statement with its column names and a row cap: the rows are read
    *  one at a time and the rest left unfetched once `maxRows` are in —
-   *  what the model's `graph_query` needs (query.ts). */
-  run(cypher: string, params?: Params, opts?: { maxRows?: number }): Promise<{ columns: string[]; rows: Row[]; truncated: boolean }>;
+   *  what the model's `graph_query` needs (query.ts). `graphMetadata: true`
+   *  preserves node/relationship identity and endpoint metadata in Neo4j's
+   *  shape (`elementId`, `labels` / `type`, `startNodeElementId`,
+   *  `endNodeElementId`, `properties`) for downstream graph visualization. */
+  run(
+    cypher: string,
+    params?: Params,
+    opts?: { maxRows?: number; graphMetadata?: boolean },
+  ): Promise<{ columns: string[]; rows: Row[]; truncated: boolean }>;
   close(): Promise<void>;
 }
 
 export interface ReadOnlyOptions {
-  /** `Connection.setQueryTimeout`: a statement running longer is cancelled. */
+  /** `Connection.setQueryTimeout`: a statement running longer is cancelled.
+   *  Default `READ_ONLY_TIMEOUT_MS`: one that never ended would keep the WAL
+   *  from being folded in. */
   queryTimeoutMs?: number;
 }
+
+const READ_ONLY_TIMEOUT_MS = 60_000;
+/** The WAL's size from which it is folded into the file: the engine's own
+ *  default for its automatic checkpoint. */
+const CHECKPOINT_BYTES = 16 * 1024 * 1024;
+/** How long new reads are held for the ones in hand to end before that is put
+ *  off (`foldLog`); twice as long each time it has been. */
+const CHECKPOINT_PATIENCE_MS = 100;
 
 export interface LadybugHandle {
   readonly path: string;
@@ -80,6 +107,9 @@ export interface LadybugHandle {
    *  refuses writes and catalog changes in it, and each statement sees
    *  what was committed before it began. Cheap: open one per call. */
   readOnly(opts?: ReadOnlyOptions): Promise<ReadOnlyHandle>;
+  /** Ends the writes already queued and the reads in hand, then folds the
+   *  WAL into the file and closes it. A write asked from here on, and a read
+   *  asked once the queue is done, is refused ("the graph is closing"). */
   close(): Promise<void>;
 }
 
@@ -93,6 +123,8 @@ export interface OpenOptions {
   extensionDir?: string;
   /** Where the pinned copies come from and go (tests). */
   pinned?: PinnedOptions;
+  /** The WAL's size from which it is folded into the file (tests). Default 16 MB. */
+  checkpointBytes?: number;
 }
 
 export const REQUIRED_EXTENSIONS = EXTENSION_NAMES;
@@ -167,14 +199,58 @@ async function pendingOneWayMigration(read: Query): Promise<string | undefined> 
   return ONE_WAY_MIGRATIONS.find((id) => !done.has(id));
 }
 
-/** Copies the file (and a WAL an unclean exit left) to its backup
- *  path, owner-only, so a rollback to an older strut has the file it wrote. */
+/** What an unclean exit leaves beside the file. */
+const LOGS = [".wal", ".wal.checkpoint", ".shadow"];
+
+/** Copies the file (and the logs an unclean exit left) to its backup
+ *  path, owner-only, so a rollback to an older strut has the file it wrote.
+ *  The file comes last and by a rename: a backup that is there is whole. */
 function backUp(path: string, stamp: string): void {
   const to = backupPath(path, stamp);
-  if (existsSync(`${path}.wal`)) copyFileSync(`${path}.wal`, `${to}.wal`);
-  copyFileSync(path, to);
-  chmodSync(to, 0o600);
+  const copy = (from: string, dest: string) => {
+    copyFileSync(from, `${dest}.tmp`, constants.COPYFILE_FICLONE);
+    chmodSync(`${dest}.tmp`, 0o600);
+    renameSync(`${dest}.tmp`, dest);
+  };
+  for (const log of LOGS) if (existsSync(path + log)) copy(path + log, to + log);
+  copy(path, to);
   console.warn(`[graph] ${path} needs a one-way migration (${stamp}); copied it to ${to} first`);
+}
+
+/** The format a file is in, from its header (`LBUG`, then a UINT64). An
+ *  engine reads the ones before its own (`Database.getStorageVersion()`) and
+ *  writes its own from then on, which no older engine opens. */
+function storageVersion(path: string): number | undefined {
+  const head = Buffer.alloc(12);
+  const fd = openSync(path, "r");
+  try {
+    return readSync(fd, head, 0, 12, 0) === 12 && head.toString("latin1", 0, 4) === "LBUG" ? Number(head.readBigUInt64LE(4)) : undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** For the replay of a log an older engine left: the log names the extension
+ *  files that engine loaded, and the replay loads them again, which ends the
+ *  process, for they are not this engine's. One that is not there is passed
+ *  over (the open loads this engine's own). So they are moved aside until the
+ *  log is folded in: call what this returns, and they are back. One a process
+ *  died before putting back is found aside, and put back too. Not those in
+ *  `own`, the folder this engine's are in: a new Docker image has them at the
+ *  path the last one had its own. */
+function setExtensionsAside(path: string, own: string | undefined): () => void {
+  const named = new Set(LOGS.slice(0, 2).flatMap((log) => (existsSync(path + log) ? readFileSync(path + log, "latin1").match(/[^\0-\x1f]+\/lib(?:vector|fts)\.lbug_extension/g) ?? [] : [])));
+  const files = [...named].map((n) => resolve(Buffer.from(n, "latin1").toString("utf-8"))).filter((f) => !own || !f.startsWith(join(resolve(own), "/")));
+  const putBack = () => {
+    for (const f of files) if (existsSync(`${f}.aside`)) renameSync(`${f}.aside`, f);
+  };
+  try {
+    for (const f of files) if (existsSync(f)) renameSync(f, `${f}.aside`);
+  } catch (err) {
+    putBack();
+    throw new Error(`the last strut to use ${path} did not close it, and its log cannot be read here: ${err instanceof Error ? err.message : String(err)}. Start and stop that strut once, then this one.`);
+  }
+  return putBack;
 }
 const TITLE_PAGE = 1000;
 
@@ -308,6 +384,18 @@ async function moveToNamespaces(read: Query, write: Query): Promise<void> {
   await write("MERGE (m:Migration {migration_id: $id}) ON CREATE SET m.executed_at = $now", { id: NAMESPACES_MIGRATION, now: Date.now() });
 }
 
+/** When an edge that is back was gone (`deleted_from`, `deleted_until`), on
+ *  every rel table an older build made: a new table has them from the DDL,
+ *  the Node table's come from it like any generic column. Looked for at every
+ *  open, with no stamp: an older strut opens this file as it is, after a
+ *  rollback, and an edge type made there has a table without them. */
+async function addDeletedSpan(read: Query, write: Query): Promise<void> {
+  for (const e of (await readCatalog(read)).edges) {
+    const has = new Set((await read(`CALL table_info('${e}') RETURN name`)).map((r) => String(r["name"])));
+    for (const k of ["deleted_from", "deleted_until"]) if (!has.has(k)) await write(`ALTER TABLE ${q(e)} ADD IF NOT EXISTS ${q(k)} INT64`);
+  }
+}
+
 /** The temporal edges' search rows (plans/graph-edge-search.md), once per
  *  file (its `Migration` stamp): a row for every temporal edge that has
  *  `text` and none, keyword-only (the vectors are filled after). Rows are
@@ -419,36 +507,50 @@ async function seedOnce(read: Query, write: Query): Promise<void> {
   }
 }
 
-/** After an exit without `close()` Ladybug replays its WAL but not the FTS
- *  index: a later SET or DELETE of an older node fails "FTS index 'node_fts'
- *  is inconsistent". A SET of every node, rolled back, finds that (a LIMIT
- *  would miss it: only nodes written before the kill are affected), and the
- *  index, being derived data, is dropped and built again. It costs a rewrite
- *  of every node, so it runs when a WAL was left (an unclean exit) and once
- *  per file otherwise, for files an older build left broken. A check that
- *  fails any other way is skipped: it never keeps a healthy file from opening. */
-async function rebuildBrokenFts(read: Query, write: Query, unclean: boolean): Promise<void> {
-  const marker = "fts-probed";
-  const probed = (await read("MATCH (m:Migration {migration_id: $id}) RETURN count(m) AS c", { id: marker }))[0]?.["c"];
-  if (!unclean && Number(probed) > 0) return;
-  let broken = false;
-  try {
-    await write("BEGIN TRANSACTION");
-    await write("MATCH (n:Node) SET n.title = n.title");
-  } catch (err) {
-    const why = err instanceof Error ? err.message : String(err);
-    if (!/FTS index '[^']*' is inconsistent/.test(why)) return console.warn(`[graph] full-text index check skipped: ${why.split("\n")[0]}`);
-    broken = true;
-  } finally {
-    await write("ROLLBACK").catch(() => undefined);
+/** After an exit without `close()` Ladybug replays its WAL, but of the FTS
+ *  index only what is new: a node changed or deleted since the last
+ *  checkpoint stays indexed as it was. Search then answers with the old
+ *  text, and a later write to such a node may fail "FTS index 'node_fts' is
+ *  inconsistent". No cheap check finds every such index (a SET of every node
+ *  passes while a word's count is only too low), and the index is derived
+ *  data, so it is dropped here and `openFresh` builds it again: after every
+ *  unclean exit, and once per file for those an older build left broken.
+ *  True when the file is to be stamped once the index is built. */
+export const FTS_REBUILT_MIGRATION = "fts_rebuilt_v1";
+
+async function dropStaleFts(read: Query, write: Query, unclean: boolean): Promise<boolean> {
+  const stamped = Number((await read("MATCH (m:Migration {migration_id: $id}) RETURN count(m) AS c", { id: FTS_REBUILT_MIGRATION }))[0]?.["c"]) > 0;
+  if (!unclean && stamped) return false;
+  if ((await read("CALL SHOW_INDEXES() RETURN index_name")).some((r) => r["index_name"] === "node_fts")) {
+    console.warn(`[graph] building the full-text index again${unclean ? ": the last exit was not clean" : ", once for this file"}`);
+    await write("CALL DROP_FTS_INDEX('Node', 'node_fts')");
   }
-  if (broken) {
-    console.warn("[graph] the full-text index did not survive the last exit; building it again");
-    const [name, call] = indexCalls().find(([n]) => n === "node_fts")!;
-    await write(`CALL DROP_FTS_INDEX('Node', '${name}')`);
-    await write(call);
-  }
-  await write("MERGE (m:Migration {migration_id: $id}) ON CREATE SET m.executed_at = $now", { id: marker, now: Date.now() });
+  return !stamped;
+}
+
+/** Beside the file from an unclean open until its full-text index is built
+ *  again. The WAL cannot say it: a kill during a checkpoint leaves it as
+ *  `.wal.checkpoint`, which the engine folds into the file at the first
+ *  query, so an open that then died would leave nothing to see. */
+const ftsStalePath = (path: string): string => `${path}.fts-stale`;
+
+/** Where `setAppliedLogAside` puts the log. */
+export const appliedLogPath = (path: string): string => `${path}.wal.checkpoint.applied`;
+
+/** The end of a checkpoint by ladybug 0.21 is: its record synced to
+ *  `.wal.checkpoint`, every page of `.shadow` written to the file and synced,
+ *  `.shadow` removed, then `.wal.checkpoint` removed. A process killed
+ *  between the last two leaves a whole file that a newer engine refuses: the
+ *  record tells it to apply a `.shadow` that is gone. So nothing is lost
+ *  without the log; it is moved aside, not deleted. True when it was. Only
+ *  for a file that engine wrote: 0.23 opens its own in that state, and
+ *  refuses one whose `.shadow` was lost before it was written. */
+function setAppliedLogAside(path: string, err: unknown): boolean {
+  if (!String(err).includes(`shadow file ${path}.shadow is missing`)) return false;
+  if (existsSync(`${path}.shadow`) || !existsSync(`${path}.wal.checkpoint`)) return false;
+  renameSync(`${path}.wal.checkpoint`, appliedLogPath(path));
+  console.warn(`[graph] the last exit was at the very end of a checkpoint; moved its finished log to ${appliedLogPath(path)}`);
+  return true;
 }
 
 let shuttingDown = false;
@@ -532,10 +634,120 @@ function clean(v: unknown): unknown {
 
 type Conn = import("@ladybugdb/core").Connection;
 type QueryResult = import("@ladybugdb/core").QueryResult;
+type PreparedStatement = import("@ladybugdb/core").PreparedStatement;
+
+/** Statements kept prepared on one connection, the least recently run let go
+ *  first. strut's own reads and writes are fewer texts than this (171 on a
+ *  server through a day's trial samples, 2026-12-27). */
+export const STATEMENTS_MAX = 256;
+const statements = new WeakMap<Conn, Map<string, PreparedStatement>>();
+
+/** `cypher` prepared on `conn` once, and run again with each call's own
+ *  parameters: Ladybug binds them anew on every run, and prepares the
+ *  statement again by itself once the schema has changed. Never prepared
+ *  per call: the addon gives a statement no `close`, and each holds what its
+ *  last run read (megabytes, for a wide one) until the garbage collector
+ *  finds its small wrapper, which it has little reason to look for. The
+ *  engine keeps the memory it has used, so prepared per call a busy graph
+ *  grew by that much on every read: about 150 MB for each `GET /claims` of a
+ *  workflow with a dozen claims, 1.1 GB within 50 trial samples, where 150 MB
+ *  holds once statements are kept. */
+async function prepared(conn: Conn, cypher: string): Promise<PreparedStatement> {
+  let byText = statements.get(conn);
+  if (!byText) statements.set(conn, (byText = new Map()));
+  const known = byText.get(cypher);
+  if (known) {
+    // The most recently run goes last.
+    byText.delete(cypher);
+    byText.set(cypher, known);
+    return known;
+  }
+  const ps = await conn.prepare(cypher);
+  // One the parser refused is not kept (a name the schema lacks fails at the
+  // run instead, and runs once the schema has it).
+  if (ps.isSuccess()) {
+    byText.set(cypher, ps);
+    if (byText.size > STATEMENTS_MAX) byText.delete(byText.keys().next().value!);
+  }
+  return ps;
+}
 
 function plainRow(r: Record<string, unknown>): Row {
   const out: Row = {};
   for (const [k, v] of Object.entries(r)) out[k] = plain(v);
+  return out;
+}
+
+function internalId(v: unknown): string | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const o = v as Record<string, unknown>;
+  const t = typeof o["table"] === "bigint" ? Number(o["table"]) : o["table"];
+  const off = typeof o["offset"] === "bigint" ? Number(o["offset"]) : o["offset"];
+  return typeof t === "number" && typeof off === "number" ? `${t}:${off}` : undefined;
+}
+
+/** Like `plain`, but converts LadybugDB nodes, relationships and paths to
+ *  Neo4j's `{ elementId, labels, properties }` / `{ elementId, type,
+ *  startNodeElementId, endNodeElementId, properties }` shape so downstream
+ *  graph visualization handles both engines uniformly. */
+function plainGraphMeta(v: unknown): unknown {
+  if (typeof v === "bigint") return Number(v);
+  if (Array.isArray(v)) return v.map(plainGraphMeta);
+  if (v && typeof v === "object" && !(v instanceof Date)) {
+    const o = v as Record<string, unknown>;
+    if ("_id" in o && "_label" in o && "_src" in o && "_dst" in o) {
+      const id = internalId(o["_id"]);
+      const src = internalId(o["_src"]);
+      const dst = internalId(o["_dst"]);
+      const properties: Record<string, unknown> = {};
+      for (const [k, x] of Object.entries(o)) {
+        if (k === "_label" || k === "_id" || k === "_src" || k === "_dst") continue;
+        if (x === null || x === undefined) continue;
+        properties[k] = plainGraphMeta(x);
+      }
+      return {
+        ...(id ? { elementId: id } : {}),
+        type: String(o["_label"]),
+        ...(src ? { startNodeElementId: src } : {}),
+        ...(dst ? { endNodeElementId: dst } : {}),
+        properties,
+      };
+    }
+    if ("_id" in o && "_label" in o) {
+      const id = internalId(o["_id"]);
+      const properties: Record<string, unknown> = {};
+      for (const [k, x] of Object.entries(o)) {
+        if (k === "_label" || k === "_id" || k === "_src" || k === "_dst") continue;
+        if (x === null || x === undefined) continue;
+        properties[k] = plainGraphMeta(x);
+      }
+      const nodeType = typeof o["node_type"] === "string" && o["node_type"] ? o["node_type"] : undefined;
+      return {
+        ...(id ? { elementId: id } : {}),
+        labels: [nodeType ?? String(o["_label"])],
+        properties,
+      };
+    }
+    if ("_nodes" in o && "_rels" in o && Array.isArray(o["_nodes"]) && Array.isArray(o["_rels"])) {
+      return {
+        nodes: o["_nodes"].map(plainGraphMeta),
+        relationships: o["_rels"].map(plainGraphMeta),
+      };
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(o)) {
+      if (k === "_label" || k === "_id" || k === "_src" || k === "_dst") continue;
+      if (x === null || x === undefined) continue;
+      out[k] = plainGraphMeta(x);
+    }
+    return out;
+  }
+  return v;
+}
+
+function plainRowGraphMeta(r: Record<string, unknown>): Row {
+  const out: Row = {};
+  for (const [k, v] of Object.entries(r)) out[k] = plainGraphMeta(v);
   return out;
 }
 
@@ -553,7 +765,7 @@ function plainRow(r: Record<string, unknown>): Row {
  *  held. */
 async function execute(conn: Conn, cypher: string, params: Params): Promise<QueryResult> {
   const result = Object.keys(params).length
-    ? await conn.execute(await conn.prepare(cypher), clean(params) as Record<string, never>)
+    ? await conn.execute(await prepared(conn, cypher), clean(params) as Record<string, never>)
     : await conn.query(cypher);
   if (!Array.isArray(result)) return result;
   for (const r of result.slice(0, -1)) r.close();
@@ -602,15 +814,66 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
   // A WAL left beside a file that is gone fails every query on the new
   // file ("Database ID … does not match"): it belongs to nothing now.
   if (!existsSync(path) && existsSync(`${path}.wal`)) rmSync(`${path}.wal`, { force: true });
-  // A WAL still here means the last process did not close the file.
-  const unclean = existsSync(`${path}.wal`);
   const existed = existsSync(path);
+  // A WAL still here means the last process did not close the file.
+  const ftsStale = ftsStalePath(path);
+  const unclean = [`${path}.wal`, `${path}.wal.checkpoint`, ftsStale].some((f) => existsSync(f));
+  if (unclean) writeFileSync(ftsStale, "", { mode: 0o600 });
 
   const lbug = await loadLadybug();
+  const dir = opts.extensionDir ?? bootEnv()["STRUT_LADYBUG_EXTENSION_DIR"];
+  // Before this engine touches a file of an older one.
+  const format = existed ? storageVersion(path) : undefined;
+  const upgrade = format !== undefined && format < Number(lbug.Database.getStorageVersion());
+  let putBack = () => {};
+  if (upgrade) {
+    const stamp = `storage_v${format}`;
+    if (!existsSync(backupPath(path, stamp))) backUp(path, stamp);
+    putBack = setExtensionsAside(path, dir);
+  }
   const db = new lbug.Database(path, 0, true, false, ladybugMaxDbSize());
   const readConn = new lbug.Connection(db);
   const writeConn = new lbug.Connection(db);
-  const plain = queryOn(readConn);
+  // Every read, on any connection, is counted while it runs, so a checkpoint
+  // and `close` can let the last one end: a read beside a CHECKPOINT, or on a
+  // connection as it closes, is a segfault in the addon that ends the whole
+  // process.
+  const reading = new Set<Promise<unknown>>();
+  let readsRefused = false;
+  let held: Promise<void> | undefined;
+  const counted = async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (held) {
+      const asked = performance.now();
+      while (held) await held;
+      waited("ladybug-reads", performance.now() - asked);
+    }
+    if (readsRefused) throw new Error("the graph is closing");
+    const p = fn();
+    const done = () => void reading.delete(p);
+    reading.add(p);
+    p.then(done, done);
+    return p;
+  };
+  /** Runs `rewrite` with no read beside it: new ones are held until it is
+   *  done, those in hand get `patience` ms to end. False, and nothing run,
+   *  when they did not. */
+  const alone = async (rewrite: () => Promise<unknown>, patience = 2 ** 31 - 1): Promise<boolean> => {
+    let letGo!: () => void;
+    held = new Promise((r) => (letGo = r));
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const late = new Promise<false>((r) => (timer = setTimeout(r, patience, false)));
+      const ended = await Promise.race([Promise.allSettled([...reading]).then(() => true), late]);
+      if (ended) await rewrite();
+      return ended;
+    } finally {
+      clearTimeout(timer);
+      held = undefined;
+      letGo();
+    }
+  };
+  const onRead = queryOn(readConn);
+  const plain: Query = (cypher, params) => counted(() => onRead(cypher, params));
   const read = timed(plain, plain);
   const write = timed(queryOn(writeConn), plain);
   const closeAll = async () => {
@@ -621,12 +884,11 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
 
   try {
     // Copied before this open writes anything (the DDL, the migrations):
-    // the file is as the last close left it.
-    const pending = existed ? await pendingOneWayMigration(read) : undefined;
+    // the file is as the last close left it. An older engine's was already.
+    const pending = existed && !upgrade ? await pendingOneWayMigration(read) : undefined;
     if (pending && !existsSync(backupPath(path, pending))) backUp(path, pending);
     // Extensions: by path from the given folder, else strut's pinned copies
     // (extensions.ts), else — no pin for this core or platform — the ladybug download.
-    const dir = opts.extensionDir ?? bootEnv()["STRUT_LADYBUG_EXTENSION_DIR"];
     let pinned: PinnedExtensions | undefined;
     const loadPath = (query: Query, path: string) => query(`LOAD EXTENSION '${path.replace(/'/g, "''")}'`);
     const load = async (query: Query, name: ExtensionName) => {
@@ -648,19 +910,68 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
         );
       }
     }
-    for (const ddl of [...ddlStatements(), ...MIGRATIONS]) await write(ddl);
-    await renameCoreColumns(read, write);
-    await addSchemaRuleColumns(read, write);
-    await moveToNamespaces(read, write);
-    await writeEdgeRows(read, write);
-    await searchTextOneLine(read, write);
+    if (upgrade) {
+      // The old log is replayed: folded in, nothing asks for its paths again.
+      await alone(() => write("CHECKPOINT"));
+      putBack();
+    }
+    // While the file opens the engine still checkpoints by itself: an index
+    // build relies on it (its COPY leaves the rows out of the WAL). A slow
+    // read's EXPLAIN is nothing the open waits for, so each write runs alone.
+    const openWrite: Query = async (cypher, params) => {
+      let rows: Row[] = [];
+      await alone(async () => (rows = await write(cypher, params)));
+      return rows;
+    };
+    for (const ddl of [...ddlStatements(), ...MIGRATIONS]) await openWrite(ddl);
+    // Before the migrations: they write to nodes a stale index fails on.
+    const stampFts = await dropStaleFts(read, openWrite, unclean);
+    await renameCoreColumns(read, openWrite);
+    await addSchemaRuleColumns(read, openWrite);
+    await moveToNamespaces(read, openWrite);
+    await addDeletedSpan(read, openWrite);
+    await writeEdgeRows(read, openWrite);
+    await searchTextOneLine(read, openWrite);
     const have = new Set((await read(`CALL SHOW_INDEXES() RETURN index_name`)).map((r) => String(r["index_name"]))); // `_PK` rows included; harmless
-    for (const [name, call] of indexCalls()) if (!have.has(name)) await write(call);
-    await rebuildBrokenFts(read, write, unclean);
-    await seedOnce(read, write);
+    for (const [name, call] of indexCalls()) if (!have.has(name)) await openWrite(call);
+    if (stampFts) await openWrite("MERGE (m:Migration {migration_id: $id}) ON CREATE SET m.executed_at = $now", { id: FTS_REBUILT_MIGRATION, now: Date.now() });
+    rmSync(ftsStale, { force: true });
+    await seedOnce(read, openWrite);
+    await openWrite("CALL auto_checkpoint=false");
 
     let queue: Promise<unknown> = Promise.resolve();
     let closed = false;
+    let ended: Promise<void> | undefined;
+    const checkpointBytes = opts.checkpointBytes ?? CHECKPOINT_BYTES;
+    let due = checkpointBytes;
+    let patience = CHECKPOINT_PATIENCE_MS;
+    let putOff = false;
+    /** The WAL folded into the file once it is `due`, after each write and
+     *  before the next: no write runs then, so none waits on a read this
+     *  holds. A read that runs on (the model's own query may take a minute)
+     *  does not hold up the others: the checkpoint is put off until it has
+     *  ended, and is more patient each time, so reads that overlap without
+     *  end cannot keep it off for good. */
+    const foldLog = async (): Promise<void> => {
+      if (closed || putOff) return;
+      const size = statSync(`${path}.wal`, { throwIfNoEntry: false })?.size ?? 0;
+      if (size < due) return;
+      const inHand = Promise.allSettled([...reading]);
+      try {
+        if (await alone(() => write("CHECKPOINT"), patience)) {
+          due = checkpointBytes;
+          patience = CHECKPOINT_PATIENCE_MS;
+        } else {
+          patience = Math.min(patience * 2, READ_ONLY_TIMEOUT_MS);
+          putOff = true;
+          void inHand.then(() => (putOff = false));
+        }
+      } catch (err) {
+        // The writes are in the WAL. A failed one can leave pages in the file, so not again at once.
+        due = size + checkpointBytes;
+        console.warn(`[graph] checkpoint failed: ${String(err).split("\n")[0]}`);
+      }
+    };
     const exclusive = <T>(fn: (w: Query) => Promise<T>): Promise<T> => {
       if (closed) return Promise.reject(new Error("the graph is closing"));
       const queued = performance.now();
@@ -670,7 +981,7 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
         return fn(write);
       };
       const next = queue.then(run, run);
-      queue = next.catch(() => undefined);
+      queue = next.then(foldLog, foldLog);
       return next;
     };
     const handle: LadybugHandle = {
@@ -708,23 +1019,24 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
         // Its own connection, so the transaction never wraps the handle's
         // other reads; the extensions are the Database's, already loaded.
         const conn = new lbug.Connection(db);
-        if (ro_opts.queryTimeoutMs) conn.setQueryTimeout(ro_opts.queryTimeoutMs);
+        conn.setQueryTimeout(ro_opts.queryTimeoutMs ?? READ_ONLY_TIMEOUT_MS);
         const raw = timed(queryOn(conn), plain);
-        const readOnlyTx = async <T>(fn: () => Promise<T>): Promise<T> => {
-          await raw("BEGIN TRANSACTION READ ONLY");
-          try {
-            const out = await fn();
-            await raw("COMMIT");
-            return out;
-          } catch (err) {
-            // A refused statement may already have ended the transaction.
-            await raw("ROLLBACK").catch(() => undefined);
-            throw err;
-          }
-        };
+        const readOnlyTx = <T>(fn: () => Promise<T>): Promise<T> =>
+          counted(async () => {
+            await raw("BEGIN TRANSACTION READ ONLY");
+            try {
+              const out = await fn();
+              await raw("COMMIT");
+              return out;
+            } catch (err) {
+              // A refused statement may already have ended the transaction.
+              await raw("ROLLBACK").catch(() => undefined);
+              throw err;
+            }
+          });
         return {
           query: (cypher, params) => readOnlyTx(() => raw(cypher, params)),
-          run: (cypher, params = {}, { maxRows = Infinity } = {}) =>
+          run: (cypher, params = {}, { maxRows = Infinity, graphMetadata = false } = {}) =>
             readOnlyTx(async () => {
               const t0 = performance.now();
               const result = await execute(conn, cypher, params).finally(() =>
@@ -734,6 +1046,7 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
                 const columns = await result.getColumnNames();
                 const rows: Row[] = [];
                 let truncated = false;
+                const format = graphMetadata ? plainRowGraphMeta : plainRow;
                 while (result.hasNext()) {
                   if (rows.length >= maxRows) {
                     truncated = true;
@@ -741,7 +1054,7 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
                   }
                   const r = await result.getNext();
                   if (!r) break;
-                  rows.push(plainRow(r));
+                  rows.push(format(r));
                 }
                 return { columns, rows, truncated };
               } finally {
@@ -752,14 +1065,19 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
         };
       },
       close: () => {
+        if (ended) return ended;
         closed = true;
         const done = (async () => {
           registry().delete(path);
           await queue.catch(() => undefined);
+          // The queued writes may read; nothing does from here.
+          readsRefused = true;
+          await Promise.allSettled([...reading]);
           // Folds the WAL into the file, so the next open replays nothing.
           await write("CHECKPOINT").catch((err) => console.warn(`[graph] checkpoint failed: ${String(err).split("\n")[0]}`));
           await closeAll();
         })();
+        ended = done;
         closing.add(done);
         void done.finally(() => closing.delete(done));
         return done;
@@ -768,6 +1086,8 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
     return handle;
   } catch (err) {
     await closeAll();
+    putBack();
+    if (upgrade && setAppliedLogAside(path, err)) return openFresh(path, opts);
     throw err;
   }
 }

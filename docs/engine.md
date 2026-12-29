@@ -75,7 +75,15 @@ services bag can override it, same as `http`/`secrets`).
 - **HTTP:** `GET /artifacts/:runId` lists (recursive relative paths) and
   mints the run's **file token** (`token`, when there is a secret to sign
   it: `STRUT_API_KEY`, else `STRUT_SECRET_KEY` — never its dev default);
-  `GET /artifacts/:runId/<path>` serves the file (minimal content-type map).
+  `GET /artifacts/:runId/<path>` serves the file (minimal content-type map),
+  STREAMED from this disk (`fileResponse`, `src/file-response.ts`): a
+  request holds a buffer of it, never the file, so a file of any size is
+  served (read whole, one over 2 GiB could not be: a 4.8 GiB zip a job
+  made, 2026-12-18). It says its `content-length` and an `etag`, and
+  answers one byte range (206), so a download that broke resumes and a
+  player seeks; a HEAD opens nothing. The capability's optional `path`
+  names where a run's file is on this disk; one that left for the bucket
+  is not there and is read whole through `read`, as before.
   Read-only — steps are the only writers. Behind the key like every route,
   or behind the token: a read of the listing or any file under it with
   `?t=<token>` opens (`carriesFileToken` in the gate), which is what the
@@ -285,6 +293,18 @@ edited and run again in real sandboxes, as uid 1000).
   real vs fake LLM) without touching workflows or the registry. Threaded
   through `createStrut({ services })` / `strut.run(wf, input, { services })`
   / `runWorkflow(flow, input, registry, { services })`.
+  - **A run's error is kept** (`src/graph/errors.ts`, docs/graph.md): when a
+    top-level run ends in an error, the projector writes its deepest failing
+    step's message as an `Error` of its workflow, one per distinct message
+    with a count, and the job whose new version caused it, when it came
+    within a day of that version's first use, no run from before the version
+    failed the same way, and nobody else's change could have done it. A run that ends well is a use of its version: it
+    keeps the version's first use and the days it was used on, and names the
+    job whose version ended an error, once a later version was used on seven
+    days, over seven full days and longer than the error ever stayed away,
+    without it. The version that failed running well again says the error
+    stopped by itself, and names nobody. A trial, a check's run, a run another run started and a
+    cancelled run do neither, and a run projected again counts nothing twice.
   - **`services.onRunEnd(runId)`** — an OPTIONAL generic per-run teardown
     hook the runner calls in a `finally` around `executeFlow` in
     `runWorkflow` (so it fires on success AND error, for every run path,
@@ -504,8 +524,17 @@ edited and run again in real sandboxes, as uid 1000).
   override. Subflows use their own `params`; the parent override does
   not propagate — a `subflow` step's own `params` config overrides the
   child's defaults for that call (a run's keyed `paramOverrides[child]`
-  still wins). This is what lets overnight experiments sweep 100
-  prompt variants as 100 **runs** (logged in `run.json`) rather than
+  still wins). **`paramOverrides`** (`POST /run { paramOverrides }`,
+  `RunOptions.paramOverrides`) are a run's overrides keyed by workflow
+  name, applied at every level of the run's tree, so a run reaches a
+  knob in a subflow two levels down where flat `params` reach only the
+  entry flow. For each flow its `params` defaults lose to
+  `paramOverrides[flow.name]`, which also beat a `subflow` step's own
+  `params`; only the entry run's own `params` beat them (runner.ts
+  `executeFlow`). A branch's `params` would be applied this way
+  (specs/EVAL_SPEC.md §4, not built). This is what lets overnight
+  experiments sweep 100 prompt variants as 100 **runs** (logged in
+  `run.json`) rather than
   100 workflow versions — promote a winner by editing the `params`
   default and publishing one new version.
 
@@ -668,7 +697,10 @@ edited and run again in real sandboxes, as uid 1000).
   newest page and keeps the older ones below it.
 
 - **Runs launch detached; viewing is reattach-by-tail** (the
-  background-job model, `EVAL_SPEC.md` §8). `POST /workflows/:name/run`
+  background-job model: a run that takes hours, such as a trial batch or
+  a chat turn, must outlive the request that started it, a closed
+  browser and a proxy timeout; chat turns use the same model,
+  src/chat-store.ts). `POST /workflows/:name/run`
   (and `/:version/run`) does **not** stream — it kicks off
   `runWorkflow` **without awaiting it in the request** (`launchDetached`
   in `createStrut.ts`) and returns `{ runId }` (202) immediately. The
@@ -686,7 +718,10 @@ edited and run again in real sandboxes, as uid 1000).
   RunResult. Because the append-only log is the ordered source of
   truth, the history→live join is **race-free** (read to EOF, follow
   from EOF — no sequence numbers, no dedupe), and **one code path
-  serves completed and in-flight runs**. Pass an `AbortSignal` (wired
+  serves completed and in-flight runs**. It survives a restart and needs
+  no process of its own; an in-memory pub/sub would be quicker to tell a
+  watcher, but is one process's and loses the live tail on a restart.
+  Pass an `AbortSignal` (wired
   to `stream.onAbort` on client disconnect) to stop the tail early.
   `?skip=N` (`TailOpts.skip`) leaves out the first N events — what the
   client already read from `GET …/events`, one gzipped response. SSE is
@@ -854,7 +889,7 @@ the optional YAML `input:` block → the flow's Zod input schema; kept as Flow.i
 
 ### `src/runner.ts`
 
-execution engine: DAG (topological), retry, onError, control flow, journal replay; each run's view of the services bag (`bindPrincipal` — `secrets` and `llm`, the grants it bills, bound to the run's principal —, `bindPublic` — a stranger's run opens its sessions under `public/` and gets no `llm` —, `bindPeer`, `bindHost` — a host's run's sessions under `host/<name>/`, plans/jamie-in-tribes.md §5.1 —, `bindApp`, `bindAuthoring` — a run this one starts through `services.authoring` (meta/run-step's one-off run, meta/run-workflow's child) is handed this run's `RunCaller`: its origin when that bounds (peer, host, public, app; never a check's or a schedule's) with `peerPerson`, `host`, `credit` and `continues`, its app and its cost cap, so the nested run gets these same views and the app's reader of the graph, what this run's own tool call gets and never more; set over whatever a step sends, recorded on its `run.start` like any launch's and read back by a resume; its steps get `ctx.nested` (`RunOptions.nested`, not recorded), so it is never a page's own call (run-step.ts `pageCall`) —, `bindBranch` from branches.ts, `bindTrial`, `bindNodeFiles` from node-files.ts — the run's id on each version of a node's files it writes —, and `bindGraph` from graph-writes.ts, flushed at the run's end). A run a package's `on:` started (src/packages/on.ts, docs/packages.md) carries `RunOptions.onWrite` (`OnWriteMark`, core.ts): on `run.start`, kept by a resume (journal.ts `readRunStart`), handed to `bindGraph` so its writes start nothing of its own package and nothing past the chain's end; a trial's writes start nothing (`bindGraph { trial }`). A TRIAL (`RunOptions.trial`, `RunTrial` in core.ts; src/trials.ts, docs/knowledge.md "Trials and tests") is a launch-level field shaped like the branch below: on `run.start` and the summary, `ctx.trial`, kept by a resume, inherited by every run the run starts, never in `input`; `bindTrial` makes its automations refuse, and the steps that would start a job, record a proposal or reach another strut hold from `ctx.trial`. A run's Concept BRANCH (`RunOptions.branch`, src/branches.ts): the launch's, else the branch of the bag it was launched with (a step's `ctx.services`, already on one — naming another is `branch_fixed:`); a branch that does not exist (`services.branches`) fails the run at its start (`no_branch:`, like an input that does not parse); recorded on `run.start` and every summary, handed to every step as `ctx.branch`
+execution engine: DAG (topological), retry, onError, control flow, journal replay; each run's view of the services bag (`bindPrincipal` — `secrets` and `llm`, the grants it bills, bound to the run's principal —, `bindPublic` — a stranger's run opens its sessions under `public/` and gets no `llm` —, `bindPeer`, `bindHost` — a host's run's sessions under `host/<name>/`, plans/jamie-in-tribes.md §5.1 —, `bindApp`, `bindAuthoring` — a run this one starts through `services.authoring` (meta/run-step's one-off run, meta/run-workflow's child) is handed this run's `RunCaller`: its origin when that bounds (peer, host, public, app; never a check's or a schedule's) with `peerPerson`, `host`, `credit` and `continues`, its app and its cost cap, so the nested run gets these same views and the app's reader of the graph, what this run's own tool call gets and never more; set over whatever a step sends, recorded on its `run.start` like any launch's and read back by a resume; its steps get `ctx.nested` (`RunOptions.nested`, not recorded), so it is never a page's own call (run-step.ts `pageCall`); `ctx.test` and `ctx.unknownActor` (a name only a peer or a stranger gave) carry over the same way, and a job such a run starts keeps the second —, `bindBranch` from branches.ts, `bindTrial`, `bindNodeFiles` from node-files.ts — the run's id on each version of a node's files it writes —, and `bindGraph` from graph-writes.ts, flushed at the run's end). A run a package's `on:` started (src/packages/on.ts, docs/packages.md) carries `RunOptions.onWrite` (`OnWriteMark`, core.ts): on `run.start`, kept by a resume (journal.ts `readRunStart`), handed to `bindGraph` so its writes start nothing of its own package and nothing past the chain's end; a trial's writes start nothing (`bindGraph { trial }`). A TRIAL (`RunOptions.trial`, `RunTrial` in core.ts; src/trials.ts, docs/knowledge.md "Trials and tests") is a launch-level field shaped like the branch below: on `run.start` and the summary, `ctx.trial`, kept by a resume, inherited by every run the run starts, never in `input`; `bindTrial` makes its automations refuse, and the steps that would start a job, record a proposal or reach another strut hold from `ctx.trial`. With a `cut` (a test on a past job) it hands the bag's doors over as they were then and with their reads alone: `withCut` for the graph, `doorsAsOf` (src/job-case.ts) for authoring, the apps, the branches, the page changes, the tests and a node's claims, `bindNodeFiles`'s `refuse` for the files on a node. A run's Concept BRANCH (`RunOptions.branch`, src/branches.ts): the launch's, else the branch of the bag it was launched with (a step's `ctx.services`, already on one — naming another is `branch_fixed:`); a branch that does not exist (`services.branches`) fails the run at its start (`no_branch:`, like an input that does not parse); recorded on `run.start` and every summary, handed to every step as `ctx.branch`
 
 ### `src/output-cap.ts`
 
@@ -884,6 +919,10 @@ RunStore interface (writes + reads + tail) + FileRunStore + MemoryRunStore + tai
 
 the archive tier's transport (plans/run-archive.md): `archiveFromEnv` (STRUT_ARCHIVE_S3_* → a `RunArchive`: an object store, a prefix, a label), `uploadLog` / `downloadLog` (a log file gzipped to an object and back, each checked by size), `checkArchive` (the probe), `forgetLogs`, `RunArchiveError`
 
+### `src/file-response.ts`
+
+a file on this disk as an HTTP response (`fileResponse`: streamed, its length, an etag, one byte range; `byteRange` reads the `Range` header): what the two file routes answer with, "Artifacts" above (HTTP)
+
 ### `src/artifacts-archive.ts`
 
 a run's files and the archive bucket (`archivedArtifacts`: the artifacts capability over the run folders, the per-run index, and the sweep that uploads and takes files off this disk; `FILES_LOCAL_MS`, `FILES_SWEEP_MS`): "Artifacts" above
@@ -906,7 +945,7 @@ runSingleStep (one step, in memory, optional cassette; under a job, never a line
 
 ### `src/runs.ts`
 
-RUNS as a capability (plans/apps.md §5): the contract (`RunsCapability`: list / get { wait } / events { skip } / launch { key } / cancel / workflow / files / transcript { full }) the `run/*` lib steps are thin over, built by createStrut into `ctx.services.runs` over the same layers the run routes call (the store, the controllers, `launchDetached`, `controlLiveRun`, `artifactRefs`, `readTranscript` — the transcript route's own read), and `provenance` (optional on the interface: an embedder's own may lack it) over the RAW log; here the pure parts — the list filter (`matchesRunFilter`: status, since, automation, job), the event cap (`capEvents`: 5 000, the head + the terminal event, `slimEvent`), the file result (`fileResult`: text or base64, 2 MB), the transcript cap (`capTranscript`: 2 MB of JSON — long strings cut to head + tail at 64k, then 16k, then 4k chars, then the middle left out after the system prompt and the task, never a tool result without its call; `truncated` says what went). Every method refuses a sealed workflow by name: a model's door, like the meta/* twins. The secrets a step makes for a run's launcher are read off the log by src/run-secrets.ts, below
+RUNS as a capability (plans/apps.md §5): the contract (`RunsCapability`: list / get { wait } / events { skip } / launch { key } / cancel / workflow / files / transcript { full }) the `run/*` lib steps are thin over, built by createStrut into `ctx.services.runs` over the same layers the run routes call (the store, the controllers, `launchDetached`, `controlLiveRun`, `artifactRefs`, `readTranscript` — the transcript route's own read), and `provenance` (optional on the interface: an embedder's own may lack it) over the RAW log; here the pure parts — the list filter (`matchesRunFilter`: status, since, automation, job), the event cap (`capEvents`: 5 000, the head + the terminal event, `slimEvent`), the file result (`fileResult`: text or base64, 2 MB), the transcript cap (`capTranscript`: 2 MB of JSON — long strings cut to head + tail at 64k, then 16k, then 4k chars, then the middle left out after the system prompt and the task, never a tool result without its call; `truncated` says what went). Every method refuses a sealed workflow by name: a model's door, like the meta/* twins. The secrets a step makes for a run's launcher are read off the log by src/run-secrets.ts, below. A TEST ON A PAST JOB (`RunTrial.cut`, docs/knowledge.md) reads the runs of then: `runSeen` (one launched before the cut, as it was `then`, or one of the same sample's, `all` of it: `ofSample`, the same case under the same job) and `runsAsOf` (a view of the run store, which leaves out of the former the events from the cut on, and its summary when it ended since: run/get and run/list say it is running, and run/files has none of its files, which carry no time), asked through the caller's `trial` and `trialJob` (`RunCaller`; `TrialCaller`, the last argument of the authoring reads behind meta/list-runs, meta/get-run and meta/search-runs), which `bindTrial` in the runner sets on every call; one it may not see answers as one that is not there
 
 ### `src/run-secrets.ts`
 
@@ -922,7 +961,7 @@ the run VIEW the builder reads (get_run + meta/get-run, via readRun in authoring
 
 ### `src/workspace.ts`
 
-WorkspaceStore interface + FileWorkspaceStore (alias WorkspaceManager): versioning, _metadata.json, YAML loading; `listWorkflowMetadata` / `listStepMetadata` are every record in one read (two queries on a graph, no source), for a fold over every item; `snapshot()` / `moveAside()` — the file store's half of the one-shot fs → graph import (graph/fs-import.ts). A workflow name may carry `/` (`acme/linear/sync`, `validateWorkflowName`): nested folders on disk, one URL segment encoded (`%2F`) on the wire, and the whole root of every event path (`acme/linear/sync/fetch`) — a step reads it as `ctx.workflow` (`workflowOf`, core.ts), a fold from the run's `run.*` event, never `path.split("/")[0]`. `Upstream` (plans/marketplace.md §3) on workflow, step and app versions, carried forward by every publish over the name; `activate: false` records a version without moving the active pointer; a publish of a NEW workflow or step name under an INSTALLED package's prefix is refused unless it carries that package's `upstream` (`refuseUnderInstalledPackage`: only the install adds a name there; an edit is a fork) — or the package is OPENED here as a git repo (`setOpenPackages`, createStrut over src/packages/repos.ts: its author adds items there, and a Commit writes them). `deleteWorkflow` on files removes the workflow's own files, never its `runs/` (the run store's) `runsAs(ws, workflow, work)`: WHOM A RUN NOBODY LAUNCHED ACTS AS (stadeum plans/software.md §5, item 15) — the workflow's OWNER, with their secrets and on their bill, and nobody else; with none, `{ error: "nobody to run as: …" }` saying what to do (`PUT /workflows/:name/owner`, `POST /actor/claim`). The one place such a person is named: the scheduler's fires call it (docs/automations.md), and so will any other work a package sets up that no person launches.
+WorkspaceStore interface + FileWorkspaceStore (alias WorkspaceManager): versioning, _metadata.json, YAML loading; `listWorkflowMetadata` / `listStepMetadata` are every record in one read (two queries on a graph, no source), for a fold over every item; `snapshot()` / `moveAside()` — the file store's half of the one-shot fs → graph import (graph/fs-import.ts). A workflow name may carry `/` (`acme/linear/sync`, `validateWorkflowName`): nested folders on disk, one URL segment encoded (`%2F`) on the wire, and the whole root of every event path (`acme/linear/sync/fetch`) — a step reads it as `ctx.workflow` (`workflowOf`, core.ts), a fold from the run's `run.*` event, never `path.split("/")[0]`. `Upstream` (plans/marketplace.md §3) on workflow, step and app versions, carried forward by every publish over the name; `job` and `runId` beside a version's `source` and `actor`: the run that published it and the job that run belongs to, on all three kinds, passed by every step that publishes from a run (`publishedFrom(ctx)`; for an accepted proposal, the run that proposed it) and by no route, seed or package sync. WHO MADE A VERSION (`actor`, `job`, `runId`) IS ONE PUBLISH, NEVER A MIX: the first of its content. Known content published again changes none of the three, whoever sends it: under its own label, under another one (which reads as the first publish's, its door too), or as a `stamp`, which sets only its door (`source`) and `upstream`; a seed's publish may still fill in `source: seed` where no door and no person is recorded. An item deleted and published again is new: it names this publish alone, on every store. A version a TEST publishes (`ctx.test`: a trial, a check's run, and any run one of them starts) names its run and no job, and so does one a person accepts of what a check's run proposed (`Proposal.by.test`). First is first: content a test published stays without a job when a job publishes exactly the same later. A version published under a name NOBODY HERE KNOWS (`ctx.unknownActor`: another strut's key gave it, or a stranger did) keeps the name and links no `Person`; a job such a run starts, a run a package's `on:` starts for it and strut's own next turn of that job (its checks, its follow-up) record it on `run.start` (`unknownActor`, left out where the run's `origin` says it), so a resume still knows when the run that said so is long gone. Not `run/launch` nor `conversation/start`, which carry the name alone. A version made before the fields existed has none; `activate: false` records a version without moving the active pointer; a publish of a NEW workflow or step name under an INSTALLED package's prefix is refused unless it carries that package's `upstream` (`refuseUnderInstalledPackage`: only the install adds a name there; an edit is a fork) — or the package is OPENED here as a git repo (`setOpenPackages`, createStrut over src/packages/repos.ts: its author adds items there, and a Commit writes them). `deleteWorkflow` on files removes the workflow's own files, never its `runs/` (the run store's) `runsAs(ws, workflow, work)`: WHOM A RUN NOBODY LAUNCHED ACTS AS (stadeum plans/software.md §5, item 15) — the workflow's OWNER, with their secrets and on their bill, and nobody else; with none, `{ error: "nobody to run as: …" }` saying what to do (`PUT /workflows/:name/owner`, `POST /actor/claim`). The one place such a person is named: the scheduler's fires call it (docs/automations.md), and so will any other work a package sets up that no person launches.
 
 ### `src/storage-conformance.test.ts`
 
@@ -954,7 +993,7 @@ dumpYaml / loadYaml: js-yaml with strut's own dump options (lineWidth 120, no an
 
 ### `src/steps/core/`
 
-13 built-in steps: http, exec, log, if, loop, foreach, subflow, llm, agent, image, wait, human, pack (static import). `human` (specs/SPEC.md §4.1.9): a PERSON as a step — the package that answers `human` on the box is handed the ask and the run parks on `human:<package>:<id>` (src/human-provider.ts, docs/tasks.md); open → park, settled → `{ answer, by, task }` (+ `pay: { msat, usd? }` for a paid answer, the dollars marked as the step's cost with `withUsage`, no model call: the run's totals count human work, never `maxRunCostUsd` or the Mothership), `none` → `unknown_type:`, the package's throw → its message (so `onError` applies). Refused before anything is asked on a server where no package answers (`no_provider:`), where nothing could wake the run (`ctx.parkRefusal`: a single-step run, a public run, an agent's tool call) and in a run that may not ask a person (the trees createStrut marks `noRemoteSpend`, `humanAsks.refusal`)
+15 built-in steps: http, exec, log, if, loop, foreach, subflow, llm, agent, image, decide, wait, human, pack, deliver (static import). `deliver`: a message to a PERSON's inbox (`to`, the run's actor by default), over `ctx.services.inbox` (src/inbox.ts, docs/server.md); a `dedupeKey` updates that person's message in place. `human` (specs/SPEC.md §4.1.9): a PERSON as a step — the package that answers `human` on the box is handed the ask and the run parks on `human:<package>:<id>` (src/human-provider.ts, docs/tasks.md); open → park, settled → `{ answer, by, task }` (+ `pay: { msat, usd? }` for a paid answer, the dollars marked as the step's cost with `withUsage`, no model call: the run's totals count human work, never `maxRunCostUsd` or the Mothership), `none` → `unknown_type:`, the package's throw → its message (so `onError` applies). Refused before anything is asked on a server where no package answers (`no_provider:`), where nothing could wake the run (`ctx.parkRefusal`: a single-step run, a public run, an agent's tool call) and in a run that may not ask a person (the trees createStrut marks `noRemoteSpend`, `humanAsks.refusal`)
 
 ### `src/steps/lib/run/`
 

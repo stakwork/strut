@@ -15,6 +15,10 @@ import { buildTools } from "../../../ai/tools.js";
 import { MemoryRunStore } from "../../../store.js";
 
 const cfg = testGraphConfig();
+// The steps open their own Neo4j here (no graph on the bag), and its
+// password is the boot env's: no step reads it (env.ts `hiddenFromSteps`).
+// Each test file is its own process.
+if (cfg) process.env["NEO4J_PASSWORD"] = cfg.password;
 const STEP_TYPES = [
   "graph/get-ontology", "graph/get-ontology-type", "graph/graph-search", "graph/graph-get",
   "graph/graph-get-batched", "graph/graph-neighbors", "graph/graph-edges", "graph/register-namespace", "graph/create-node",
@@ -50,7 +54,6 @@ describe("graph/* lib steps (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO
   const secrets: Record<string, string> = {
     NEO4J_URI: cfg?.uri ?? "",
     NEO4J_USER: cfg?.user ?? "neo4j",
-    NEO4J_PASSWORD: cfg?.password ?? "",
     STRUT_GRAPH_NAMESPACE: cfg?.namespace ?? "default",
     STRUT_GRAPH_EMBEDDINGS: "off",
   };
@@ -102,7 +105,7 @@ describe("graph/* lib steps (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO
     assert.ok(out.domains.includes("strut"));
     assert.deepEqual(
       out.node_types.strut.map((n: any) => n.type).sort(),
-      ["StrutAgentSession", "StrutApp", "StrutAppVersion", "StrutArtifact", "StrutChat", "StrutJob", "StrutProposal", "StrutRun", "StrutStep", "StrutStepVersion", "StrutToolCall", "StrutTurn", "StrutWorkflow", "StrutWorkflowStep", "StrutWorkflowVersion"],
+      ["StrutAgentSession", "StrutApp", "StrutAppVersion", "StrutArtifact", "StrutArtifactEdit", "StrutChat", "StrutJob", "StrutProposal", "StrutRun", "StrutStep", "StrutStepVersion", "StrutToolCall", "StrutTurn", "StrutWorkflow", "StrutWorkflowStep", "StrutWorkflowVersion"],
     );
     assert.ok(out.edges.some((e: any) => e.edge_type === "VERSION_OF" && e.source_type === "StrutWorkflowVersion" && e.target_type === "StrutWorkflow"));
     const runType = out.node_types.strut.find((n: any) => n.type === "StrutRun");
@@ -497,7 +500,6 @@ describe("graph/* lib steps (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO
   });
 
   it("move-node: re-points the edge that places a node, either direction; refuses cycles, ambiguity, bad triples", async () => {
-    assert.equal((await run("graph/create-schema", { type: "Topic", attributes: {} })).status, "Success");
     const topic = async (name: string) => (await run("graph/create-node", { node_type: "Topic", namespace: NS, node_data: { name } })).ref_id as string;
     const [root, a, b, a1, a1x] = [await topic("root"), await topic("a"), await topic("b"), await topic("a1"), await topic("a1x")];
     const link = async (source_ref_id: string, target_ref_id: string, edge_type = "PARENT_OF", extra = {}) => {
@@ -677,7 +679,7 @@ describe("graph/project step", () => {
       await wipeGraph(bolt);
       await bolt.close();
       const secrets: Record<string, string> = {
-        NEO4J_URI: cfg!.uri, NEO4J_USER: cfg!.user, NEO4J_PASSWORD: cfg!.password,
+        NEO4J_URI: cfg!.uri, NEO4J_USER: cfg!.user,
         STRUT_GRAPH_NAMESPACE: cfg!.namespace, STRUT_GRAPH_EMBEDDINGS: "off",
       };
       const ctx = {

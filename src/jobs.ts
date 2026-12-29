@@ -44,14 +44,16 @@
  * design; a crash drops every hold.
  */
 
+import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { access, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { aboutNodes, changeLinks, liveLinks, type AboutBy, type AboutChange, type AboutLink } from "./about.js";
 import { postCallback } from "./callback.js";
 import { roomsFor } from "./rooms.js";
 import type { McpServer, PartState, StartedBy, StepContext, StepRegistry } from "./core.js";
 import type { ShellCapability } from "./capabilities.js";
+import { fileVersion } from "./file-response.js";
 import { downloadFolder, uploadFolder } from "./job-archive.js";
 import { ARCHIVE_BYTES_PER_SWEEP, RESTORED_KEEP_MS } from "./retention.js";
 import { errorText, type RunArchive } from "./run-archive.js";
@@ -66,6 +68,7 @@ import { pathInside } from "./links.js";
 import { withLock } from "./lock.js";
 import { inOwnSandbox } from "./shell.js";
 import { LiveFeed, type FeedRead } from "./live-feed.js";
+import { perFolder } from "./folder-maps.js";
 
 export interface JobRecord {
   name: string;
@@ -156,7 +159,7 @@ export interface FollowUp {
   until: string;
   /** The run that asked: the person a look runs as, and the conversation
    *  the turn's end wakes — read by strut from its `run.start`. */
-  by: { runId: string; actor?: string; principal?: string; conversation?: string; model?: string };
+  by: { runId: string; actor?: string; unknownActor?: true; principal?: string; conversation?: string; model?: string };
   /** The turn's prompt, once it settled or timed out: sent when no run of
    *  the job is in flight. */
   ready?: string;
@@ -347,6 +350,12 @@ export interface JobHold {
 export function jobRoot(dataDir: string, name: string): string {
   return join(dataDir, "jobs", encodeId(name));
 }
+
+/** A job of a trial's own (src/trials.ts): the case run again, its record
+ *  deleted once it is judged. Its nodes in the graph stay, so a reader of what
+ *  was done here leaves out those that name it (`job_id`). */
+export const trialJobId = (batch: string): string => `trial-${batch}-${randomBytes(4).toString("hex")}`;
+export const isTrialJob = (job: unknown): boolean => typeof job === "string" && /^trial-t[0-9a-f]{10}-[0-9a-f]{8}$/.test(job);
 
 export async function readJobRecord(root: string): Promise<JobRecord | null> {
   try {
@@ -604,7 +613,7 @@ export async function jobsAbout(dataDir: string, node: string): Promise<JobRecor
   return out.sort((a, b) => b.usedAt.localeCompare(a.usedAt));
 }
 
-const indexing = new Map<string, Promise<void>>();
+const indexing = perFolder("jobs.indexing", new Map<string, Promise<void>>());
 
 /**
  * The one pass that puts the records from before the indexes into them:
@@ -777,8 +786,9 @@ const JOB_FEED_JOBS_MAX = 1_000;
 /** Per job (by its directory, so two struts in one process never share
  *  one): the updates a READER asks for (plans/live-feeds.md §1) — an app's
  *  page through `job/updates`, `GET /jobs/:id/updates` — whether or not a
- *  host is listening on a callback. */
-const jobFeeds = new Map<string, LiveFeed<JobUpdate>>();
+ *  host is listening on a callback. A closed strut's go at once
+ *  (src/folder-maps.ts). */
+const jobFeeds = perFolder("jobs.jobFeeds", new Map<string, LiveFeed<JobUpdate>>());
 
 function jobFeed(root: string): LiveFeed<JobUpdate> {
   let feed = jobFeeds.get(root);
@@ -1015,6 +1025,10 @@ export interface JobLaunch {
    *  launches (`job/start`, `job/continue` naming one): the person's word,
    *  passed on by their conversation. Absent: the record's stands. */
   budgetUsd?: number;
+  /** The model the calling agent's turn runs on (`ctx.turnModel`): the job
+   *  runs on it when the turn picked none, so a conversation and its jobs
+   *  run on one model. Never the model's to name. */
+  model?: string;
 }
 
 /** What `JobsCapability.cancel` takes (`job/cancel`). */
@@ -1432,7 +1446,7 @@ export async function deleteJob(
  */
 
 /** The bucket a data directory's jobs use, by their folder (`useJobArchive`). */
-const jobArchives = new Map<string, RunArchive>();
+const jobArchives = perFolder("jobs.jobArchives", new Map<string, RunArchive>());
 
 /** Turn the archive on (or, with none, off) for the jobs under `dataDir`:
  *  the server's call at boot, when it has a bucket. */
@@ -1480,11 +1494,11 @@ const LOCAL_DIR = ".local";
 const LOCAL_INDEXED_FILE = ".local-indexed";
 const localFile = (root: string): string => join(dirname(root), LOCAL_DIR, basename(root));
 /** Marks this process has written, so an open writes each one once. */
-const marked = new Set<string>();
+const marked = perFolder("jobs.marked", new Set<string>());
 /** When this process last opened each job's files: the sweep leaves them a
  *  day (`RESTORED_KEEP_MS`), so what an open let through reads and writes
  *  the folder without the lock. */
-const opened = new Map<string, number>();
+const opened = perFolder("jobs.opened", new Map<string, number>());
 
 async function markLocal(root: string): Promise<void> {
   if (marked.has(resolve(root))) return;
@@ -1701,6 +1715,37 @@ export function jobFilePath(root: string, relPath: string): string {
     throw new Error(`jobs: path escapes the job directory: ${relPath}`);
   }
   return pathInside(root, abs);
+}
+
+/** The most of a file one `job/file` call reads: as base64 it fits the 5 MB
+ *  one answer to a page may be (src/apps/tools.ts `STEP_RUN_RESULT_MAX_CHARS`). */
+export const JOB_FILE_PART_BYTES = 3 * 1024 * 1024;
+
+/** One part of a job's file: up to `JOB_FILE_PART_BYTES` from `at`, that
+ *  part alone read off the disk, so a recording is never held whole.
+ *  `version` changes when the file is written again, so whoever joins the
+ *  parts can tell they are of one file. Null when there is no such file. */
+export async function readJobFilePart(root: string, relPath: string, at: number): Promise<{ bytes: Buffer; size: number; version: string } | null> {
+  await openJobFiles(root);
+  const file = await open(jobFilePath(root, relPath), "r").catch((err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT" || err.code === "ENOTDIR") return null;
+    throw err;
+  });
+  if (!file) return null;
+  try {
+    const info = await file.stat();
+    if (!info.isFile()) return null;
+    const bytes = Buffer.alloc(Math.max(0, Math.min(JOB_FILE_PART_BYTES, info.size - at)));
+    let read = 0;
+    while (read < bytes.length) {
+      const { bytesRead } = await file.read(bytes, read, bytes.length - read, at + read);
+      if (!bytesRead) break;
+      read += bytesRead;
+    }
+    return { bytes: bytes.subarray(0, read), size: info.size, version: fileVersion(info) };
+  } finally {
+    await file.close();
+  }
 }
 
 /** The folder of a job's directory that uploads go into (plans/apps.md §12). */

@@ -37,11 +37,11 @@ import { PAYING_LONG_MS, STATUS_EVERY_MS, fallbackNote, type WalletAnswer, type 
 //   the invoice, why, and **Pay with ⟨wallet⟩**: a fresh tap here, which a
 //   native host that wants a recent tap is waiting for.
 
-/** The invoice as an SVG QR code: dark modules on white, a four-module
- *  quiet zone, scaled by the container. Uppercase text: alphanumeric mode. */
+/** Text as an SVG QR code: dark modules on white, a four-module quiet zone,
+ *  scaled by the container. Text in capitals gets the denser alphanumeric mode. */
 export function qrSvg(text: string): string {
   const qr = qrcode(0, "M");
-  qr.addData(text, "Alphanumeric");
+  qr.addData(text, /^[0-9A-Z $%*+\-./:]*$/.test(text) ? "Alphanumeric" : "Byte");
   qr.make();
   const n = qr.getModuleCount();
   let d = "";

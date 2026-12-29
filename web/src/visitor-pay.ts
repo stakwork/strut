@@ -509,10 +509,10 @@ export function formatSats(sats: number): string {
   return `${Math.round(sats).toLocaleString("en-US")} sats`;
 }
 
-/** What a wallet's camera reads: BOLT11 upper-cased under the `lightning:`
- *  scheme, which a QR code holds in its denser alphanumeric mode. */
+/** What a wallet's camera reads: the invoice under the `lightning:` scheme,
+ *  as it is, because Binance refuses one in capitals. */
 export function invoiceQrText(invoice: string): string {
-  return `LIGHTNING:${invoice.toUpperCase()}`;
+  return `lightning:${invoice}`;
 }
 
 /** Whole seconds until `expires`, never below 0; undefined with none. */

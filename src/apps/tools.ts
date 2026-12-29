@@ -84,6 +84,7 @@ import { reservedAppType } from "./graph-types.js";
 import type { AppManifest } from "./manifest.js";
 import type { AppCallStatus, AppMonitor } from "./monitor.js";
 import { relayed, type PeerPage, type PeerPages } from "./peer-pages.js";
+import { LAUNCHING_STEPS } from "./releases.js";
 import { saysWorkers } from "./workers-app.js";
 
 export const STEP_RUN_TOOL = "step_run";
@@ -100,7 +101,7 @@ export const STEP_RUN_RESULT_MAX_CHARS = 5 * 1024 * 1024;
  *  shell-shaped step runs inside a workflow the app launches. `remote/*`
  *  spend (or buy) the credit this strut holds at another strut
  *  (plans/paid-runs.md §10); `remote/list` only reads. */
-export const PAID_OR_SHELL: ReadonlyArray<string> = ["llm", "agent", "image", "exec", "acp/prompt", "remote/run-workflow", "remote/call", "remote/buy-credit"];
+export const PAID_OR_SHELL: ReadonlyArray<string> = ["llm", "agent", "image", "decide", "context/memory", "context/pages", "exec", "acp/prompt", "remote/run-workflow", "remote/call", "remote/buy-credit"];
 
 /** The graph writes (§4.3): checked against the declared types. */
 export const GRAPH_WRITES: ReadonlySet<string> = new Set([
@@ -194,6 +195,8 @@ export function grantRefusal(
   registry: StepRegistry,
   /** The step types granted: the page's (`grants.steps`), or a host's (`hosts.<name>.steps`). */
   steps: readonly string[] = manifest.grants.steps,
+  /** The calling app (lets strut's first-party Knowledge page call `graph/count`). */
+  app?: AppRef,
 ): string | null {
   if (ALWAYS_GRANTED.has(type)) return null;
   if (PAID_OR_SHELL.includes(type) || PAID_OR_SHELL.some((p) => p.endsWith("/*") && type.startsWith(p.slice(0, -1)))) {
@@ -203,7 +206,9 @@ export function grantRefusal(
   // `automation/*`: `grants.automations` is the grant (./automations.ts), not `grants.steps`.
   if (isAppAutomationType(type)) return automationRefusal(type, config, manifest);
   const never = NOT_A_PAGES[type];
-  if (never) return `"${type}" is not a thing a page does: ${never}`;
+  if (never && !(type === "graph/count" && app?.name === KNOWLEDGE_APP)) {
+    return `"${type}" is not a thing a page does: ${never}`;
+  }
   const job = config["job"];
   if (job !== undefined && (typeof job !== "string" || hasTemplate(job))) return `${type}: \`job\` must be a literal job id, not a template`;
   // `grants.sqlite` is the grant; the step reaches `ctx.app`'s file alone.
@@ -363,6 +368,25 @@ export function keptFromApp(type: string, registry?: StepRegistry): boolean {
   return GRAPH_WRITES.has(type) || SQLITE_WRITES.has(type) || type === "app/report-error";
 }
 
+/** Strut's own steps that do something for the person at the page and say no
+ *  `effect`. */
+const DOES_SOMETHING: ReadonlySet<string> = new Set([
+  "run/cancel", "automation/create", "automation/update", "automation/delete", "job/upload", "job/delete-upload", "app/upload",
+]);
+
+/** Does a call of this step say someone is using the app, for the usage
+ *  lines (`AppCall.did`)? One that writes, sends a file or starts or stops a
+ *  run; never a read, which an open tab repeats with nobody there, nor a
+ *  crash report. A builder's own step counts when it says `effect: "write"`. */
+export function usesApp(type: string, registry?: StepRegistry): boolean {
+  if (type === "app/report-error") return false;
+  return registry?.[type]?.effect === "write" || GRAPH_WRITES.has(type) || LAUNCHING_STEPS.includes(type) || DOES_SOMETHING.has(type);
+}
+
+/** What a visitor's call of a step this server does not have is counted as:
+ *  the name is the visitor's own words, and any length. */
+const NO_SUCH_STEP = "(no such step)";
+
 export interface AppToolDeps {
   apps: AppsCapability;
   registry: StepRegistry;
@@ -375,6 +399,13 @@ export interface AppToolDeps {
    *  member's session or a person token (plans/member-rights.md). Stamped
    *  on every call's `AppRef.admin`, and so on every run the page launches. */
   admin?: boolean;
+  /** The page is a LOOK's (`app/look`, auth.ts `lookRequest`): an agent
+   *  drives it for the viewer, and nobody clicked. So an admin's rights are
+   *  used by a step that declares `effect: "read"` and no other, and a step
+   *  that declares `effect: "write"` is not a first-party page's: every
+   *  admin door, and every act only a person takes (an Accept, a merge, a
+   *  secret, an account link), rests on those two marks. */
+  look?: boolean;
   /** Services added to the bag for a FIRST-PARTY page's call shown to an
    *  ADMIN (`AppRef.firstParty` and `AppRef.admin`) and no other: the admin
    *  door the `earnings/*` steps go through (src/steps/lib/earnings/_door.ts),
@@ -423,6 +454,9 @@ export interface AppToolDeps {
   runStepDeps: RunStepDeps;
   /** Where every call is counted (./monitor.ts): what an app costs the server. */
   monitor?: Pick<AppMonitor, "record">;
+  /** Is this door's caller nobody using the app (`AppCall.use`)? A load
+   *  test's request, strut's own browser looking at the app (app/look). */
+  notUse?: boolean;
   /** When the request reached strut (`Date.now()`, before the gate): a
    *  call's `doorMs` in the monitor's log is the time from here to its step. */
   arrivedAt?: number;
@@ -539,6 +573,11 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
   const wired = (deps.services as { graph?: GraphBackend } | undefined)?.graph;
   // An app of a package reads that package's private domains (`PrivateDomains`).
   const readerOf = (app: AppRef) => deps.reader ?? (pinnedTo(wired, "apps", packagePrefixOf(app.name)) ?? wired)?.reader;
+  /** The step a call of `type` runs: in an app of a package, the package's
+   *  own of that name first, as `runStep` finds it (src/package-lookup.ts) —
+   *  so a host's call of `support/receive` reaches a package's own when it
+   *  ships one. */
+  const stepOf = (app: string, type: string) => resolveStep(deps.registry, stepInPackage(packagePrefixOf(app), type, (t) => !!deps.registry[t])).catch(() => null);
   /** One call past the identity check: the grant checks, then the step.
    *  `status` and `bytes` are what the monitor counts. */
   const dispatch = async (
@@ -577,9 +616,10 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
     // opens nothing: not its database (`sqlite/*`, Support's `support/*`),
     // not a read. A host still calls what its `hosts:` list names.
     if (manifest.admin === true && !deps.host && app.admin !== true) {
+      if (deps.look && deps.admin) return refuse(`step_run refused: a look at an admin's app only reads, and ${base} does not declare that it does`);
       return refuse(`step_run refused: ${app.name} is an admin's app: its tools answer an admin of this server alone`);
     }
-    const refused = deps.host ? hostRefusal(base, cfg, manifest, deps.host.ref, deps.registry) : grantRefusal(base, cfg, manifest, deps.registry);
+    const refused = deps.host ? hostRefusal(base, cfg, manifest, deps.host.ref, deps.registry) : grantRefusal(base, cfg, manifest, deps.registry, manifest.grants.steps, app);
     if (refused) return refuse(`step_run refused: ${refused}`);
     const closed = deps.visitor ? await deps.visitor.refusal(app, base, cfg, manifest) : null;
     if (closed) return typeof closed === "string" ? refuse(`step_run refused: ${closed}`) : refuse(`step_run refused: ${closed.error}`, closed.budget);
@@ -589,7 +629,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
       const workspace = deps.workspace;
       if (deps.host || deps.visitor) return refuse(`step_run refused: "${base}" is a signed-in member's page's: a host or a visitor manages no schedules`);
       if (!bag?.automations?.api || !workspace) return refuse(`step_run refused: this strut server keeps no automations to manage`);
-      const done = await runAppAutomation({ type: base, config: cfg, manifest, app: app.name, viewer: { ...(deps.actor ? { actor: deps.actor } : {}), admin: deps.admin === true }, api: bag.automations.api, workspace });
+      const done = await runAppAutomation({ type: base, config: cfg, manifest, app: app.name, viewer: { ...(deps.actor ? { actor: deps.actor } : {}), admin: app.admin === true }, api: bag.automations.api, workspace });
       const text = "error" in done ? "" : JSON.stringify(done.result ?? null);
       return "error" in done ? refuse(done.error.startsWith("step_run") ? done.error : `step_run refused: ${done.error}`) : { out: { result: JSON.parse(text) as unknown }, status: "ok", bytes: text.length };
     }
@@ -635,11 +675,8 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
       const bad = await graphWriteRefusal(base, cfg, manifest, own ?? readerOf(app), app);
       if (bad) return refuse(`step_run refused: ${bad}`);
     }
-    // The step that runs: in an app of a package, the package's own of that
-    // name first, as `runStep` finds it (src/package-lookup.ts) — so a
-    // host's call of `support/receive` reaches a package's own when it
-    // ships one. The grants above are checked by the name as called.
-    const resolved = await resolveStep(deps.registry, stepInPackage(packagePrefixOf(app.name), type, (t) => !!deps.registry[t])).catch(() => null);
+    // The grants above are checked by the name as called.
+    const resolved = await stepOf(app.name, type);
     if (!resolved) return refuse(`step_run: step type "${type}" not found (${app.name}@${app.version})`);
     // A host's config the step cannot take is the host's mistake, not the
     // step failing: checked before it runs, so the door answers 400 and not
@@ -689,7 +726,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
   /** The app a call names and its manifest, or why there is none: a page's
    *  identity (its token, at its version), or for a host the app's name at
    *  its live version (never first-party, never an admin's). */
-  const appOfCall = async (identity: string): Promise<{ app: AppRef; manifest: AppManifest; package?: string; page?: PeerPage } | { error: string }> => {
+  const appOfCall = async (identity: string, type: string): Promise<{ app: AppRef; manifest: AppManifest; package?: string; page?: PeerPage } | { error: string }> => {
     if (deps.host) {
       let name = identity;
       try {
@@ -708,11 +745,14 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
     }
     const found = await appOf(named, deps);
     if ("error" in found) return found;
+    // What the step that runs declares, asked for a look alone (`look`).
+    const effect = deps.look ? (await stepOf(named.name, type))?.def.effect : undefined;
     const app: AppRef = {
       name: named.name,
       version: named.version,
-      ...(firstPartyApp(named, found.seeded, deps.actor, !!deps.visitor) ? { firstParty: true as const } : {}),
-      ...(deps.admin && !deps.visitor ? { admin: true as const } : {}),
+      ...(firstPartyApp(named, found.seeded, deps.actor, !!deps.visitor) && effect !== "write" ? { firstParty: true as const } : {}),
+      ...(deps.admin && !deps.visitor && (!deps.look || effect === "read") ? { admin: true as const } : {}),
+      ...(deps.notUse ? { use: false as const } : {}),
     };
     if (!deps.visitor && packageAdminOf(app, found.manifest, found.package)) app.packageAdmin = true;
     // A copy of a linked box's page: the peer it lives on, from the copy's
@@ -737,7 +777,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
         app: z.string().describe(deps.host ? "The app's name, such as strut/workers." : "The app's identity: the content of the document's <meta name=\"strut-app-token\">."),
       }),
       execute: async ({ type, config, input, app: identity }) => {
-        const found = await appOfCall(identity);
+        const found = await appOfCall(identity, type);
         if ("error" in found) {
           deps.host?.outcome?.("refused");
           return found;
@@ -745,25 +785,31 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
         const { app, manifest } = found;
         const started = Date.now();
         const call = await dispatch(app, manifest, type, config, input, found.package, found.page);
+        const base = baseType(type);
+        const noSuchStep = !!deps.visitor && call.status === "refused" && !deps.registry[base];
         deps.host?.outcome?.(call.status);
         // A preview is the builder looking: not what the app costs people.
         if (!isPreviewLabel(app.version)) deps.monitor?.record({
           app: app.name,
           version: app.version,
-          type: baseType(type),
+          type: noSuchStep ? NO_SUCH_STEP : base,
           // What the monitor keeps of a call (a failing or fanning-out
           // call's example) never holds a field its step redacts: a test's
           // expected answer (plans/human-steps.md §7.9), a typed secret.
-          config: redactedConfig(deps.registry, baseType(type), config),
+          config: redactedConfig(deps.registry, base, config),
           ...(deps.visitor?.viewer ?? deps.actor ? { viewer: (deps.visitor?.viewer ?? deps.actor)! } : {}),
           status: call.status,
           ms: Date.now() - started,
           ...(deps.arrivedAt !== undefined ? { doorMs: Math.max(0, started - deps.arrivedAt) } : {}),
           bytes: call.bytes,
-          ...("error" in call.out ? { error: call.out.error } : {}),
+          ...("error" in call.out && !noSuchStep ? { error: call.out.error } : {}),
           // An anonymous visitor's call: no run is ever that visitor, so
           // none could read it back from the log.
           ...(deps.visitor && !deps.actor ? { log: false as const } : {}),
+          // Whose use of the app it is: a host's account is neither.
+          ...(deps.visitor ? { from: "visitor" as const } : deps.host ? {} : { from: "member" as const }),
+          ...(call.status === "ok" && usesApp(base, deps.registry) ? { did: true as const } : {}),
+          ...(deps.notUse ? { use: false as const } : {}),
         });
         return call.out;
       },

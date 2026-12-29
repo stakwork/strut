@@ -1,23 +1,12 @@
 // Boots the default server on a fresh LadybugDB workspace graph, as Peel's
 // desktop.js does (STRUT_WORKSPACE_BACKEND=ladybug, a host config that says
-// `memory: "graph"`), with a module hook that refuses to load jarvis's
-// ontology library (src/graph/__fixtures__/jarvis-*.ts, a test fixture now). Then remembers a
-// fact, recalls it and resolves its subject through the graph/* steps the
-// assistant uses, and prints one JSON line with what it saw.
-// `tsx scripts/fresh-peel-graph.ts <dataDir>`; jarvis-free-boot.test.ts runs
-// it in a child process so its own imports cannot hide a load.
-import { register } from "node:module";
+// `memory: "graph"`). Then remembers a fact, recalls it and resolves its
+// subject through the graph/* steps the assistant uses, and prints one JSON
+// line with what it saw. `tsx scripts/fresh-peel-graph.ts <dataDir>`;
+// src/graph/fresh-peel-graph.test.ts runs it in a child process, since it
+// boots a server from the environment.
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-
-const FIXTURE = /\/src\/graph\/__fixtures__\/jarvis-[a-z]+\.[jt]s$/;
-const hook = `
-export async function resolve(specifier, context, next) {
-  const r = await next(specifier, context);
-  if (${FIXTURE}.test(new URL(r.url).pathname)) throw new Error("jarvis ontology loaded: " + r.url + " from " + context.parentURL);
-  return r;
-}`;
-register(`data:text/javascript,${encodeURIComponent(hook)}`);
 
 const dataDir = process.argv[2];
 if (!dataDir) throw new Error("usage: fresh-peel-graph.ts <dataDir>");

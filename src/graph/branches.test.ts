@@ -13,6 +13,7 @@ import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import type { BranchesCapability } from "../branches.js";
 import type { GraphBackend } from "./backend.js";
 import { projectionsSettled } from "./projector.js";
 import { mayQueryRaw } from "./scope.js";
@@ -275,6 +276,23 @@ for (const tb of testBackends()) describe(`Concept branches, on ${tb.name}`, { s
     assert.deepEqual(await conceptsIn(backend.namespace), main);
   });
 
+  it("changes are the pages the branch holds whose text is not main's, edited or added; a branch's params are on its record", async () => {
+    const strut = await boot();
+    await tree();
+    assert.deepEqual(await (strut.services as unknown as { branches: BranchesCapability }).branches.changes(((await post(strut, "/branches", { name: "same" })) as { name: string }).name), [], "a fresh copy changes nothing");
+    await post(strut, "/branches", { name: "try" });
+    const copy = (await conceptsIn("branch-try")).find((c) => c.name === "Guide")!;
+    await backend.nodes.update(copy.ref_id, { set: { docs: "BRANCH guide docs." } });
+    await backend.nodes.writeMany([{ type: "Concept", data: { name: "New page", docs: "Only on the branch." } }], "upsert", { namespace: "branch-try" });
+    const branches = (strut.services as unknown as { branches: BranchesCapability }).branches;
+    assert.deepEqual((await branches.changes("try")).sort((a, b) => a.name.localeCompare(b.name)), [
+      { name: "Guide", docs: "BRANCH guide docs." },
+      { name: "New page", docs: "Only on the branch." },
+    ]);
+    await assert.rejects(branches.changes("gone"), /no branch "gone"/);
+    assert.equal((await branches.get("try"))?.params, undefined, "a branch made with none has none");
+  });
+
   it("a run on the branch reads the branch's text through context/concept, a run on main reads main's; the launch's branch is on run.start, the summary and ctx", async () => {
     const strut = await boot();
     await tree();
@@ -488,6 +506,46 @@ for (const tb of testBackends()) describe(`Concept branches, on ${tb.name}`, { s
     await json(strut, "/branches/try", { method: "DELETE" });
     assert.equal(backend.branches!.held, false);
     assert.ok(plain(await ftsOf()), "dropped: as it was");
+  });
+
+  /** What else ends while a branch is being made, its pages copied and its record not written yet. */
+  const meanwhile: Record<string, (strut: Strut) => Promise<void>> = {
+    "a drop": async (strut) => {
+      await post(strut, "/branches", { name: "old" });
+      await json(strut, "/branches/old", { method: "DELETE" });
+    },
+    "a create that fails": async (strut) => {
+      const writeMany = backend.nodes.writeMany;
+      backend.nodes.writeMany = async () => {
+        throw new Error("the copy fails");
+      };
+      const r = await strut.app.request("/branches", send("POST", { name: "bad" }));
+      backend.nodes.writeMany = writeMany;
+      assert.ok(r.status >= 400, String(r.status));
+    },
+  };
+  for (const [what, end] of Object.entries(meanwhile)) it(`${what} while a branch is being made: main's search never sees the pages of the one being made`, async () => {
+    const strut = await boot();
+    const { guide } = await tree();
+    const search = async () => {
+      const copies = (await conceptsIn("branch-new")).map((c) => c.ref_id);
+      const found = (await backend.reader.search({ q: "Guide" })).nodes.map((n) => n.ref_id);
+      return { copied: copies.length > 0, main: found.includes(guide), copies: found.filter((r) => copies.includes(r)).length };
+    };
+    // Held where its pages are copied and its record is not written yet. A create
+    // only logs what the history throws, so what happens here is checked after it.
+    const history = strut.history!;
+    const branched = history.branched;
+    let during: Promise<unknown> | undefined;
+    history.branched = async (...args) => {
+      history.branched = branched;
+      await (during = end(strut).then(search)).catch(() => {});
+      return branched(...args);
+    };
+    await post(strut, "/branches", { name: "new" });
+    const seen = { copied: true, main: true, copies: 0 };
+    assert.deepEqual(await during, seen, "before its record");
+    assert.deepEqual(await search(), seen, "once made");
   });
 
   it("a branch counts as read by a list that reads the graph's own namespace, for a raw query, and against one that does not", async () => {

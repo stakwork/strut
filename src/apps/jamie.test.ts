@@ -20,24 +20,30 @@ import type { StepRegistry } from "../core.js";
 import type { KitLocation } from "./kit.js";
 import { STEP_RUN_TOOL, buildAppTools } from "./tools.js";
 import { JAMIE_APP, JAMIE_DIR, RETIRED_APP, seedJamieApp } from "./jamie-seed.js";
+import { readManifest } from "./manifest.js";
 import { VIEWS_APP } from "./views-seed.js";
 import modelsStep from "../steps/lib/llm/models.js";
 import verifyStep from "../steps/lib/job/verify.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, effortLockedTooltip, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, newestJobCards } from "./jamie/src/lib/chat.js";
-import { appKey, artifactDownloadLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, holdRows, jobLook, jobRunWorkflow, jobTag, jobUsage, liveApp, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, composerEnterKeyHint, draftKey, draftOf, draftText, effortLockedTooltip, effortUnlockedTooltip, enterSends, modelCachePolicy, resolveEffortState, selectedModelName, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, newestJobCards } from "./jamie/src/lib/chat.js";
+import { appKey, artifactDownloadLink, artifactLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, galleryPosition, inlineKind, openable, placeArtifact, placementOf, servedFile, servedPathOf, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
+import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, followsLive, holdRows, isJobRunning, jobLook, jobRunWorkflow, jobTag, jobUsage, liveApp, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
+import { CLEAR_P, SHIFT_WORDS, fisherP, headlineOf, shareText, shiftOf, testTotals } from "./jamie/src/lib/test-result.js";
+import { keepPages, keptLine, rulePage } from "./jamie/src/lib/keep.js";
+import { amountOf, isPageCard, testChangesLabel, testChangesPrompt } from "./jamie/src/lib/test-changes.js";
+import { displayHost, fallbackPath, isRawUrlLabel, shortenedTitle, sidebarLinkHref, webUrlOf } from "./jamie/src/lib/link-metadata.js";
 import { makeSentPrdRecord, newerSentPrdRecord, parseSentPrdRecord, prdHasNewAsk, prdSentStateKey, PRD_SENT_TTL_MS, readSentPrd, sentPrdCovers, staleSentPrds, writeSentPrd, type MinimalStorage } from "./jamie/src/lib/prd-sent.js";
 import type { Prd } from "../../kit/src/folds/prd.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
-import { canFix, canMerge, checksLine, fixPrompt, isPermanentPrError, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prRefetchInterval, prSummaryState } from "./jamie/src/lib/pr.js";
+import { canFix, canMerge, checksLine, fixLabel, fixPrompt, isPermanentPrError, prExternalLabel, prFixState, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prRefetchInterval, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
-import { acceptLook, conceptGraphConfig, conceptProposalTarget, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
+import { acceptLook, applyDraftToEditable, conceptGraphConfig, conceptProposalTarget, inlineDocsField, isUnifiedDiffText, mergeInlineEdits, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { nodeLabel, nodesOnce } from "./jamie/src/lib/about.js";
-import { ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, pickDefaultReplayRun, planConcepts, runErrors } from "./jamie/src/lib/trace.js";
+import { ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, pickDefaultReplayRun, planConcepts, runErrors, workingLine } from "./jamie/src/lib/trace.js";
 import { GAP_HEADER_MS, actorDisplayName, calendarDaysBetween, formatClockTime, formatDayDivider, formatDuration, formatExactDate, formatExactDateTime, hasUserMessage, isTurnVisible, localDayKey, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "./jamie/src/lib/time.js";
+import { FOR_YOU_INITIAL_CAP, NEW_CHAT_PLACEHOLDER, buildForYouItems, candidateInboxPrs, deliverableVisualKind, firstNameOf, greetingLine, greetingParts, nextTriageSelection, prRowDetail, pruneSuppressed, timeOfDayGreeting } from "./jamie/src/lib/inbox.js";
 
 /**
  * `strut/jamie` (plans/jamie-app.md §5): the person's assistant as a
@@ -204,6 +210,33 @@ describe("strut/jamie — the pure parts", () => {
     const concepts = [c("c-job", "Job", ["injected"]), c("c-code", "Code Change", ["opened", "searched"]), c("c-hit", "Email", ["searched"]), c("c-pod", "Pod", ["proposed"]), c("c-orch", "Orchestrator", ["neighbors", "injected"])];
     assert.deepEqual(conceptsReadBy(concepts as never).map((x) => x.name), ["Code Change", "Pod", "Orchestrator"]);
     assert.deepEqual(conceptsReadBy(undefined), []);
+  });
+
+  it("workingLine: the newest page read or job started, in the working card's words", () => {
+    const page = (name: string, at: string, uses = ["opened"]) => ({ ref_id: name, name, uses, at: `2026-12-28T10:00:${at}Z` });
+    const jobs = new Map([["j1", { job: "j1", title: "Fix the login bug", runs: [{ workflow: "job", runId: "r1", status: "running", at: "2026-12-28T10:00:05Z" }] }]]);
+    const line = (concepts: unknown[], started: Array<{ job: string; runId: string }> = []) => workingLine({ concepts: concepts as never, jobs: started }, jobs as never);
+    assert.equal(line([]), null, "nothing yet: the card keeps its own words");
+    assert.equal(line([page("Orchestrator", "00", ["injected"]), page("Email", "01", ["searched"])]), null, "a page it was only given or saw in a search is not a read");
+    assert.equal(line([page("Billing", "01"), page("Refund policy", "02")]), "Reading Refund policy");
+    assert.equal(line([page("Billing", "01")], [{ job: "j1", runId: "r1" }]), "Started a job: Fix the login bug");
+    assert.equal(line([page("Billing", "09")], [{ job: "j1", runId: "r1" }]), "Reading Billing", "a page read after the job started");
+    assert.equal(line([page("Billing", "09")], [{ job: "j2", runId: "r2" }]), "Started a job", "a job whose view has not loaded: just appeared, no title yet");
+  });
+
+  it("workingLine: what strut says the turn is doing (its newest tool call, its reply), newest of all wins", () => {
+    const page = (name: string, at: string) => ({ ref_id: name, name, uses: ["opened"], at: `2026-12-28T10:00:${at}Z` });
+    const doing = (text: string, at: string) => ({ text, at: `2026-12-28T10:00:${at}Z` });
+    const jobs = new Map([["j1", { job: "j1", title: "Fix the login bug", runs: [{ workflow: "job", runId: "r1", status: "running", at: "2026-12-28T10:00:05Z" }] }]]);
+    const line = (d: { text: string; at: string } | undefined, concepts: unknown[] = [], started: Array<{ job: string; runId: string }> = []) =>
+      workingLine({ concepts: concepts as never, jobs: started, ...(d ? { doing: d } : {}) }, jobs as never);
+    assert.equal(line(doing("Searching the web", "01")), "Searching the web", "a tool call alone");
+    assert.equal(line(doing("Searching the web", "01"), [page("Billing", "02")]), "Reading Billing", "a page read after the call");
+    assert.equal(line(doing("Reading a web page", "03"), [page("Billing", "02")]), "Reading a web page", "a call after the page");
+    assert.equal(line(doing("Searching the web", "01"), [], [{ job: "j1", runId: "r1" }]), "Started a job: Fix the login bug", "a job started after the call");
+    assert.equal(line(doing("Writing the reply", "07"), [page("Billing", "02")], [{ job: "j1", runId: "r1" }]), "Writing the reply", "the reply, after the page and the job");
+    assert.equal(line(doing("Writing the reply", "07"), [], [{ job: "j2", runId: "r2" }]), "Started a job", "a job just appeared is newest");
+    assert.equal(line(undefined, [page("Billing", "02")]), "Reading Billing", "no doing: as before");
   });
 
   it("planConcepts: each read under the plan step under way then; read before any plan, before it", () => {
@@ -674,8 +707,8 @@ describe("strut/jamie — the pure parts", () => {
       command: "claude auth login",
     });
     assert.deepEqual(
-      signInOf("sign_in: Claude Code is not signed in. Run `npx -y @agentclientprotocol/claude-agent-acp@0.93.0 --cli auth login --claudeai` in a terminal, then try again."),
-      { agent: "Claude Code", command: "npx -y @agentclientprotocol/claude-agent-acp@0.93.0 --cli auth login --claudeai" },
+      signInOf("sign_in: Claude Code is not signed in. Run `npx -y @agentclientprotocol/claude-agent-acp@0.119.2 --cli auth login --claudeai` in a terminal, then try again."),
+      { agent: "Claude Code", command: "npx -y @agentclientprotocol/claude-agent-acp@0.119.2 --cli auth login --claudeai" },
     );
     assert.deepEqual(signInOf("sign_in: Codex is not signed in. Sign in to it (API Key or ChatGPT), then try again."), { agent: "Codex" }, "no command to run");
     assert.equal(signInOf("acp: Authentication required"), null);
@@ -813,16 +846,11 @@ describe("strut/jamie — the pure parts", () => {
     );
     assert.equal(pickedAgent("agent:claude"), "claude");
     assert.equal(pickedAgent("anthropic/claude-opus-5-5"), "");
-    // A conversation's first message carries its effort; later ones none (locked).
+    // A conversation's effort carries whenever effort is unlocked.
     assert.deepEqual(modelParams("", "high"), { params: { reasoning: "high" } });
     assert.deepEqual(modelParams("anthropic/claude-opus-5-5", "low"), { params: { model: "anthropic/claude-opus-5-5", reasoning: "low" } });
     assert.ok(!EFFORTS.some((e) => e.value === "none"), "never none: the default models cannot turn thinking off");
     assert.ok(EFFORTS.some((e) => e.value === DEFAULT_EFFORT));
-    assert.equal(effortLocked(true, undefined), false, "a new chat picks");
-    assert.equal(effortLocked(false, 0), false, "a conversation with no turn yet picks");
-    assert.equal(effortLocked(false, 2), true, "fixed once a message was sent");
-    assert.equal(effortLocked(false, undefined), true, "locked while it is read");
-    assert.equal(effortLocked(false, 2, true), false, "open again once the prompt cache ran out");
     // Remembered effort: validated against EFFORTS and used for new chats without overriding a locked chat's held effort.
     assert.equal(validEffort("high"), "high");
     assert.equal(validEffort("xhigh"), "xhigh");
@@ -833,14 +861,169 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(turnEffort("xhigh", { draft: false, fixed: true, loaded: false }), "xhigh", "draft just sent keeps remembered effort before view loads");
     assert.equal(turnEffort("xhigh", { draft: false, fixed: false, loaded: true, turns: 0 }), "xhigh", "empty conversation uses remembered effort");
     assert.equal(turnEffort("xhigh", { draft: false, fixed: true, loaded: true, turns: 2, held: "low" }), "low", "locked conversation shows its held effort");
+    assert.equal(turnEffort("xhigh", { draft: false, fixed: true, loaded: true, turns: 2, held: "low", override: "high" }), "low", "re-locked conversation ignores stale local override");
     assert.equal(turnEffort("xhigh", { draft: false, fixed: true, loaded: true, turns: 2 }), DEFAULT_EFFORT, "pre-effort locked conversation shows medium");
-    assert.equal(turnEffort("xhigh", { draft: false, fixed: false, loaded: true, turns: 2, held: "low" }), "low", "cache-expired conversation starts on its held effort");
-    assert.equal(turnEffort("xhigh", { draft: false, fixed: false, loaded: true, turns: 2, held: "low", override: "high" }), "high", "cache-expired conversation takes an explicit pick");
+    assert.equal(turnEffort("xhigh", { draft: false, fixed: false, loaded: true, turns: 2, held: "low" }), "low", "unlocked started conversation keeps its held effort by default");
+    assert.equal(turnEffort("xhigh", { draft: false, fixed: false, loaded: true, turns: 2, held: "low", override: "high" }), "high", "unlocked started conversation takes an explicit pick");
+    assert.equal(turnEffort("xhigh", { draft: false, fixed: false, loaded: true, turns: 2, held: "high", override: null }), "high", "after clearing override on send, follows updated server reasoning");
   });
 
-  it("the prompt cache: expired once its time came, countdown, and locked effort tooltip", () => {
+  it("provider-aware prompt cache state: model resolution, lock rules, mid-chat switching, and tooltips", () => {
     const at = Date.parse("2026-12-06T14:00:00.000Z");
     const expires = new Date(at).toISOString();
+    const warm30m = new Date(at + 30 * 60_000).toISOString();
+    const warm1h = new Date(at + 60 * 60_000).toISOString();
+
+    const catalog: ModelCatalog = {
+      default: "anthropic/claude-opus-5-5",
+      models: [
+        { name: "anthropic/claude-opus-5-5", provider: "anthropic", modelId: "claude-opus-5-5", alias: "opus", default: true, available: true, cache: { mode: "timed", ttlMs: 300_000, effortInvalidates: true } },
+        { name: "anthropic/claude-sonnet-5-5", provider: "anthropic", modelId: "claude-sonnet-5-5", alias: "sonnet", default: false, available: true, cache: { mode: "timed", ttlMs: 300_000, effortInvalidates: true } },
+        { name: "openai/gpt-5.6-luna", provider: "openai", modelId: "gpt-5.6-luna", alias: "luna", default: false, available: true, cache: { mode: "timed", ttlMs: 1_800_000, effortInvalidates: true } },
+        { name: "openai/gpt-5", provider: "openai", modelId: "gpt-5", default: false, available: true, cache: { mode: "implicit", effortInvalidates: true } },
+        { name: "google/gemini-4-neon", provider: "google", modelId: "gemini-4-neon", alias: "neon", default: false, available: true, cache: { mode: "implicit", effortInvalidates: true } },
+        { name: "xai/grok-4.7", provider: "xai", modelId: "grok-4.7", alias: "grok", default: false, available: true, cache: { mode: "implicit", effortInvalidates: true } },
+        { name: "openrouter/moonshotai/kimi-k3", provider: "openrouter", modelId: "moonshotai/kimi-k3", default: false, available: true, cache: { mode: "implicit", effortInvalidates: true } },
+        { name: "openrouter/anthropic/claude-sonnet-4", provider: "openrouter", modelId: "anthropic/claude-sonnet-4", default: false, available: true, cache: { mode: "none", effortInvalidates: false } },
+        { name: "maple/llama-4", provider: "maple", modelId: "llama-4", default: false, available: true, cache: { mode: "implicit", effortInvalidates: true } },
+        { name: "numes/z-ai/glm-5.3-flash", provider: "numes", modelId: "z-ai/glm-5.3-flash", default: false, available: true, cache: { mode: "implicit", effortInvalidates: true } },
+        { name: "tokenfactory/qwen-3", provider: "tokenfactory", modelId: "qwen-3", default: false, available: true, cache: { mode: "implicit", effortInvalidates: true } },
+        { name: "custom/my-model", provider: "custom", modelId: "my-model", default: false, available: true, cache: { mode: "none", effortInvalidates: false } },
+      ],
+    };
+
+    // Model resolution: explicit as it is; Default and ACP -> "" (Default runs
+    // on the workflow's own params.model, which only strut knows).
+    assert.equal(selectedModelName(""), "", "Default names no model: never the catalog's default");
+    assert.equal(selectedModelName("google/gemini-4-neon"), "google/gemini-4-neon");
+    assert.equal(selectedModelName("agent:claude"), "", "ACP picks resolve to empty (Effort chip hidden)");
+    assert.equal(selectedModelName("agent:claude:opus"), "");
+    assert.equal(modelCachePolicy("anthropic/claude-opus-5-5", catalog)?.mode, "timed");
+    assert.equal(modelCachePolicy("openai/gpt-5.6-luna", catalog)?.mode, "timed");
+    assert.equal(modelCachePolicy("google/gemini-4-neon", catalog)?.mode, "implicit");
+    assert.equal(modelCachePolicy("openrouter/anthropic/claude-sonnet-4", catalog)?.mode, "none");
+    assert.equal(modelCachePolicy("custom/my-model", catalog)?.mode, "none");
+    assert.equal(modelCachePolicy("", catalog), undefined);
+
+    // As Thread does: a model pick's own mode, else (Default) the conversation's.
+    const stateFor = (
+      pick: string,
+      opts: Omit<Parameters<typeof resolveEffortState>[0], "selectedModel" | "cacheMode"> & { convMode?: "timed" | "implicit" },
+      cat: ModelCatalog | null = catalog,
+    ) => {
+      const { convMode, ...rest } = opts;
+      const selectedModel = selectedModelName(pick);
+      const cacheMode = selectedModel ? modelCachePolicy(selectedModel, cat ?? undefined)?.mode : convMode;
+      return resolveEffortState({ ...rest, selectedModel, ...(cacheMode ? { cacheMode } : {}) });
+    };
+
+    // Draft / empty / loading / running.
+    assert.deepEqual(stateFor("", { draft: true, loaded: false }), { locked: false }, "draft on Default: no model known yet");
+    assert.deepEqual(stateFor("anthropic/claude-opus-5-5", { draft: true, loaded: false }), { locked: false, cacheMode: "timed" }, "draft on timed model");
+    assert.deepEqual(stateFor("google/gemini-4-neon", { draft: true, loaded: false }), { locked: false, cacheMode: "implicit" }, "draft on implicit model");
+    assert.deepEqual(stateFor("openrouter/anthropic/claude-sonnet-4", { draft: true, loaded: false }), { locked: false, cacheMode: "none" }, "draft on no-cache model");
+    assert.deepEqual(stateFor("", { draft: false, loaded: false }), { locked: true, lockReason: "loading" }, "loading locks with no countdown");
+    assert.deepEqual(stateFor("", { draft: false, loaded: true, turns: 0 }), { locked: false }, "0-turn conversation stays unlocked");
+    assert.deepEqual(
+      stateFor("anthropic/claude-opus-5-5", { draft: false, loaded: true, turns: 1, running: true, cacheModel: "anthropic/claude-opus-5-5", cacheExpiresAt: warm1h, cacheExpired: false }),
+      { locked: true, lockReason: "running", cacheMode: "timed" },
+      "running turn locks with no countdown even when prior cacheExpiresAt exists",
+    );
+
+    // Warm Anthropic (1h) on same model (explicit and Default), then expired.
+    assert.deepEqual(
+      stateFor("anthropic/claude-opus-5-5", { draft: false, loaded: true, turns: 2, cacheModel: "anthropic/claude-opus-5-5", cacheExpiresAt: warm1h, cacheExpired: false }),
+      { locked: true, lockReason: "cache", cacheExpiresAt: warm1h, cacheMode: "timed" },
+    );
+    assert.deepEqual(
+      stateFor("", { draft: false, loaded: true, turns: 2, cacheModel: "anthropic/claude-opus-5-5", cacheExpiresAt: warm1h, cacheExpired: false, convMode: "timed" }),
+      { locked: true, lockReason: "cache", cacheExpiresAt: warm1h, cacheMode: "timed" },
+      "Default on a warm timed conversation stays locked with countdown",
+    );
+    assert.deepEqual(
+      stateFor("anthropic/claude-opus-5-5", { draft: false, loaded: true, turns: 2, cacheModel: "anthropic/claude-opus-5-5", cacheExpiresAt: warm1h, cacheExpired: true }),
+      { locked: false, cacheMode: "timed" },
+      "unlocks automatically once expired",
+    );
+
+    // Warm OpenAI GPT-5.6+ (30m) on same model.
+    assert.deepEqual(
+      stateFor("openai/gpt-5.6-luna", { draft: false, loaded: true, turns: 1, cacheModel: "openai/gpt-5.6-luna", cacheExpiresAt: warm30m, cacheExpired: false }),
+      { locked: true, lockReason: "cache", cacheExpiresAt: warm30m, cacheMode: "timed" },
+    );
+
+    // Automatic best-effort models: always unlocked with no countdown.
+    for (const slug of [
+      "google/gemini-4-neon",
+      "xai/grok-4.7",
+      "openai/gpt-5",
+      "openrouter/moonshotai/kimi-k3",
+      "maple/llama-4",
+      "numes/z-ai/glm-5.3-flash",
+      "tokenfactory/qwen-3",
+    ]) {
+      assert.deepEqual(
+        stateFor(slug, { draft: false, loaded: true, turns: 2, cacheModel: slug, cacheExpiresAt: undefined, cacheExpired: false }),
+        { locked: false, cacheMode: "implicit" },
+        `${slug}: best-effort stays unlocked`,
+      );
+    }
+
+    // No-cache models: unlocked, cacheMode "none".
+    for (const slug of ["openrouter/anthropic/claude-sonnet-4", "custom/my-model"]) {
+      assert.deepEqual(
+        stateFor(slug, { draft: false, loaded: true, turns: 2, cacheModel: slug, cacheExpiresAt: undefined, cacheExpired: false }),
+        { locked: false, cacheMode: "none" },
+        `${slug}: no-cache stays unlocked`,
+      );
+    }
+
+    // Mid-chat model switching from warm Anthropic -> Gemini 4 / GPT-5.6+ / Sonnet / OpenRouter Anthropic -> back to warm Anthropic.
+    const warmClaudeConv = { draft: false, loaded: true, turns: 2, cacheModel: "anthropic/claude-opus-5-5", cacheExpiresAt: warm1h, cacheExpired: false };
+    assert.deepEqual(stateFor("google/gemini-4-neon", warmClaudeConv), { locked: false, cacheMode: "implicit" }, "switching to Gemini unlocks with no stale timer");
+    assert.deepEqual(stateFor("openai/gpt-5.6-luna", warmClaudeConv), { locked: false, cacheMode: "timed" }, "switching to another timed model unlocks with no stale timer");
+    assert.deepEqual(stateFor("anthropic/claude-sonnet-5-5", warmClaudeConv), { locked: false, cacheMode: "timed" }, "switching to another Claude model unlocks");
+    assert.deepEqual(stateFor("openrouter/anthropic/claude-sonnet-4", warmClaudeConv), { locked: false, cacheMode: "none" }, "switching to no-cache model unlocks");
+    assert.deepEqual(
+      stateFor("anthropic/claude-opus-5-5", warmClaudeConv),
+      { locked: true, lockReason: "cache", cacheExpiresAt: warm1h, cacheMode: "timed" },
+      "switching back to warm model before sending restores lock and countdown",
+    );
+
+    // Default follows the conversation, never the catalog's default: with the
+    // deployment's default on Gemini, a turn on Default still runs on the
+    // workflow's own model (here Claude, warm), so strut holds its effort.
+    const googleDefaultCatalog: ModelCatalog = { ...catalog, default: "google/gemini-4-neon" };
+    assert.deepEqual(
+      stateFor("", { ...warmClaudeConv, convMode: "timed" }, googleDefaultCatalog),
+      { locked: true, lockReason: "cache", cacheExpiresAt: warm1h, cacheMode: "timed" },
+      "Default on a warm Claude conversation stays locked whatever the catalog's default",
+    );
+    // A conversation whose own model caches best-effort: Default stays unlocked, with the cache note.
+    assert.deepEqual(
+      stateFor("", { draft: false, loaded: true, turns: 2, cacheModel: "google/gemini-4-neon", cacheExpiresAt: undefined, cacheExpired: false, convMode: "implicit" }),
+      { locked: false, cacheMode: "implicit" },
+    );
+
+    // Legacy conversation record without cacheModel: locks for timed models, unlocks for implicit/none.
+    const legacyWarm = { draft: false, loaded: true, turns: 2, cacheModel: undefined, cacheExpiresAt: warm1h, cacheExpired: false };
+    assert.deepEqual(stateFor("anthropic/claude-opus-5-5", legacyWarm), { locked: true, lockReason: "cache", cacheExpiresAt: warm1h, cacheMode: "timed" });
+    assert.deepEqual(stateFor("google/gemini-4-neon", legacyWarm), { locked: false, cacheMode: "implicit" });
+    assert.deepEqual(stateFor("openrouter/anthropic/claude-sonnet-4", legacyWarm), { locked: false, cacheMode: "none" });
+
+    // Started chat with no cacheExpiresAt (e.g. failed turn 1 with 0 model calls): unlocked even on timed model.
+    assert.deepEqual(
+      stateFor("anthropic/claude-opus-5-5", { draft: false, loaded: true, turns: 1, cacheModel: undefined, cacheExpiresAt: undefined, cacheExpired: false }),
+      { locked: false, cacheMode: "timed" },
+    );
+
+    // Warm timed chat on Default while catalog is still loading stays locked (no unlocked flash).
+    assert.deepEqual(
+      stateFor("", warmClaudeConv, null),
+      { locked: true, lockReason: "cache", cacheExpiresAt: warm1h },
+    );
+
+    // Expiration, countdown, and locked/unlocked tooltip copy.
     assert.equal(cacheExpired(undefined, at), false, "a conversation that keeps none never expires");
     assert.equal(cacheExpired(expires, at - 1), false);
     assert.equal(cacheExpired(expires, at), true);
@@ -853,6 +1036,13 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(effortLockedTooltip(expires, at - 2_527_000), "Effort is held while the prompt cache is warm (expires in 42:07)");
     assert.equal(effortLockedTooltip(expires, at), "Effort is held while the conversation's prompt cache is warm");
     assert.equal(effortLockedTooltip(undefined, at), "Effort is held while the conversation's prompt cache is warm");
+    assert.equal(effortLockedTooltip(expires, at - 2_527_000, "running"), "Effort is held while this turn is running");
+    assert.equal(effortLockedTooltip(undefined, at, "loading"), "Effort is held while the conversation loads");
+    assert.equal(effortUnlockedTooltip("timed"), "Effort: how hard Jamie thinks. Held while the prompt cache is warm.");
+    assert.equal(effortUnlockedTooltip("implicit"), "Effort: how hard Jamie thinks. Changing effort mid-chat clears the prompt cache.");
+    assert.equal(effortUnlockedTooltip("none"), "Effort: how hard Jamie thinks.");
+    assert.equal(effortUnlockedTooltip(undefined), "Effort: how hard Jamie thinks.");
+    assert.ok(!/cache/i.test(effortUnlockedTooltip("none")), "no-cache model tooltip says nothing about a prompt cache");
   });
 
   it("where a deliverable shows: what draws better in the thread in place, the rest handed to the host on the first click", () => {
@@ -878,6 +1068,13 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(cardWord({ kind: "claims" }), "tests");
     assert.deepEqual(place({ id: "w", kind: "claims", title: "stadeum tests", node: "Workspace/stadeum" }), { show: "claims", node: "Workspace/stadeum" }, "a workspace's claims too: no link, drawn in place");
     assert.equal(openable({ id: "w", kind: "claims", title: "stadeum tests", node: "Workspace/stadeum" }), true);
+    // A test of a page change: drawn in place from what was judged, never a link, a download or a share.
+    const testRef = { id: "t", kind: "test", title: "Plan test", test: "t5774f7acc2", concept: "Plan" };
+    assert.deepEqual(place(testRef), { show: "test", test: "t5774f7acc2", concept: "Plan" });
+    assert.equal(openable(testRef), true);
+    assert.equal(downloadableFile(testRef), null);
+    assert.equal(artifactShareUrl(testRef, "https://strut.example/"), null);
+    assert.equal(cardWord(testRef), "test");
     assert.deepEqual(place({ id: "f", kind: "markdown", title: "Report", peer: "acme-web", via: "lab", job: "j7", path: "report.md" }), { show: "link", href: "?artifact=%2Fpeers%2Facme-web%2Fpeers%2Flab%2Fjobs%2Fj7%2Ffiles%2Freport.md&title=Report", external: false, what: "@acme-web" });
     assert.deepEqual(place({ id: "g", kind: "sheet", title: "Matrix", url: "https://docs.google.com/spreadsheets/d/abc_123/edit" }), { show: "sheet", spreadsheet: "abc_123" });
     assert.deepEqual(place({ id: "pr", kind: "pull_request", title: "PR", url: "https://github.com/a/b/pull/1" }), { show: "link", href: "https://github.com/a/b/pull/1", external: true, what: "github.com" });
@@ -974,6 +1171,54 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(artifactShareUrl({ id: "c", kind: "markdown", title: "Inline", content: "# Hi" }, ui), null);
     assert.equal(artifactShareUrl({ id: "pr", kind: "pull_request", title: "PR", url: "https://github.com/a/b/pull/1" }, ui), null);
     assert.equal(artifactShareUrl({ id: "k", kind: "claims", title: "Claims", app: { name: "x" } }, ui), null);
+  });
+
+  it("galleryPosition tracks prev/next boundaries and artifactLink carries multi-image galleries for the side panel", () => {
+    assert.equal(servedPathOf("/jobs/j1/files/shots/001.png?t=tok"), "/jobs/j1/files/shots/001.png");
+    assert.equal(servedPathOf("https://example.com/a.png"), null);
+    assert.equal(servedPathOf(undefined), null);
+
+    const entries = [
+      { key: "j1:s1", path: "/jobs/j1/files/shots/001.png", title: "First shot" },
+      { key: "j1:s2", path: "/jobs/j1/files/shots/002.png", title: "Second shot" },
+      { key: "j1:s3", path: "/jobs/j1/files/shots/003.png", title: "Third shot" },
+    ];
+    assert.equal(galleryPosition([entries[0]!], "j1:s1"), null, "single screenshot needs no gallery nav");
+    assert.equal(galleryPosition(entries, "j1:missing"), null);
+
+    const first = galleryPosition(entries, "j1:s1")!;
+    assert.equal(first.index, 0);
+    assert.equal(first.count, 3);
+    assert.equal(first.prevKey, undefined);
+    assert.equal(first.nextKey, "j1:s2");
+    assert.equal(first.links.length, 3);
+
+    const mid = galleryPosition(entries, "j1:s2")!;
+    assert.equal(mid.index, 1);
+    assert.equal(mid.prevKey, "j1:s1");
+    assert.equal(mid.nextKey, "j1:s3");
+
+    const last = galleryPosition(entries, "j1:s3")!;
+    assert.equal(last.index, 2);
+    assert.equal(last.prevKey, "j1:s2");
+    assert.equal(last.nextKey, undefined);
+
+    const link = artifactLink("/jobs/j1/files/shots/001.png", "First shot", first.links);
+    const params = new URLSearchParams(link.slice(1));
+    assert.equal(params.get("artifact"), "/jobs/j1/files/shots/001.png");
+    assert.equal(params.get("title"), "First shot");
+    assert.deepEqual(JSON.parse(params.get("gallery")!), [
+      { p: "/jobs/j1/files/shots/001.png", t: "First shot" },
+      { p: "/jobs/j1/files/shots/002.png", t: "Second shot" },
+      { p: "/jobs/j1/files/shots/003.png", t: "Third shot" },
+    ]);
+    assert.equal(new URLSearchParams(artifactLink("/jobs/j1/files/shots/001.png", "Only", [first.links[0]!]).slice(1)).get("gallery"), null, "single-item gallery omitted");
+    const withConv = new URLSearchParams(artifactLink("/jobs/j1/files/report.html", "Report", undefined, "paul/chat-1").slice(1));
+    assert.equal(withConv.get("conversation"), "paul/chat-1");
+    assert.deepEqual(
+      placeArtifact({ id: "r", kind: "html", title: "Report", url: "/jobs/j1/files/report.html" }, runs, "paul/chat-1"),
+      { show: "link", href: "?artifact=%2Fjobs%2Fj1%2Ffiles%2Freport.html&title=Report&conversation=paul%2Fchat-1", external: false, what: "page" },
+    );
   });
 
   it("an app named only by its document's link is still an app; an entry that opens nothing is no card", () => {
@@ -1537,6 +1782,9 @@ describe("strut/jamie — the pure parts", () => {
     // conflicts alone offer Fix, with words of their own.
     assert.equal(canFix({ state: "open", mergeable: false, checks: [] }), true, "conflicts alone: Fix");
     assert.equal(canFix({ state: "open", mergeable: true, checks: lintFailed }), true, "failed checks: Fix");
+    assert.equal(fixLabel({ mergeable: false, checks: [] }), "Fix conflicts");
+    assert.equal(fixLabel({ mergeable: true, checks: lintFailed }), "Fix failing checks");
+    assert.equal(fixLabel({ mergeable: false, checks: lintFailed }), "Fix conflicts & checks");
     assert.equal(canFix({ state: "open", mergeable: null, checks: [] }), false, "nothing wrong yet: no Fix");
     assert.equal(canFix({ state: "open", mergeable: true, checks: [{ name: "test", status: "running" }] }), false);
     assert.equal(canFix({ state: "draft", mergeable: false, checks: lintFailed }), false, "only an open PR");
@@ -1638,6 +1886,66 @@ describe("strut/jamie — the pure parts", () => {
     ]);
   });
 
+  it("inlineDocsField, mergeInlineEdits, and applyDraftToEditable: inline docs editing for Add Concept proposals", () => {
+    const editable = [
+      { key: "name", label: "Name", value: "Company and Product Research", required: true },
+      { key: "description", label: "Description", value: "Open when asked to research a company." },
+      { key: "docs", label: "Text", value: "Initial concept docs.", kind: "multiline" as const },
+    ];
+    const addTarget = { kind: "add" as const, parentRefId: "root", name: "Company and Product Research", edgeType: "PARENT_OF" };
+    const editTarget = { kind: "edit" as const, refId: "existing" };
+
+    // Only Add Concept proposals expose the inline docs field.
+    assert.equal(inlineDocsField(addTarget, editable)?.key, "docs");
+    assert.equal(inlineDocsField(editTarget, editable), undefined);
+    assert.equal(inlineDocsField(null, editable), undefined);
+    assert.equal(inlineDocsField(addTarget, undefined), undefined);
+
+    // Unmodified draft returns undefined so Accept does not mark the proposal as Edited.
+    assert.equal(mergeInlineEdits(editable, "docs", null), undefined);
+    assert.equal(mergeInlineEdits(editable, "docs", "Initial concept docs."), undefined);
+
+    // Modified draft returns all editable fields with the updated docs value.
+    assert.deepEqual(mergeInlineEdits(editable, "docs", "Updated concept docs."), {
+      name: "Company and Product Research",
+      description: "Open when asked to research a company.",
+      docs: "Updated concept docs.",
+    });
+
+    // Opening Edit carries the inline docs draft into the full edit form.
+    assert.equal(applyDraftToEditable(editable, "docs", null), editable);
+    assert.deepEqual(applyDraftToEditable(editable, "docs", "Draft in progress"), [
+      editable[0],
+      editable[1],
+      { ...editable[2], value: "Draft in progress" },
+    ]);
+  });
+
+  it("parseUnifiedDiff: parses hunk headers, section anchors, line numbers, gaps, and counts", async () => {
+    const { parseUnifiedDiff } = await import("./jamie/src/lib/proposals.js");
+    const parsed = parseUnifiedDiff(
+      [
+        "@@ -42,4 +42,5 @@ ## Milestones: names and order",
+        " ## Milestones: names and order",
+        " - Do not append a new milestone.",
+        "+- Organize features as a mini-roadmap inside each milestone.",
+        " - A milestone name is short.",
+        "@@ -80,2 +81,1 @@ ## Tools",
+        "-Old line",
+        " Keep line",
+      ].join("\n"),
+    );
+    assert.equal(parsed.adds, 1);
+    assert.equal(parsed.dels, 1);
+    assert.equal(parsed.section, "## Milestones: names and order");
+    assert.equal(parsed.hunks.length, 2);
+    assert.equal(parsed.hunks[0]!.gapBefore, 41);
+    assert.equal(parsed.hunks[0]!.rows[2]!.op, "add");
+    assert.equal(parsed.hunks[0]!.rows[2]!.b, 44);
+    assert.equal(parsed.hunks[1]!.gapBefore, 35);
+    assert.equal(parsed.truncated, false);
+  });
+
   it("an attached file: an image a thumbnail, text to read, the rest a chip; nothing without a path", () => {
     const at = (name: string, mediaType: string, path: string | null = `attachments/${name}`) => attachmentShow({ name, mediaType, ...(path ? { path } : {}) });
     assert.equal(at("a.png", "image/png"), "image");
@@ -1708,6 +2016,409 @@ describe("strut/jamie — the pure parts", () => {
       assert.doesNotMatch(text, /stadeum\/canvas|Initiative|Milestone|"Feature"/, `${f} names no app's node types`);
     }
   });
+
+  it("greetingLine & firstNameOf: personalized first name when stored, clean time-of-day fallback for Peel/owner/raw actor IDs", () => {
+    const morning = new Date("2026-12-18T09:15:00.000Z");
+    const afternoon = new Date("2026-12-18T14:30:00.000Z");
+    const evening = new Date("2026-12-18T20:45:00.000Z");
+    assert.equal(timeOfDayGreeting(morning, "UTC"), "Good morning");
+    assert.equal(timeOfDayGreeting(afternoon, "UTC"), "Good afternoon");
+    assert.equal(timeOfDayGreeting(evening, "UTC"), "Good evening");
+    assert.equal(timeOfDayGreeting(morning, "Bad/Zone"), "Good morning");
+
+    assert.equal(firstNameOf("Tom Smith"), "Tom");
+    assert.equal(firstNameOf("  Evan  "), "Evan");
+    assert.equal(firstNameOf("owner"), undefined, "never greet local Peel owner placeholder");
+    assert.equal(firstNameOf("OWNER"), undefined);
+    assert.equal(firstNameOf("tomsmith-fa66b19bc00d9a6ebb8b"), undefined, "never greet raw actor ID");
+    assert.equal(firstNameOf("secp:02deadbeef"), undefined);
+    assert.equal(firstNameOf("sphinx:03abcdef"), undefined);
+    assert.equal(firstNameOf("0123456789abcdef0123"), undefined);
+    assert.equal(firstNameOf(undefined), undefined);
+
+    assert.deepEqual(greetingParts(morning, "Tom Smith", "UTC"), { greeting: "Good morning", name: "Tom" });
+    assert.deepEqual(greetingParts(afternoon, "owner", "UTC"), { greeting: "Good afternoon" });
+    assert.equal(greetingLine(morning, "Tom Smith", "UTC"), "Good morning Tom");
+    assert.equal(greetingLine(afternoon, "owner", "UTC"), "Good afternoon");
+    assert.equal(greetingLine(evening, undefined, "UTC"), "Good evening");
+    assert.equal(FOR_YOU_INITIAL_CAP, 3);
+    assert.equal(prExternalLabel("https://github.com/stakwork/strut/pull/1371"), "Open on GitHub");
+    assert.equal(prExternalLabel("https://gitlab.com/acme/app/-/merge_requests/4"), "Open on GitLab");
+    assert.equal(prExternalLabel("https://git.internal.example/acme/app/pulls/9"), "Open pull request");
+    assert.equal(deliverableVisualKind({ id: "w", kind: "walkthrough", title: "Recording", path: "walkthroughs/001/walkthrough.json", at: "" }), "walkthrough");
+    assert.equal(deliverableVisualKind({ id: "s", kind: "image", title: "Shot", path: "shots/001.png", at: "" }), "image");
+    assert.equal(deliverableVisualKind({ id: "h", kind: "html", title: "Proto", path: "index.html", at: "" }), "html");
+    assert.equal(nextTriageSelection(["a", "b", "c"], "a"), "b");
+    assert.equal(nextTriageSelection(["a", "b", "c"], "c"), "b");
+    assert.equal(nextTriageSelection(["a"], "a"), null);
+    assert.equal(isUnifiedDiffText("@@ -1,2 +1,2 @@\n-old\n+new"), true);
+    assert.equal(isUnifiedDiffText("plain code snippet"), false);
+  });
+
+  it("For you inbox: surfaces only pending approvals, unreviewed deliverables, open PRs, and paused questions — never generic recent chats", () => {
+    const now = Date.parse("2026-12-18T10:00:00.000Z");
+    const proposals = [
+      { id: "p-pending", step: "stadeum/code/promote", title: "Promote strut to prod", status: "pending" as const, url: "/proposals/p-pending", createdAt: "2026-12-18T09:56:00.000Z", session: "tom/c1" },
+      { id: "p-replaced", step: "stadeum/code/promote", title: "Old proposal", status: "pending" as const, url: "/proposals/p-replaced", createdAt: "2026-12-18T09:50:00.000Z", replacedBy: "p-pending" },
+      { id: "p-applied", step: "stadeum/code/promote", title: "Done proposal", status: "applied" as const, url: "/proposals/p-applied", createdAt: "2026-12-18T09:40:00.000Z" },
+    ];
+    const conversations = [
+      {
+        id: "tom/plain",
+        title: "Just a normal recent chat",
+        createdAt: "2026-12-18T09:00:00.000Z",
+        updatedAt: "2026-12-18T09:59:00.000Z",
+        turns: 2,
+        unread: true,
+      },
+      {
+        id: "tom/proto",
+        title: "Prototype Jamie screen",
+        createdAt: "2026-12-18T09:00:00.000Z",
+        updatedAt: "2026-12-18T09:55:00.000Z",
+        turns: 2,
+        unread: true,
+        deliverable: { id: "d1", kind: "html", label: "Prototype", title: "Jamie Options", url: "/jobs/j1/files/index.html", job: "j1", path: "index.html", at: "2026-12-18T09:55:00.000Z" },
+      },
+      {
+        id: "tom/read-proto",
+        title: "Already read prototype",
+        createdAt: "2026-12-18T08:00:00.000Z",
+        updatedAt: "2026-12-18T08:30:00.000Z",
+        seenAt: "2026-12-18T08:35:00.000Z",
+        turns: 2,
+        unread: false,
+        deliverable: { id: "d2", kind: "html", title: "Old Mockup", url: "/jobs/j2/files/index.html", at: "2026-12-18T08:30:00.000Z" },
+      },
+      {
+        id: "tom/pr-chat",
+        title: "Fix header",
+        createdAt: "2026-12-18T07:00:00.000Z",
+        updatedAt: "2026-12-18T09:54:00.000Z",
+        turns: 2,
+        unread: false,
+        jobs: [
+          {
+            job: "j-pr",
+            prs: [
+              { url: "https://github.com/stakwork/strut/pull/1395", repo: "stakwork/strut", number: 1395, title: "PR freshness", state: "open" },
+              { url: "https://github.com/stakwork/strut/pull/1388", repo: "stakwork/strut", number: 1388, title: "Already merged", state: "merged" },
+            ],
+          },
+        ],
+      },
+      {
+        id: "tom/question",
+        title: "Canvas brainstorm",
+        createdAt: "2026-12-18T06:00:00.000Z",
+        updatedAt: "2026-12-18T09:53:00.000Z",
+        turns: 2,
+        unread: true,
+        asking: { text: "Ship both themes?", at: "2026-12-18T09:53:00.000Z", job: "j-q", jobTitle: "Canvas design" },
+      },
+    ];
+    const prStatuses = new Map([
+      [
+        "https://github.com/stakwork/strut/pull/1395",
+        {
+          url: "https://github.com/stakwork/strut/pull/1395",
+          repo: "stakwork/strut",
+          number: 1395,
+          title: "PR freshness",
+          state: "open" as const,
+          head: "feat/pr",
+          base: "main",
+          headSha: "abc123",
+          mergeable: true,
+          checks: [{ name: "ci", status: "passed" as const }],
+          counts: { passed: 1, failed: 0, running: 0, skipped: 0, total: 1 },
+        },
+      ],
+    ]);
+    assert.deepEqual(candidateInboxPrs(conversations).map((p) => p.number), [1395]);
+    assert.deepEqual(prRowDetail(prStatuses.get("https://github.com/stakwork/strut/pull/1395")), { detail: "All checks passing", mergeable: true });
+
+    const items = buildForYouItems({ proposals, conversations, prStatuses, now, timeZone: "UTC" });
+    assert.deepEqual(
+      items.map((i) => [i.kind, i.title]),
+      [
+        ["approval", "Promote strut to prod"],
+        ["deliverable", "Jamie Options"],
+        ["pr", "PR freshness"],
+        ["question", "Ship both themes?"],
+      ],
+    );
+    assert.equal(items[2]?.kind === "pr" ? items[2].mergeable : false, true);
+    // Plain recent chats and read prototypes never appear
+    assert.deepEqual(buildForYouItems({ proposals: [], conversations: [conversations[0]!, conversations[2]!], now, timeZone: "UTC" }), []);
+  });
+
+  it("For you inbox: hides PRs/items while backing job or conversation is running, clears temporary suppression when server reflects it, and lets PR reappear when done", () => {
+    const now = Date.parse("2026-12-18T10:00:00.000Z");
+    const prUrl = "https://github.com/stakwork/strut/pull/1420";
+    const prRef = { url: prUrl, repo: "stakwork/strut", number: 1420, title: "Fix conflicts" };
+    const openStatus = {
+      url: prUrl,
+      repo: "stakwork/strut",
+      number: 1420,
+      title: "Fix conflicts",
+      state: "open" as const,
+      head: "fix/conflicts",
+      base: "main",
+      headSha: "sha1",
+      mergeable: false,
+      checks: [],
+      counts: { passed: 0, failed: 0, running: 0, skipped: 0, total: 0 },
+    };
+    const prStatuses = new Map([[prUrl, openStatus]]);
+
+    // 1. Before clicking Fix: job is idle, PR appears in both candidateInboxPrs and buildForYouItems
+    const idleConv = {
+      id: "tom/pr-fix",
+      title: "Fix PR",
+      createdAt: "2026-12-18T09:00:00.000Z",
+      updatedAt: "2026-12-18T09:50:00.000Z",
+      turns: 2,
+      unread: false,
+      jobs: [{ job: "j-fix", prs: [prRef] }],
+    };
+    assert.deepEqual(candidateInboxPrs([idleConv], "tom").map((p) => p.number), [1420]);
+    const beforeFix = buildForYouItems({ conversations: [idleConv], prStatuses, viewer: "tom", now, timeZone: "UTC" });
+    assert.deepEqual(beforeFix.map((i) => i.id), [`pr:${prUrl}`]);
+
+    // 2. Right after clicking Fix (before conversation/list polls j.running: true):
+    // local suppression keeps the item hidden while it is still in liveItems (no flicker)
+    const suppressedAfterClick = new Set([`pr:${prUrl}`]);
+    const stillSuppressed = pruneSuppressed(suppressedAfterClick, new Set(beforeFix.map((i) => i.id)));
+    assert.equal(stillSuppressed, suppressedAfterClick, "keeps suppression while server has not reflected running state yet");
+    assert.equal(beforeFix.filter((i) => !stillSuppressed.has(i.id)).length, 0);
+
+    // 3. Server polls j.running: true: PR disappears from candidateInboxPrs & buildForYouItems,
+    // and temporary local suppression clears automatically.
+    const runningJobConv = {
+      ...idleConv,
+      jobs: [{ job: "j-fix", running: true as const, prs: [prRef] }],
+    };
+    assert.deepEqual(candidateInboxPrs([runningJobConv], "tom"), []);
+    const whileJobRuns = buildForYouItems({ conversations: [runningJobConv], prStatuses, viewer: "tom", now, timeZone: "UTC" });
+    assert.deepEqual(whileJobRuns, []);
+    const cleared = pruneSuppressed(stillSuppressed, new Set(whileJobRuns.map((i) => i.id)));
+    assert.equal(cleared.size, 0, "clears local suppression once item leaves liveItems");
+
+    // 4. Also hidden while the backing conversation itself is running (e.g. wake turn)
+    const runningConv = { ...idleConv, running: true as const };
+    assert.deepEqual(candidateInboxPrs([runningConv], "tom"), []);
+    assert.deepEqual(buildForYouItems({ conversations: [runningConv], prStatuses, viewer: "tom", now, timeZone: "UTC" }), []);
+
+    // 5. Running job also hides its own deliverable/question
+    const runningDeliverableConv = {
+      id: "tom/deliv",
+      title: "Revise page",
+      createdAt: "2026-12-18T09:00:00.000Z",
+      updatedAt: "2026-12-18T09:51:00.000Z",
+      turns: 2,
+      unread: true,
+      jobs: [{ job: "j-deliv", running: true as const }],
+      deliverable: { id: "d-run", kind: "html", title: "Draft page", url: "/jobs/j-deliv/files/index.html", job: "j-deliv", path: "index.html", at: "2026-12-18T09:50:00.000Z" },
+      asking: { text: "Looks good?", at: "2026-12-18T09:50:00.000Z", job: "j-deliv" },
+    };
+    assert.deepEqual(buildForYouItems({ conversations: [runningDeliverableConv], viewer: "tom", now, timeZone: "UTC" }), []);
+
+    // 6. Fix finishes (j.running flips back off): PR reappears cleanly without needing reload
+    const afterFix = buildForYouItems({ conversations: [idleConv], prStatuses, viewer: "tom", now, timeZone: "UTC" });
+    assert.deepEqual(afterFix.filter((i) => !cleared.has(i.id)).map((i) => i.id), [`pr:${prUrl}`]);
+  });
+
+  it("For you inbox: never flashes unloaded, merged, or closed PRs — only shows confirmed live open or draft PRs", () => {
+    const now = Date.parse("2026-12-18T10:00:00.000Z");
+    const openUrl = "https://github.com/stakwork/strut/pull/1401";
+    const draftUrl = "https://github.com/stakwork/strut/pull/1402";
+    const mergedUrl = "https://github.com/stakwork/strut/pull/1403";
+    const closedUrl = "https://github.com/stakwork/strut/pull/1404";
+    const unloadedUrl = "https://github.com/stakwork/strut/pull/1405";
+    const conversations = [
+      {
+        id: "tom/prs",
+        title: "Many PRs",
+        createdAt: "2026-12-18T08:00:00.000Z",
+        updatedAt: "2026-12-18T09:55:00.000Z",
+        turns: 2,
+        unread: false,
+        jobs: [
+          {
+            job: "j1",
+            prs: [
+              // conversation/list does not carry live GitHub state (or may carry stale "open")
+              { url: openUrl, repo: "stakwork/strut", number: 1401, title: "Confirmed open" },
+              { url: draftUrl, repo: "stakwork/strut", number: 1402, title: "Confirmed draft" },
+              { url: mergedUrl, repo: "stakwork/strut", number: 1403, title: "Already merged on GitHub" },
+              { url: closedUrl, repo: "stakwork/strut", number: 1404, title: "Closed on GitHub" },
+              { url: unloadedUrl, repo: "stakwork/strut", number: 1405, title: "Still loading status", state: "open" },
+            ],
+          },
+        ],
+      },
+    ];
+
+    // Before live statuses arrive, candidateInboxPrs lists them to fetch, but buildForYouItems shows 0 PRs (no 22 -> 4 flash)
+    assert.deepEqual(candidateInboxPrs(conversations).map((p) => p.number), [1401, 1402, 1403, 1404, 1405]);
+    assert.deepEqual(buildForYouItems({ conversations, prStatuses: new Map(), now, timeZone: "UTC" }), []);
+    assert.deepEqual(buildForYouItems({ conversations, now, timeZone: "UTC" }), []);
+
+    // Once live statuses arrive, only confirmed open & draft PRs appear; merged, closed, and still-undefined stay hidden
+    const mkStatus = (url: string, number: number, title: string, state: "open" | "draft" | "merged" | "closed") => ({
+      url,
+      repo: "stakwork/strut",
+      number,
+      title,
+      state,
+      head: `b-${number}`,
+      base: "main",
+      headSha: `sha-${number}`,
+      mergeable: true,
+      checks: [],
+      counts: { passed: 0, failed: 0, running: 0, skipped: 0, total: 0 },
+    });
+    const prStatuses = new Map([
+      [openUrl, mkStatus(openUrl, 1401, "Confirmed open", "open")],
+      [draftUrl, mkStatus(draftUrl, 1402, "Confirmed draft", "draft")],
+      [mergedUrl, mkStatus(mergedUrl, 1403, "Already merged on GitHub", "merged")],
+      [closedUrl, mkStatus(closedUrl, 1404, "Closed on GitHub", "closed")],
+      [unloadedUrl, undefined],
+    ]);
+    const items = buildForYouItems({ conversations, prStatuses, now, timeZone: "UTC" });
+    assert.deepEqual(
+      items.map((i) => (i.kind === "pr" ? [i.pr.number, i.status?.state] : [])),
+      [
+        [1401, "open"],
+        [1402, "draft"],
+      ],
+    );
+  });
+
+  it("For you inbox: excludes shared chats started by another actor (even after opening), while keeping viewer's own and solo/local chats", () => {
+    const now = Date.parse("2026-12-18T10:00:00.000Z");
+    const evanPrUrl = "https://github.com/stakwork/strut/pull/1501";
+    const tomPrUrl = "https://github.com/stakwork/strut/pull/1502";
+    const soloPrUrl = "https://github.com/stakwork/strut/pull/1503";
+    const mkOpen = (url: string, number: number, title: string) => ({
+      url,
+      repo: "stakwork/strut",
+      number,
+      title,
+      state: "open" as const,
+      head: `b-${number}`,
+      base: "main",
+      headSha: `sha-${number}`,
+      mergeable: true,
+      checks: [],
+      counts: { passed: 0, failed: 0, running: 0, skipped: 0, total: 0 },
+    });
+    const conversations = [
+      // Opened shared chat started by Evan (c.team is gone because Tom opened it once)
+      {
+        id: "evanfeenstra-abc123/27d9264e98df",
+        title: "Evan's shared chat",
+        startedBy: "evanfeenstra-abc123",
+        shared: true as const,
+        createdAt: "2026-12-18T08:00:00.000Z",
+        updatedAt: "2026-12-18T09:58:00.000Z",
+        turns: 3,
+        unread: true,
+        asking: { text: "Evan's paused question?", at: "2026-12-18T09:58:00.000Z", job: "j-evan" },
+        deliverable: { id: "d-evan", kind: "html", title: "Evan's mockup", url: "/jobs/j-evan/files/index.html", job: "j-evan", path: "index.html", at: "2026-12-18T09:57:00.000Z" },
+        jobs: [{ job: "j-evan", prs: [{ url: evanPrUrl, repo: "stakwork/strut", number: 1501, title: "Evan PR" }] }],
+      },
+      // Viewer's own chat (startedBy === viewer), even if shared
+      {
+        id: "tomsmith-111/aaaa1111bbbb",
+        title: "Tom's chat",
+        startedBy: "tomsmith-111",
+        shared: true as const,
+        createdAt: "2026-12-18T08:00:00.000Z",
+        updatedAt: "2026-12-18T09:55:00.000Z",
+        turns: 2,
+        unread: true,
+        asking: { text: "Tom's question?", at: "2026-12-18T09:55:00.000Z" },
+        jobs: [{ job: "j-tom", prs: [{ url: tomPrUrl, repo: "stakwork/strut", number: 1502, title: "Tom PR" }] }],
+      },
+      // Solo/local chat where startedBy is absent
+      {
+        id: "local-chat-1",
+        title: "Local solo chat",
+        createdAt: "2026-12-18T08:00:00.000Z",
+        updatedAt: "2026-12-18T09:50:00.000Z",
+        turns: 2,
+        unread: true,
+        deliverable: { id: "d-solo", kind: "html", title: "Solo deliverable", url: "/jobs/j-solo/files/index.html", job: "j-solo", path: "index.html", at: "2026-12-18T09:50:00.000Z" },
+        jobs: [{ job: "j-solo", prs: [{ url: soloPrUrl, repo: "stakwork/strut", number: 1503, title: "Solo PR" }] }],
+      },
+    ];
+    const prStatuses = new Map([
+      [evanPrUrl, mkOpen(evanPrUrl, 1501, "Evan PR")],
+      [tomPrUrl, mkOpen(tomPrUrl, 1502, "Tom PR")],
+      [soloPrUrl, mkOpen(soloPrUrl, 1503, "Solo PR")],
+    ]);
+
+    assert.deepEqual(candidateInboxPrs(conversations, "tomsmith-111").map((p) => p.number), [1502, 1503]);
+    const items = buildForYouItems({ conversations, prStatuses, viewer: "tomsmith-111", now, timeZone: "UTC" });
+    assert.deepEqual(
+      items.map((i) => [i.kind, i.title]),
+      [
+        ["question", "Tom's question?"],
+        ["pr", "Tom PR"],
+        ["deliverable", "Solo deliverable"],
+        ["pr", "Solo PR"],
+      ],
+    );
+    // When viewer is absent (e.g. unauthenticated solo strut), nothing is filtered by startedBy
+    assert.deepEqual(candidateInboxPrs(conversations, undefined).map((p) => p.number), [1501, 1502, 1503]);
+  });
+
+  it("PullRequestCard Fix button state: disabled while backing job is busy or running (even after page refresh)", () => {
+    const conflictsPr = { mergeable: false as const, checks: [] };
+    const failedPr = { mergeable: true as const, checks: [{ name: "ci", status: "failed" as const }] };
+
+    assert.equal(isJobRunning(undefined), false);
+    assert.equal(isJobRunning({ runs: [{ workflow: "job", runId: "1", status: "success" }] }), false);
+    assert.equal(isJobRunning({ runs: [{ workflow: "job", runId: "1", status: "error" }, { workflow: "job", runId: "2", status: "stale" }] }), false);
+    assert.equal(isJobRunning({ busy: "run-123", runs: [{ workflow: "job", runId: "1", status: "success" }] }), true, "busy lock marks job running");
+    assert.equal(isJobRunning({ runs: [{ workflow: "job", runId: "1", status: "running" }] }), true, "running turn marks job running");
+    assert.equal(isJobRunning({ runs: [{ workflow: "job", runId: "1", status: "pending" }] }), true);
+    assert.equal(isJobRunning({ runs: [{ workflow: "job", runId: "1", status: "cancelling" }] }), true);
+
+    // A long thread mounts a card per turn before any run is read: none
+    // follows its job live until its own run reads in flight.
+    assert.equal(followsLive(undefined), false, "a run not read yet is not followed");
+    assert.equal(followsLive({ status: "success" }), false);
+    assert.equal(followsLive({ status: "error" }), false);
+    assert.equal(followsLive({}), false);
+    assert.equal(followsLive({ status: "running" }), true);
+    assert.equal(followsLive({ status: "paused" }), true);
+
+    assert.deepEqual(prFixState(conflictsPr, {}), { disabled: false, label: "Fix conflicts", title: "Ask the job to fix it" });
+    assert.deepEqual(prFixState(failedPr, {}), { disabled: false, label: "Fix failing checks", title: "Ask the job to fix it" });
+    assert.deepEqual(prFixState(conflictsPr, { jobRunning: true }), { disabled: true, label: "Fixing…", title: "The job is already working on this" });
+    assert.deepEqual(prFixState(conflictsPr, { pending: true }), { disabled: true, label: "Asking…", title: "Asking the job to fix it" });
+    assert.deepEqual(prFixState(conflictsPr, { sent: true }), { disabled: true, label: "Asked the job to fix it", title: "The job has been asked to fix it" });
+    assert.deepEqual(prFixState(conflictsPr, { sent: true, jobRunning: true }), { disabled: true, label: "Fixing…", title: "The job is already working on this" });
+  });
+
+  it("composer Enter key sends on desktop, inserts a newline on touch screens and Shift+Enter", () => {
+    // Desktop: Enter sends; Shift+Enter, IME composition, and other keys do not
+    assert.equal(enterSends({ key: "Enter", shiftKey: false, isComposing: false }, false), true);
+    assert.equal(enterSends({ key: "Enter", shiftKey: true, isComposing: false }, false), false);
+    assert.equal(enterSends({ key: "Enter", shiftKey: false, isComposing: true }, false), false);
+    assert.equal(enterSends({ key: "a", shiftKey: false, isComposing: false }, false), false);
+
+    // Touch / mobile: Return never sends (inserts newline; user taps Send)
+    assert.equal(enterSends({ key: "Enter", shiftKey: false, isComposing: false }, true), false);
+    assert.equal(enterSends({ key: "Enter", shiftKey: true, isComposing: false }, true), false);
+
+    // Keyboard hint matches the Return key's behavior
+    assert.equal(composerEnterKeyHint(true), "enter");
+    assert.equal(composerEnterKeyHint(false), "send");
+  });
 });
 
 describe("strut/jamie — seeded at boot beside strut/views", () => {
@@ -1734,13 +2445,16 @@ describe("strut/jamie — seeded at boot beside strut/views", () => {
     assert.deepEqual([app.version, app.publisher, app.versions[app.version]?.source, app.stale], ["v1", "strut", "seed", false]);
     assert.equal(app.hash, await treeHash(JAMIE_DIR));
     assert.equal(app.manifest.title, "Jamie");
-    assert.deepEqual(app.manifest.grants.workflows, ["orchestrator", "job", "builder"]);
+    assert.deepEqual(app.manifest.grants.workflows, ["orchestrator", "job", "builder", "prd-choice-points"]);
     const info = JSON.parse(await readFile(join(app.dir, "dist", "build.json"), "utf8"));
     const views = (await first.apps.get(VIEWS_APP))!;
     assert.deepEqual(info.imports, [{ name: VIEWS_APP, version: views.version, hash: views.hash }], "strut/views compiled in");
     assert.deepEqual(info.warnings, [], "no global fetch, nothing the build warns about");
     const html = await readFile(join(app.dir, "dist", "index.html"), "utf8");
-    assert.match(html, /What should we work on\?/);
+    assert.match(html, new RegExp(NEW_CHAT_PLACEHOLDER.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.ok(app.manifest.grants.steps.includes("people/names"), "grants people/names for personalized greeting");
+    assert.ok(app.manifest.grants.steps.includes("proposal/list"), "grants proposal/list for For you approvals");
+    assert.ok(app.manifest.grants.steps.includes("lingo/save"), "grants lingo/save for inline unknown-term saving");
     assert.doesNotMatch(html, /SPRINT-AF/, "the views gallery's fixtures stay out");
     assert.ok(info.bytes < 2_000_000, `${info.bytes} bytes`);
 
@@ -1944,6 +2658,9 @@ describe("strut/jamie — its steps, as its viewer", () => {
     const viaRoute = await (await strut.app.request("/llm/models", { headers: { authorization: `Bearer ${KEY}` } })).json();
     assert.deepEqual(viaStep, viaRoute);
     assert.ok(viaStep.models.some((m: any) => m.provider === "anthropic" && m.available), "the key set here");
+    assert.equal(viaStep.models.find((m: any) => m.provider === "anthropic")?.cache?.mode, "timed", "Anthropic models carry timed cache policy");
+    assert.equal(viaStep.models.find((m: any) => m.provider === "google")?.cache?.mode, "implicit", "Google models carry implicit cache policy");
+    assert.equal(viaStep.models.find((m: any) => m.name === "openai/gpt-5.6-luna")?.cache?.mode, "timed", "OpenAI GPT-5.6+ carries timed cache policy");
     assert.equal(typeof viaStep.default, "string");
     const bare = (await modelsStep.run({}, { services: {} } as never)) as { models: unknown[]; default: string };
     assert.ok(bare.models.length > 0, "a bare bag still lists the catalog");
@@ -1959,11 +2676,17 @@ describe("strut/jamie — its steps, as its viewer", () => {
         body: JSON.stringify({ value }),
       });
     const drop = (name: string) => strut.app.request(`/secrets/${name}`, { method: "DELETE", headers: { authorization: `Bearer ${KEY}` } });
-    assert.equal((await put("STRUT_MODELS", JSON.stringify(["numes/z-ai/glm-5.3-flash", "anthropic/claude-opus-5-5"]))).status, 200);
+    assert.equal((await put("STRUT_MODELS", JSON.stringify(["numes/z-ai/glm-5.3-flash", "google/gemini-helium", "google/gemini-4-neon", "anthropic/claude-opus-5-5"]))).status, 200);
     assert.equal((await put("STRUT_DEFAULT_MODEL", "anthropic/claude-opus-5-5")).status, 200);
     try {
       const listed = await alice.ok("llm/models");
-      assert.deepEqual(modelChoices(listed).flatMap((g) => g.items.map((c) => c.value)), ["", "anthropic/claude-opus-5-5", "numes/z-ai/glm-5.3-flash"]);
+      assert.deepEqual(modelChoices(listed).flatMap((g) => g.items.map((c) => c.value)), [
+        "",
+        "anthropic/claude-opus-5-5",
+        "google/gemini-4-neon",
+        "google/gemini-helium",
+        "numes/z-ai/glm-5.3-flash",
+      ]);
       assert.equal(listed.default, "anthropic/claude-opus-5-5");
       assert.equal(sentModel("anthropic/claude-sonnet-5-5", listed), "", "a pick the host took off the list is Default");
     } finally {
@@ -1982,7 +2705,7 @@ describe("strut/jamie — its steps, as its viewer", () => {
     assert.match((await alice.call("git/merge-pull-request", { url: "https://git.acme.test/a/b/pulls/5" })).error!, /pr_no_provider: nothing here merges a pull request on git\.acme\.test/);
   });
 
-  it("a job turn names the viewer's own conversation (a captcha's answer): strut's own app only, never another's", async () => {
+  it("a job turn names the viewer's own conversation (a captcha's answer), never another's; a model-written page none of theirs", async () => {
     const alice = page(JAMIE_APP, "alice");
     // A launch answers before its run's first event lands: run/get waits on the run, then its log has `run.start`.
     const startOf = async (runId: string) => {
@@ -2007,7 +2730,7 @@ describe("strut/jamie — its steps, as its viewer", () => {
     assert.match((await page(JAMIE_APP, "bob").call("run/launch", { workflow: "job", job: "bob-j1", input: { prompt: "x" }, conversation: "c-hive-1" })).error!, /conversation_not_yours/, "never one bob had no turn in");
     assert.match((await alice.call("run/launch", { workflow: ORCHESTRATOR_WORKFLOW, input: { prompt: "x", session: "alice/c3" }, conversation: "alice/c1" })).error!, /a JOB turn belongs to/);
 
-    // A model-written app may not name one.
+    // A model-written app names only a chat of its own (jamie-embed.test.ts), never the person's.
     const dir = join(root, "plain");
     await mkdir(join(dir, "src"), { recursive: true });
     await writeFile(join(dir, "app.yaml"), "title: Plain\ngrants:\n  workflows: [job]\n");
@@ -2015,7 +2738,7 @@ describe("strut/jamie — its steps, as its viewer", () => {
     const published = await strut.apps.publish(dir, "plain", { surface: "person" });
     assert.ok(published.ok, JSON.stringify(published));
     const plain = page("plain", "alice");
-    assert.match((await plain.call("run/launch", { workflow: "job", job: "j", input: { prompt: "x" }, conversation: "alice/c1" })).error!, /only strut's own app/);
+    assert.match((await plain.call("run/launch", { workflow: "job", job: "j", input: { prompt: "x" }, conversation: "alice/c1" })).error!, /conversation_not_yours: "app\/plain\/alice\/alice\/c1"/);
   });
 
   it("Connect and tribe conversations (plans/people-and-hosts.md §2.1; plans/jamie-in-tribes.md §5.1): the viewer's own link challenge and links; a host's conversation forked, never continued here", async () => {
@@ -2189,5 +2912,132 @@ describe("strut/jamie — its steps, as its viewer", () => {
     // Ancestors for nested job run include its parent Jamie turn
     assert.deepEqual(ancestorsOfRun(tree, "r-job-1"), ["r-turn-1"]);
     assert.deepEqual(ancestorsOfRun(tree, "r-turn-1"), []);
+  });
+
+  it("people/names and proposal/list are granted to strut/jamie and scoped to the viewer", async () => {
+    await strut.people.setName("alice", "Alice Rivera", "self");
+    const alice = page(JAMIE_APP, "alice");
+    const named = await alice.ok("people/names", { actors: ["alice", "owner"] });
+    assert.deepEqual(named, { people: { alice: { name: "Alice Rivera" }, owner: {} } });
+
+    const pending = await alice.ok("proposal/list", { status: "pending", limit: 10 });
+    assert.ok(Array.isArray(pending.proposals));
+  });
+});
+
+describe("a test's card: how often each check held, and whether that is more than chance", () => {
+  const side = (held: number, of: number) => ({ held, of, costUsd: 0 });
+  it("is a two-sided Fisher exact test, honest at a handful of runs", () => {
+    // The end-to-end run's new check: 0 of 12 without the change, 7 of 12 with it.
+    assert.ok(Math.abs(fisherP(0, 12, 7, 12) - 0.00458) < 0.0001, String(fisherP(0, 12, 7, 12)));
+    assert.equal(fisherP(5, 10, 5, 10), 1, "the same on both sides");
+    assert.equal(fisherP(3, 4, 0, 0), 1, "a side with no runs says nothing");
+    assert.equal(fisherP(2, 9, 7, 9), fisherP(7, 9, 2, 9), "either way round");
+  });
+
+  it("calls a check better or worse only past chance, and says so otherwise", () => {
+    assert.equal(shiftOf({ before: side(0, 12), after: side(7, 12) }), "better");
+    assert.equal(shiftOf({ before: side(7, 12), after: side(0, 12) }), "worse");
+    assert.equal(shiftOf({ before: side(24, 25), after: side(23, 24) }), "unclear", "one run apart is noise");
+    assert.equal(shiftOf({ before: side(1, 3), after: side(3, 3) }), "unclear", "too few runs to call");
+    assert.equal(shiftOf({ before: side(4, 4), after: side(0, 0) }), "unjudged");
+    assert.equal(SHIFT_WORDS.unclear, "No clear difference");
+    assert.equal(CLEAR_P, 0.05);
+  });
+
+  it("heads the card with what moved, in words, and how often the rules held on each side", () => {
+    // The end-to-end run's three checks.
+    const run = [
+      { before: side(24, 25), after: side(23, 24) },
+      { before: side(22, 22), after: side(26, 26) },
+      { before: side(0, 12), after: side(7, 12) },
+    ];
+    const h = headlineOf(run);
+    assert.deepEqual([h.words, h.tone, shareText(h.before), shareText(h.after)], ["Better on 1 of 3 rules, none worse", "better", "78%", "90%"]);
+    assert.deepEqual(h.before, { held: 46, of: 59 });
+    assert.equal(headlineOf([{ before: side(7, 12), after: side(0, 12) }]).words, "Worse on 1 rule");
+    assert.equal(headlineOf([{ before: side(0, 12), after: side(7, 12) }]).words, "Better on 1 of 1 rule");
+    assert.equal(headlineOf([run[2]!, { before: side(7, 12), after: side(0, 12) }]).tone, "worse", "a loss outweighs a gain in the headline's colour");
+    assert.equal(headlineOf([run[0]!]).words, "No clear difference");
+    assert.equal(headlineOf([{ before: side(0, 0), after: side(0, 0) }]).words, "Not judged yet");
+    assert.equal(shareText({ held: 0, of: 0 }), "–");
+  });
+
+  it("counts a run judged by two checks once, with its cost", () => {
+    const run = (id: string, costUsd: number) => ({ run: id, held: true, costUsd });
+    const checks = [
+      { claim: "c1", text: "a", before: { ...side(1, 1), runs: [run("r1", 0.1)] }, after: { ...side(1, 1), runs: [run("r2", 0.2)] } },
+      { claim: "c2", text: "b", before: { ...side(1, 1), runs: [run("r1", 0.1)] }, after: { ...side(2, 2), runs: [run("r2", 0.2), run("r3", 0.3)] } },
+    ];
+    assert.deepEqual(testTotals({ checks }), { runs: 3, costUsd: 0.6 });
+    assert.deepEqual(testTotals({}), { runs: 0, costUsd: 0 });
+  });
+});
+
+describe("keep as a test: the pages a job used, and the line once kept", () => {
+  const concept = (name: string, peer?: string) => ({ ref_id: `r-${name}`, name, uses: [], at: "", ...(peer ? { peer } : {}) });
+  it("lists the pages a job's runs used, oldest run first, once each, never another server's", () => {
+    const runs = [
+      { workflow: "job", runId: "2", status: "success", at: "2026-12-18T10:05:00Z", concepts: [concept("Plan"), concept("Requirements First")] },
+      { workflow: "job", runId: "1", status: "success", at: "2026-12-18T10:00:00Z", concepts: [concept("Job"), concept("Plan"), concept("Theirs", "acme")] },
+    ];
+    assert.deepEqual(keepPages({ runs } as never), ["Job", "Plan", "Requirements First"]);
+    assert.deepEqual(keepPages(undefined), []);
+    assert.equal(rulePage(["Job", "Plan"]), "Plan", "the page read last: the root comes first");
+    assert.equal(rulePage([]), undefined);
+  });
+
+  it("says where it is a test now, or that nothing can judge it yet", () => {
+    assert.equal(keptLine({ pages: [{ concept: "Plan", checks: 3 }, { concept: "Job", checks: 0 }, { concept: "Tone", checks: 1 }] }), "Kept as a test · Plan (3 rules), Tone (1 rule)");
+    assert.equal(keptLine({ pages: [{ concept: "Plan", checks: 0 }] }), "Kept as a test, but the pages it used have no rules to judge it by yet");
+    assert.equal(keptLine({ pages: [{ concept: "Plan", checks: 4 }], rule: "c9" }), "Kept as a test · Plan (4 rules) · with your rule");
+  });
+});
+
+describe("test these changes: a chat's page cards, and what Jamie is asked", () => {
+  it("counts the page cards still in play: waiting or applied, never replaced, rejected or another kind", () => {
+    assert.equal(isPageCard({ step: "knowledge/edit-page", status: "pending" }), true);
+    assert.equal(isPageCard({ step: "knowledge/add-page", status: "applied" }), true);
+    assert.equal(isPageCard({ step: "knowledge/edit-page", status: "rejected" }), false);
+    assert.equal(isPageCard({ step: "knowledge/edit-page", status: "pending", replacedBy: "p2" }), false);
+    assert.equal(isPageCard({ step: "package/install", status: "pending" }), false);
+  });
+
+  it("names the chat and the amount the person gave", () => {
+    assert.equal(testChangesLabel(1), "1 Concept change in this chat");
+    assert.equal(testChangesLabel(5), "5 Concept changes in this chat");
+    assert.equal(testChangesPrompt("ann/chat-1", 5), "Test the Concept changes from the chat ann/chat-1 on past work: the Concepts without them against the Concepts with them. Spend up to $5.");
+    assert.deepEqual(["5", "$7.5", " 12 ", "0", "-3", "abc", ""].map(amountOf), [5, 7.5, 12, null, null, null, null]);
+  });
+});
+
+describe("link-metadata: web URL cards in chat messages", () => {
+  it("parses http(s) URLs and rejects non-web schemes", () => {
+    assert.equal(webUrlOf("https://github.com/stakwork/strut/blob/main/src/concepts/Job.md")?.hostname, "github.com");
+    assert.equal(webUrlOf("http://example.com/a")?.hostname, "example.com");
+    assert.equal(webUrlOf("mailto:ada@example.com"), null);
+    assert.equal(webUrlOf("canvas://node/123"), null);
+    assert.equal(webUrlOf("javascript:alert(1)"), null);
+    assert.equal(webUrlOf("#section"), null);
+  });
+
+  it("formats hostname, decoded fallback path, shortened title, raw-label detection, and sidebar link", () => {
+    const u = webUrlOf("https://github.com/stakwork/strut/blob/main/src/concepts/Workflow%20Builder.md")!;
+    assert.equal(displayHost(u), "github.com");
+    assert.equal(fallbackPath(u, 36), "/stakwork/strut/blob/main/src/conce…");
+    assert.equal(fallbackPath(webUrlOf("https://example.com/")!), null);
+    assert.equal(shortenedTitle("  A   very   long   title   here ", 15), "A very long ti…");
+    assert.equal(isRawUrlLabel("https://github.com/stakwork/strut", "https://github.com/stakwork/strut"), true);
+    assert.equal(isRawUrlLabel("github.com/stakwork/strut", "https://github.com/stakwork/strut"), true);
+    assert.equal(isRawUrlLabel("Job Concept", "https://github.com/stakwork/strut/blob/main/src/concepts/Job.md"), false);
+    assert.equal(sidebarLinkHref("https://example.com/a?b=1"), "?url=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1");
+  });
+
+  it("a link in a reply asks nothing of its site until it is clicked", async () => {
+    const read = await readManifest(JAMIE_DIR);
+    assert.ok(read.ok);
+    assert.deepEqual(read.manifest.grants.steps.filter((s) => /^(http\/|\*)/.test(s)), [], "no step that fetches an address the page names");
+    const block = await readFile(join(JAMIE_DIR, "src", "components", "LinkObjectBlock.tsx"), "utf-8");
+    assert.doesNotMatch(block, /useQuery|useStrutClient|useStep|fetch\(|<img/, "drawn from the link alone");
   });
 });

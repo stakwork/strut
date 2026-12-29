@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { openGraphBackend, type LadybugBackend } from "../backend.js";
 import { GraphValidationError } from "../node-writer.js";
 import { createNodeSchema } from "../schema-crud.js";
-import { EXCLUDED_NODE_TYPES } from "../../steps/lib/graph/_shared.js";
+import { excludedNodeTypes } from "../../steps/lib/graph/_shared.js";
 import { nodeCount, testBackends } from "../test-util.js";
 import { catalogOf, readCatalog, seedOntology } from "./ontology.js";
 import { LADYBUG_EDGES, LADYBUG_SCHEMAS, ontologySeed, type OntologySeed } from "./registry.js";
@@ -41,8 +41,10 @@ describe("ladybug ontology: the seed", { skip: tb.skip }, () => {
   it("a new file holds Thing and the seed types as Schema rows, their parent links and edge rules, stamped", async () => {
     const types = (await b.query(`MATCH (n:Node {node_type: 'Schema'}) RETURN n.type AS t ORDER BY t`)).map((r) => String(r["t"]));
     assert.deepEqual(types, ["Thing", ...LADYBUG_SCHEMAS.map((s) => s.type)].sort());
-    const parents = await b.query(`MATCH (c:Node {node_type: 'Schema'})-[r:SCHEMA_EDGE {is_parent: true}]->(p:Node {node_type: 'Schema', type: 'Thing'}) RETURN count(c) AS n`);
-    assert.equal(Number(parents[0]!["n"]), LADYBUG_SCHEMAS.length);
+    const parents = await b.query(`MATCH (c:Node {node_type: 'Schema'})-[r:SCHEMA_EDGE {is_parent: true}]->(p:Node {node_type: 'Schema'}) RETURN c.type AS child, p.type AS parent`);
+    assert.equal(parents.length, LADYBUG_SCHEMAS.length);
+    const parentOf = Object.fromEntries(parents.map((r) => [String(r["child"]), String(r["parent"])]));
+    for (const s of LADYBUG_SCHEMAS) assert.equal(parentOf[s.type], s.parent ?? "Thing", s.type);
     const run = (await b.schemaSource.schemaRow("strutrun"))!;
     assert.equal(run.type, "StrutRun");
     assert.equal(run.props["key_spec"], "strutrun-run_id");
@@ -189,7 +191,7 @@ describe("ladybug ontology: runtime types", { skip: tb.skip }, () => {
     assert.ok(r.nodes.length > 0, "the Concept is found");
     assert.ok(r.nodes.every((n) => n.node_type !== "Schema"), JSON.stringify(r.nodes.map((n) => n.node_type)));
     assert.equal((await b.reader.search({ q: "Organization" })).nodes.length, 0, "a type with no nodes finds nothing");
-    assert.ok(EXCLUDED_NODE_TYPES.includes("Schema"));
+    assert.ok(excludedNodeTypes().includes("Schema") && excludedNodeTypes(["Usage"]).includes("Schema"));
   });
 
   it("the test helpers' wipe keeps the ontology and drops the data; counts never include a Schema row", async () => {

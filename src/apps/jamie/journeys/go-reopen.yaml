@@ -5,13 +5,13 @@ seed:
   files: { journey/prd.json: fixtures/prd.json }
 steps:
   - open: strut/jamie
-  - fill: { placeholder: Message Jamie, value: "I run a small bakery. I'd like customers to order a custom cake on my website, and I get a text when they do." }
+  - fill: { placeholder: "Ask Jamie to build, check, or explain something", value: "I run a small bakery. I'd like customers to order a custom cake on my website, and I get a text when they do." }
   - press: Enter
   - expect: { text: [Custom cake orders, They pay at pickup] }
   - tap: { text: Go, exact: true }
   - expect: { text: ["5 things it must do · Pay at pickup · A daily limit · A list page · 3 days", What Go sent] }
   - tap: New chat
-  - expect: { text: ["What should we work on?"] }
+  - expect: { selector: ['[data-testid="new-chat-greeting"]'] }
   - tap: I run a small bakery
   - expect:
       text: ["5 things it must do · Pay at pickup · A daily limit · A list page · 3 days"]

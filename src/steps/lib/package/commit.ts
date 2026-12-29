@@ -5,6 +5,7 @@ import type { StrutCapabilities } from "../../../capabilities.js";
 import { PACKAGE_NAME } from "../../../packages/format.js";
 import { adminStanding, proposalsOf } from "../../../proposals.js";
 import { changesCount, commitBranch, describeSend, itemNames, messageField, messageTitle, notOpened, repoName } from "./_shared.js";
+import { publishedFrom } from "../../../workspace.js";
 
 /**
  * An AGENT asks to commit a package this strut works on as a git repo; a
@@ -183,7 +184,7 @@ export default defineStep({
       message: cfg.message,
       ...(cfg.branch ? { branch: cfg.branch } : {}),
       ...(cfg.pr !== undefined ? { pr: cfg.pr } : {}),
-      ...(ctx.actor ? { actor: ctx.actor } : {}),
+      ...publishedFrom(ctx),
     });
   },
 });

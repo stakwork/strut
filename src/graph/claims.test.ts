@@ -251,9 +251,11 @@ describe("a CONCEPT subject (pure)", () => {
     // A name made again after a drop starts clean: a run that started before it was made is the old one's.
     assert.equal(at([trialBad], "p1", { branch: "try", since: 1500 }).status, "refuted");
     assert.equal(at([trialBad], "p1", { branch: "try", since: 2001 }).status, "unknown");
-    // Another kind ignores the branch: its status is one across branches (ruling 3: the rest is live).
+    // Every kind is read per branch (specs/EVAL_SPEC.md §4): a branch's params
+    // change how a step or workflow runs, so its verdicts count there alone.
     const step = { ...ev({ run: "3000", strength: -1 }), source: { ref_id: "r", node_type: "StrutRun", run_id: "3000", context: { branch: "try" } } };
-    assert.equal(claimStatus({ claim: { id: "c1" }, checks: [{ id: "k1" }], subject: STEP, evidence: [step], activeVersion: V2 }).status, "refuted");
+    assert.equal(claimStatus({ claim: { id: "c1" }, checks: [{ id: "k1" }], subject: STEP, evidence: [step], activeVersion: V2 }).status, "unknown", "main: the branch's run does not count");
+    assert.equal(claimStatus({ claim: { id: "c1" }, checks: [{ id: "k1" }], subject: STEP, evidence: [step], activeVersion: V2, branch: "try" }).status, "refuted", "the branch: its own");
   });
 
   it("the compare's outcome: two-sided Fisher exact p < 0.05 decides better/worse; underpowered counts read same", () => {

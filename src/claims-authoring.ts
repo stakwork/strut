@@ -1155,7 +1155,8 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
 }
 
 /**
- * Behind `node/add-claim` and `node/verify`: claims on package-owned graph
+ * Behind the `node/*` claim steps (`add-claim`, `verify`, `claims`,
+ * `attach-claim`, `remove-claim`): claims on package-owned graph
  * nodes (`<Type>/<name>`). Who asks is read off the step's context, never
  * the input: an installed package's workflow or app is held to the graph
  * types its package declares (`graph/*.yaml`); an agent's call, or an
@@ -1163,6 +1164,10 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
  * reads the sealed ones, and anyone else's verify comes back without them.
  * Whatever the stamp, only a sealed caller writes a check that reaches a
  * sealed grader: a step's checks may be what its launcher passed in.
+ *
+ * Every call names the node and changes only which claims are about IT:
+ * `attach` adds one, `remove` takes one off (retiring a claim left about
+ * nothing), and a claim's other subjects are never touched from here.
  */
 export function nodeClaimsCapability(deps: {
   claims: ClaimsAuthoring;
@@ -1212,14 +1217,19 @@ export function nodeClaimsCapability(deps: {
     }
   }
 
+  /** Past the fence for `node`: the stamp its caller writes under. */
+  async function stampOf(node: string, ctx: StepContext): Promise<string> {
+    const { pkg, isAi } = await callerOf(node, ctx);
+    await soleKeeper(node, pkg ?? ctx.package);
+    return isAi ? AI_STAMP : pkg ?? ctx.package ?? ctx.actor ?? "person";
+  }
+
   return Object.freeze<NodeClaimsCapability>({
     async addClaim(input, ctx) {
       if (input.sealed && !sealedCaller(ctx)) {
         return { error: "a sealed claim is written by a person (strut's admin page) or a sealed harness (a workflow `sealed: true`), never here" };
       }
-      const { pkg, isAi } = await callerOf(input.node, ctx);
-      await soleKeeper(input.node, pkg ?? ctx.package);
-      const publisher = isAi ? AI_STAMP : pkg ?? ctx.package ?? ctx.actor ?? "person";
+      const publisher = await stampOf(input.node, ctx);
       // The checks a step writes may be its launcher's (`checks: "{{ input.checks }}"`),
       // and a launcher may be a model: only a sealed caller's may reach a sealed grader.
       return deps.claims.addClaim(
@@ -1228,8 +1238,7 @@ export function nodeClaimsCapability(deps: {
       );
     },
     async verify(input, ctx) {
-      const { pkg } = await callerOf(input.node, ctx);
-      await soleKeeper(input.node, pkg ?? ctx.package);
+      await stampOf(input.node, ctx);
       const sealed = sealedCaller(ctx);
       // The run around the call is the evidence's source; a single step's
       // (a page's, `meta/run-step`'s) is not on record yet, so the verify
@@ -1247,6 +1256,43 @@ export function nodeClaimsCapability(deps: {
         ...(sealed ? { includeSealed: true } : {}),
       });
       return sealed ? r : withoutSealed(r);
+    },
+    async list(input, ctx) {
+      await stampOf(input.node, ctx);
+      const r = await deps.claims.listClaims({ kind: "node", name: input.node }, sealedCaller(ctx) ? { includeSealed: true } : {});
+      return "ok" in r ? { ok: true, node: input.node, claims: r.claims } : r;
+    },
+    async attach(input, ctx) {
+      const publisher = await stampOf(input.node, ctx);
+      try {
+        // A sealed claim is an eval's: to anyone but a sealed caller it is not there.
+        if (!sealedCaller(ctx) && !(await deps.claims.reader.getClaim(input.claim))) return { error: `claim "${input.claim}" not found` };
+      } catch (e) {
+        return fail(e);
+      }
+      return deps.claims.attachClaim(input.claim, { kind: "node", name: input.node }, { publisher, scoped: false });
+    },
+    async remove(input, ctx) {
+      const publisher = await stampOf(input.node, ctx);
+      const subject: SubjectInput = { kind: "node", name: input.node };
+      try {
+        // Reached only through the node, as its caller sees it: a sealed
+        // claim, or one about something else, is not there to take off.
+        const on = await deps.claims.reader.claimsFor(toSubjectRef(subject), sealedCaller(ctx) ? { includeSealed: true } : {});
+        const claim = on.find((c) => c.id === input.claim);
+        if (!claim) return { error: `claim "${input.claim}" is not on ${input.node}` };
+        // Fixed point 1 (plans/claims.md §4.1): a model drops no claim it did not write.
+        if (publisher === AI_STAMP && claim.speaker_name !== AI_STAMP) {
+          return { error: `claim "${claim.id}" was written by "${claim.speaker_name ?? "someone else"}": a model takes off a node only the claims it wrote` };
+        }
+        // Off this node alone: a claim about another subject too stays there.
+        const shared = (await deps.claims.reader.subjectsOf(input.claim, { includeSealed: true })).length > 1;
+        const actor: ClaimActor = { publisher, scoped: false };
+        const r = shared ? await deps.claims.detachClaim(input.claim, subject, actor) : await deps.claims.retireClaim(input.claim, actor);
+        return "ok" in r ? { ok: true, id: input.claim, retired: !shared } : r;
+      } catch (e) {
+        return fail(e);
+      }
     },
   });
 }

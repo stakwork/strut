@@ -37,13 +37,23 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
     const flow = flowFromYaml(JOB_WORKFLOW, "v1", text);
     assert.deepEqual(
       flow.steps.map((s) => s.type),
-      ["job/dir", "foreach", "context/concept", "context/concept", "context/recent", "agent", "pack"],
-      "job/dir → checkouts → the Job page → the kind's page → Recent Work → one agent step (strut's own, or the launch's over ACP) → pack",
+      ["job/dir", "foreach", "context/concept", "context/concept", "context/recent", "context/memory", "context/pages", "agent", "pack"],
+      "job/dir → checkouts → the Job page → the kind's page → Recent Work → the server's memory → the pages that apply → one agent step (strut's own, or the launch's over ACP) → pack",
     );
-    // Recent Work needs nothing before it, so it runs beside the checkouts; the agent waits for both.
-    assert.deepEqual(flow.steps.find((s) => s.id === "recent")!.depends, []);
+    // Recent Work, the memory and the pages that apply need nothing before them, so they run beside the checkouts; the agent waits for all.
+    for (const id of ["recent", "memory", "pages"]) assert.deepEqual(flow.steps.find((s) => s.id === id)!.depends, []);
+    assert.deepEqual(flow.steps.find((s) => s.id === "memory")!.config, { name: "{{ params.memoryConcept }}", lists: "{{ params.recentConcept ? '' : params.listsConcept }}", session: "{{ input.session || $job }}", message: "{{ input.prompt }}", have: ["{{ params.concept }}", "{{ input.kind }}", "{{ params.recentConcept }}"], picked: "{{ params.memoryPicked }}" });
+    assert.equal((yaml.load(text) as { params: { memoryPicked?: unknown } }).params.memoryPicked, true, "it picks for each message unless a run says not to");
+    assert.deepEqual(flow.steps.find((s) => s.id === "pages")!.config, { under: "{{ params.pagesPicked ? params.concept : '' }}", message: "{{ input.prompt }}", have: ["{{ input.kind }}"], session: "{{ input.session || $job }}", lead: "{{ params.pagesLead }}" });
+    assert.equal((yaml.load(text) as { params: { pagesPicked?: unknown } }).params.pagesPicked, true, "the pages that apply come unless a run says not to");
+    const { recentConcept, listsConcept } = (yaml.load(text) as { params: { recentConcept: string; listsConcept: string } }).params;
+    assert.deepEqual([recentConcept, listsConcept], ["", "Recent Work"], "the memory has Recent Work's lists; its own step is off");
+    const memoryOf = (t: string) => (yaml.load(t) as { params: { memoryConcept?: string } }).params.memoryConcept;
+    assert.deepEqual([memoryOf(text), memoryOf(await jobWorkflowYaml({ memoryConcept: "Organization" }))], ["", "Organization"], "none unless the host keeps a root");
     const work = flow.steps.find((s) => s.id === "work")!;
-    assert.deepEqual(work.depends, ["kindPage", "recent"]);
+    assert.deepEqual(work.depends, ["kindPage", "recent", "memory", "pages"]);
+    assert.deepEqual((work.config as Record<string, unknown>)["tags"], { memory: "{{ memory.hash }}", lists: "{{ memory.lists || '' }}", picked: "{{ memory.ids }}", recent: "{{ recent.hash }}", pages: "{{ pages.ids }}" });
+    assert.deepEqual((work.config as Record<string, unknown>)["carry"], ["{{ memory.carry }}", "{{ recent.carry }}", "{{ pages.carry }}"], "a long job compacts in the middle of its one turn");
     // The launch names the agent, and the step reads it from its config alone.
     assert.equal((work.config as Record<string, unknown>)["agent"], "{{ input.agent }}");
     assert.equal(flow.inputBlock?.["prompt"]?.required ?? true, true);
@@ -417,7 +427,7 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
     }
   });
 
-  it("a job's kind opens the turn's prompt with that kind's page, after the job's own lines and before the message; a kind with no page adds nothing", async () => {
+  it("a job's kind opens the turn's prompt with that kind's page and the others that apply, after the job's own lines and before the message; with none, nothing is added", async () => {
     const dir = await mkdtemp(join(tmpdir(), "job-seed-kind-"));
     try {
       const prompts: string[] = [];
@@ -439,27 +449,44 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
           return { text: cfg.name === "Code Change" ? "PAGE: how a code change is done here." : "" };
         },
       });
-      // Stands in for context/recent: its section heads the prompt.
-      const fakeRecent = defineStep({
-        type: "context/recent",
+      // Stands in for context/memory: its section heads the prompt.
+      const fakeMemory = defineStep({
+        type: "context/memory",
         input: z.object({ name: z.string().optional() }).passthrough(),
         output: z.any(),
         async run() {
-          return { text: "RECENT\n\n", hash: "h" };
+          return { text: "MEMORY\n\n", hash: "h", ids: "" };
         },
       });
-      const strut = await createStrut({ workspace: new WorkspaceManager(dir), registry: await createRegistry([fakeAgent, fakeConcept, fakeRecent]), ...quiet });
-      const { kindLead, kindEnd } = (yaml.load(await jobWorkflowYaml()) as { params: { kindLead: string; kindEnd: string } }).params;
+      // Stands in for context/pages: a page applies to a message about lines.
+      const picked: unknown[] = [];
+      const fakePages = defineStep({
+        type: "context/pages",
+        input: z.object({ under: z.string().optional(), message: z.string(), have: z.array(z.any()), lead: z.string() }).passthrough(),
+        output: z.any(),
+        async run({ under, message, have, lead }) {
+          picked.push([under, have]);
+          return under && message.includes("line") ? { text: `${lead}PAGE: how lines are kept.`, ids: "p" } : { text: "", ids: "" };
+        },
+      });
+      const strut = await createStrut({ workspace: new WorkspaceManager(dir), registry: await createRegistry([fakeAgent, fakeConcept, fakeMemory, fakePages]), ...quiet });
+      const { kindLead, pagesLead, kindEnd } = (yaml.load(await jobWorkflowYaml()) as { params: Record<"kindLead" | "pagesLead" | "kindEnd", string> }).params;
       const job = "job-kind-test";
 
       const coded = await strut.run(JOB_WORKFLOW, { prompt: "Add the line.", workspace: "acme", kind: "Code Change" }, { job });
       assert.equal(coded.status, "success", JSON.stringify(coded.error));
-      assert.equal(prompts[0], `RECENT\n\nThis job runs on this server, @acme. Your job id: ${job}. ${kindLead}PAGE: how a code change is done here.${kindEnd}Add the line.`);
-      assert.ok(kindLead.includes("\n\n") && kindEnd.includes("\n\n"), "the page stands apart from the lines around it");
+      assert.equal(prompts[0], `MEMORY\n\nThis job runs on this server, @acme. Your job id: ${job}. ${kindLead}PAGE: how a code change is done here.${pagesLead}PAGE: how lines are kept.${kindEnd}Add the line.`);
+      assert.ok([kindLead, pagesLead, kindEnd].every((t) => t.startsWith("\n\n") && t.endsWith("\n\n")), "a page stands apart from the lines around it");
 
       const unknown = await strut.run(JOB_WORKFLOW, { prompt: "Again.", kind: "Nope" }, { job });
       assert.equal(unknown.status, "success", JSON.stringify(unknown.error));
-      assert.equal(prompts[1], `RECENT\n\nYour job id: ${job}. Again.`, "no page for the kind: the prompt as without one");
+      assert.equal(prompts[1], `MEMORY\n\nYour job id: ${job}. Again.`, "no page for the kind, and none that applies: the prompt as without one");
+
+      await strut.run(JOB_WORKFLOW, { prompt: "Drop the line." }, { job });
+      assert.equal(prompts[2], `MEMORY\n\nYour job id: ${job}. ${pagesLead}PAGE: how lines are kept.${kindEnd}Drop the line.`, "a job of no kind gets those that apply");
+      await strut.run(JOB_WORKFLOW, { prompt: "Drop the line." }, { job, params: { pagesPicked: false } });
+      assert.equal(prompts[3], `MEMORY\n\nYour job id: ${job}. Drop the line.`, "switched off");
+      assert.deepEqual(picked, [["Job", ["Code Change"]], ["Job", ["Nope"]], ["Job", [undefined]], ["", [undefined]]], "read under the `Job` Concept, without the kind's page");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -492,11 +519,11 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
       assert.equal(out.ask, undefined);
       assert.equal(turns[0]!.cwd, join(dir, "jobs", job), "the job's directory");
       assert.equal(turns[0]!.session, job, "the job's thread");
-      // No graph: the Recent Work pages strut ships, from their files, head
-      // the prompt (what each lists is recent-pages.test.ts's: the apps here
+      // No graph and no root: the lists of the Recent Work pages strut ships,
+      // from their files, head the prompt (what each lists is recent-pages.test.ts's: the apps here
       // depend on a built kit).
-      const ownLines = (prompt: string) => prompt.replace(/^\[Recent Work:[\s\S]*?\[end of Recent Work\]\n\n/, "");
-      assert.ok(turns[0]!.prompt.startsWith("[Recent Work:") && ["Recent Apps:\n", "Recent Jobs:\n", "Recent Workflows:\n"].every((p) => turns[0]!.prompt.includes(p)), turns[0]!.prompt);
+      const ownLines = (prompt: string) => prompt.replace(/^\[Memory:[\s\S]*?\[end of Memory\]\n\n/, "");
+      assert.ok(turns[0]!.prompt.startsWith("[Memory:") && [/\nRecent Work:\n/, /\nRecent Apps\b.*:\n/, /\nRecent Jobs\b.*:\n/, /\nRecent Workflows\b.*:\n/].every((p) => p.test(turns[0]!.prompt)), turns[0]!.prompt);
       assert.equal(ownLines(turns[0]!.prompt), `This job runs on this server, @acme. Your job id: ${job}. Plan dark mode.`, "the server line, then the job's id");
       assert.deepEqual(turns[0]!.tools, paramsOf(await jobWorkflowYaml()).tools, "params.tools reaches agentTools");
       // No graph: the `Job` page all the same, read from the file strut

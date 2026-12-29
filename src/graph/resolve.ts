@@ -41,6 +41,7 @@
  */
 import type { GraphBackend } from "./backend.js";
 import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "./claims.js";
+import { NO_CUT, type CutSql } from "./cut.js";
 import type { Row } from "./engine.js";
 import { namespaceName } from "./ladybug/namespaces.js";
 import { mergedInto } from "./ladybug/merge.js";
@@ -111,7 +112,22 @@ const SEARCH_OVERFETCH = 4;
 
 const q = (s: string) => `\`${s}\``;
 const norm = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
-const LIVE_IN = (alias: string) => `${alias}.node_type = $type AND ${alias}.namespace IN $ns AND ${alias}.deleted_at IS NULL`;
+const IN_SCOPE = (alias: string, cut: CutSql) => `${alias}.node_type = $type AND ${alias}.namespace IN $ns${cut.node(alias)}`;
+const LIVE_IN = (alias: string, cut: CutSql) => `${IN_SCOPE(alias, cut)} AND ${alias}.deleted_at IS NULL`;
+
+/** The query a resolve reads through, and the run's cut its statements name. */
+interface Reads {
+  query: GraphBackend["query"];
+  cut: CutSql;
+}
+
+/** The view's own query refuses a limited reader: the unscoped one, the
+ *  cut's parameters given with each statement's. */
+function readsOf(b: GraphBackend, bounds: ReturnType<typeof boundsOf>): Reads {
+  if (!bounds) return { query: b.query.bind(b), cut: NO_CUT };
+  const { query, cut } = bounds;
+  return { query: (cypher, params) => query(cypher, { ...params, ...cut.params }), cut };
+}
 
 export async function resolveNode(b: GraphBackend, input: ResolveInput): Promise<ResolveResult> {
   if (b.kind !== "ladybug") throw new ResolveError(`resolve is not on this backend (${b.kind}): it reads a Ladybug file's titles, alt_names and namespaces`);
@@ -125,7 +141,8 @@ export async function resolveNode(b: GraphBackend, input: ResolveInput): Promise
   // A run on a Concept branch resolves the branch's Concepts, and nothing else there.
   const namespaces = [...new Set(scope(input.namespaces, b.namespace, bounds?.list).map((ns) => branchedNamespaceOf(b, schema.type, ns)))].filter((ns) => onBranchSide(b, schema.type, ns));
   if (!namespaces.length) return { node_type: schema.type, namespaces, match: null, ambiguous: false, candidates: [] };
-  const query: GraphBackend["query"] = bounds?.query ?? b.query.bind(b);
+  const reads = readsOf(b, bounds);
+  const { query, cut } = reads;
   const limit = Math.min(CANDIDATES_MAX, Math.max(1, Math.floor(Number(input.limit) || CANDIDATES_DEFAULT)));
   const data = input.data ?? {};
   const base = { type: schema.type, ns: namespaces };
@@ -140,11 +157,11 @@ export async function resolveNode(b: GraphBackend, input: ResolveInput): Promise
     ["key", async () => {
       const key = (input.key ?? "").trim() || composedKey(schema, data);
       if (!key) return [];
-      const live = refs(await run(`MATCH (n:Node {key: $key}) WHERE ${LIVE_IN("n")} RETURN n.ref_id AS ref_id`, { key }));
+      const live = refs(await run(`MATCH (n:Node {key: $key}) WHERE ${LIVE_IN("n", cut)} RETURN n.ref_id AS ref_id`, { key }));
       if (live.length) return live;
       // A node merged into another (`merge.ts`) is found as the one it went into.
-      const merged = refs(await run(`MATCH (n:Node {key: $key}) WHERE n.node_type = $type AND n.namespace IN $ns AND n.deleted_at IS NOT NULL RETURN n.ref_id AS ref_id`, { key }));
-      const into = await Promise.all(merged.map((id) => mergedInto((c, p) => query(c, p), id)));
+      const merged = refs(await run(`MATCH (n:Node {key: $key}) WHERE ${IN_SCOPE("n", cut)} AND n.deleted_at IS NOT NULL RETURN n.ref_id AS ref_id`, { key }));
+      const into = await Promise.all(merged.map((id) => mergedInto((c, p) => (bounds?.whole ?? query)(c, p), id)));
       return [...new Set(into.filter((id): id is string => id !== null))];
     }],
     ["identifier", async () => {
@@ -152,20 +169,20 @@ export async function resolveNode(b: GraphBackend, input: ResolveInput): Promise
       for (const attr of schema.identifiers ?? []) {
         const v = data[attr];
         if (v === undefined || v === null || v === "") continue;
-        found.push(...refs(await run(`MATCH (n:Node) WHERE ${LIVE_IN("n")} AND n.${q(attr)} = $v RETURN n.ref_id AS ref_id`, { v: typeof v === "string" ? v.trim() : v })));
+        found.push(...refs(await run(`MATCH (n:Node) WHERE ${LIVE_IN("n", cut)} AND n.${q(attr)} = $v RETURN n.ref_id AS ref_id`, { v: typeof v === "string" ? v.trim() : v })));
       }
       return [...new Set(found)];
     }],
-    ["name", async () => (name ? refs(await run(`MATCH (n:Node) WHERE ${LIVE_IN("n")} AND lower(trim(n.title)) = $name RETURN n.ref_id AS ref_id`, { name: norm(name) })) : [])],
+    ["name", async () => (name ? refs(await run(`MATCH (n:Node) WHERE ${LIVE_IN("n", cut)} AND lower(trim(n.title)) = $name RETURN n.ref_id AS ref_id`, { name: norm(name) })) : [])],
     ["alias", async () => {
       const all = [...new Set([name, ...aliases].filter(Boolean).map(norm))];
       const asTitle = [...new Set(aliases.map(norm))];
       if (!all.length) return [];
       // A lambda cannot read a parameter on Ladybug: the list is unwound.
       const inAlts = hasAltNames
-        ? await run(`MATCH (n:Node) WHERE ${LIVE_IN("n")} AND n.${q(ALT_NAMES)} IS NOT NULL UNWIND n.${q(ALT_NAMES)} AS a WITH n, a WHERE lower(trim(a)) IN $names RETURN DISTINCT n.ref_id AS ref_id`, { names: all })
+        ? await run(`MATCH (n:Node) WHERE ${LIVE_IN("n", cut)} AND n.${q(ALT_NAMES)} IS NOT NULL UNWIND n.${q(ALT_NAMES)} AS a WITH n, a WHERE lower(trim(a)) IN $names RETURN DISTINCT n.ref_id AS ref_id`, { names: all })
         : [];
-      const asTitles = asTitle.length ? await run(`MATCH (n:Node) WHERE ${LIVE_IN("n")} AND lower(trim(n.title)) IN $asTitle RETURN n.ref_id AS ref_id`, { asTitle }) : [];
+      const asTitles = asTitle.length ? await run(`MATCH (n:Node) WHERE ${LIVE_IN("n", cut)} AND lower(trim(n.title)) IN $asTitle RETURN n.ref_id AS ref_id`, { asTitle }) : [];
       return refs([...inAlts, ...asTitles]);
     }],
   ];
@@ -173,12 +190,12 @@ export async function resolveNode(b: GraphBackend, input: ResolveInput): Promise
   for (const [stage, find] of stages) {
     const found = await find();
     if (!found.length) continue;
-    const nodes = await hydrate(query, schema, namespaces, found, stage);
+    const nodes = await hydrate(reads, schema, namespaces, found, stage);
     if (nodes.length === 1) return { node_type: schema.type, namespaces, match: nodes[0]!, ambiguous: false, candidates: [] };
     if (nodes.length > 1) return { node_type: schema.type, namespaces, match: null, ambiguous: true, candidates: nodes.slice(0, limit) };
   }
 
-  return { node_type: schema.type, namespaces, match: null, ambiguous: false, candidates: await candidates(b, query, schema, namespaces, [name, ...aliases].filter(Boolean), limit) };
+  return { node_type: schema.type, namespaces, match: null, ambiguous: false, candidates: await candidates(b, reads, schema, namespaces, [name, ...aliases].filter(Boolean), limit) };
 }
 
 export type ResolveAcrossInput = Omit<ResolveInput, "type">;
@@ -209,8 +226,8 @@ export async function resolveAcross(b: GraphBackend, input: ResolveAcrossInput):
   const namespaces = scope(input.namespaces, b.namespace, bounds?.list);
   const limit = Math.min(CANDIDATES_MAX, Math.max(1, Math.floor(Number(input.limit) || CANDIDATES_DEFAULT)));
   if (!namespaces.length) return { namespaces, match: null, ambiguous: false, candidates: [] };
-  const query: GraphBackend["query"] = bounds?.query ?? b.query.bind(b);
-  const types = (await query(`MATCH (n:Node) WHERE n.namespace IN $ns AND n.deleted_at IS NULL RETURN DISTINCT n.node_type AS t`, { ns: namespaces })).map((r) => String(r["t"]));
+  const { query, cut } = readsOf(b, bounds);
+  const types = (await query(`MATCH (n:Node) WHERE n.namespace IN $ns AND n.deleted_at IS NULL${cut.node("n")} RETURN DISTINCT n.node_type AS t`, { ns: namespaces })).map((r) => String(r["t"]));
   const found: ResolvedNode[] = [];
   const near: ResolvedNode[] = [];
   for (const t of types.sort()) {
@@ -259,11 +276,11 @@ function stringList(v: unknown): string[] {
 }
 
 /** The nodes behind `ref_ids` that are in scope, in the order given. */
-async function hydrate(query: GraphBackend["query"], schema: NodeSchema, namespaces: string[], ref_ids: string[], matched_by: ResolvedNode["matched_by"]): Promise<ResolvedNode[]> {
+async function hydrate({ query, cut }: Reads, schema: NodeSchema, namespaces: string[], ref_ids: string[], matched_by: ResolvedNode["matched_by"]): Promise<ResolvedNode[]> {
   if (!ref_ids.length) return [];
   const fields = [...new Set([schema.description_key, ...(schema.identifiers ?? []), ...(ALT_NAMES in schema.attributes ? [ALT_NAMES] : [])])].filter((f) => f && f in schema.attributes);
   const rows = await query(
-    `MATCH (n:Node) WHERE n.ref_id IN $ids AND ${LIVE_IN("n")}
+    `MATCH (n:Node) WHERE n.ref_id IN $ids AND ${LIVE_IN("n", cut)}
      RETURN n.ref_id AS ref_id, n.namespace AS namespace, n.\`key\` AS key, n.title AS title${fields.map((f, i) => `, n.${q(f)} AS f${i}`).join("")}`,
     { ids: ref_ids, type: schema.type, ns: namespaces },
   );
@@ -292,7 +309,7 @@ async function hydrate(query: GraphBackend["query"], schema: NodeSchema, namespa
 
 /** Nodes that may be the one: the search's ranking for each name, then the
  *  titles that contain the name, in scope and once each. */
-async function candidates(b: GraphBackend, query: GraphBackend["query"], schema: NodeSchema, namespaces: string[], names: string[], limit: number): Promise<ResolvedNode[]> {
+async function candidates(b: GraphBackend, reads: Reads, schema: NodeSchema, namespaces: string[], names: string[], limit: number): Promise<ResolvedNode[]> {
   const seen = new Set<string>();
   const ordered: string[] = [];
   const add = (ids: string[]) => ids.forEach((id) => !seen.has(id) && (seen.add(id), ordered.push(id)));
@@ -300,15 +317,15 @@ async function candidates(b: GraphBackend, query: GraphBackend["query"], schema:
     const hits = await b.reader.search({ q: n, types: [schema.type], limit: limit * SEARCH_OVERFETCH });
     add(hits.nodes.map((h) => h.ref_id));
   }
-  const ranked = await hydrate(query, schema, namespaces, ordered, "search");
+  const ranked = await hydrate(reads, schema, namespaces, ordered, "search");
   if (names[0] && ranked.length < limit) {
-    const rows = await query(`MATCH (n:Node) WHERE ${LIVE_IN("n")} AND lower(n.title) CONTAINS $frag RETURN n.ref_id AS ref_id ORDER BY n.title LIMIT ${limit}`, {
+    const rows = await reads.query(`MATCH (n:Node) WHERE ${LIVE_IN("n", reads.cut)} AND lower(n.title) CONTAINS $frag RETURN n.ref_id AS ref_id ORDER BY n.title LIMIT ${limit}`, {
       type: schema.type,
       ns: namespaces,
       frag: norm(names[0]),
     });
     const more = rows.map((r) => String(r["ref_id"])).filter((id) => !seen.has(id));
-    ranked.push(...(await hydrate(query, schema, namespaces, more, "search")));
+    ranked.push(...(await hydrate(reads, schema, namespaces, more, "search")));
   }
   return ranked.slice(0, limit);
 }

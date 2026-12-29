@@ -9,6 +9,7 @@
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { LadybugBackend } from "./backend.js";
+import { STOP_WORDS } from "./ladybug/reader.js";
 import { createNodeSchema } from "./schema-crud.js";
 import { assertEdge } from "./temporal.js";
 import { testBackends } from "./test-util.js";
@@ -67,6 +68,23 @@ describe("keyword search on a ladybug file", { skip: lb.skip }, () => {
     assert.equal((await found("Moss"))[0], "Kate");
   });
 
+  it("reads the index for no word it holds for no row, and finds the same", async () => {
+    const ref = (await b.nodes.write({ type: "Company", data: { name: "Smalls", description: [...STOP_WORDS].join(" , ") } })).ref_id;
+    const held = await Promise.all([...STOP_WORDS].map(async (w) => ((await b.query("CALL QUERY_FTS_INDEX('Node', 'node_fts', $q, conjunctive := false, top := 5) RETURN node.ref_id AS r", { q: w })).length ? [w] : [])));
+    assert.deepEqual(held.flat(), [], "the index finds these: they are no stop words of its own");
+    const asked: string[] = [];
+    const engine = (b.reader as any).engine;
+    const query = engine.query;
+    engine.query = (c: string, p: any) => (c.includes("QUERY_FTS_INDEX") && asked.push(p.q), query.call(engine, c, p));
+    try {
+      assert.deepEqual((await b.reader.search({ q: "what do we have on the Smalls", limit: 3, facts: false })).nodes.map((n) => n.ref_id), [ref]);
+    } finally {
+      engine.query = query;
+    }
+    assert.deepEqual([...new Set(asked)], ["smalls"]);
+    await b.nodes.deleteNode(ref);
+  });
+
   it("every field's first word is searched (the index splits on spaces alone)", async () => {
     assert.equal((await found("plumber"))[0], "Zed");
   });
@@ -97,5 +115,21 @@ describe("keyword search on a ladybug file", { skip: lb.skip }, () => {
   it("a quoted query still requires its words", async () => {
     const out = await run({ q: '"Kate Figma"', facts: true }, b);
     assert.deepEqual(titles(out), []);
+  });
+});
+
+describe("a word on more than a thousand nodes, on a ladybug file", { skip: lb.skip }, () => {
+  it("still finds a node that was edited (ladybug 0.21 skipped it)", async () => {
+    const b = (await lb.open()) as LadybugBackend;
+    try {
+      await b.nodes.writeMany(Array.from({ length: 1100 }, (_, i) => ({ type: "Person", data: { name: `Person ${i}`, description: `grows kiwi fruit on farm number ${i}` } })));
+      const { ref_id } = await b.nodes.write({ type: "Person", data: { name: "Kiwi", description: "kiwi" } });
+      const first = async () => ((await run({ q: "kiwi" }, b)) as any[])[0].name;
+      assert.equal(await first(), "Kiwi");
+      await b.nodes.update(ref_id, { description: "kiwi kiwi" });
+      assert.equal(await first(), "Kiwi");
+    } finally {
+      await lb.close(b);
+    }
   });
 });

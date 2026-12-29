@@ -628,7 +628,7 @@ export const DEFAULT_VERIFY_CONCURRENCY = 6;
 const NODE_VERIFY_RUN_KEY = stepRunKey("node/verify");
 const MAX_VERIFY_CONCURRENCY = 32;
 const AI_STAMP = "ai";
-const PAID_STEP_TYPES = ["agent", "llm", "image"];
+const PAID_STEP_TYPES = ["agent", "llm", "image", "decide", "context/memory", "context/pages"];
 
 const nonNegative = (raw: string | undefined, fallback: number) => {
   const n = raw === undefined || raw === "" ? NaN : Number(raw);
@@ -1264,10 +1264,10 @@ export function createVerifier(deps: VerifierDeps) {
       }
     })();
     const activeStepHashes = await activeStepHashesOf(pass);
-    // A trial is judged by every claim its case tests, every sample (src/trials.ts).
+    // A trial is judged by every claim its case tests, every sample, whatever
+    // the claim is on: a Concept, a workflow, a step (src/trials.ts).
     const replayed = (await trialClaimsOf(pass)).has(claim.id);
-    const forced = o.subject.kind === "concept" && replayed;
-    const fires = forced || policyFires({
+    const fires = replayed || policyFires({
       check,
       evidence: seen.filter((e) => e.evidence_status === "collected"),
       version: o.version,
@@ -1402,8 +1402,9 @@ export function createVerifier(deps: VerifierDeps) {
    *  members cannot page their logs back in at every turn's end. */
   const runsFor = (explicit: boolean): RunStore => (explicit ? store : localRuns(store));
 
-  async function runPass(key: string, runId: string, explicit: boolean): Promise<VerifyResult> {
+  async function runPass(key: string, runId: string, explicit: boolean, root?: string, services?: unknown): Promise<VerifyResult> {
     const pass = newPass(key, runId, explicit);
+    if (services) pass.services = services;
     let events: RunEvent[];
     try {
       events = await runsFor(explicit).getRunEvents(key, runId);
@@ -1418,11 +1419,14 @@ export function createVerifier(deps: VerifierDeps) {
     pass.principal = launch.principal;
     pass.budgetJob = launch.budgetJob ?? launch.job;
     setBranch(pass, launch.branch);
+    // A trial's run is judged by every claim its case tests, on the workflow
+    // and the steps it ran as on the pages its work opened (`verifyWork`).
+    if (launch.trial) pass.trial = launch.trial;
     if (!events.some((e) => e.type === "run.end" || e.type === "run.error" || e.type === "run.cancelled")) return { ...pass.result, skipped: "unfinished" };
 
     // A Concept is observed by the run's WORK, never by the run alone.
     for (const o of subjectsOfRun(key, events)) if (o.subject.kind !== "concept") await verifySubject(pass, o);
-    for (const w of await workPasses(key, runId, explicit)) {
+    for (const w of await workPasses(key, runId, explicit, root, services)) {
       for (const s of w.subjects) if (!pass.result.subjects.some((x) => sameSubject(x, s))) pass.result.subjects.push(s);
       pass.result.checks.push(...w.checks);
       pass.result.evidence += w.evidence;
@@ -1438,7 +1442,7 @@ export function createVerifier(deps: VerifierDeps) {
    *  work is done: a run that was not the last of its work adds nothing. A
    *  child run asks nothing (its parent's end does), nor does a single-step
    *  or check run. No claim on any Concept: nothing is read. */
-  async function workPasses(key: string, runId: string, explicit: boolean): Promise<VerifyResult[]> {
+  async function workPasses(key: string, runId: string, explicit: boolean, page?: string, services?: unknown): Promise<VerifyResult[]> {
     if (key.includes(":")) return [];
     if (!(await reader.claimedSubjects("concept", { includeSealed: true })).length) return [];
     const ended: RunRef = { workflow: key, runId };
@@ -1446,21 +1450,22 @@ export function createVerifier(deps: VerifierDeps) {
     if (!roots) return [];
     const out: VerifyResult[] = [];
     for (const root of roots) {
-      const r = await verifyWorkOnce(root, explicit, ended);
+      const r = await verifyWorkOnce(root, explicit, ended, page, services);
       if (r) out.push(r);
     }
     return out;
   }
 
   /** One pass per work at a time; an explicit one after an automatic one
-   *  goes again, for its `manual` checks (as `verifyRun`). */
-  async function verifyWorkOnce(root: RunRef, explicit: boolean, ended: RunRef): Promise<VerifyResult | null> {
+   *  goes again, for its `manual` checks, and one told a `page` for that page
+   *  (as `verifyRun`). */
+  async function verifyWorkOnce(root: RunRef, explicit: boolean, ended: RunRef, page?: string, services?: unknown): Promise<VerifyResult | null> {
     const running = inflightWorks.get(root.runId);
     if (running) {
       const first = await running.promise.catch(() => null);
-      if (!explicit || running.explicit) return first;
+      if (!page && (!explicit || running.explicit)) return first;
     }
-    const promise = verifyWork(root, explicit, ended).finally(() => {
+    const promise = verifyWork(root, explicit, ended, page, services).finally(() => {
       if (inflightWorks.get(root.runId)?.promise === promise) inflightWorks.delete(root.runId);
     });
     inflightWorks.set(root.runId, { explicit, promise });
@@ -1489,7 +1494,7 @@ export function createVerifier(deps: VerifierDeps) {
    * pages the work opened (`concepts`), the root's job and files, and the
    * work (`work`); its bag carries the work for the standard judge.
    */
-  async function verifyWork(root: RunRef, explicit: boolean, ended: RunRef): Promise<VerifyResult | null> {
+  async function verifyWork(root: RunRef, explicit: boolean, ended: RunRef, page?: string, services?: unknown): Promise<VerifyResult | null> {
     const members = await membersOf(dataDir(), root);
     const runs = runsFor(explicit);
     const state = await workDone({ store: runs, dataDir: dataDir(), ...(deps.isLive ? { isLive: deps.isLive } : {}) }, members, ended);
@@ -1535,8 +1540,9 @@ export function createVerifier(deps: VerifierDeps) {
     // Routing-miss coverage (Contract §2): when a trial names a target Concept
     // `root`, always observe it at its active `(version, treeVersion)` on the
     // run's side even if the solver never opened it or missed a new child Concept.
-    if (pass.trial?.root && claimed.has(pass.trial.root)) {
-      const targetRoot = pass.trial.root;
+    // A sealed claim's root is in no log: the trial hands it over (`page`).
+    const targetRoot = pass.trial?.root ?? page;
+    if (targetRoot && claimed.has(targetRoot)) {
       const ref = await pageOf(pass, targetRoot, pass.result.branch);
       if (ref) {
         const existing = (reads.get(targetRoot) ?? []).filter((r) => r.ref === ref);
@@ -1552,7 +1558,7 @@ export function createVerifier(deps: VerifierDeps) {
     for (const k of [...remoteMap.keys()].sort()) remoteConcepts[k] = remoteMap.get(k)!;
     const hasRemote = Object.keys(remoteConcepts).length > 0;
     const work = foldWork(root, folded);
-    pass.services = { ...(deps.services() as object), work: workCapability(work) };
+    pass.services = { ...((services ?? deps.services()) as object), work: workCapability(work) };
     const rootJob = work.runs[0]?.job;
     const check = { ...rootCheck, concepts: work.concepts, ...(rootJob ? { job: rootJob } : {}), work: workSubject(work) };
     for (const [name, rs] of reads) {
@@ -1595,17 +1601,23 @@ export function createVerifier(deps: VerifierDeps) {
    * is deterministic and written in `create` mode, so a second pass writes
    * nothing and only runs checks that have no Evidence for that (run, path)
    * yet — exactly what "re-verify after adding a check" needs. Two passes on
-   * one run are single-flighted: the second awaits the first.
+   * one run are single-flighted: the second awaits the first. `root`: the page
+   * a sealed claim's trial is on, which the run's log does not name
+   * (src/trials.ts); it is observed whether or not the run opened it.
    */
-  async function verifyRun(key: string, runId: string, opts: { explicit?: boolean } = {}): Promise<VerifyResult> {
+  /** `services`: the bag its checks run with, in place of this server's — a
+   *  fresh sample's, made in a throwaway strut its checks run on
+   *  (specs/EVAL_SPEC.md §3), its runs kept here. */
+  async function verifyRun(key: string, runId: string, opts: { explicit?: boolean; root?: string; services?: unknown } = {}): Promise<VerifyResult> {
     const explicit = opts.explicit === true;
     const running = inflight.get(runId);
     if (running) {
       const first = await running.promise;
-      // `manual` checks fire only for an explicit caller — go again for them.
-      if (!explicit || running.explicit) return first;
+      // `manual` checks fire only for an explicit caller, and the automatic
+      // pass knows no `root` — go again for them.
+      if (!opts.root && (!explicit || running.explicit)) return first;
     }
-    const promise = runPass(key, runId, explicit).finally(() => {
+    const promise = runPass(key, runId, explicit, opts.root, opts.services).finally(() => {
       if (inflight.get(runId)?.promise === promise) inflight.delete(runId);
     });
     inflight.set(runId, { explicit, promise });

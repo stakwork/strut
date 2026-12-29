@@ -2,6 +2,7 @@ import { z } from "zod";
 import { defineStep } from "../../../core.js";
 import { requireAuthoring } from "./_shared.js";
 import { claimsArgSchema } from "../../../claims-schemas.js";
+import { publishedFrom } from "../../../workspace.js";
 
 export default defineStep({
   type: "meta/publish-workflow",
@@ -25,7 +26,7 @@ export default defineStep({
       cfg.description,
       cfg.category,
       cfg.claims,
-      ctx.actor,
+      publishedFrom(ctx),
     );
   },
 });

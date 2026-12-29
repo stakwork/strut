@@ -2,7 +2,8 @@ import { z } from "zod";
 import type { ArtifactsCapability, SecretsCapability } from "../../capabilities.js";
 import { listedFileSchema, loadListedFiles, messageParts, type ListedFile } from "../../ai/attachments.js";
 import { loadAieo, resolveModel, createWebTools, modelProvider, stepAuth, type ResolvedModel } from "../../llm.js";
-import { idProblem, threadAttachments, type OpenSession, type SessionsCapability } from "../../session-store.js";
+import { PROMPT_CACHE_TTL_MS, promptCachePolicy, splitCanonicalModel, type PromptCacheTtl } from "../../aieo/cache.js";
+import { exchangeOf, idProblem, threadAttachments, type OpenSession, type SessionsCapability } from "../../session-store.js";
 import { defineStep, type RunAttachment, type StepContext, withMessages, withUsage, workflowOf } from "../../core.js";
 import { proposalResultLines, proposalsOf } from "../../proposals.js";
 import { RESTART_PREFIX } from "../../ai/notifier.js";
@@ -10,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { isCancelledError } from "../../run-control.js";
 import { AGENT_RETAIN, cachedSystem, compactAtFromEnv, compactionMessage, overMark, resultCapChars, stripExecute, summarize } from "../../compaction.js";
 import { SYSTEM_WRITER } from "../../system-workflows.js";
-import { answerFromText, grantTools, missingRequired, schemaAnswerTool, SCHEMA_ANSWER_CONTRACT, summarizeForEvent, toolNameFor, wrapToolsWithEmit, wrapToolsWithMask, writerOf } from "../../agent-tools.js";
+import { answerFromText, grantTools, missingRequired, schemaAnswerTool, SCHEMA_ANSWER_CONTRACT, settleTools, summarizeForEvent, toolNameFor, wrapToolsWithEmit, wrapToolsWithMask, writerOf, type ToolCalls } from "../../agent-tools.js";
 import { usageFromResult, usageFromSteps, usageForCost, addUsage, emptyUsage, reportedCost, type TokenUsage } from "../../pricing.js";
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync, mkdirSync, statSync } from "node:fs";
 import { join, resolve, dirname, isAbsolute, relative, sep } from "node:path";
@@ -55,9 +56,9 @@ export { answerFromText, buildRegistryTools, expandAgentTools, holdSubAgent, mas
  * regardless of `toolFilter`.
  *
  * Provider-direct via the AI SDK, resolved through aieo (anthropic | openai |
- * google | openrouter | xai | maple | numes | tokenfactory), lazy-loaded. Needs the provider's key in env
+ * google | openrouter | xai | maple | numes | tokenfactory | tinker), lazy-loaded. Needs the provider's key in env
  * (ANTHROPIC_API_KEY / OPENAI_API_KEY / GOOGLE_API_KEY / OPENROUTER_API_KEY /
- * XAI_API_KEY / MAPLE_API_KEY / NUMES_API_KEY / TOKENFACTORY_API_KEY) and `git` + `rg` on PATH for the repo tools. Output: { result, object?, steps, usage, cost }
+ * XAI_API_KEY / MAPLE_API_KEY / NUMES_API_KEY / TOKENFACTORY_API_KEY / TINKER_API_KEY) and `git` + `rg` on PATH for the repo tools. Output: { result, object?, steps, usage, cost }
  * (+ `messages` in the OUTPUT only when `returnMessages` is set). The full
  * session — system prompt, task prompt, every generated turn — is ALWAYS
  * recorded on the step's `step.end` event as `messages` (`buildSession` +
@@ -677,6 +678,10 @@ export interface ReplyTap {
  * stream, the forced turn) starts with `reset: true`. A `final_answer` that
  * starts after another in the same model step was refused is passed over:
  * that step answers nothing (`finalAnswerOf`).
+ *
+ * `startsOnly` (the step's `stream` off): each answer's start alone, as one
+ * `reply.delta` with no text when its `text` begins, never the text: what
+ * tells a page the reply is being written (src/turn-doing.ts).
  */
 export function createReplyTap(opts: {
   emit: (e: Record<string, unknown>) => Promise<void>;
@@ -685,8 +690,10 @@ export function createReplyTap(opts: {
   parsePartialJson: (t: string) => Promise<{ value: unknown }>;
   /** How long text is buffered before it is written; REPLY_DELTA_MS. */
   batchMs?: number;
+  /** Mark each answer's start with an empty delta, and write no text. */
+  startsOnly?: boolean;
 }): ReplyTap {
-  const { emit, path, mode } = opts;
+  const { emit, path, mode, startsOnly } = opts;
   const batchMs = opts.batchMs ?? REPLY_DELTA_MS;
   let call: string | undefined; // the call being streamed
   let raw = ""; // its input JSON so far
@@ -701,6 +708,7 @@ export function createReplyTap(opts: {
   let bufReset = false;
   let timer: NodeJS.Timeout | undefined;
   let chain: Promise<void> = Promise.resolve();
+  let marked: string | undefined; // `startsOnly`: the call already marked
 
   const write = () => {
     timer = undefined;
@@ -711,6 +719,13 @@ export function createReplyTap(opts: {
     chain = chain.then(() => emit(event)).catch(() => {});
   };
   const push = (c: string, text: string) => {
+    if (startsOnly) {
+      if (c === marked) return;
+      marked = c;
+      const event = { type: "reply.delta", path, call: c, text: "" };
+      chain = chain.then(() => emit(event)).catch(() => {});
+      return;
+    }
     if (c !== bufCall && buf) write();
     bufCall = c;
     if (resetNext) {
@@ -730,6 +745,7 @@ export function createReplyTap(opts: {
   };
   /** More of the answer's JSON: pass on what is new of its `text`. */
   const take = async (c: string, more: string) => {
+    if (startsOnly && c === marked) return;
     raw += more;
     const { value } = await opts.parsePartialJson(raw);
     const t = (value as { text?: unknown } | undefined)?.text;
@@ -969,6 +985,15 @@ function turnTags(tags: Record<string, string> | undefined): Record<string, stri
   return kept.length ? Object.fromEntries(kept) : undefined;
 }
 
+/** What a compaction must not drop (the step's `carry`), the empty ones left out. */
+interface Carried {
+  text: string;
+  rest?: string;
+  tags?: Record<string, string>;
+}
+const carriedTexts = (carry: Array<Carried | null | undefined> | undefined): Carried[] =>
+  (carry ?? []).flatMap((c) => (c?.text.trim() ? [{ ...c, text: c.text.trim(), ...(c.rest !== undefined ? { rest: c.rest.trim() } : {}) }] : []));
+
 /** The share of the model's window past which a thread takes no more turns. */
 const SESSION_FULL_AT = 0.9;
 
@@ -1163,22 +1188,38 @@ export function bashResult(res: ProcessResult, timeoutMs: number, cancelled: boo
   return `Command execution failed: Error: Command failed (${how}): ${res.stderr || res.stdout || "Unknown error"}`;
 }
 
-/** The prompt-cache lifetimes an agent step takes (`cacheTtl`), in ms. */
-const CACHE_TTL_MS = { "5m": 5 * 60_000, "1h": 60 * 60_000 } as const;
-const CACHE_TTLS = Object.keys(CACHE_TTL_MS) as [keyof typeof CACHE_TTL_MS, ...(keyof typeof CACHE_TTL_MS)[]];
+/** The Anthropic prompt-cache lifetimes an agent step takes (`cacheTtl`). */
+const CACHE_TTLS = Object.keys(PROMPT_CACHE_TTL_MS) as [PromptCacheTtl, ...PromptCacheTtl[]];
 
-/** How long a turn of `flow` keeps its agents' prompt cache warm, in ms: the
- *  longest `cacheTtl` among its agent steps (one written as a template, or
- *  not at all, has the default). Undefined for a flow with no agent step. */
-export function flowCacheTtlMs(flow: { steps: ReadonlyArray<{ type: string; config?: Record<string, unknown> }> }): number | undefined {
-  const ttls = flow.steps
-    .filter((s) => s.type === "agent")
-    .map((s) => CACHE_TTL_MS[s.config?.["cacheTtl"] as keyof typeof CACHE_TTL_MS] ?? CACHE_TTL_MS["5m"]);
-  return ttls.length ? Math.max(...ttls) : undefined;
+/** The longest Anthropic `cacheTtl` among `flow`'s `agent` steps (`"1h"` if
+ *  any agent step requests `"1h"`, else `"5m"` when it has at least one agent
+ *  step; `undefined` when it has none). */
+export function flowCacheTtl(
+  flow: { steps?: ReadonlyArray<{ type: string; config?: Record<string, unknown> }> } | null | undefined,
+): PromptCacheTtl | undefined {
+  const agents = flow?.steps?.filter((s) => s.type === "agent") ?? [];
+  if (!agents.length) return undefined;
+  return agents.some((s) => s.config?.["cacheTtl"] === "1h") ? "1h" : "5m";
+}
+
+/** How long a turn of `flow` running on `model` (canonical `"provider/modelId"`
+ *  or `{ provider, modelId }`) keeps a guaranteed prompt cache warm, in ms:
+ *  model- and provider-aware via `promptCachePolicy`. Returns `undefined` for
+ *  best-effort/no-cache providers, ACP agents, unknown models, or flows with
+ *  no agent step. */
+export function flowCacheTtlMs(
+  flow: { steps?: ReadonlyArray<{ type: string; config?: Record<string, unknown> }> } | null | undefined,
+  model?: string | { provider: string; modelId: string },
+): number | undefined {
+  const requested = flowCacheTtl(flow);
+  if (!requested || !model) return undefined;
+  const target = typeof model === "string" ? splitCanonicalModel(model) : model;
+  if (!target) return undefined;
+  return promptCachePolicy(target.provider, target.modelId, requested).ttlMs;
 }
 
 /** What only strut's own loop reads: a turn on an ACP agent ignores it. */
-const LOOP_ONLY = ["maxSteps", "cacheTtl", "toolFilter", "reasoning", "retain", "stream", "bashTimeoutMs", "provider", "finalAnswer", "returnMessages"];
+const LOOP_ONLY = ["maxSteps", "cacheTtl", "toolFilter", "reasoning", "retain", "carry", "stream", "bashTimeoutMs", "provider", "finalAnswer", "returnMessages"];
 /** What strut does not hand an agent it doesn't run: a secret, which it
  *  could not mask out of the agent's own shell before the agent's model
  *  reads it (plans/agent-containers.md open question 19), and the SSH agent. */
@@ -1268,6 +1309,7 @@ async function acpAgentTurn(cfg: Record<string, any>, cwd: string, ctx: StepCont
           ...(cfg.attachments === true && ctx.attachments?.length ? { attachments: ctx.attachments } : {}),
           ...(ctx.wake ? { wake: true as const } : {}),
           ...(turnTags(cfg.tags) ? { tags: turnTags(cfg.tags) } : {}),
+          exchange: exchangeOf(cfg.message ?? cfg.prompt, out.object ?? out.text),
           provider: "acp",
           model: cfg.agent,
           routed: false,
@@ -1314,6 +1356,12 @@ const agentStep = defineStep({
       .optional()
       .describe(
         "What a compaction's summary must keep, word for word, in place of the default (the working directory, the files by path, the commands run, what was verified). Name the caller's own references — e.g. \"the chats read, by chat id; message uuids and links, verbatim\".",
+      ),
+    carry: z
+      .array(z.object({ text: z.string(), rest: z.string().optional(), tags: z.record(z.string(), z.string()).optional() }).nullish())
+      .optional()
+      .describe(
+        "What a compaction must not drop, as it is: text an earlier step put at the head of the prompt, or left out because the thread had it (`context/memory`'s and `context/recent`'s `carry`). After any compaction, at the open of the turn or in the middle of it, the next request holds each, after the summary; `rest` is what of it this turn's prompt does not already have, which is all that follows a summary at the open. `tags` are then kept on the turn's line as `carried`, which those steps read back. An empty one is nothing.",
       ),
     tags: z
       .record(z.string(), z.string())
@@ -1390,7 +1438,7 @@ const agentStep = defineStep({
     provider: z
       .string()
       .optional()
-      .describe("anthropic | openai | google | openrouter | xai | maple | numes | tokenfactory — usually omitted (inferred from `model`)"),
+      .describe("anthropic | openai | google | openrouter | xai | maple | numes | tokenfactory | tinker — usually omitted (inferred from `model`)"),
     maxSteps: z.number().int().positive().default(200).describe("cap on tool-loop turns before the agent must answer"),
     bashTimeoutMs: z
       .number()
@@ -1416,7 +1464,7 @@ const agentStep = defineStep({
       .boolean()
       .default(false)
       .describe(
-        "emit the reply as it is written: `reply.delta` run events { path, call, text, reset? } (batched ~50 ms, kept in the run log, never sent by the events sink). Schema mode streams the `text` field of the structured answer (put it first in the schema); with no schema and no finalAnswer, the assistant text. Off: a log holds no deltas.",
+        "emit the reply as it is written: `reply.delta` run events { path, call, text, reset? } (batched ~50 ms, kept in the run log, never sent by the events sink). Schema mode streams the `text` field of the structured answer (put it first in the schema); with no schema and no finalAnswer, the assistant text. Off: one `reply.delta` with empty `text` as each answer's text begins (the step's own, not a sub-agent's), so a page can say the reply is being written.",
       ),
     returnMessages: z
       .boolean()
@@ -1428,7 +1476,7 @@ const agentStep = defineStep({
       .string()
       .optional()
       .describe(
-        "Hand THIS TURN to a coding agent over ACP (Agent Client Protocol) instead of strut's own, as acp/prompt's `agent`: a preset (claude, codex, goose, gemini, opencode) or the command line of any ACP agent. It brings its own login, model and tools, and gets the prompt, the files on it (attachments: a link to each, and an image shown when the agent takes images), agentTools, approve, schema (as final_answer: `object` is its last call's input), session, cwd and model (when it offers that one); `system` is its system prompt when it takes one (Claude's), else it opens a thread's first message. What only strut's own loop reads (maxSteps, cacheTtl, toolFilter, …) is ignored, and secretsEnv and sshKeys are not passed: the run's events say which. Output: acp/prompt's, with `result` and `session: { id }` as here. Unset or empty: strut's own agent.",
+        "Hand THIS TURN to a coding agent over ACP (Agent Client Protocol) instead of strut's own, as acp/prompt's `agent`: a preset (claude, codex, goose, gemini, antigravity, opencode) or the command line of any ACP agent. It brings its own login, model and tools, and gets the prompt, the files on it (attachments: a link to each, and an image shown when the agent takes images), agentTools, approve, schema (as final_answer: `object` is its last call's input), session, cwd and model (when it offers that one); `system` is its system prompt when it takes one (Claude's), else it opens a thread's first message. What only strut's own loop reads (maxSteps, cacheTtl, toolFilter, …) is ignored, and secretsEnv and sshKeys are not passed: the run's events say which. Output: acp/prompt's, with `result` and `session: { id }` as here. Unset or empty: strut's own agent.",
       ),
     mode: z
       .enum(["plan", "edit", "auto"])
@@ -1753,7 +1801,7 @@ const agentStep = defineStep({
     // run outside the runner (no ctx). Must come AFTER final_answer is added so
     // it's uniformly considered (and skipped). One counter for the step: the
     // web tools below and a compaction's event share it, so `NNN` stays in order.
-    const calls = { n: 0 };
+    const calls: ToolCalls = { n: 0 };
     wrapToolsWithEmit(tools, ctx, calls);
 
     /** The terminal condition: the newest step EXECUTED final_answer and
@@ -1800,6 +1848,8 @@ const agentStep = defineStep({
     const earlierFiles = session ? threadAttachments(session.turns) : [];
     if (toolCtx && earlierFiles.length) toolCtx.attachments = [...(toolCtx.attachments ?? []), ...earlierFiles];
     if (toolCtx && session) toolCtx.agentTurn = { session: session.id, turn: session.turns.length };
+    // A job this turn starts runs on the model the turn runs on (job/start).
+    if (toolCtx) toolCtx.turnModel = resolved.name;
     const system = session?.system ?? cfg.system;
     // What the requests send: the same text, with its own cache breakpoint.
     const instructions = cachedSystem(system, providerOptions) as any;
@@ -1837,11 +1887,13 @@ const agentStep = defineStep({
               ...(ctx?.job ? { job: ctx.job } : {}),
               ...(ctx?.wake ? { wake: true as const } : {}),
               ...(turnTags(cfg.tags) ? { tags: turnTags(cfg.tags) } : {}),
+              exchange: exchangeOf(cfg.message ?? cfg.prompt, cfg.reply),
               provider: resolved.provider,
               model: resolved.name,
               routed: resolved.routed,
               usage,
               cost: 0,
+              scripted: true as const,
             },
           });
           out = { ...out, session: { id: session.id, turn: line.turn, offset: line.offset } };
@@ -1958,10 +2010,15 @@ const agentStep = defineStep({
       let inLog = 0;
       // The context after the latest model call: what it read plus what it wrote.
       let contextUsed = 0;
+      // When the turn's latest completed model call started (ISO): Anthropic
+      // measures prompt-cache TTL from request start, not turn end.
+      let pendingCallAt: string | undefined;
+      let lastModelCallAt: string | undefined;
       // Shared by the main loop and the premature-stop nudge continuation.
       // Banks the step in the turn's records too: the SDK awaits this before its
       // next model call, so a step is on record before the next one starts.
       const onStepEnd = (sf: any): Promise<void> => {
+        if (pendingCallAt) lastModelCallAt = pendingCallAt;
         bankedSteps.push(sf);
         // Per-step in v7 (v6 made these cumulative, so banking them duplicated history).
         bankedMessages.push(...((sf.response?.messages ?? []) as any[]));
@@ -2006,6 +2063,7 @@ const agentStep = defineStep({
       // runner's unit-scoped view, so a parked agent counts as quiesced.
       const prepareStep = async ({ steps: soFar }: { steps: any[] }) => {
         await ctx?.control?.checkpoint();
+        pendingCallAt = new Date().toISOString();
         // The no-op loop guard (NOOP_LOOP_STREAK): the model is marking time.
         if (identicalTailCalls(soFar) >= NOOP_LOOP_STREAK) {
           const call = soFar.at(-1)?.content?.find((c: any) => c.type === "tool-call");
@@ -2078,6 +2136,7 @@ const agentStep = defineStep({
       let prior = session ? (session.messages as any[]).slice(session.replayFrom) : [];
       const lead: any[] = [];
       let compactedAt: number | undefined;
+      const carry = carriedTexts(cfg.carry);
       const conversation = (): any[] =>
         compactedAt === undefined ? [...prior, ...lead, task, ...bankedMessages] : bankedMessages.slice(compactedAt);
       /** Where the thread's next turn starts replaying, when this turn moved it. */
@@ -2087,12 +2146,24 @@ const agentStep = defineStep({
         if (compactedAt !== undefined) return offset + lead.length + 1 + compactedAt;
         return lead.length ? offset : undefined;
       };
+      /** The tags of what this turn's last compaction left in the thread's
+       *  replay: `carry` as the compaction message has it, or, after one at
+       *  open, the prompt that follows. Read off the messages, so a turn a
+       *  restart cut off says what it really sent. */
+      const carried = (): Record<string, string> | undefined => {
+        const at = compactedAt !== undefined ? [bankedMessages[compactedAt]?.content] : lead.length ? [lead[lead.length - 1].content, basePrompt] : [];
+        const held = at.filter((t): t is string => typeof t === "string");
+        const has = (text: string) => held.some((t) => t.includes(text));
+        return turnTags(Object.assign({}, ...carry.filter((c) => has(c.text) || (compactedAt === undefined && c.rest && has(c.rest))).map((c) => c.tags)));
+      };
       let compactions = 0;
 
       /** Fold the conversation into the model's own summary and put the
        *  boundary in: at open the thread is summarized and the summary leads
        *  this turn; between steps the whole request so far is, and the request
-       *  begins at the summary from then on. The summarizer runs under the
+       *  begins at the summary from then on. What the caller carries over
+       *  (`carry`) follows the summary: its only copy goes with the messages
+       *  before it, unless the prompt still to come has it (`rest`: what of it that prompt has not). The summarizer runs under the
        *  loop's own system, tools and provider options — the prefix the
        *  thinking blocks are bound to, and the cache's. A summarizer that
        *  fails is a warning: the loop goes on uncompacted and tries again at
@@ -2104,6 +2175,7 @@ const agentStep = defineStep({
         const startedAt = Date.now();
         if (path) await emit!({ type: "step.start", path, stepType: "compaction", input: { at: where, messages: before.length, tokens } });
         try {
+          const callAt = new Date().toISOString();
           const got = await summarize({
             streamText,
             model,
@@ -2114,12 +2186,14 @@ const agentStep = defineStep({
             retain: cfg.retain ?? AGENT_RETAIN,
             ...(abortSignal ? { abortSignal } : {}),
           });
+          lastModelCallAt = callAt;
           bankedUsage = addUsage(bankedUsage, got.usage);
           bankedCost += costOf(got.usage);
           notifyUsage();
           if (got.summary === undefined) throw new Error(`the summary ended with finishReason "${got.finishReason}"`);
           const text = compactionMessage(got.summary, { messages: before.length, tokens });
-          const message = { role: "user" as const, content: preamble ? `${text}\n\n${preamble}` : text };
+          const kept = where === "step" ? carry.map((c) => c.text) : carry.filter((c) => !basePrompt.includes(c.text)).flatMap((c) => c.rest ?? c.text).filter(Boolean);
+          const message = { role: "user" as const, content: [text, ...kept, ...(preamble ? [preamble] : [])].join("\n\n") };
           if (where === "open") {
             lead.push(message);
             prior = [];
@@ -2214,13 +2288,16 @@ const agentStep = defineStep({
       // reject, so an unguarded read throws away every tool call the session
       // already made. Resume instead — replay the banked conversation and let the
       // model carry on. Only connection faults qualify; see isTransientStreamError.
+      // Off, the reply's start alone (`startsOnly`), on the turn's own step:
+      // a sub-agent's reply is its parent's tool call.
       const replyTap =
-        cfg.stream && ctx?.path
+        ctx?.path && typeof ctx.emit === "function" && (cfg.stream || !ctx.agentTool)
           ? createReplyTap({
               emit: ctx.emit as unknown as (e: Record<string, unknown>) => Promise<void>,
               path: ctx.path,
               mode: useSchema ? "schema" : cfg.finalAnswer ? "none" : "text",
               parsePartialJson: parsePartialJson as any,
+              ...(cfg.stream ? {} : { startsOnly: true }),
             })
           : undefined;
       let streamErrorContinuations = 0;
@@ -2347,13 +2424,16 @@ const agentStep = defineStep({
               ...(files.length ? { attachments: listed ? listed.files : ctx!.attachments } : {}),
               ...(ctx?.wake ? { wake: true as const } : {}),
               ...(turnTags(cfg.tags) ? { tags: turnTags(cfg.tags) } : {}),
+              exchange: exchangeOf(cfg.message ?? cfg.prompt, out["object"] ?? out["result"]),
               provider: resolved.provider,
               model: resolved.name,
               routed: resolved.routed,
               usage: out["usage"],
               cost: out["cost"] as number,
               ...(contextUsed ? { context: { used: contextUsed, limit: resolved.contextLimit } } : {}),
+              ...(lastModelCallAt ? { cacheAt: lastModelCallAt } : {}),
               ...(from !== undefined ? { replayFrom: from } : {}),
+              ...(carried() ? { carried: carried() } : {}),
             },
           });
           // `keptSystem`: the thread ran on its first turn's prompt and this
@@ -2403,6 +2483,7 @@ const agentStep = defineStep({
         // Streamed for the same severed-connection reason as the main loop —
         // this single turn emits the ENTIRE final answer.
         const forcedPrompt = { role: "user" as const, content: prompt };
+        const callAt = new Date().toISOString();
         const forced = streamText({
           model,
           // The loop's own system prompt, as the loop sends it.
@@ -2420,6 +2501,7 @@ const agentStep = defineStep({
         // final_answer call: the tap reads that JSON for `text`.
         if (useSchema) replyTap?.object();
         await drain(forced);
+        lastModelCallAt = callAt;
         const forcedSteps = await forced.steps;
         const fu = usageFromSteps(forcedSteps);
         usage = addUsage(usage, fu);
@@ -2681,6 +2763,10 @@ const agentStep = defineStep({
       }
       throw e;
     } finally {
+      // A cancel ends the stream before a running tool does: wait for it, so
+      // its report (a killed command's "Command cancelled") is on the record
+      // before the step's end, and its MCP server is not closed under it.
+      await settleTools(calls);
       unwatchCancel?.();
       session?.release();
       await closeMcp?.();

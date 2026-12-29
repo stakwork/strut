@@ -10,6 +10,7 @@ import type {
   StepRegistry,
   RunEndInfo,
   RunEvent,
+  PublicVia,
   RunOrigin,
   RunResult,
   RunSummary,
@@ -18,7 +19,7 @@ import type {
 export type { RunEndInfo } from "./core.js";
 import type { AuthoringCapability } from "./authoring.js";
 import { assertWorkflowEnabled } from "./workspace.js";
-import { accessedNodesOf, messagesOf, takeUsage, TRIAL_HELD, type AccessedNode, type ModelUsage, type OnWriteMark, type PreparedJob, type RunTrial, type StartedBy, type WakeMark } from "./core.js";
+import { accessedNodesOf, knowsActor, messagesOf, takeUsage, TRIAL_HELD, type AccessedNode, type ModelUsage, type OnWriteMark, type PreparedJob, type RunTrial, type StartedBy, type WakeMark } from "./core.js";
 import { resolveConfig } from "./expr.js";
 import { baseType, parseStepRef } from "./step-ref.js";
 import { resolveStep } from "./steps/registry.js";
@@ -29,15 +30,22 @@ import { addUsage, emptyUsage } from "./pricing.js";
 import { executedWorkflowHash } from "./journal.js";
 import { RunController, isCancelledError } from "./run-control.js";
 import { budgetSpentMessage, type JobsCapability } from "./jobs.js";
+import { conceptFilesAsOf, conversationsAsOf, doorsAsOf, jobsAsOf, pastTestRefusal } from "./job-case.js";
+import type { ConceptFiles } from "./concept-seed.js";
+import type { PeersCapability } from "./peers.js";
+import type { RunsCapability } from "./runs.js";
+import { graphCutOf, refuseInReplay } from "./graph/cut.js";
 import { mcpOrigins } from "./mcp-servers.js";
 import { resolveSettings } from "./extensions.js";
 import { reachPolicyOf, withinReach } from "./reach.js";
 import { appSessionId, hostSessionId, peerSessionId, publicSessionId, type SessionsCapability } from "./session-store.js";
 import { bindGraph } from "./graph-writes.js";
 import { bindNodeFiles } from "./node-files.js";
-import { bindBranch, branchOfServices, type BranchesCapability } from "./branches.js";
-import { withEval } from "./graph/scope.js";
+import { bindBranch, branchOfServices, overridesOn, type BranchesCapability } from "./branches.js";
+import { withCut, withEval } from "./graph/scope.js";
 import type { GraphBackend } from "./graph/backend.js";
+import type { ConversationsCapability } from "./conversations.js";
+import type { KnowledgeCapability } from "./knowledge.js";
 import { outputTooBig } from "./output-cap.js";
 import { guardEscapes } from "./escaped-errors.js";
 import { shellCapability } from "./capabilities.js";
@@ -127,6 +135,9 @@ export interface RunOptions<TServices = unknown> {
    *  §5.1). Its sessions open under `host/<host>/` (`bindHost`). Recorded on
    *  `run.start`. */
   host?: string;
+  /** Launched by a WORKFLOW key (src/workflow-keys.ts): the key's id.
+   *  Recorded on `run.start`, what lets that key read the run back. */
+  workflowKey?: string;
   /** The automation firing this run — recorded on `run.start` and on the
    *  summary (see `RunSummary.automation`), handed to every step as
    *  `ctx.automation`. The scheduler's launch is the one site that sets it. */
@@ -183,6 +194,13 @@ export interface RunOptions<TServices = unknown> {
    *  beside `branch`, recorded on `run.start` and the summary, handed to
    *  every step as `ctx.trial`, read back by a resume. */
   trial?: RunTrial;
+  /** Started from a test: `ctx.test`, where the run's own origin does not
+   *  say it (`exec`). Nothing records it. */
+  test?: true;
+  /** Started by a run whose actor this strut does not know: `ctx.unknownActor`,
+   *  where the run's own origin does not say it. Recorded on `run.start`,
+   *  read back by a resume. */
+  unknownActor?: true;
   /** A job run: the TURN that started it (`RunEvent.startedBy`) — recorded
    *  on `run.start` and on the job's record; the job launcher is the one
    *  site that sets it. */
@@ -259,6 +277,8 @@ export interface RunOptions<TServices = unknown> {
   /** A public run a visitor's app page launched: the visit's hash
    *  (plans/paid-runs.md §10), on `run.start` and the summary. */
   visitor?: string;
+  /** How a public run came in (`PublicVia`), on both too. */
+  via?: PublicVia;
   /** Why this run may not PARK (src/park.ts): `ctx.park` fails the step
    *  with it instead. A single-step run passes one (`runSingleStep`): it
    *  has nothing to resume. */
@@ -414,12 +434,16 @@ function bindPublic<TServices>(services: TServices, origin: RunOrigin | undefine
 /** What a run started from inside this one carries of it: the launch fields
  *  this run's views of the bag are made of (`bindPublic`, `bindHost`,
  *  `bindPeer`, `bindApp`), its app (`ctx.app`, its reader of the graph) and
- *  its cost cap. Not where it starts programs: in container mode the child
+ *  its cost cap, and that it is a test's or an unknown person's. Not where it starts programs: in container mode the child
  *  gets a sandbox of its own from the bag's rule (`services.sandboxFor`), on
  *  the same job and person (plans/agent-containers.md §1, Decided 16 and
  *  20). A check's origin (`verify`) or a schedule's bounds nothing, so
  *  neither is carried. */
-export type RunCaller = Pick<RunOptions, "origin" | "peerPerson" | "host" | "continues" | "credit" | "maxCostUsd" | "app">;
+export type RunCaller = Pick<RunOptions, "origin" | "peerPerson" | "host" | "continues" | "credit" | "maxCostUsd" | "app" | "test" | "unknownActor">;
+
+/** Is the run a test's (`StepContext.test`), and is its actor unknown here? */
+const testRun = (opts: RunOptions | undefined): boolean => !!opts && (opts.test === true || !!opts.trial || opts.origin === "verify");
+const unknownActor = (opts: RunOptions | undefined): boolean => !!opts && !knowsActor(opts);
 
 const CARRIED_ORIGINS: ReadonlySet<RunOrigin> = new Set<RunOrigin>(["peer", "host", "public", "app"]);
 
@@ -433,6 +457,8 @@ function callerOf(opts: RunOptions | undefined): RunCaller {
     ...(opts?.continues ? { continues: opts.continues } : {}),
     ...(opts?.maxCostUsd !== undefined ? { maxCostUsd: opts.maxCostUsd } : {}),
     ...(opts?.app ? { app: opts.app } : {}),
+    ...(testRun(opts) ? { test: true as const } : {}),
+    ...(unknownActor(opts) ? { unknownActor: true as const } : {}),
   };
 }
 
@@ -508,6 +534,9 @@ interface Exec {
   branch?: string;
   /** The run is a trial (`StepContext.trial`). */
   trial?: RunTrial;
+  /** `StepContext.test`, `StepContext.unknownActor`. */
+  test?: true;
+  unknownActor?: true;
   app?: AppRef;
   /** Started from inside another run (`RunOptions.nested`). */
   nested?: true;
@@ -565,14 +594,43 @@ function parkRefusalFor(services: unknown, opts: Pick<RunOptions, "noPark" | "or
  *  with raw queries off (graph/scope.ts `withEval`). The consumer's bag is
  *  never mutated. What else a trial holds (a job, a proposal, a run on
  *  another strut) its steps hold themselves, from `ctx.trial`. */
-function bindTrial<TServices>(services: TServices, trial: RunTrial | undefined, job?: string): TServices {
+function bindTrial<TServices>(services: TServices, trial: RunTrial | undefined, job: string | undefined, store: RunStore): TServices {
   if (services == null || typeof services !== "object") return services;
-  const bag = services as { automations?: { api?: Record<string, unknown> }; graph?: GraphBackend; trials?: { isEvalJob?(job: string): boolean } };
+  const bag = services as { automations?: { api?: Record<string, unknown> }; graph?: GraphBackend; trials?: { isEvalJob?(job: string): boolean }; jobs?: JobsCapability; conversations?: ConversationsCapability; knowledge?: KnowledgeCapability; graphChanges?: object; history?: object; conceptFiles?: ConceptFiles; runs?: RunsCapability; peers?: PeersCapability };
   const trials = bag.trials;
   const evalRun = trial ? () => true : job && typeof trials?.isEvalJob === "function" ? () => trials.isEvalJob!(job) : undefined;
   if (!trial && !evalRun) return services;
   const out: Record<string, unknown> = { ...(services as object) };
   if (evalRun && bag.graph) out["graph"] = withEval(bag.graph, evalRun);
+  // A past job's case sees the server as it was at the cut: the graph and
+  // the Knowledge door (src/graph/cut.ts), the pages strut ships, the jobs,
+  // with this run's own, the runs, with its sample's (src/runs.ts `runSeen`),
+  // and the conversations (src/job-case.ts). What reads the graph's past or
+  // its writes beside those, or another strut, is off.
+  const cut = graphCutOf(trial);
+  if (trial?.cut && cut) {
+    if (bag.graph) out["graph"] = withCut(out["graph"] as GraphBackend, cut);
+    if (bag.knowledge) out["knowledge"] = bag.knowledge.asOf?.(cut);
+    if (bag.graph && bag.conceptFiles) out["conceptFiles"] = conceptFilesAsOf(bag.conceptFiles, bag.graph, cut);
+    if (bag.jobs) out["jobs"] = jobsAsOf(bag.jobs, trial.cut, job);
+    // Its own sample's runs are told by the case and the job.
+    const asks = { trial, ...(job ? { trialJob: job } : {}) };
+    // Nor does it write to the server or publish on it (`withCut` holds the graph's own writes).
+    Object.assign(out, doorsAsOf(services, asks, store));
+    // Each of its methods is asked `(what, by)`.
+    if (bag.runs) {
+      out["runs"] = Object.fromEntries(
+        Object.entries(bag.runs as unknown as Record<string, (q: unknown, by?: object) => unknown>).map(([k, f]) => [k, typeof f === "function" ? (q: unknown, by?: object) => f(q, { ...by, ...asks }) : f]),
+      );
+    }
+    if (bag.conversations) out["conversations"] = conversationsAsOf(bag.conversations, trial.cut);
+    const off = (what: string, instead = "read the graph with graph/graph-search, graph/graph-get, graph/graph-neighbors or graph/find") => async () => {
+      throw new Error(pastTestRefusal(what, instead));
+    };
+    if (bag.peers) out["peers"] = { ...bag.peers, fetch: off("reading another strut (`peer`)", "read this one, without `peer`") };
+    if (bag.graphChanges) out["graphChanges"] = { ...bag.graphChanges, read: off("graph/changes") };
+    if (bag.history) out["history"] = { ...bag.history, settle: off("history/read"), sync: off("history/read"), git: off("history/read") };
+  }
   const automations = bag.automations;
   if (trial && automations?.api) {
     const refuse = async () => {
@@ -650,6 +708,7 @@ export function summaryFromLog(
     ...(start?.origin ? { origin: start.origin } : {}),
     ...(start?.app ? { app: start.app } : {}),
     ...(start?.visitor ? { visitor: start.visitor } : {}),
+    ...(start?.via ? { via: start.via } : {}),
     ...(workflowHash ? { workflowHash } : {}),
     stepCounts: countSteps(events),
     ...(totals.modelCalls || totals.cost ? { totals } : {}),
@@ -715,6 +774,7 @@ async function executeRun<TServices = unknown>(
     ...(opts?.origin ? { origin: opts.origin } : {}),
     ...(opts?.app ? { app: opts.app } : {}),
     ...(opts?.origin === "public" && opts.visitor ? { visitor: opts.visitor } : {}),
+    ...(opts?.origin === "public" && opts.via ? { via: opts.via } : {}),
     ...(opts?.workflowHash ? { workflowHash: opts.workflowHash } : {}),
   };
   // Default services to an empty object so steps can destructure freely.
@@ -762,11 +822,12 @@ async function executeRun<TServices = unknown>(
         opts?.continues,
       ),
       branch,
-    ), opts?.trial, opts?.job), runId),
+    ), opts?.trial, opts?.job, store), runId, opts?.trial?.cut ? refuseInReplay : undefined),
     {
       runId,
       ...(opts?.job ? { job: opts.job } : {}),
       ...((opts?.actor ?? opts?.principal) ? { actor: (opts?.actor ?? opts?.principal)! } : {}),
+      ...(unknownActor(opts) ? { unknownActor: true as const } : {}),
       ...(opts?.onWrite ? { onWrite: opts.onWrite } : {}),
       // A trial's writes are a try, not a change to the box: no `on:` fires.
       ...(opts?.trial ? { trial: true } : {}),
@@ -805,8 +866,11 @@ async function executeRun<TServices = unknown>(
     await onEvent?.(full);
   };
 
-  // Validate input, and the branch the run is on.
+  // Validate input, and the branch the run is on. A branch's params go
+  // under the run's own overrides (src/branches.ts `overridesOn`), recorded
+  // on `run.start` so a resume runs with the same.
   let parsedInput: unknown;
+  let paramOverrides = opts?.paramOverrides;
   try {
     if (opts?.branch && onBag && opts.branch !== onBag) {
       throw new Error(`branch_fixed: this run is started from one on Concept branch "${onBag}", and stays on it — it cannot run on "${opts.branch}"`);
@@ -814,7 +878,9 @@ async function executeRun<TServices = unknown>(
     if (branch) {
       const branches = (opts?.services as { branches?: BranchesCapability } | undefined)?.branches;
       if (!branches) throw new Error(`no_branch: this strut server keeps no Concept branches (they need a graph) — the run cannot be on "${branch}"`);
-      if (!(await branches.get(branch))) throw new Error(`no_branch: there is no Concept branch "${branch}" here (it was dropped, or never made) — GET /branches lists them`);
+      const on = await branches.get(branch);
+      if (!on) throw new Error(`no_branch: there is no Concept branch "${branch}" here (it was dropped, or never made) — GET /branches lists them`);
+      paramOverrides = overridesOn(on.params, paramOverrides);
     }
     // A job whose budget is spent starts nothing more (stadeum
     // plans/experiments.md, "A budget on a job"): a new run under it is
@@ -884,12 +950,14 @@ async function executeRun<TServices = unknown>(
       ...(opts?.origin ? { origin: opts.origin } : {}),
       ...(opts?.origin === "peer" && opts.peerPerson ? { peerPerson: true as const } : {}),
       ...(opts?.origin === "host" && opts.host ? { host: opts.host } : {}),
+      ...(opts?.workflowKey ? { workflowKey: opts.workflowKey } : {}),
       ...(opts?.continues ? { continues: opts.continues } : {}),
       ...(opts?.automation ? { automation: opts.automation } : {}),
       ...(opts?.onWrite ? { onWrite: opts.onWrite } : {}),
       ...(opts?.verify ? { verify: opts.verify } : {}),
       ...(opts?.actor ? { actor: opts.actor } : {}),
       ...(opts?.principal ? { principal: opts.principal } : {}),
+      ...(opts?.unknownActor && knowsActor({ ...opts, unknownActor: false }) ? { unknownActor: true as const } : {}),
       ...(opts?.job ? { job: opts.job } : {}),
       ...(branch ? { branch } : {}),
       ...(opts?.trial ? { trial: opts.trial } : {}),
@@ -900,6 +968,7 @@ async function executeRun<TServices = unknown>(
       ...(opts?.maxCostUsd !== undefined ? { maxCostUsd: opts.maxCostUsd } : {}),
       ...(opts?.credit ? { credit: opts.credit } : {}),
       ...(opts?.origin === "public" && opts.visitor ? { visitor: opts.visitor } : {}),
+      ...(opts?.origin === "public" && opts.via ? { via: opts.via } : {}),
       // Tree linkage on disk: a nested run names its parent so boot-time
       // auto-resume can tell roots from children (§5.3).
       ...(opts?.controller?.parent ? { parentRunId: opts.controller.parent.runId } : {}),
@@ -911,7 +980,7 @@ async function executeRun<TServices = unknown>(
       ...(opts?.prepared ? { prepared: opts.prepared } : {}),
       // Recorded so a durable resume re-executes with the same knob values.
       ...(opts?.params ? { params: opts.params } : {}),
-      ...(opts?.paramOverrides ? { paramOverrides: opts.paramOverrides } : {}),
+      ...(paramOverrides ? { paramOverrides } : {}),
     });
     // The job's own record of the run (plans/job-index.md §1) — every
     // launch site passes through here, children included. Bookkeeping: a
@@ -945,7 +1014,7 @@ async function executeRun<TServices = unknown>(
     emit,
     workspace: opts?.workspace,
     services,
-    paramOverrides: opts?.paramOverrides,
+    paramOverrides,
     settings: opts?.settings,
     controller: opts?.controller,
     journal: opts?.journal,
@@ -965,6 +1034,8 @@ async function executeRun<TServices = unknown>(
     ...(budgetJob ? { budgetJob } : {}),
     ...(branch ? { branch } : {}),
     ...(opts?.trial ? { trial: opts.trial } : {}),
+    ...(testRun(opts) ? { test: true } : {}),
+    ...(unknownActor(opts) ? { unknownActor: true } : {}),
     app: opts?.app,
     ...(opts?.nested ? { nested: true } : {}),
     ...(opts?.hostCall ? { hostCall: opts.hostCall } : {}),
@@ -1172,9 +1243,10 @@ async function executeFlow(
   // subflow inherits its caller's, which win over the child's own per key, as
   // a subflow step's `params` win over the child's defaults.
   const settings = inheritedSettings ? { ...(workflow.settings ?? {}), ...inheritedSettings } : workflow.settings;
-  // `$prepared` = a prepared turn's job (`RunOptions.prepared`), a key on
-  // every run like `$job`, undefined but on that one.
-  const scope: Record<string, unknown> = { input, params, $runId: exec.runId, $job: exec.job, $settings: settings, $prepared: exec.prepared };
+  // `$prepared` = a prepared turn's job (`RunOptions.prepared`), and `$wake` =
+  // a wake turn's mark (`RunOptions.wake`), keys on every run like `$job`,
+  // undefined but on those turns.
+  const scope: Record<string, unknown> = { input, params, $runId: exec.runId, $job: exec.job, $settings: settings, $prepared: exec.prepared, $wake: exec.wake };
   const steps = workflow.steps;
 
   if (steps.length === 0) return undefined;
@@ -1592,6 +1664,8 @@ function stepContext(step: Step, validConfig: unknown, scope: Record<string, unk
     ...(exec.budgetJob ? { budgetJob: exec.budgetJob } : {}),
     ...(exec.branch ? { branch: exec.branch } : {}),
     ...(exec.trial ? { trial: exec.trial } : {}),
+    ...(exec.test ? { test: true } : {}),
+    ...(exec.unknownActor ? { unknownActor: true } : {}),
     ...(exec.app ? { app: exec.app } : {}),
     ...(exec.nested ? { nested: true } : {}),
     ...(exec.hostCall ? { host: exec.hostCall } : {}),

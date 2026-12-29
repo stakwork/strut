@@ -26,14 +26,51 @@ export interface ConversationListItem {
   /** A host's conversation (a Sphinx tribe's, `host/sphinx/…`): the host's
    *  name. Read-only here: continued where the host is, or forked. */
   host?: string;
+  /** Another app's own chat with the viewer (./components/JamieEmbed): the
+   *  app's name. Continued there alone, or forked, as a host's is. */
+  app?: string;
   /** Its effort (`params.reasoning`), chosen by its first message: absent
    *  on one from before efforts, which runs at medium. */
   reasoning?: string;
   /** Its coding agent (`input.agent`), chosen by its first message: every
    *  turn of it runs on that one. Absent: strut's own agent. */
   agent?: string;
-  /** When its prompt cache runs out: its effort may be chosen again from then. */
+  /** Canonical `<provider>/<modelId>` that owns the active prompt cache. */
+  cacheModel?: string;
+  /** Prompt-cache mode for the active cache (`"timed"` when a guaranteed TTL
+   *  applies, `"implicit"` for automatic best-effort caching; omitted when none). */
+  cacheMode?: "timed" | "implicit";
+  /** When its guaranteed prompt cache runs out: omitted when no guaranteed TTL applies. */
   cacheExpiresAt?: string;
+  /** Latest waiting question from the conversation or one of its jobs. */
+  asking?: ConversationAsk;
+  /** Latest ready deliverable from the conversation or one of its jobs. */
+  deliverable?: ConversationDeliverable;
+}
+
+/** A question a conversation (or one of its jobs) is waiting on the person to answer. */
+export interface ConversationAsk {
+  text: string;
+  at: string;
+  job?: string;
+  jobTitle?: string;
+  secret?: string;
+}
+
+/** A ready deliverable a conversation (or one of its jobs) produced. */
+export interface ConversationDeliverable {
+  id: string;
+  kind: string;
+  title: string;
+  label?: string;
+  summary?: string;
+  url?: string;
+  app?: { name: string; version?: string; input?: Record<string, string> };
+  peer?: string;
+  via?: string;
+  job?: string;
+  path?: string;
+  at: string;
 }
 
 /** An account on another medium linked to the viewer (`account/links`). */
@@ -73,6 +110,10 @@ export interface ConversationJob {
   running?: true;
   /** The pull requests it delivered, newest first. */
   prs?: ConversationPr[];
+  /** A question the job's newest settled turn stopped on. */
+  asking?: ConversationAsk;
+  /** The newest ready deliverable the job's settled turns produced. */
+  deliverable?: ConversationDeliverable;
 }
 
 /** A pull request a job delivered, as it reported it. */
@@ -121,7 +162,7 @@ export interface WakeMark extends WakeOn {
 export interface CardField {
   label: string;
   value: string;
-  kind?: "text" | "code" | "markdown" | "ref";
+  kind?: "text" | "code" | "markdown" | "ref" | "diff";
   /** An error, or something deleted or overwritten: shown in place, never
    *  folded under Details. */
   danger?: boolean;
@@ -163,6 +204,16 @@ export interface ProposalBrief {
   decidedAt?: string;
   /** A newer card replaced it while it waited (strut closed it): left out of the thread. */
   replacedBy?: string;
+  /** The conversation thread this proposal belongs to, when any. */
+  session?: string;
+  /** The job whose run made this proposal, when any. */
+  job?: string;
+}
+
+/** `proposal/list`. */
+export interface ProposalList {
+  proposals: ProposalBrief[];
+  more?: true;
 }
 
 /** `proposal/get`: the whole record. */
@@ -197,6 +248,9 @@ export interface ArtifactRef {
   app?: { name: string; version?: string; hash?: string; input?: Record<string, string> };
   /** A node a package keeps, `<Type>/<name>`: its claims (`kind: "claims"`). */
   node?: string;
+  /** A test of a change to a page (`kind: "test"`): its id, and the page. */
+  test?: string;
+  concept?: string;
 }
 
 /** A job run a wake woke on, and what it delivered. */
@@ -205,6 +259,11 @@ export interface Delivery {
   runId: string;
   workflow: string;
   artifacts: ArtifactRef[];
+}
+
+export interface UnknownTerm {
+  word: string;
+  suggestion?: string;
 }
 
 export interface ConversationTurn {
@@ -233,6 +292,12 @@ export interface ConversationTurn {
   details?: TurnDetails;
   /** The Concepts its run read or was given, in the order it first did. */
   concepts?: RunConcept[];
+  /** Unfamiliar or out-of-context words flagged on a human turn for inline Lingo approval. */
+  unknownTerms?: UnknownTerm[];
+  /** While it runs: its newest tool call, or its reply as it begins, in a
+   *  person's words ("Searching the web", "Writing the reply") and when it
+   *  started (strut's src/turn-doing.ts). */
+  doing?: { text: string; at: string };
 }
 
 /** How a run touched a Concept, strongest first (strut's `ConceptUse`,
@@ -253,6 +318,10 @@ export interface RunConcept {
   /** The step of the run's plan under way when it first read it (strut's
    *  `RunConcept.step`): absent when read before any plan. */
   step?: string;
+  /** True when this Concept is sourced from git (strut's own or a package's). */
+  seeded?: boolean;
+  /** Repository the seeded Concept comes from (`host/owner/name`), when known. */
+  seededRepo?: string;
 }
 
 /** Token counts for a run (`src/pricing.ts` `TokenUsage`). */
@@ -391,8 +460,28 @@ export interface AgentModelList {
   models: Array<{ id: string; name: string }>;
 }
 
+/** Prompt cache behavior per provider and model (`src/aieo/cache.ts`). */
+export type PromptCacheMode = "timed" | "implicit" | "none";
+
+export interface PromptCachePolicy {
+  mode: PromptCacheMode;
+  ttlMs?: number;
+  effortInvalidates: boolean;
+}
+
+/** One entry from `llm/models`. */
+export interface ModelOption {
+  name: string;
+  provider: string;
+  modelId: string;
+  alias?: string;
+  default: boolean;
+  available: boolean;
+  cache?: PromptCachePolicy;
+}
+
 /** `llm/models`. */
 export interface ModelCatalog {
   default: string;
-  models: Array<{ name: string; provider: string; modelId: string; alias?: string; default: boolean; available: boolean }>;
+  models: ModelOption[];
 }

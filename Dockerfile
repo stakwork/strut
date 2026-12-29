@@ -58,6 +58,7 @@ RUN yarn --cwd kit build:vendor
 FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-bookworm-slim AS engine
 WORKDIR /usr/src/strut
 COPY package.json yarn.lock ./
+COPY third_party ./third_party
 RUN yarn install --frozen-lockfile --ignore-scripts && yarn cache clean
 COPY tsconfig.json ./
 COPY src ./src
@@ -126,10 +127,14 @@ RUN ffmpeg -version | head -1 && tesseract --version 2>&1 | head -1 && uv --vers
 # lbugjs.node from its per-platform package (core-linux-<arch>) into place, and
 # without it the memory/* steps fail to load. It is run on its own here, then
 # the addon is loaded so a missing binary fails the build, not a workflow.
+# third_party holds the one package that is a file here (@stakwork/baklava, a
+# dev dependency the server needs: its README there), loaded for the same reason.
 COPY package.json yarn.lock ./
+COPY third_party ./third_party
 RUN yarn install --frozen-lockfile --ignore-scripts && yarn cache clean \
     && node node_modules/@ladybugdb/core/install.js \
-    && node -e "require('@ladybugdb/core')"
+    && node -e "require('@ladybugdb/core')" \
+    && node -e "import('@stakwork/baklava')"
 
 # The engine, built by the `engine` stage; src/ and tsconfig.json stay in the
 # image as they always have.

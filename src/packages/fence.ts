@@ -10,6 +10,9 @@
  * `run` (`STEP_FUNCTIONS`): the card it writes for a person, its own answer
  * to a gated call and a replay's `onReplay` read behind the same fence.
  *
+ * A value set for that package alone (src/package-secrets.ts) is read before
+ * the one everybody reads.
+ *
  * It also hands the step the secrets its package PROVIDES
  * (`provides.secrets`), and those alone, to manage: `secrets.own`, the run's
  * person's own values apart from the deployment's, wherever the run has a
@@ -88,7 +91,7 @@
  * but what the ask said the code may read is then what it can read.
  */
 import type { AnyStepDef, StepContext } from "../core.js";
-import { gitTokens, keepGitTokens, secretScopesOf, type HttpCapability, type NodeClaimsCapability, type SecretScope, type SecretsCapability, type ShellCapability } from "../capabilities.js";
+import { gitTokens, keepGitTokens, secretFor, secretScopesOf, type HttpCapability, type NodeClaimsCapability, type SecretScope, type SecretsCapability, type ShellCapability } from "../capabilities.js";
 import type { AuthoringCapability } from "../authoring.js";
 import { nodeOfSubject } from "../graph/claims.js";
 import type { JobsCapability } from "../jobs.js";
@@ -153,7 +156,7 @@ export function assertNodeTypeInFence(node: string, caller: string, fence: Pick<
 
 /** `nodeClaims` bound to `held`, the context of the step that holds it as
  *  the runner made it: what the step passes is the content alone (node,
- *  text, checks, version, input), never who asks. */
+ *  text, checks, version, input, claim), never who asks. */
 function boundNodeClaims(cap: NodeClaimsCapability, held: StepContext<any>, check?: (node: string) => void): NodeClaimsCapability {
   return Object.freeze<NodeClaimsCapability>({
     addClaim({ node, text, checks, sealed }) {
@@ -163,6 +166,18 @@ function boundNodeClaims(cap: NodeClaimsCapability, held: StepContext<any>, chec
     verify({ node, version, input, claims, explicit }) {
       check?.(node);
       return cap.verify({ node, version, input, ...(claims ? { claims } : {}), ...(explicit !== undefined ? { explicit } : {}) }, held);
+    },
+    list({ node }) {
+      check?.(node);
+      return cap.list({ node }, held);
+    },
+    attach({ node, claim }) {
+      check?.(node);
+      return cap.attach({ node, claim }, held);
+    },
+    remove({ node, claim }) {
+      check?.(node);
+      return cap.remove({ node, claim }, held);
     },
   });
 }
@@ -251,7 +266,7 @@ export function fencedSecrets(
         const declared = fence.secrets.length ? `declares only ${fence.secrets.join(", ")}` : "declares no secrets";
         throw new Error(`secret_fenced: ${type} came from the package ${fence.package}, which ${declared} — it may not read ${name}`);
       }
-      return secrets.get(name);
+      return secretFor(secrets, fence.package, name);
     },
   };
   // The run's token for a repository's host: the step's own only when its

@@ -628,7 +628,7 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     // What only strut's own loop reads, and the SSH key, are named in the run's events.
     const note = first.events.find((e) => e.type === "step.end" && e.stepType === "note");
     assert.equal(note?.path, "job/work/000-note");
-    assert.match(String(note?.output), /ignores maxSteps, cacheTtl \(strut's own loop\) and does not pass sshKeys to the agent\.$/);
+    assert.match(String(note?.output), /ignores maxSteps, cacheTtl, carry \(strut's own loop\) and does not pass sshKeys to the agent\.$/);
 
     await launch("job", { prompt: "and the other one", agent: agent("job.jsonl") }, "fix-1");
     const [, two] = await sent("job.jsonl");

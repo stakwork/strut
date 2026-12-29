@@ -11,7 +11,6 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import { z } from "zod";
-import { bytesToHex, ecdsaPublicKey, verify, type Policy } from "gatekey";
 import { createStrut } from "./createStrut.js";
 import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
@@ -26,7 +25,8 @@ import { stepAuth } from "./llm.js";
 import { createMothership } from "./mothership.js";
 import { MemorySecretStore } from "./secret-store.js";
 import { resolveRunCap } from "./run-cap.js";
-import { mintDelegation } from "./test-util/mint-delegation.js";
+import { gatewayCheck } from "./test-util/gateway-check.js";
+import { FORMATS } from "./test-util/mint-delegation.js";
 
 const KEY = "public-runs-key";
 const auth = { authorization: `Bearer ${KEY}`, "content-type": "application/json" };
@@ -413,11 +413,10 @@ describe("free public runs", () => {
     assert.equal(view.output.principal, "public-runs");
   });
 
-  it("the run's cap reaches llmAuth: the Mothership's link carries the smallest of the item's, the workflow's and what is left of the day", async () => {
+  for (const { name, mint } of FORMATS) it(`the run's cap reaches llmAuth (${name}): the Mothership's link carries the smallest of the item's, the workflow's and what is left of the day`, async () => {
     const orgPriv = randomBytes(32);
     orgPriv[0] = 1;
-    const policy: Policy = { type: "single", key: { alg: "ecdsa-secp256k1-sha256", key: bytesToHex(ecdsaPublicKey(orgPriv)) } };
-    const d = mintDelegation({ actor: "owner-1", orgPriv, userPriv: randomBytes(32) });
+    const d = mint({ actor: "owner-1", orgPriv, userPriv: randomBytes(32) });
     const ms = createMothership({ dataDir: "/nonexistent", store: new MemorySecretStore() });
     await ms.delegations.put("owner-1", { macaroon: d.macaroon, delegationId: d.delegationId, apiKey: "vk", baseUrl: "https://gw.example", exp: d.exp });
     const { strut, launched, ended } = await boot({ llmAuth: ms.llmAuth, runnable: [{ kind: "workflow", name: "asks", results: "run", capUsd: 3, dailyCapUsd: 7 }] });
@@ -428,7 +427,7 @@ describe("free public runs", () => {
       const r = await launched("asks", {});
       const view = await ended("asks", r.runId, r.token);
       // The run's block (after the person's grant and strut's delegation).
-      return { cap: view.output.cap as number, link: verify(view.output.macaroon as string, policy, new Date()).chain[2]!.max_cost_usd };
+      return { cap: view.output.cap as number, link: gatewayCheck(view.output.macaroon as string, orgPriv).chain[2]!.max_cost_usd };
     };
     assert.deepEqual(await capOf(), { cap: 3, link: 3 }, "the item's per-run cap");
     await strut.workspace.setWorkflowRunCap("asks", 2);

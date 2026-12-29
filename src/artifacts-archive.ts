@@ -334,6 +334,8 @@ export function archivedArtifacts(o: ArchivedArtifactsOptions): ArchivedArtifact
         return new Uint8Array(await download(e.up));
       }
     },
+    // A file that left is not at its path: the caller takes `read`.
+    path: (runId, relPath) => local.path!(runId, relPath),
     async list(runId) {
       const here = await local.list(runId);
       const away = [...(await locked(runId, () => load(runId)))].filter(([, e]) => e.gone).map(([p]) => p);

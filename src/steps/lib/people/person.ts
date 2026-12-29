@@ -11,7 +11,7 @@ import type { PeopleReader } from "../../../people.js";
  * (graph/projector.ts `personNode`), so a package links its own nodes to a
  * person through it: Infinite Canvas's card `-SAID_BY->` the Person whose
  * transcript line it quotes. `ref_id` null where this graph keeps no actor
- * on a Person (a swarm's `Person` is jarvis's, keyed by its name).
+ * on a Person (a `Person` a box declared keyed by its name).
  *
  * Or for an ACCOUNT on a chat (`sphinx:<key>`): the Person of whoever
  * linked it (`PeopleReader.linkedActor`), so a message a chat hands over is

@@ -73,6 +73,7 @@ export function VersionsPanel(props: {
   onActivate: (version: string) => Promise<void>;
   /** Unpublished canvas edits: activating discards them, so it asks first. */
   dirty: boolean;
+  onOpenJob: (job: string) => void;
 }) {
   const [data, setData] = useState<Awaited<ReturnType<typeof api.getWorkflowVersions>> | null>(null);
   const [upstreams, setUpstreams] = useState<Record<string, api.Upstream>>({});
@@ -135,6 +136,11 @@ export function VersionsPanel(props: {
               <span class="auto-meta" title={new Date(v.createdAt).toLocaleString()}>{published(v.createdAt)}</span>
             </div>
             {v.description && <div class="auto-hint">{v.description}</div>}
+            {v.job && (
+              <div class="auto-meta">
+                <span>made by job <button class="link-button" onClick={() => props.onOpenJob(v.job!)}>{v.job}</button></span>
+              </div>
+            )}
             {up && (
               <div class="auto-meta" title={`${up.digest}\n${up.source.ref}`}>
                 <span>{installed ? "installed" : "forked"} from <strong>{up.package} {up.version}</strong></span>

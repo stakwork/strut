@@ -1,6 +1,18 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { cardCrop, flyFrom, handover, staysOpen } from "./camera-pile";
+import {
+  canOpenPilePreview,
+  cardCrop,
+  deletePilePreview,
+  flyFrom,
+  handover,
+  initialPilePreview,
+  keepPilePreview,
+  onPileShotAdded,
+  openPilePreview,
+  staysOpen,
+  type PileCard,
+} from "./camera-pile";
 
 /** A page that takes what the sheet hands it, and asks again when told to. */
 function page() {
@@ -99,10 +111,12 @@ describe("one tap a photo: the shutter never waits for the page", () => {
 });
 
 describe("the shots taken, in sight", () => {
-  it("the sheet stays up only after a photo the shutter handed over at once", () => {
+  it("the sheet stays up only after a photo handed over at once or an undoLast signal", () => {
     const photo = { name: "photo.jpg", mediaType: "image/jpeg", data: "AAAA", width: 4, height: 3 };
     assert.equal(staysOpen({ review: false }, photo), true, "one tap a photo: the next is asked for at once");
+    assert.equal(staysOpen({ review: false }, { undoLast: true }), true, "undoLast keeps the sheet open for the next ask");
     assert.equal(staysOpen({ review: true }, photo), false, "a reviewed photo closes it, as before");
+    assert.equal(staysOpen({ review: true }, { undoLast: true }), false, "undoLast only keeps review: false open");
     assert.equal(staysOpen({ review: false }, null), false, "Cancel");
     assert.equal(staysOpen({ review: false }, { action: "done" }), false, "the page's own button: Done");
     assert.equal(staysOpen({ review: false }, { code: { format: "ean_13", value: "9780262033848" } }), false, "a code read");
@@ -139,5 +153,53 @@ describe("the shots taken, in sight", () => {
 
   it("a place not laid out yet (no size) flies nowhere rather than to infinity", () => {
     assert.deepEqual(flyFrom({ left: 0, top: 0, width: 390, height: 844 }, { left: 0, top: 0, width: 0, height: 0 }), { x: 0, y: 0, s: 1 });
+  });
+});
+
+describe("tappable pile preview and delete-last state transitions", () => {
+  const card = (id: number): PileCard => ({ id, src: `data:image/jpeg;base64,shot${id}`, fly: null });
+
+  it("cannot open when disabled, empty, or before a shot is added", () => {
+    const s0 = initialPilePreview();
+    assert.equal(canOpenPilePreview(true, [], s0), false);
+    assert.equal(canOpenPilePreview(false, [card(1)], onPileShotAdded(s0)), false);
+    assert.equal(canOpenPilePreview(true, [card(1)], s0), false);
+  });
+
+  it("opens the single most recent shot and Keep returns without losing undo eligibility", () => {
+    const pile = [card(1), card(2)];
+    const ready = onPileShotAdded(initialPilePreview());
+    assert.equal(canOpenPilePreview(true, pile, ready), true);
+
+    const opened = openPilePreview(pile, ready);
+    assert.equal(opened.previewing?.id, 2);
+    assert.equal(canOpenPilePreview(true, pile, opened), false, "already previewing");
+
+    const kept = keepPilePreview(opened);
+    assert.equal(kept.previewing, null);
+    assert.equal(kept.canUndoLast, true, "keeping still allows opening and deleting before the next shot");
+    assert.equal(canOpenPilePreview(true, pile, kept), true);
+  });
+
+  it("Delete pops the last card and disallows deleting earlier shots until another shot is taken", () => {
+    const pile = [card(1), card(2)];
+    const opened = openPilePreview(pile, onPileShotAdded(initialPilePreview()));
+
+    const del = deletePilePreview(pile, opened);
+    assert.equal(del.deleted, true);
+    assert.deepEqual(del.pile.map((c) => c.id), [1]);
+    assert.equal(del.state.previewing, null);
+    assert.equal(del.state.canUndoLast, false);
+
+    // Earlier card remains on the pile visually, but cannot be previewed/deleted.
+    assert.equal(canOpenPilePreview(true, del.pile, del.state), false);
+    assert.equal(openPilePreview(del.pile, del.state).previewing, null);
+    assert.equal(deletePilePreview(del.pile, del.state).deleted, false);
+
+    // Taking a new shot re-enables preview/delete for that new most recent shot.
+    const nextPile = [...del.pile, card(3)];
+    const nextState = onPileShotAdded(del.state);
+    assert.equal(canOpenPilePreview(true, nextPile, nextState), true);
+    assert.equal(openPilePreview(nextPile, nextState).previewing?.id, 3);
   });
 });

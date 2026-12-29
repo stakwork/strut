@@ -11,6 +11,8 @@
 // parent from a proposal's input + result, mapping it to NodeGraph's props,
 // and summarizing non-PARENT_OF edges.
 
+import type { EditableField } from "./types";
+
 export type AcceptLook = "accept" | "admin" | "unknown";
 
 export function acceptLook(approver: "admin" | undefined, viewer: { admin: boolean } | undefined): AcceptLook {
@@ -35,6 +37,7 @@ export function waitingFor(actor: string | undefined): string {
 const STEP_LABELS: Record<string, string> = {
   "knowledge/add-page": "Knowledge · add concept",
   "knowledge/edit-page": "Knowledge · edit concept",
+  "knowledge/delete-page": "Knowledge · delete concept",
   "knowledge/write-pages": "Knowledge · write concepts",
 };
 
@@ -163,4 +166,137 @@ export function otherEdges(edges: Record<string, number> | undefined): EdgeCount
     items.push({ type, direction: incoming ? "in" : "out", count });
   }
   return items.sort((a, b) => b.count - a.count || a.type.localeCompare(b.type) || a.direction.localeCompare(b.direction));
+}
+
+export interface ParsedDiffRow {
+  op: "ctx" | "add" | "del";
+  a?: number;
+  b?: number;
+  text: string;
+}
+
+export interface ParsedDiffHunk {
+  aStart: number;
+  bStart: number;
+  section?: string;
+  gapBefore?: number;
+  rows: ParsedDiffRow[];
+}
+
+export interface ParsedDiff {
+  hunks: ParsedDiffHunk[];
+  adds: number;
+  dels: number;
+  section?: string;
+  truncated: boolean;
+}
+
+const HUNK_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(?:\s+(.*))?$/;
+
+/** Parse unified diff text (from `formatDiff`) into hunks with line numbers and counts. */
+export function parseUnifiedDiff(value: string): ParsedDiff {
+  const rawLines = value.replace(/\r\n/g, "\n").split("\n");
+  const hunks: ParsedDiffHunk[] = [];
+  let cur: ParsedDiffHunk | null = null;
+  let aLine = 1;
+  let bLine = 1;
+  let prevBEnd = 0;
+  let adds = 0;
+  let dels = 0;
+  let truncated = false;
+
+  const ensureHunk = () => {
+    if (!cur) {
+      cur = { aStart: 1, bStart: 1, rows: [] };
+      hunks.push(cur);
+    }
+    return cur;
+  };
+
+  for (const raw of rawLines) {
+    if (raw.endsWith("… (see full input)")) {
+      truncated = true;
+    }
+    const m = HUNK_RE.exec(raw);
+    if (m) {
+      const aStart = Number(m[1]);
+      const bStart = Number(m[2]);
+      const section = m[3]?.trim() || undefined;
+      const gapBefore = prevBEnd > 0 && bStart > prevBEnd + 1 ? bStart - prevBEnd - 1 : hunks.length === 0 && bStart > 1 ? bStart - 1 : undefined;
+      cur = { aStart, bStart, ...(section ? { section } : {}), ...(gapBefore ? { gapBefore } : {}), rows: [] };
+      hunks.push(cur);
+      aLine = aStart;
+      bLine = bStart;
+      continue;
+    }
+    if (raw.startsWith("+")) {
+      const h = ensureHunk();
+      h.rows.push({ op: "add", b: bLine++, text: raw.slice(1) });
+      prevBEnd = bLine - 1;
+      adds++;
+    } else if (raw.startsWith("-")) {
+      const h = ensureHunk();
+      h.rows.push({ op: "del", a: aLine++, text: raw.slice(1) });
+      dels++;
+    } else if (raw.startsWith(" ")) {
+      const h = ensureHunk();
+      h.rows.push({ op: "ctx", a: aLine++, b: bLine++, text: raw.slice(1) });
+      prevBEnd = bLine - 1;
+    } else if (raw.length > 0) {
+      const h = ensureHunk();
+      h.rows.push({ op: "ctx", a: aLine++, b: bLine++, text: raw });
+      prevBEnd = bLine - 1;
+    }
+  }
+
+  const section = hunks.find((h) => h.section)?.section;
+  return { hunks, adds, dels, ...(section ? { section } : {}), truncated };
+}
+
+/** True when a proposal code field carries unified diff lines (`+`/`-`/`@@`). */
+export function isUnifiedDiffText(value: string): boolean {
+  const lines = value.split("\n");
+  if (lines.length < 2) return false;
+  let hasAdd = false;
+  let hasDel = false;
+  for (const l of lines) {
+    if (l.startsWith("@@ ")) return true;
+    if (l.startsWith("+") && !l.startsWith("+++")) hasAdd = true;
+    else if (l.startsWith("-") && !l.startsWith("---")) hasDel = true;
+  }
+  return hasAdd && hasDel;
+}
+
+/** For Add Concept proposals, return the editable `docs` field so the card can
+ *  show it inline below the Concept tree by default. */
+export function inlineDocsField(
+  target: ConceptProposalTarget | null,
+  editable: EditableField[] | undefined,
+): EditableField | undefined {
+  if (target?.kind !== "add" || !editable?.length) return undefined;
+  return editable.find((f) => f.key === "docs");
+}
+
+/** Build the full edits map when an inline field draft differs from its original
+ *  value (all editable fields are included so required fields pass validation). */
+export function mergeInlineEdits(
+  editable: EditableField[] | undefined,
+  key: string,
+  draft: string | null,
+): Record<string, string> | undefined {
+  if (draft === null || !editable?.length) return undefined;
+  const field = editable.find((f) => f.key === key);
+  if (!field || draft === field.value) return undefined;
+  return Object.fromEntries(editable.map((f) => [f.key, f.key === key ? draft : f.value]));
+}
+
+/** Overlay an inline field draft onto `editable` so opening the full Edit form
+ *  preserves text the user already typed. */
+export function applyDraftToEditable(
+  editable: EditableField[],
+  key: string,
+  draft: string | null,
+): EditableField[] {
+  if (draft === null) return editable;
+  return editable.map((f) => (f.key === key ? { ...f, value: draft } : f));
 }

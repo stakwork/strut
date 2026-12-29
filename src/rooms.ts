@@ -17,6 +17,7 @@
  */
 
 import { resolve } from "node:path";
+import { perFolder } from "./folder-maps.js";
 
 /** Messages a room keeps while nobody is in it; the oldest go first. */
 export const ROOM_QUEUE_MAX = 1000;
@@ -103,10 +104,11 @@ export function createRooms(max = ROOM_QUEUE_MAX): Rooms {
   };
 }
 
-const registries = new Map<string, Rooms>();
+const registries = perFolder("rooms.registries", new Map<string, Rooms>());
 
 /** The rooms of the strut that keeps its callback targets under `dataDir`
- *  — created on first use, one per data directory in the process. */
+ *  — created on first use, one per data directory in the process, and
+ *  forgotten when the last strut over it closes (src/folder-maps.ts). */
 export function roomsFor(dataDir: string): Rooms {
   const key = resolve(dataDir);
   let rooms = registries.get(key);

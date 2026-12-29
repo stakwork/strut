@@ -68,6 +68,9 @@ export class RunController implements RunControl {
   /** The run is a trial (`RunTrial`, src/core.ts): set when it is tracked;
    *  what the runs it starts inherit, and what the job launcher reads. */
   trial?: RunTrial;
+  /** Its actor is no known person of this strut's (`StepContext.unknownActor`):
+   *  set at its launch; what the jobs it starts inherit. */
+  unknownActor?: true;
 
   /** OWN state — the effective state additionally inherits the strictest
    *  ancestor (any ancestor cancelling → cancelling; else any ancestor

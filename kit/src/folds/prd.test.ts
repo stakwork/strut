@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { parsePrd, prdAnswers, prdSettled, prdStanding, type Prd } from "./prd.js";
+import { nextPrdOptionId, parsePrd, prdAnswers, prdSettled, prdStanding, type Prd } from "./prd.js";
 
 /** The bakery's card (plans/requirements-card.md, the mock's). */
 const CAKES = {

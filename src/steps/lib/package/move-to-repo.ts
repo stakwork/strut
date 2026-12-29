@@ -4,6 +4,7 @@ import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { PACKAGE_NAME } from "../../../packages/format.js";
 import { itemNames, notOpened, repoName } from "./_shared.js";
+import { publishedFrom } from "../../../workspace.js";
 
 /**
  * MOVE TO A REPO (src/packages/repos.ts `adopt`): an AGENT asks to open a
@@ -82,7 +83,7 @@ export default defineStep({
       url: cfg.url,
       ...(cfg.ref ? { ref: cfg.ref } : {}),
       ...(cfg.path ? { path: cfg.path } : {}),
-      ...(ctx.actor ? { actor: ctx.actor } : {}),
+      ...publishedFrom(ctx),
     });
   },
 });

@@ -30,7 +30,7 @@
 import { createHash } from "node:crypto";
 import type { EdgeSchemaRow } from "../engine.js";
 import { fromStrut, type NodeSchema } from "../schema-resolver.js";
-import { CONCEPT_TYPE, LINGO_SCHEMA, LINGO_TYPE, MISHEARING_SCHEMA, MISHEARING_TYPE, PERSON_TYPE, SEED_EDGES, SEED_TYPES, seedType } from "../seed-types.js";
+import { CONCEPT_TYPE, LINGO_SCHEMA, LINGO_TYPE, MISHEARING_SCHEMA, MISHEARING_TYPE, PERSON_TYPE, SEED_DOMAINS, SEED_EDGES, SEED_TYPES, seedType } from "../seed-types.js";
 import { STRUT_DOMAIN, STRUT_EDGES, THING_TYPE, getStrutSchema, type AttrBase } from "../strut-schemas.js";
 
 export { CONCEPT_TYPE, LINGO_TYPE, MISHEARING_TYPE, PERSON_TYPE };
@@ -47,7 +47,7 @@ export const MERGE_TYPE = "Merge";
 export const SCHEMA_TYPE = "Schema";
 
 /** The Strut types in the file (plans/ladybug-backend.md §3). */
-export const LADYBUG_STRUT_TYPES: readonly string[] = ["StrutWorkflow", "StrutWorkflowVersion", "StrutWorkflowStep", "StrutStep", "StrutStepVersion", "StrutApp", "StrutAppVersion", "StrutRun", "StrutJob", "StrutArtifact", "StrutProposal"];
+export const LADYBUG_STRUT_TYPES: readonly string[] = ["StrutWorkflow", "StrutWorkflowVersion", "StrutWorkflowStep", "StrutStep", "StrutStepVersion", "StrutApp", "StrutAppVersion", "StrutRun", "StrutJob", "StrutArtifact", "StrutProposal", "StrutArtifactEdit"];
 
 /** Thing's attributes nothing on the desktop reads: not in the table. */
 const THING_VESTIGES = ["weight", "is_muted", "unique_source_id", "image_url"];
@@ -181,6 +181,10 @@ export const GENERIC_COLUMNS: Readonly<Record<string, ColumnType>> = {
   deleted_at: "INT64",
   // Why a soft delete happened, when the deleter said (`SoftDeleteOptions.reason`).
   deleted_reason: "STRING",
+  // A row that was deleted and is back: when it went and when it came back,
+  // the last time it did (a run that replays a past job reads them, `cut.ts`).
+  deleted_from: "INT64",
+  deleted_until: "INT64",
 };
 
 /** The columns every edge has: the writer's stamps and `importance` (the
@@ -195,6 +199,9 @@ export const EDGE_COLUMNS: Readonly<Record<string, ColumnType>> = {
   created_at: "INT64",
   updated_at: "INT64",
   deleted_at: "INT64",
+  // As a row's: an edge that was deleted and is back.
+  deleted_from: "INT64",
+  deleted_until: "INT64",
   weight: "DOUBLE",
   importance: "DOUBLE",
 };
@@ -206,12 +213,16 @@ export const EDGE_CORE_COLUMNS: readonly string[] = ["namespace", "created_by", 
 /** The columns only some edge types have: what the claim layer writes
  *  (`verify.ts`: `strength` on EVIDENCED_BY, and `context` there for a
  *  memory fact's evidence, `fact-claims.ts`; `context` / `start_time` /
- *  `end_time` / `post_url` on HAS_SOURCE). A file an older build made has
+ *  `end_time` / `post_url` on HAS_SOURCE), and an error's causes and fixes
+ *  (`errors.ts`). A file an older build made has
  *  them on every rel table, empty elsewhere: a column is never dropped. */
 export const EDGE_TYPE_COLUMNS: Readonly<Record<string, Readonly<Record<string, ColumnType>>>> = {
   // `context`: who said a memory fact, its message and run (fact-claims.ts).
   EVIDENCED_BY: { strength: "DOUBLE", context: "STRING" },
   HAS_SOURCE: { context: "STRING", start_time: "INT64", end_time: "INT64", post_url: "STRING" },
+  // How it is known, and when (epoch seconds, as the error's own times): errors.ts.
+  CAUSED: { how: "STRING", at: "INT64" },
+  FIXED: { how: "STRING", at: "INT64" },
 };
 
 /** The columns of edge type `edge`'s rel table. */
@@ -268,6 +279,7 @@ export const SCHEMA_COLUMNS: Readonly<Record<string, ColumnType>> = {
   identifiers: "STRING[]",
   naming: "STRING",
   managed_by: "STRING",
+  package_stamps: "STRING[]",
 };
 
 const baseOf = (t: string) => t.replace(/^\?/, "") as AttrBase | "complex";
@@ -328,6 +340,7 @@ const THING_SEED: NodeSchema = {
  *  The Strut types carry their domain and display keys. */
 function seedFlat(s: NodeSchema): Record<string, unknown> {
   const strut = getStrutSchema(s.type);
+  const domain = SEED_DOMAINS[s.type] === "Content" ? "Content" : undefined;
   return {
     type: s.type,
     ...(s.parent ? { parent: s.parent } : {}),
@@ -336,11 +349,14 @@ function seedFlat(s: NodeSchema): Record<string, unknown> {
     vector_index: [...s.vector_index],
     ...(s.title_key ? { title_key: s.title_key } : {}),
     ...(s.description_key ? { description_key: s.description_key } : {}),
+    ...(s.type_description ? { type_description: s.type_description } : {}),
     embed: s.embed,
     ...(s.untyped_search === false ? { untyped_search: false } : {}),
+    ...(s.erase_on_delete ? { erase_on_delete: true } : {}),
     ...(s.exact_key ? { exact_key: true } : {}),
     ...(s.role ? { role: s.role } : {}),
     ...(s.identifiers?.length ? { identifiers: [...s.identifiers] } : {}),
+    ...(domain ? { domain } : {}),
     ...(strut
       ? { domain: STRUT_DOMAIN, icon: strut.icon, shape: strut.shape, primary_color: strut.primary_color, secondary_color: strut.secondary_color, type_description: strut.type_description }
       : {}),

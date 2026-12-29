@@ -240,16 +240,19 @@ export function pack(f: MoveFolders, manifest: Manifest, env: MoveEnv): AsyncIte
  *  at the next open, so a WAL left by a strut that did not close its graph
  *  (killed, or a container stopped without a handler) makes the graph fail
  *  to open on any host where that path does not exist. Opened and closed
- *  here, with this host's extensions, it leaves no WAL. A strut still
+ *  here, with this host's extensions, it leaves no WAL. One killed during a
+ *  checkpoint left it as `.wal.checkpoint`, which is replayed the same. A strut still
  *  running holds the file: the open fails, and so does the move. */
 async function checkpointGraph(data: string): Promise<void> {
   const file = join(resolve(data), "graph", "graph.lbug");
-  if (!existsSync(`${file}.wal`)) return;
+  const wal = () => [`${file}.wal`, `${file}.wal.checkpoint`].find((f) => existsSync(f));
+  if (!wal()) return;
   // Lazy: the Ladybug addon is an optional native dependency, and most
   // folders reach here with no WAL.
   const { openLadybug } = await import("../graph/ladybug/db.js");
   await (await openLadybug(file)).close();
-  if (existsSync(`${file}.wal`)) throw new Error(`${file}.wal is still there after closing the graph: is strut still running?`);
+  const left = wal();
+  if (left) throw new Error(`${left} is still there after closing the graph: is strut still running?`);
 }
 
 /** Pack this host's stopped folders: the manifest, and the sealed-to-be

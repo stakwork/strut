@@ -229,6 +229,9 @@ export interface EdgeMergeRow {
   ref_id: string;
   weight: number;
   created_at: number;
+  /** `created_at` is the date of the link this one takes the place of
+   *  (`EdgeInput.since`): one brought back is dated by it too. */
+  moved?: true;
   unique_source_id?: string;
   /** The edge's namespace and author: Ladybug stores them, Neo4j (whose
    *  edges carry no namespace, as in jarvis) does not. */
@@ -321,11 +324,6 @@ export interface SchemaSource {
   /** The CHILD_OF ancestors of `type` (exact), nearest first, along the
    *  longest chain: their types and flat property maps. */
   ancestors(type: string, tx?: GraphTx): Promise<{ chain: string[]; rows: Array<Record<string, unknown>> }>;
-  /** jarvis's `About` node: `hidden_domains` / `hidden_types` as stored
-   *  (unknown shape), and `about` — whether the graph holds one at all,
-   *  which says jarvis shares it (jarvis's migrations create it; strut never
-   *  does). */
-  hidden(tx?: GraphTx): Promise<{ domains: unknown; types: unknown; about?: boolean }>;
   findEdgeSchema(walk: EdgeSchemaWalk, source: string, edge: string, target: string, tx?: GraphTx): Promise<EdgeSchemaRow | null>;
 
   /** Write a new Schema from its flat map (`ref_id` included). */
@@ -334,6 +332,16 @@ export interface SchemaSource {
   extendSchema(type: string, props: Record<string, unknown>, tx?: GraphTx): Promise<void>;
   /** Hard-delete a Schema and its edges (a soft-deleted one being replaced). */
   deleteSchema(type: string, tx?: GraphTx): Promise<void>;
+  /** Active (non-deleted) direct child schemas linked via CHILD_OF to `type`. */
+  childSchemas(type: string, tx?: GraphTx): Promise<string[]>;
+  /** Instance and incident edge counts for `type` across all namespaces. */
+  schemaStats(type: string, tx?: GraphTx): Promise<{ live_nodes: number; deleted_nodes: number; edges: number }>;
+  /** Tombstone a `:Schema` node (`deleted_at` + `is_deleted` on Neo4j; `deleted_at` on Ladybug)
+   *  and soft-delete its live instances. */
+  softDeleteSchema(type: string, now: number, tx?: GraphTx): Promise<{ ref_id: string | null; deleted_at: number; deleted_nodes: number; deleted_edges: number }>;
+  /** Permanently detach-delete all instances (and their vectors / edge-text rows)
+   *  and the `:Schema` node itself. */
+  purgeSchema(type: string, tx?: GraphTx): Promise<{ ref_id: string | null; deleted_nodes: number; deleted_edges: number }>;
   /** `MERGE (child)-[:CHILD_OF]->(parent)`, stamping `ref_id` on create.
    *  False when it already existed; null when an endpoint is missing. */
   ensureChildOf(child: string, parent: string, ref_id: string, tx?: GraphTx): Promise<boolean | null>;

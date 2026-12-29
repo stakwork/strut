@@ -360,7 +360,7 @@ describe("a visitor's page, paid for by its host (plans/paid-runs.md §10)", () 
     assert.match(creditLine({ reason: "short", remaining_usd: 0.12 }), /^Your credit has \$0\.12 left; this tops it up/);
     assert.match(creditLine({ reason: "short", remaining_usd: 0 }), /^Your credit here is spent; this buys more/);
     assert.equal(formatSats(10250), "10,250 sats");
-    assert.equal(invoiceQrText("lnbc10u1pabc"), "LIGHTNING:LNBC10U1PABC");
+    assert.equal(invoiceQrText("lnbc10u1pabc"), "lightning:lnbc10u1pabc");
     assert.equal(secondsLeft("2026-11-10T19:00:08Z", Date.parse("2026-11-10T18:59:00Z")), 68);
     assert.equal(secondsLeft("2026-11-10T19:00:08Z", Date.parse("2026-11-10T19:10:00Z")), 0);
     assert.equal(secondsLeft(undefined), undefined);

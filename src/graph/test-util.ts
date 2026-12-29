@@ -18,11 +18,13 @@
  * picture of a node or edge on both engines: a type and the properties
  * stored, as Neo4j's `properties()` reports them.
  */
+import { rmSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openGraphBackend, type GraphBackend } from "./backend.js";
 import { Bolt, type Neo4jConfig } from "./bolt.js";
+import type { Flow } from "../core.js";
 import type { GraphKind } from "./engine.js";
 import { loadLadybug, openLadybug } from "./ladybug/db.js";
 import { PRIVATE_NAMESPACE } from "./ladybug/namespaces.js";
@@ -60,26 +62,36 @@ export interface TestBackend {
   close(b: GraphBackend): Promise<void>;
 }
 
+/** The folder of the file the probe below made, until the first `open` takes
+ *  it: a new file is seconds of a test file's start-up, and most open one. */
+let probed: string | undefined;
+process.on("exit", () => probed && rmSync(probed, { recursive: true, force: true }));
+
 /** Why Ladybug cannot run here, or null: switched off
  *  (`STRUT_TEST_LADYBUG=off`: CI's graph job, whose Ladybug half the unit
  *  job runs), else the addon, then an open with the extensions, tried once
- *  per process. */
+ *  per process. On CI only the switch skips: a suite skipped for want of the
+ *  engine would pass there and test nothing. */
 const LADYBUG_SKIP: string | null = await (async () => {
   if (process.env["STRUT_TEST_LADYBUG"] === "off") return "STRUT_TEST_LADYBUG=off";
+  const cannot = (e: unknown): string => {
+    if (process.env["GITHUB_ACTIONS"]) throw e;
+    return (e as Error).message.split("\n")[0]!;
+  };
   try {
     await loadLadybug();
   } catch (e) {
-    return (e as Error).message.split("\n")[0]!;
+    return cannot(e);
   }
-  const dir = await mkdtemp(join(tmpdir(), "strut-lbug-probe-"));
+  const dir = await mkdtemp(join(tmpdir(), "strut-lbug-test-"));
   try {
     const h = await openLadybug(join(dir, "graph.lbug"));
     await h.close();
+    probed = dir;
     return null;
   } catch (e) {
-    return (e as Error).message.split("\n")[0]!;
-  } finally {
     await rm(dir, { recursive: true, force: true });
+    return cannot(e);
   }
 })();
 
@@ -92,7 +104,8 @@ export function testBackends(): TestBackend[] {
       kind: "ladybug",
       skip: LADYBUG_SKIP ?? false,
       async open(opts = {}) {
-        const dir = await mkdtemp(join(tmpdir(), "strut-lbug-test-"));
+        const dir = probed ?? (await mkdtemp(join(tmpdir(), "strut-lbug-test-")));
+        probed = undefined;
         const b = await openGraphBackend({ kind: "ladybug", path: join(dir, "graph.lbug"), namespace: PRIVATE_NAMESPACE }, { embeddings: opts.embedder ?? false, skipBoot: true });
         dirs.set(b, dir);
         return b;
@@ -110,6 +123,7 @@ export function testBackends(): TestBackend[] {
       async clear(b) {
         if (b.kind !== "ladybug") return;
         await b.lbug.exclusive((w) => w("MATCH (n:Node) WHERE n.node_type <> 'Schema' DETACH DELETE n"));
+        b.nodes.mutated.tell({ op: "clear", ref_id: "" });
       },
       async close(b) {
         await b.close();
@@ -132,6 +146,7 @@ export function testBackends(): TestBackend[] {
     async clear(b) {
       if (b.kind !== "neo4j") return;
       await b.bolt.run(`MATCH (n:Data_Bank) DETACH DELETE n`);
+      b.nodes.mutated.tell({ op: "clear", ref_id: "" });
     },
     close: (b) => b.close(),
   });
@@ -357,4 +372,31 @@ export async function schemaObjectNames(bolt: Bolt): Promise<{ constraints: stri
   const c = await bolt.run(`SHOW CONSTRAINTS YIELD name RETURN name`);
   const i = await bolt.run(`SHOW INDEXES YIELD name, type WHERE type <> 'LOOKUP' RETURN name`);
   return { constraints: c.map((r) => r["name"] as string).sort(), indexes: i.map((r) => r["name"] as string).sort() };
+}
+
+// ── A turn's opening steps, on a slow server ────────────────────────────────
+
+/** The `context/*` steps a shipped workflow opens a turn with, in the chain
+ *  they are in, without the steps that read nothing of the graph. */
+export function openingSteps(flow: Flow): Flow["steps"] {
+  const opening = flow.steps.filter((s) => s.type.startsWith("context/"));
+  const ids = new Set(opening.map((s) => s.id));
+  return opening.map((s, k) => ({ ...s, depends: ids.has(opening[k - 1]?.id ?? "") && s.depends === undefined ? [opening[k - 1]!.id] : [] }));
+}
+
+/** Every read of a LadybugDB file in one line, each `ms` slower, as a small
+ *  server's are. Neo4j is left as it is: its reads run side by side. */
+export function slowLine(b: GraphBackend, ms: number): { reads(): number; restore(): void } {
+  let reads = 0;
+  if (b.kind !== "ladybug") return { reads: () => reads, restore: () => {} };
+  const engine = (b.reader as unknown as { engine: { query: (c: string, p?: Record<string, unknown>) => Promise<unknown> } }).engine;
+  const query = engine.query;
+  let line: Promise<unknown> = Promise.resolve();
+  engine.query = (c, p) => {
+    reads++;
+    const mine = line.then(() => new Promise((ok) => setTimeout(ok, ms))).then(() => query.call(engine, c, p));
+    line = mine.catch(() => {});
+    return mine;
+  };
+  return { reads: () => reads, restore: () => void (engine.query = query) };
 }

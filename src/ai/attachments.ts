@@ -371,6 +371,34 @@ export async function loadListedFiles(
   return checkAttachmentCaps(loaded);
 }
 
+/** The files a step shows its model, read as the agent step's `attachments`
+ *  is: `true` the ones the run was launched with (`launched`, each from its
+ *  own run's artifacts), `false` none, a LIST exactly those files of the run
+ *  (`loadListedFiles`, its caps). */
+export async function attachedFiles(
+  artifacts: ArtifactsCapability | undefined,
+  runId: string,
+  which: boolean | ListedFile[],
+  launched: RunAttachment[] = [],
+): Promise<Attachment[]> {
+  const list = which === true ? launched : which === false ? [] : which;
+  if (!list.length) return [];
+  if (!artifacts) throw new Error("the run has files to show, but no artifacts capability to read them from");
+  if (which !== true) return loadListedFiles(artifacts, runId, which as ListedFile[]);
+  return Promise.all(
+    launched.map(async (r) => ({ name: r.name, mediaType: r.mediaType, bytes: Buffer.from(await artifacts.read(r.runId ?? runId, r.path)) })),
+  );
+}
+
+/** A file's text when it is text or a Word document, cut to the text cap;
+ *  undefined for anything else (an image, a PDF, other bytes). */
+export async function fileText(a: Attachment): Promise<string | undefined> {
+  const kind = kindOf(a);
+  if (kind === "text") return capText(utf8(a.bytes)!);
+  if (kind === "word") return capText(await wordText(a.bytes));
+  return undefined;
+}
+
 /** A saved file as `messageParts` takes it: its bytes read only when it is
  *  shown. */
 export interface SavedFile {

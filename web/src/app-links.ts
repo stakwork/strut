@@ -12,7 +12,38 @@ import { isServedFilePath } from "@strut/kit/folds";
  *  `artifact` is a served file, and `hold` beside `job` what the job holds
  *  at an address, which the app host opens in its side panel
  *  (`panelTarget`). */
-const STRUT_PARAMS = new Set(["wf", "run", "v", "job", "hold", "app", "input", "open", "chat", "artifact", "title"]);
+const STRUT_PARAMS = new Set(["wf", "run", "v", "job", "hold", "app", "input", "open", "chat", "conversation", "artifact", "title", "gallery", "url"]);
+
+/** One served image in a gallery passed beside `?artifact=` (`?gallery=`). */
+export interface ArtifactGalleryItem {
+  path: string;
+  title?: string;
+}
+
+/** Parse a `?gallery=` JSON list into validated served-file entries; undefined
+ *  when malformed or fewer than two valid items remain. */
+export function parseArtifactGallery(raw: string | null | undefined): ArtifactGalleryItem[] | undefined {
+  if (!raw) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed)) return undefined;
+  const items: ArtifactGalleryItem[] = [];
+  for (const entry of parsed) {
+    if (items.length >= 200) break;
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const path = typeof rec["p"] === "string" ? rec["p"] : typeof rec["path"] === "string" ? rec["path"] : "";
+    if (!path || !isServedFilePath(path)) continue;
+    const rawTitle = typeof rec["t"] === "string" ? rec["t"] : typeof rec["title"] === "string" ? rec["title"] : "";
+    const title = rawTitle.trim();
+    items.push(title ? { path, title } : { path });
+  }
+  return items.length > 1 ? items : undefined;
+}
 
 /** Where `ui/open-link` leads: the SPA's own navigation for a link to THIS
  *  strut (the same origin and mount, carrying strut's deep-link params —
@@ -101,10 +132,21 @@ export function panelAppTabAddress(href: string, target: { app: string; input?: 
 export function peerAppLink(params: Record<string, string>, peer: string): Record<string, string> | null {
   const artifact = params["artifact"];
   if (artifact) {
-    return isServedFilePath(artifact)
-      ? { artifact: `/peers/${encodeURIComponent(peer)}${artifact}`, ...(params["title"] ? { title: params["title"] } : {}), ...(params["open"] ? { open: params["open"] } : {}) }
-      : null;
+    if (!isServedFilePath(artifact)) return null;
+    const prefix = `/peers/${encodeURIComponent(peer)}`;
+    const gallery = parseArtifactGallery(params["gallery"]);
+    const peerGallery = gallery
+      ? JSON.stringify(gallery.map((g) => (g.title ? { p: `${prefix}${g.path}`, t: g.title } : { p: `${prefix}${g.path}` })))
+      : undefined;
+    return {
+      artifact: `${prefix}${artifact}`,
+      ...(params["title"] ? { title: params["title"] } : {}),
+      ...(peerGallery ? { gallery: peerGallery } : {}),
+      ...(params["open"] ? { open: params["open"] } : {}),
+    };
   }
+  const webUrl = frameableWebUrl(params["url"]);
+  if (webUrl) return { url: webUrl, ...(params["open"] ? { open: params["open"] } : {}) };
   const app = params["app"];
   if (!app || app.startsWith("@")) return null;
   return { app: `@${peer}/${app}`, ...(params["input"] ? { input: params["input"] } : {}), ...(params["open"] ? { open: params["open"] } : {}) };
@@ -112,9 +154,14 @@ export function peerAppLink(params: Record<string, string>, peer: string): Recor
 
 /** What a hosted app's link shows in the side panel beside it
  *  (plans/jamie-app.md §4): a served file, through the artifact viewer;
- *  another app — a peer's too — with what it is opened with; or what a job
- *  holds at an address (a pod's app), by the job and the hold's kind. */
-export type PanelTarget = { artifact: string; title?: string } | { app: string; input?: string } | { job: string; hold: string };
+ *  another app — a peer's too — with what it is opened with; what a job
+ *  holds at an address (a pod's app), by the job and the hold's kind; or an
+ *  external web URL (`?url=https://…`). */
+export type PanelTarget =
+  | { artifact: string; title?: string; gallery?: ArtifactGalleryItem[]; conversation?: string }
+  | { app: string; input?: string }
+  | { job: string; hold: string }
+  | { url: string };
 
 /** Which of a hosted app's strut links open in the side panel, and with
  *  what: `?artifact=<path>` when the path is a served file
@@ -131,13 +178,62 @@ export type PanelTarget = { artifact: string; title?: string } | { app: string; 
 export function panelTarget(params: Record<string, string>, onScreen: { name: string; version: string; peer?: string }[]): PanelTarget | null {
   if (tabOpen(params) || artifactDownload(params)) return null;
   const artifact = params["artifact"];
-  if (artifact && isServedFilePath(artifact)) return { artifact, ...(params["title"] ? { title: params["title"] } : {}) };
+  if (artifact && isServedFilePath(artifact)) {
+    const gallery = parseArtifactGallery(params["gallery"]);
+    const conversation = params["conversation"]?.trim() || undefined;
+    return {
+      artifact,
+      ...(params["title"] ? { title: params["title"] } : {}),
+      ...(gallery ? { gallery } : {}),
+      ...(conversation ? { conversation } : {}),
+    };
+  }
   const job = params["job"];
   const hold = params["hold"];
   if (job && hold) return { job, hold };
+  const webUrl = frameableWebUrl(params["url"]);
+  if (webUrl) return { url: webUrl };
   const app = params["app"];
   if (!app || !parseAppKey(app) || pageOpen(params) || onScreen.some((a) => namesApp(app, a))) return null;
   return { app, ...(params["input"] ? { input: params["input"] } : {}) };
+}
+
+/** Whether the side panel opens `target` now. The app writes a web address,
+ *  query and all, and opening it sends that to its site, so one opens only
+ *  just after the person's click (`person`: this page's
+ *  `navigator.userActivation`, which a click inside the app's sandboxed frame
+ *  sets too). A file, an app or a job's hold only names something here. */
+export function panelOpens(target: PanelTarget, person: { isActive: boolean } | undefined): boolean {
+  return !("url" in target) || !!person?.isActive;
+}
+
+/** An external web URL suitable for the side panel: `http:` or `https:` only,
+ *  and — when `origin` is given — never this page's own origin. */
+export function frameableWebUrl(url: string | undefined, origin?: string): string | null {
+  if (!url) return null;
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  if (origin && u.origin === origin) return null;
+  return u.href;
+}
+
+/** Parse an address entered in the web side panel's address bar: an `http(s)`
+ *  URL or bare hostname (defaulting to `https://`, or `http://` for local
+ *  hosts). Null for anything else (never `javascript:` or `data:`). */
+export function webNavigation(input: string): string | null {
+  const text = input.trim();
+  if (!text) return null;
+  let typed = text;
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
+    if (BARE_HOST.test(text)) typed = `${LOCAL_HOST.test(text) ? "http" : "https"}://${text}`;
+    else return null;
+  }
+  return frameableWebUrl(typed);
 }
 
 /** The address of a job's hold as the side panel frames it: http(s), and

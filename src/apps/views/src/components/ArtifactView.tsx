@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ExternalLink, FileText } from "lucide-react";
 import { artifactKind, runFileBlob, useHost } from "@strut/kit";
 import { Button } from "@/components/ui/button";
@@ -9,7 +9,7 @@ import { pngSource } from "../lib/png";
 import { dataUrl, relPath as rel, useRunFile, type RunFile } from "../lib/run-file";
 import { DocumentView } from "./DocumentView";
 import { WalkthroughPlayer } from "./WalkthroughPlayer";
-import { ZoomImage } from "./ZoomImage";
+import { ZoomImage, type ImageNavigation } from "./ZoomImage";
 
 export type { RunFile } from "../lib/run-file";
 
@@ -21,6 +21,8 @@ export interface ArtifactViewProps {
   path: string;
   /** Human-readable title for the artifact (e.g. shown in an expanded image modal). */
   title?: string;
+  /** Optional previous/next navigation when viewing one image in a multi-image gallery. */
+  navigation?: ImageNavigation;
   /** Draw this file instead of reading it. */
   file?: RunFile;
   className?: string;
@@ -41,25 +43,54 @@ function useBlobUrl(f: RunFile | null | undefined): string | null {
  * cannot fetch a server's URL, so the bytes come through `run/files`; a
  * PDF — which the document may not frame — opens in strut instead.
  */
-export function ArtifactView({ workflow, runId, path, file: given, className }: ArtifactViewProps) {
+export function ArtifactView({ workflow, runId, path, title, navigation, file: given, className }: ArtifactViewProps) {
   const q = useRunFile(workflow, runId, rel(path), given);
   const kind = artifactKind(path);
   const f = q.data;
+  // While stepping between gallery images, keep the last loaded image mounted
+  // (dimmed) until the next arrives so ZoomImage's modal and keyboard focus stay intact.
+  const [held, setHeld] = useState<RunFile | null>(null);
+  useEffect(() => {
+    if (kind !== "image") setHeld(null);
+    else if (f) setHeld(f);
+  }, [kind, f]);
+  const loadingHeld = kind === "image" && f === undefined && !q.isError && held !== null;
+  const shown = loadingHeld ? held : f;
   // A failed read AGAIN (a recording the player re-reads) keeps what was read.
-  if (f === undefined) {
+  if (shown === undefined) {
     if (q.isError) return <p className={cn("text-sm text-warning", className)}>{errorText(q.error)}</p>;
     return <Skeleton className={cn("h-48 w-full", className)} />;
   }
-  if (!f) return <p className={cn("text-sm text-muted-foreground", className)}>No file {rel(path)} in run {runId}.</p>;
+  if (!shown) return <p className={cn("text-sm text-muted-foreground", className)}>No file {rel(path)} in run {runId}.</p>;
   return (
     <div className={cn("flex flex-col gap-2 text-sm", className)} data-testid="artifact-view" data-kind={kind ?? "file"}>
-      <Body kind={kind} file={f} given={given} workflow={workflow} runId={runId} path={path} />
-      {f.truncated && <p className="text-xs text-muted-foreground">Cut at {Math.round(f.bytes / 1024)} KB — the rest is in strut.</p>}
+      <Body kind={kind} file={shown} given={given} workflow={workflow} runId={runId} path={path} title={title} navigation={navigation} loading={loadingHeld} />
+      {shown.truncated && <p className="text-xs text-muted-foreground">Cut at {Math.round(shown.bytes / 1024)} KB — the rest is in strut.</p>}
     </div>
   );
 }
 
-function Body({ kind, file, given, workflow, runId, path }: { kind: ReturnType<typeof artifactKind>; file: RunFile; given?: RunFile; workflow: string; runId: string; path: string }) {
+function Body({
+  kind,
+  file,
+  given,
+  workflow,
+  runId,
+  path,
+  title,
+  navigation,
+  loading,
+}: {
+  kind: ReturnType<typeof artifactKind>;
+  file: RunFile;
+  given?: RunFile;
+  workflow: string;
+  runId: string;
+  path: string;
+  title?: string;
+  navigation?: ImageNavigation;
+  loading?: boolean;
+}) {
   const blob = useBlobUrl(kind === "video" || kind === "audio" ? file : null);
   const source = useMemo(() => (kind === "image" && file.base64 ? pngSource(file.base64) : undefined), [kind, file]);
   switch (kind) {
@@ -67,7 +98,7 @@ function Body({ kind, file, given, workflow, runId, path }: { kind: ReturnType<t
     case "html":
       return <DocumentView file={file} kind={kind} />;
     case "image":
-      return <ZoomImage src={dataUrl(file)} alt={rel(path)} source={source} />;
+      return <ZoomImage src={dataUrl(file)} alt={title || rel(path)} title={title} source={source} navigation={navigation} loading={loading} />;
     case "video":
       return blob ? <video src={blob} controls className="max-h-[70vh] w-full rounded-md border" /> : null;
     case "audio":

@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { defineStep, type StepContext, withAccessedNodes } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { graphCtx, errText, deriveNodeName, edgeCountMap, type GraphBackend } from "./_shared.js";
+import { graphCtx, errText, deriveNodeName, edgeCountMap, seededMapFor, type GraphBackend } from "./_shared.js";
+import { getMishearingRecord, mishearingAsNode, mishearingCountsForEntities, MISHEARING_EDGE } from "./_mishearings.js";
+import { MISHEARING_TYPE } from "../../../graph/seed-types.js";
 const BATCH_MAX = 50;
 const CONCURRENCY = 8;
 
@@ -38,7 +40,11 @@ export default defineStep({
     async function fetchNode(ref_id: string): Promise<Record<string, any>> {
       try {
         const raw = await b.reader.getNode(ref_id);
-        if (!raw) return { ref_id, error: `node not found: ${ref_id}` };
+        if (!raw) {
+          const mishearing = await getMishearingRecord(b, ref_id);
+          if (mishearing) return mishearingAsNode(mishearing);
+          return { ref_id, error: `node not found: ${ref_id}` };
+        }
         const properties = (raw.properties ?? {}) as Record<string, any>;
         let edges: Record<string, number> = {};
         try {
@@ -75,6 +81,30 @@ export default defineStep({
       nodes.push(...(await Promise.all(wave.map(fetchNode))));
     }
 
+    const entityRefs = nodes
+      .filter((n) => !n["error"] && n["node_type"] !== MISHEARING_TYPE)
+      .map((n) => n["ref_id"] as string);
+    if (entityRefs.length) {
+      const counts = await mishearingCountsForEntities(b, entityRefs);
+      for (const n of nodes) {
+        const count = !n["error"] ? counts.get(n["ref_id"] as string) : undefined;
+        if (count) {
+          const edges = ((n["edges"] ?? {}) as Record<string, number>);
+          edges[`<-${MISHEARING_EDGE}`] = (edges[`<-${MISHEARING_EDGE}`] ?? 0) + count;
+          n["edges"] = edges;
+        }
+      }
+    }
+
+    const conceptRefs = nodes.filter((n) => !n["error"] && n["node_type"] === "Concept").map((n) => n["ref_id"] as string);
+    if (conceptRefs.length) {
+      const seeded = await seededMapFor(ctx as StepContext<StrutCapabilities> | undefined, conceptRefs);
+      for (const n of nodes) {
+        const meta = !n["error"] ? seeded.get(n["ref_id"] as string) : undefined;
+        if (meta) Object.assign(n, meta);
+      }
+    }
+
     return withAccessedNodes(
       {
         requested: cfg.ref_ids.length,
@@ -84,7 +114,15 @@ export default defineStep({
         nodes,
       },
       // Provenance: the nodes that resolved (an `error` entry touched nothing).
-      nodes.filter((n) => !n["error"]).map((n) => ({ ref_id: n["ref_id"] as string, node_type: n["node_type"] as string, name: n["name"] as string })),
+      nodes
+        .filter((n) => !n["error"])
+        .map((n) => ({
+          ref_id: n["ref_id"] as string,
+          node_type: n["node_type"] as string,
+          name: n["name"] as string,
+          ...(n["seeded"] ? { seeded: true as const } : {}),
+          ...(typeof n["seededRepo"] === "string" ? { seededRepo: n["seededRepo"] } : {}),
+        })),
     );
   },
 });

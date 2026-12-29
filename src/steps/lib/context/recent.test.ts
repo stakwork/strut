@@ -194,9 +194,10 @@ describe("context/recent (step)", () => {
       const first = await run();
       assert.ok(first.text, "a new thread gets it");
       await turn(first.hash);
-      assert.deepEqual(await run(), { text: "", hash: first.hash }, "the thread has it: only the hash");
+      assert.deepEqual(first.carry, { text: first.text, tags: { recent: first.hash } }, "what a compaction carries over");
+      assert.deepEqual(await run(), { ...first, text: "" }, "the thread has it: only the hash, and the whole to carry over");
       await turn(first.hash);
-      assert.deepEqual(await run(), { text: "", hash: first.hash });
+      assert.deepEqual(await run(), { ...first, text: "" });
       await turn(first.hash, 3);
       assert.deepEqual(await run(), first, "a compaction dropped the copy: sent again");
       await turn("another");

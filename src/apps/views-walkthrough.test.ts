@@ -155,6 +155,7 @@ describe("ZoomImage's steps", async () => {
     clampModalRect,
     resizeModalRect,
     moveModalRect,
+    galleryStep,
     MODAL_MIN_ZOOM,
     MODAL_MAX_ZOOM,
     MIN_MODAL_W,
@@ -246,6 +247,18 @@ describe("ZoomImage's steps", async () => {
     const clamped = clampModalRect(rect, { w: 600, h: 400 });
     assert.ok(clamped.w <= 600 - MODAL_MARGIN * 2);
     assert.ok(clamped.h <= 400 - MODAL_MARGIN * 2);
+  });
+
+  it("galleryStep advances within [0, count - 1] and returns null for single images or at boundaries", () => {
+    assert.equal(galleryStep(0, 1, 1), null);
+    assert.equal(galleryStep(0, 1, -1), null);
+    assert.equal(galleryStep(0, 0, 1), null);
+    assert.equal(galleryStep(0, 5, -1), null, "at start");
+    assert.equal(galleryStep(0, 5, 1), 1);
+    assert.equal(galleryStep(2, 5, -1), 1);
+    assert.equal(galleryStep(2, 5, 1), 3);
+    assert.equal(galleryStep(4, 5, -1), 3);
+    assert.equal(galleryStep(4, 5, 1), null, "at end");
   });
 });
 

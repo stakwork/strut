@@ -60,7 +60,7 @@ describe("follow-ups: asked for, looked at, sent once", () => {
     createFollowUps({
       dataDir: dir,
       person: async (_rec, runId) =>
-        runId === "r1" ? { actor: "bob", principal: "bob", conversation: "bob/c-1", model: "sonnet" } : runId === "r-trial" ? { actor: "bob", trial: true } : undefined,
+        runId === "r1" ? { actor: "bob", principal: "bob", conversation: "bob/c-1", model: "sonnet" } : runId === "r-peer" ? { actor: "eve", unknownActor: true } : runId === "r-trial" ? { actor: "bob", trial: true } : undefined,
       look: async (job, f) => {
         looks.push({ job, f });
         if (answer instanceof Error) throw answer;
@@ -104,6 +104,16 @@ describe("follow-ups: asked for, looked at, sent once", () => {
     });
     assert.ok(existsSync(mark()), "the job is marked");
     await fu.stop();
+  });
+
+  it("asked by a run whose person nobody here knows, its turn says so too", async () => {
+    const fu = make();
+    await jobs.recordRun("j-1", { workflow: "job", runId: "r-peer", actor: "eve" });
+    await fu.ask({ job: "j-1", runId: "r-peer", look: LOOK });
+    answer = { settled: true };
+    t += 60_000;
+    await fu.tick();
+    assert.deepEqual(launches.map((l) => [l.actor, l.unknownActor]), [["eve", true]]);
   });
 
   it("looks once an interval has passed; settled: ONE turn, as the person, naming the conversation, carrying the answer; then gone", async () => {

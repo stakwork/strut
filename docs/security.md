@@ -153,7 +153,16 @@ container in the compose (strut and any service that registers steps).
   says so, an app's own calls included (`/mcp`, web/src/api.ts
   `watchedFetch`); only for a session that was live when the page loaded
   (web/src/main.tsx), since one whose cookie the browser never kept
-  would be refused again and asking would loop. **Same site only:** `SameSite=Lax` (kept)
+  would be refused again and asking would loop. **Opened directly**
+  (web/src/host-signin.ts): a host names its sign-in page in
+  `STRUT_SIGN_IN_URL`, which the page carries as `<meta
+  name="strut-sign-in">`. The shell, opened top-level with no session (or a
+  kept key that no longer works), goes there at its first 401 with its own
+  address as `?next=`, and the host sends the person back with a ticket.
+  Never from a frame, from a page whose session ran out while it was open
+  (it may hold unsaved work: it says to refresh, and the refresh goes), or
+  from one that just traded a ticket (a loop). Unset: the key prompt.
+  **Same site only:** `SameSite=Lax` (kept)
   sends the cookie to a framed page only when strut and its framer are
   same-site — `strut.acme.com` in `acme.com`; framed by another site, no
   cookie is stored and the next request is a 401.
@@ -368,6 +377,55 @@ container in the compose (strut and any service that registers steps).
   host's launch still refuses it); else nobody. A host links nothing: a
   person links their Sphinx account through Peel ("Peel links to a box"
   below).
+- **Workflow keys — one workflow's launch and its runs**
+  (`src/workflow-keys.ts`; specs/API.md §13.8). A program that only ever
+  calls one workflow here should not hold the deployment key, which opens
+  everything to whoever takes it from that program's machine: the Sphinx
+  mixer sends phone pushes through `push-send`. A WORKFLOW KEY starts that one workflow
+  and reads back the runs it started, nothing else. A host key does not
+  fit: its launch needs a linked person, runs only conversation turns, and
+  reads no run.
+  - **Minted, not configured.** The deployment key's equal mints one
+    (`POST /workflows/:name/keys`), lists them (`GET`, never the key) and
+    revokes one (`DELETE …/keys/:id`); anyone else gets `403` there, a
+    peer's read included. Minted rather than an env var because a Stadeum
+    box hands strut named variables only (stadeum `stack/stadeum.yml`), so
+    a new variable would wait on a stadeum release; and because a key in
+    the environment is revoked only by a restart. The key,
+    `strut-workflow.<id>.<secret>`, is in the mint's answer once. The box
+    keeps `{ id, workflow, createdAt }` and the secret's SHA-256 in an
+    encrypted file of its own, `workflow-keys.json` (`WORKFLOW_KEYS_FILE`,
+    the peers' and payments' pattern), never the key. A revoked key is
+    `401` from the next request on. No expiry: a server holds it, and
+    revoking is the way to end it.
+  - **The gate** reads it as `Authorization: Bearer` only (never `?key=`),
+    before a host key, dev mode too, and passes two routes of the workflow
+    it names (`KEYED_ROUTES`, the path's segment decoded): `POST
+    /workflows/:name/run` and `GET /workflows/:name/runs/:runId`. Every
+    other route is `403`, reads included; `createStrut.test.ts` "a workflow
+    key" sweeps them. Its scope is `workflow` (`keyedCalls`, read by
+    `resolveScope` before a host's hook).
+  - **The launch** takes `input` and `params` alone (any other field is
+    `403`): the active version as published, no callback, run id, job, MCP
+    servers or settings. **Who it runs as: nobody.** `resolveActor` answers
+    undefined whatever `x-strut-actor` says, so the run is what a
+    deployment key's launch with no actor is: the principal rule makes the
+    workflow's owner its principal, and its secrets resolve as that one's
+    do (the owner's own, then the box's, then env). So `push-send` reads the
+    same APNs and FCM credentials it read when the mixer held the full
+    key. **Never an admin's:** `personIsAdmin` answers false for it, as for
+    a host's or a peer's run, where a key's launch with no actor says
+    nothing. `run.start` says `workflowKey: <id>`.
+  - **Reading back.** The run route answers a key only for a run whose
+    `run.start` names that key, and for any other run (the deployment
+    key's, another key's) the `404` of a run that does not exist. A run
+    started a moment ago is `404` until its `run.start` is written; the
+    mixer polls on past it.
+  - **What a leaked key is worth:** launches of that one workflow with the
+    caller's input and params, and the runs that key started. For
+    `push-send` that is a push to any device token the caller knows, as
+    the box. Revoke it (`DELETE`), and mint a key only for a workflow whose
+    input is safe in a caller's hands.
 - **Peel links to a box** (plans/people-and-hosts.md §2.1, ruling 9;
   specs/API.md §13.6). The person, signed in here, opens Connect in the
   Jamie app — or their host's own settings (Stadeum's Your settings), whose
@@ -379,15 +437,23 @@ container in the compose (strut and any service that registers steps).
   and `peel://strut/link?url=<strut's base>&challenge=<…>`. Peel signs the
   challenge's bytes with its Sphinx key as a Lightning signed message (the
   `ln-message` verifier `POST /visitors/session` uses) and posts it: `POST
-  /people/link { challenge, key, sig, name?, address? }` checks the HMAC,
+  /people/link { challenge, key, sig, name?, address?, photoUrl? }` checks the HMAC,
   `host` (the host name in strut's address as the request reached it,
   `STRUT_PUBLIC_URL` first), expiry and the signature, spends the challenge
   only then (one someone only saw cannot be burned), links `sphinx:<key>`
   to the challenge's actor (`409 linked_elsewhere:` when the key is another
-  person's; a challenge naming nobody is refused) and answers `{ actor,
-  name?, token, exp }`. The TOKEN is a person token (scope `peer:person`,
-  what any person token may do) whose claims also name the account
-  (`PersonToken.account`), for `LINKED_TOKEN_DAYS` (7). **The gate checks
+  person's; a challenge naming nobody is refused), keeps optional HTTPS
+  `photoUrl` (max 2048 chars, host allowlisted to `memes.sphinx.chat`,
+  `*.stadeum.ai`, and `STRUT_PHOTO_HOSTS`) on the account and answers
+  `{ actor, name?, token, exp }`. `PUT /people/photo` (with a linked
+  `strut-person.` bearer token) updates or clears (`null` or `""`) the
+  account's `photoUrl` in `people.db` (`200 { ok: true, photoUrl }`, `400`
+  invalid URL, `401` invalid, expired or unlinked token as on every route,
+  `403` a token that names no account). Hosts read it from the account
+  (`GET /people/accounts/lookup`); it is not on the `Person` node. The TOKEN is a person token (scope `peer:person`) whose claims also
+  name the account (`PersonToken.account`), for `LINKED_TOKEN_DAYS` (7). It
+  sends what any person token may, and reads less ("What a link reads",
+  below). **The gate checks
   it on every request:** a person token that names an account holds only
   while that account is linked to its actor (`people.linkOf`), so
   `account/unlink` ends it at once (401). **The link carries the role**
@@ -401,7 +467,30 @@ container in the compose (strut and any service that registers steps).
   passes `admin`) and reads `viewer: { admin: true }` on the proposal reads.
   The token itself names no role, so a renewal keeps the link's; a link
   made again with no role is a member's, and a host whose person's role
-  changes unlinks them. Peel renews by signing again:
+  changes unlinks them.
+  **What a link reads** (createStrut `LINK_READS`, `linkRefusal`; the list
+  is what Peel calls, kept in `people-link-reads.test.ts`, and a new route
+  Peel needs is added to both). A phone holds the token for a week, so it
+  opens its person's own things and what this server runs, an admin's link
+  the same: reading every conversation is full scope alone, and a run's log
+  or a job's thread holds one. On a GET it passes `MEMBER_ROUTES`;
+  `/people/places`, `/proposals[/:id]`, `/conversations`, `/inbox`,
+  `/rooms`, `/channels`, `/voice/calls` and `/tests`, which answer for the
+  request's actor; the workflows (not their keys, version list or export),
+  the steps with their schema and source, `/graph/get`, an app's `/usage`
+  (less a warning's `example`), `/publisher` and the package catalog and
+  archives; and a peer's read-through. `GET /jobs` needs `mine=1`, `GET
+  /jobs/:id` a job the person launched a run in (`JobRecord.actors`), and a
+  run, with everything under it, one that is theirs, a turn of a
+  conversation they may read (`ownRun`) or of a job they are in; `GET
+  /workflows/:name/runs` lists those of the newest 500. Another person's run
+  or job is a 404, as one that does not exist. Every other read is 403, a
+  host's later routes included: agent sessions, builder chats, the lists of
+  everyone's jobs and live runs, people, secrets, peers. `GET /auth/session`
+  answers it as a member's, so strut's page opened in Peel shows the
+  person's apps (`askSession`, web/src/api.ts). A file of a run or a job is
+  read by its id, as a member's session reads it.
+  Peel renews by signing again:
   `GET /people/challenge` (`{ host, nonce }`, a minute) then `POST
   /people/token { challenge, key, sig }` — a linked key gets a new token,
   an unlinked one `403 not_linked:`. **These three routes are open** (the
@@ -716,7 +805,8 @@ instead of baked into env at deploy time.
   deriving it on every read stalled the server, 2026-12-09). `MemorySecretStore`
   for tests / in-memory deployments. The default `secrets` capability reads the
   store first, then falls back to `process.env` (so existing env-provided keys
-  keep working). Injectable via `createStrut({ secretStore })`.
+  keep working). Injectable via `createStrut({ secretStore })`. `setMany`,
+  several secrets in one write, is optional: a store without it works.
 
 - **Scope is deployment-global**, NOT per-user — matching the `STRUT_API_KEY`
   single-trust-domain model. (Per-user secrets would need an identity model strut
@@ -772,6 +862,17 @@ instead of baked into env at deploy time.
   `list_secrets`. A run's `input` is persisted on `run.start`, so this is
   how a per-user credential reaches a workflow without ever being in it.
 
+- **A package's own value** (`src/package-secrets.ts`). `PUT
+  /packages/:publisher/:name/secrets/:secret { value }` sets a secret for
+  that package's steps alone. The fence reads it before the person's and the
+  deployment's (`secretFor`, src/capabilities.ts), so two packages that
+  declare the same name can each have a value of their own, and a step
+  changes nothing. It counts as set for `missing` and the subscription gate.
+  Peel gives each app the connection to its own server this way. Kept in
+  `actor-secrets.json` as `P_<hex(package)>_<NAME>`; never in `GET /secrets`.
+  An uninstall leaves it, as it leaves the deployment's: whoever set it
+  deletes it.
+
 - **A person's secret that refreshes itself** (`src/actor-secrets.ts`;
   stadeum plans/software.md §5 item 8, plans/gmail.md §2). An OAuth access
   token, Google's, lasts about an hour. The connect seam writes it with
@@ -791,6 +892,14 @@ instead of baked into env at deploy time.
     that rotates refresh tokens (GitLab, Microsoft) invalidates the old
     pair, so two runs spending one would cost the person their connection.
     The turn is per process, which is all strut runs on one data dir.
+  - **One write for the pair.** The value and its refresh are kept with the
+    store's `setMany`, at a renewal and when the token is first pushed. Some
+    refresh tokens work once, so a crash that kept the new value beside the
+    old refresh would cost the person their connection. A failed write
+    leaves the old pair in the file and fails that read; the running server
+    keeps the new pair, and its next write saves it. A crash after the
+    provider answers and before the write still loses the connection, and a
+    host's store without `setMany` takes two writes, the value first.
   - **Refused** (`400`): the store deletes the secret and logs the
     provider's error code, never a token. The reader finds it missing and
     says to connect again.
@@ -1119,21 +1228,41 @@ instead of baked into env at deploy time.
   the person's servers; it can never copy the key out. Revoking is taking
   the public half out of `authorized_keys`, or deleting the actor secret.
 
+- **The server's own credentials are not secrets a step reads**
+  (`hiddenFromSteps`, env.ts). Every `STRUT_` name is hidden but the
+  settings strut's own steps read (`STEP_READABLE_STRUT`: the default
+  model, the host's models and providers, the memory db, the graph's
+  namespace and embeddings, the privacy vault's key), so STRUT_API_KEY
+  (the admin key, which also signs sessions, invites and file links),
+  STRUT_SECRET_KEY, STRUT_PEER_KEY, STRUT_HOST_KEYS, STRUT_PEERS,
+  STRUT_VOICE_TOKEN, STRUT_MOTHERSHIP_GRANTS_TOKEN and any server
+  credential added later are hidden unless listed. A test in env.test.ts
+  keeps the list equal to the `STRUT_` names strut's code reads through a
+  step's secrets. `NEO4J_PASSWORD` (the whole graph, past every reader
+  list) and `BROWSER_WS_PATH` (the browser server's path) are hidden by
+  name; `graph/*` with no graph on the bag opens Neo4j with the boot env's
+  password. A hidden name answers nothing through `ctx.services.secrets` —
+  from the env snapshot, the deployment's store or an actor's — and
+  createStrut wraps a host's own `secrets` the same way (`hideSecrets`);
+  `PUT /secrets` and an app's `secret/add` refuse one. Not isolation: a
+  step is TypeScript in this process, and `exec` or an agent's bash can
+  read the process's exec-time environment on Linux (`/proc/<pid>/environ`,
+  env.ts "Known limit"). What it closes is a workflow naming one
+  (`secretsEnv`, `http/verify`, `storageStateSecret`, a package's
+  `requires.secrets`).
+
 - **The wallet's credentials are not secrets a step reads**
   (plans/paid-runs.md decision 20; `src/payments/settings.ts`). The server's
   wallet (`LIGHTNING_*`, `PUT /earnings/wallet`) lives in `payments.json`,
   its own encrypted file, never `secrets.json`. Every name the
   `HIDDEN_FROM_STEPS_PREFIXES` cover (`env.ts`: `LIGHTNING_`, any case),
-  and `STRUT_SECRET_KEY` (`HIDDEN_FROM_STEPS_NAMES`: it decrypts that file),
-  answers nothing through `ctx.services.secrets` — from the env snapshot,
-  the deployment's store or an actor's — and createStrut wraps a host's
-  own `secrets` the same way (`hideSecrets`); `PUT /secrets` and an app's
-  `secret/add` refuse one. What a step gets is `ctx.services.lightning`,
-  the receive side, which cannot pay. The run archive's settings
-  (`STRUT_ARCHIVE_S3_*`: a bucket and a key pair that reads every archived
-  run log) are hidden by the same prefix list; only the server's object
-  store (`src/object-store.ts`) uses them, handed to the S3 client directly
-  and never put in `process.env`, so no child inherits them.
+  and `STRUT_SECRET_KEY` (it decrypts that file) are hidden as above. What
+  a step gets is `ctx.services.lightning`, the receive side, which cannot
+  pay. The run archive's settings (`STRUT_ARCHIVE_S3_*`: a bucket and a
+  key pair that reads every archived run log) are hidden as `STRUT_`
+  names; only the server's object store (`src/object-store.ts`) uses
+  them, handed to the S3 client directly and never put in `process.env`,
+  so no child inherits them.
 
 - **Credit bought at another strut is not a secret a step reads either**
   (plans/paid-runs.md §10; `src/remote.ts`). The L402 token this strut
@@ -1230,6 +1359,7 @@ in `cleared`):
 | Ledger and earnings | `payments/ledger.db`: `pay`, `pay_restores`, `adjustments`, `payees`, and their part of `pay_daily` | `LedgerStore.forgetWorkers`: the one delete the books take — the `*_kept` triggers stand down inside its transaction and are put back before it commits |
 | App state keyed by them | `apps/<app>/.state/<sha256(actor)>.json`, every app | removed |
 | The app monitor's call log | in memory, per app per viewer | `AppMonitor.forgetViewers` |
+| The usage lines (src/usage.ts) | never written: a call with the test's token or by a test person is counted as load and marked nobody's use, and a run says `via.test` (or, launched by such a call for the app, `app.use: false`) | nothing to clear |
 | Daily visitor counts | in memory, `writes` / `launches` per actor | `VisitorBudget.forget` |
 | People | `people.db`: `seen`, `people` (names), `accounts` and their `places` | `People.forget` |
 | A package's own data | its SQLite, its files | the package's `provides.cleanup` step, called with `{ people }`; a package that names none is listed in `kept` |
@@ -1329,7 +1459,7 @@ so the check and the open are two calls.
 - The artifacts capability (`fileArtifactsCapability`, src/capabilities.ts):
   `read`, `write`, and `list`, which never enters a link. So the artifact
   route, run attachments, `run/files` and every step that reads a run's files.
-- `jobFilePath` (src/jobs.ts): the job file route, `job/read`, `docx/*`,
+- `jobFilePath` (src/jobs.ts): the job file route, `job/read`, `job/file`, `docx/*`,
   `run/files` on a job, a task's files. Job uploads, written and removed.
 - The `agent` step's editor, `textEdit` (and the builder chat's).
 - `exec`: a relative `cwd`, and the script it writes.
@@ -1373,6 +1503,10 @@ THE MACHINE'S OWN GIT LOGIN (`STRUT_GIT_LOCAL`, 2026-12-10): `machineLogin(run?)
 ### `src/actor-secrets.ts`
 
 per-ACTOR secrets (plans/code-change.md §3.2): ActorSecretStore over any SecretStore (`A_<hex(actor)>_<NAME>` keys; a third encrypted file, actor-secrets.json), behind PUT/DELETE /actors/:actor/secrets/:name + GET /actors/:actor/secrets. The runner binds a run's `secrets` to its principal (`SecretsCapability.forPrincipal`), so `secrets.get(NAME)` resolves the actor's value first — never in /secrets or list_secrets. A value pushed with `expires_in`, `refresh_token` and `provider` refreshes itself: `get` renews it through the connect seam (`connectRefresher`, `CONNECT_URL` + `CONNECT_TOKEN`) when it is within five minutes of its end, one refresh at a time per (actor, name); the refresh is kept under `AR_<hex(actor)>_<NAME>`, never listed or read
+
+### `src/workflow-keys.ts`
+
+WORKFLOW KEYS ("Workflow keys — one workflow's launch and its runs" above): `workflowKeys(store)` over any SecretStore (`K_<id>` entries; its own encrypted file, `WORKFLOW_KEYS_FILE` = workflow-keys.json) — `mint(workflow)` (the key, `strut-workflow.<id>.<secret>`, returned once; the entry holds `{ id, workflow, createdAt }` and the secret's SHA-256), `list(workflow)`, `revoke(workflow, id)`, `check(token)` (the key's record, or undefined: not one, forged, or revoked). createStrut's gate holds a request that carries one to `KEYED_ROUTES`; the launch takes `input` and `params` alone and stamps `run.start.workflowKey`; the run read answers it for those runs alone.
 
 ### `src/env.ts`
 

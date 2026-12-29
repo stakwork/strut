@@ -84,6 +84,10 @@ export function journeyDriver(o: DriverOptions): JourneyDriver & { close(): Prom
     async tap(t) {
       await inPage("tap", async (page, frame, wait) => {
         const loc = await find(page, frame, t, wait);
+        // A person can tap a control that is turned off, and nothing happens:
+        // the tap is made, and the next step says whether that was right. One
+        // that turns on a moment later (a form's Save) is tapped once it does.
+        if (await offFor(loc, DISABLED_GRACE_MS)) return;
         await loc.click({ timeout: wait });
       });
       await settled();
@@ -220,6 +224,19 @@ async function scopeOf(page: Page, frame: FrameLocator): Promise<Page | FrameLoc
   return (await page.locator('[role="dialog"]').filter({ visible: true }).count()) ? page : frame;
 }
 
+/** How long a tap waits for a control that is turned off to turn on. */
+export const DISABLED_GRACE_MS = 1_000;
+
+/** Is the control turned off, and still off after `ms`? */
+export async function offFor(loc: Locator, ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    if (!(await loc.isDisabled().catch(() => false))) return false;
+    if (Date.now() >= deadline) return true;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
 /** The visible match, the first when several. */
 export function visible(loc: Locator): Locator {
   return loc.filter({ visible: true }).first();
@@ -230,7 +247,8 @@ export const APP_BACK = 'button[aria-label="Back"], [aria-label="Back"], button:
 
 /** Where a tap's words may be, best first: a button or link named so, a
  *  tab, then any element with them — inside `near`'s holder when it names
- *  one (a row, a card). */
+ *  one (a row, a card). Named EXACTLY so first, then whose name holds them:
+ *  `tap: Post` is the Post button, never "New post" above it. */
 export function tapCandidates(scope: Page | Frame | FrameLocator, q: { text?: string; selector?: string; near?: string; exact?: boolean }): Locator[] {
   let within: Page | Frame | FrameLocator | Locator = scope;
   if (q.near) {
@@ -238,13 +256,13 @@ export function tapCandidates(scope: Page | Frame | FrameLocator, q: { text?: st
     within = q.text ? holder.filter({ hasText: q.text }).last() : holder.last();
   }
   if (q.selector) return [within.locator(q.selector)];
-  const exact = q.exact ?? false;
-  return [
+  const named = (exact: boolean) => [
     within.getByRole("button", { name: q.text, exact }),
     within.getByRole("link", { name: q.text, exact }),
     within.getByRole("tab", { name: q.text, exact }),
-    within.getByText(q.text!, { exact }),
   ];
+  if (q.exact) return [...named(true), within.getByText(q.text!, { exact: true })];
+  return [...named(true), ...named(false), within.getByText(q.text!, { exact: true }), within.getByText(q.text!, { exact: false })];
 }
 
 /** A tap's target as a person names it: a selector, else its words —

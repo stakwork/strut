@@ -18,17 +18,19 @@
 // Leading underscore: imported by siblings, skipped by registry discovery.
 import type { StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { entryWriting, type Lexicon } from "../../../audio/lingo.js";
+import { compileLingoMatcher, entryWriting, type Lexicon, type LingoMatcher, type LingoPair } from "../../../audio/lingo.js";
 import type { GraphBackend, LadybugBackend } from "../../../graph/backend.js";
+import { NO_CUT } from "../../../graph/cut.js";
 import type { Row } from "../../../graph/engine.js";
 import { mergedInto } from "../../../graph/ladybug/merge.js";
 import { PRIVATE_NAMESPACE } from "../../../graph/ladybug/namespaces.js";
 import { readCatalog } from "../../../graph/ladybug/ontology.js";
 import { HIDDEN_TYPES, PERSON_TYPE } from "../../../graph/ladybug/registry.js";
 import { createNodeSchema } from "../../../graph/schema-crud.js";
-import { boundsOf } from "../../../graph/scope.js";
+import { boundsOf, readsNamespace, SEALED_NAMESPACE } from "../../../graph/scope.js";
 import { LINGO_TYPE, MISHEARING_TYPE, VOCABULARY_TYPES, notDictations } from "../../../graph/seed-types.js";
 import { typeValue } from "../../../graph/strut-schemas.js";
+import type { NodeMutation, NodeMutationListeners } from "../../../graph/written.js";
 import { iso, type Query } from "../memory/_db.js";
 import { vocabulary } from "../memory/_ontology.js";
 import { graphCtx } from "../graph/_shared.js";
@@ -50,12 +52,16 @@ export async function dictationGraph(ctx: StepContext<unknown>): Promise<Ladybug
   return b;
 }
 
+export function backendKey(b: GraphBackend): string {
+  return b.kind === "ladybug" ? b.cfg.path : `${b.cfg.uri}/${b.cfg.database ?? ""}`;
+}
+
 // One dictation write or changes read at a time per graph: a write stamps
 // its time before it commits, so a read of the changes beside it could miss
 // it for good. home/sync replaces the memory inside it too.
 const queues = new Map<string, Promise<unknown>>();
 export function exclusive<T>(b: GraphBackend, fn: () => Promise<T>): Promise<T> {
-  const key = b.kind === "ladybug" ? b.cfg.path : `${b.cfg.uri}/${b.cfg.database ?? ""}`;
+  const key = backendKey(b);
   const next = (queues.get(key) ?? Promise.resolve()).then(fn, fn);
   queues.set(key, next.catch(() => undefined));
   return next;
@@ -212,6 +218,188 @@ export async function graphLexicon(ctx: StepContext<unknown>): Promise<unknown> 
   };
 }
 
+// ── Cached Lingo matcher ────────────────────────────────────────────────────
+
+/** Safety TTL for external Neo4j writers that bypass `NodeWriter`. */
+export const LINGO_CACHE_TTL_MS = 60_000;
+
+export interface CachedLingo {
+  matcher: LingoMatcher;
+  words: string[];
+}
+
+interface CacheEntry {
+  value: CachedLingo;
+  expiresAt: number;
+}
+
+const lingoCache = new Map<string, CacheEntry>();
+const hookedWriters = new WeakSet<NodeMutationListeners>();
+let lingoCacheGen = 0;
+
+/** Clears cached Lingo matchers for `b` (and `namespace`, when given), or all
+ *  entries when `b` is omitted. */
+export function invalidateLingoCache(b?: GraphBackend, namespace?: string): void {
+  lingoCacheGen++;
+  if (!b) {
+    lingoCache.clear();
+    return;
+  }
+  const prefix = `${backendKey(b)}::`;
+  const exact = namespace ? `${prefix}${namespace.toLowerCase()}` : null;
+  for (const key of lingoCache.keys()) {
+    if (!key.startsWith(prefix)) continue;
+    // A namespace-specific invalidation drops that namespace's entry plus any
+    // scoped reader entries on the same backend (which may read multiple namespaces).
+    if (!exact || key === exact || key.startsWith(`${prefix}scope:`)) lingoCache.delete(key);
+  }
+}
+
+function affectsLingo(m: NodeMutation): boolean {
+  if (m.op === "clear" || m.op === "restore") return true;
+  if (!m.node_type) return true;
+  if (m.node_type === MISHEARING_TYPE || m.node_type === LINGO_TYPE) return true;
+  return m.role === "entity";
+}
+
+function ensureInvalidationHook(b: GraphBackend): void {
+  const mutated = b.nodes?.mutated;
+  if (!mutated || hookedWriters.has(mutated)) return;
+  hookedWriters.add(mutated);
+  mutated.on((m) => {
+    if (!affectsLingo(m)) return;
+    invalidateLingoCache(b, m.op === "clear" ? undefined : m.namespace);
+  });
+}
+
+/** Lightweight loader for live `Mishearing` records and their target entities
+ *  (plus live `Lingo` words), avoiding `graphLexicon`'s full entity-and-edge
+ *  scan. Cached per `(backendKey, namespace)` with automatic invalidation on
+ *  `NodeWriter` / Ladybug `merge` mutations and a 60-second safety TTL. */
+export async function graphLingoMatcher(
+  b: GraphBackend,
+  opts: { now?: () => number; ttlMs?: number } = {},
+): Promise<CachedLingo> {
+  const bounds = boundsOf(b);
+  const cut = bounds?.cut;
+  const cacheable = !cut;
+  const scopeNs = bounds?.list
+    ? [...new Set(bounds.list.namespaces.map((n) => (n === "default" ? b.namespace : n).toLowerCase()))].sort().join(",")
+    : null;
+  const cacheKey = scopeNs !== null
+    ? `${backendKey(b)}::scope:${scopeNs}`
+    : `${backendKey(b)}::${b.namespace.toLowerCase()}`;
+
+  const now = (opts.now ?? Date.now)();
+  if (cacheable) {
+    ensureInvalidationHook(b);
+    const hit = lingoCache.get(cacheKey);
+    if (hit && hit.expiresAt > now) return hit.value;
+  }
+
+  const gen = lingoCacheGen;
+  const d = b.dialect;
+  const query = raw(b);
+  const cutSql = cut ?? NO_CUT;
+  const columns = b.kind === "ladybug" ? (await readCatalog(query)).columns : null;
+  const offCol = !columns || OFF in columns ? `n.${OFF}` : "NULL";
+
+  const nsReadable = (ns: unknown): boolean => {
+    const effective = typeof ns === "string" && ns ? ns : b.namespace;
+    if (effective.trim().toLowerCase() === SEALED_NAMESPACE) return false;
+    if (bounds?.list) return readsNamespace(bounds.list, effective, b.namespace);
+    return effective.toLowerCase() === b.namespace.toLowerCase();
+  };
+
+  // 1. Live Mishearing records in readable namespace(s), oldest first.
+  const hFields = ["ref_id", "entity_ref_id", "value", "form", "namespace", "created_at"];
+  const hRows = await query(
+    `MATCH ${d.node("h", MISHEARING_TYPE)} WHERE ${d.live("h")}${cutSql.node("h")} RETURN ${d.project("h", hFields)} AS h`,
+    cutSql.params,
+  );
+  const liveMishearings = hRows
+    .map((r) => r["h"] as Row)
+    .filter((h) => nsReadable(h["namespace"]))
+    .sort(byTime);
+
+  // 2. Live Lingo nodes in readable namespace(s).
+  const lingoRows = await query(
+    `MATCH ${d.node("n", LINGO_TYPE)} WHERE ${d.live("n")}${cutSql.node("n")}
+     RETURN n.ref_id AS ref_id, coalesce(n.name, n.title) AS name, ${offCol} AS off, n.namespace AS ns`,
+    cutSql.params,
+  );
+  const entities = new Map<string, { name: string; off: boolean; isLingo: boolean }>();
+  for (const r of lingoRows) {
+    if (!nsReadable(r["ns"]) || typeof r["name"] !== "string") continue;
+    entities.set(String(r["ref_id"]), { name: r["name"], off: r["off"] === true, isLingo: true });
+  }
+
+  // 3. Target entities of live Mishearing records not already loaded above.
+  const missingIds = [...new Set(liveMishearings.map((h) => String(h["entity_ref_id"])).filter((id) => !entities.has(id)))];
+  const loadEntitiesById = async (ids: string[]) => {
+    if (!ids.length) return;
+    const rows = await query(
+      `MATCH ${anyNode(b, "n")} WHERE n.ref_id IN $ids AND ${d.live("n")}${cutSql.node("n")}
+       RETURN n.ref_id AS ref_id, coalesce(n.name, n.title) AS name, ${offCol} AS off, n.namespace AS ns`,
+      { ids, ...cutSql.params },
+    );
+    for (const r of rows) {
+      if (typeof r["name"] !== "string") continue;
+      if (bounds?.list && !readsNamespace(bounds.list, String(r["ns"] ?? b.namespace), b.namespace)) continue;
+      if (!entities.has(String(r["ref_id"]))) {
+        entities.set(String(r["ref_id"]), { name: r["name"], off: r["off"] === true, isLingo: false });
+      }
+    }
+  };
+  await loadEntitiesById(missingIds);
+
+  // 4. On Ladybug, follow merges for mishearings whose original entity was merged away.
+  const keptMap = new Map<string, string>();
+  if (b.kind === "ladybug") {
+    const unresolved = missingIds.filter((id) => !entities.has(id));
+    const keptIds: string[] = [];
+    for (const id of unresolved) {
+      const k = await keptFor(b, id);
+      if (k) {
+        keptMap.set(id, k);
+        if (!entities.has(k)) keptIds.push(k);
+      }
+    }
+    if (keptIds.length) await loadEntitiesById([...new Set(keptIds)]);
+  }
+
+  const pairs: LingoPair[] = [];
+  const wordSet = new Set<string>();
+  for (const ent of entities.values()) {
+    if (!ent.off && ent.isLingo) wordSet.add(ent.name);
+  }
+  for (const h of liveMishearings) {
+    const rawId = String(h["entity_ref_id"]);
+    const ent = entities.get(keptMap.get(rawId) ?? rawId);
+    if (!ent || ent.off) continue;
+    wordSet.add(ent.name);
+    const heard = str(h["value"]);
+    if (!heard) continue;
+    const written = str(h["form"]) ?? ent.name;
+    pairs.push({ heard, written });
+  }
+
+  const words = [...wordSet].sort((a, b) => a.localeCompare(b));
+  const value: CachedLingo = { matcher: compileLingoMatcher(pairs), words };
+  if (cacheable && lingoCacheGen === gen) {
+    lingoCache.set(cacheKey, { value, expiresAt: now + (opts.ttlMs ?? LINGO_CACHE_TTL_MS) });
+  }
+  return value;
+}
+
+/** Step-context wrapper for `graphLingoMatcher`. */
+export async function cachedLingoMatcher(
+  ctx: StepContext<unknown>,
+  opts?: { now?: () => number; ttlMs?: number },
+): Promise<CachedLingo> {
+  return graphLingoMatcher(await backend(ctx), opts);
+}
+
 // ── Writes ──────────────────────────────────────────────────────────────────
 
 /** Refuses a graph whose Lingo or Mishearing is not dictation's: an app's
@@ -223,6 +411,97 @@ async function vocabularyHere(b: GraphBackend): Promise<void> {
     const why = held ? notDictations(held, t) : "no such type";
     if (why) throw new Error(`this graph's ${t.type} is not dictation's (${why}), so dictation keeps no vocabulary here`);
   }
+}
+
+export interface SaveLingoInput {
+  name: string;
+  description?: string;
+  source?: string;
+  conversationId?: string;
+  runId?: string;
+  quote?: string;
+}
+
+export interface SaveLingoResult {
+  ref_id: string;
+  name: string;
+  description?: string;
+  created: boolean;
+}
+
+/** Save a word to the live `Lingo` vocabulary (`lingo/save`). Finds an existing
+ *  live `Lingo` node with the same name (case-insensitive) in the target
+ *  namespace and updates its description (and origin metadata where absent), or
+ *  creates a new `Lingo` node with `created_by: ctx.actor` and origin metadata.
+ *  Writes through `NodeWriter` so `NodeWriter.mutated` invalidates
+ *  `cachedLingoMatcher` immediately. */
+export async function graphSaveLingo(ctx: StepContext<unknown>, input: SaveLingoInput): Promise<SaveLingoResult> {
+  const b = await backend(ctx);
+  await vocabularyHere(b);
+  const namespace = b.kind === "ladybug" ? await b.reader.resolveNamespace(PRIVATE_NAMESPACE) : b.namespace;
+  const columns = b.kind === "ladybug" ? (await readCatalog(raw(b))).columns : null;
+  const col = (c: string) => (!columns || c in columns ? `n.${c}` : "NULL");
+  const name = input.name.trim();
+  const description = input.description?.trim() || undefined;
+  const source = input.source?.trim() || undefined;
+  const source_conversation_id = input.conversationId?.trim() || undefined;
+  const source_run_id = input.runId?.trim() || undefined;
+  const source_quote = input.quote?.trim() || undefined;
+  const by = typeof ctx.actor === "string" && ctx.actor.trim() ? ctx.actor.trim() : undefined;
+
+  return exclusive(b, () => b.tx(async (tx) => {
+    const d = b.dialect;
+    const rows = await tx.run(
+      `MATCH ${d.node("n", LINGO_TYPE)}
+       WHERE ${d.live("n")} AND ${d.lower("coalesce(n.name, n.title)")} = $lower AND coalesce(n.namespace, $defaultNs) = $ns
+       RETURN n.ref_id AS ref_id, coalesce(n.name, n.title) AS name, ${col("description")} AS description,
+              ${col("source")} AS source, ${col("source_conversation_id")} AS source_conversation_id,
+              ${col("source_run_id")} AS source_run_id, ${col("source_quote")} AS source_quote
+       LIMIT 1`,
+      { lower: name.toLowerCase(), ns: namespace, defaultNs: b.namespace },
+    );
+    if (rows.length > 0) {
+      const existing = rows[0]!;
+      const ref_id = String(existing["ref_id"]);
+      const existingName = String(existing["name"] ?? name);
+      const existingDesc = str(existing["description"]) ?? undefined;
+      const set: Record<string, unknown> = {};
+      if (description !== undefined) set["description"] = description;
+      if (source && !str(existing["source"])) set["source"] = source;
+      if (source_conversation_id && !str(existing["source_conversation_id"])) set["source_conversation_id"] = source_conversation_id;
+      if (source_run_id && !str(existing["source_run_id"])) set["source_run_id"] = source_run_id;
+      if (source_quote && !str(existing["source_quote"])) set["source_quote"] = source_quote;
+      if (Object.keys(set).length > 0) {
+        await b.nodes.update(ref_id, { set }, { tx });
+      }
+      const finalDesc = description ?? existingDesc;
+      return {
+        ref_id,
+        name: existingName,
+        ...(finalDesc !== undefined ? { description: finalDesc } : {}),
+        created: false,
+      };
+    }
+    const data: Record<string, unknown> = {
+      name,
+      ...(description !== undefined ? { description } : {}),
+      ...(source ? { source } : {}),
+      ...(source_conversation_id ? { source_conversation_id } : {}),
+      ...(source_run_id ? { source_run_id } : {}),
+      ...(source_quote ? { source_quote } : {}),
+    };
+    const created = await b.nodes.write(
+      { type: LINGO_TYPE, data, ...(by ? { created_by: by } : {}) },
+      "create",
+      { namespace, tx },
+    );
+    return {
+      ref_id: created.ref_id,
+      name,
+      ...(description !== undefined ? { description } : {}),
+      created: true,
+    };
+  }));
 }
 
 /** dictation/add's and dictation/correction's write: the pair on the node that writes it (with `name`, the

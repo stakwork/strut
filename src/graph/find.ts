@@ -10,7 +10,8 @@
  * (`n.<field>`, on Neo4j under the name it stores: `storedName`) and
  * comparisons are the same text on both. Every field a filter,
  * an order or the projection names is an attribute of the type's schema
- * (as the resolver merges it, inherited included), `ref_id` or the core
+ * (as the resolver merges it, inherited included), `ref_id`, `updated_at`
+ * (when it last changed, epoch ms) or the core
  * stamp — `created_at` (`date_added_to_graph`, its old name, still
  * accepted; Neo4j stores it so), or `date_added_to_graph` on a type that
  * declares its own `created_at` (jarvis's PullRequest, Concept, … on Neo4j),
@@ -27,11 +28,12 @@
 import type { GraphBackend } from "./backend.js";
 import { DEFAULT_NAMESPACE } from "./bolt.js";
 import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "./claims.js";
+import { NO_CUT } from "./cut.js";
 import { namespaceName } from "./ladybug/namespaces.js";
 import { HIDDEN_TYPES } from "./ladybug/registry.js";
 import { boundsOf, branchedNamespaceOf, hidesType, onBranchSide, readsNamespace } from "./scope.js";
 import { storedName } from "./neo4j-engine.js";
-import { stampKey, toEpochSeconds } from "./node-writer.js";
+import { stampKey, toEpochSeconds, UPDATED_AT } from "./node-writer.js";
 import { nodeTitle } from "./title.js";
 
 export const FIND_LIMIT_DEFAULT = 50;
@@ -55,6 +57,8 @@ export interface FindInput {
   cursor?: string;
   /** Also count every match (`total`). */
   count?: boolean;
+  /** Only return these fields in `properties` (omitted: every field). */
+  fields?: string[];
   namespace?: string;
 }
 
@@ -102,7 +106,8 @@ export async function findNodes(b: GraphBackend, input: FindInput): Promise<Find
   const type = await b.schemas.resolveType(raw);
   const schema = type ? await b.schemas.schema(type) : null;
   // A reader's list (scope.ts) applies here, on the one type and namespace
-  // read: a hidden type is unknown, a hidden namespace holds nothing.
+  // read: a hidden type is unknown, a hidden namespace holds nothing. So
+  // does a run's cut: a node made after it is not there.
   const bounds = boundsOf(b);
   // A fact's search row (EdgeText) is read as its fact, through search, a
   // merge record (Merge) through the node it points to, and a mishearing
@@ -110,11 +115,13 @@ export async function findNodes(b: GraphBackend, input: FindInput): Promise<Find
   const hiddenRow = !!type && HIDDEN_TYPES.includes(type);
   if (!type || !schema || hiddenRow || (bounds && hidesType(bounds.list, schema.domainLabels))) throw new FindError(`unknown node type "${raw}" — graph/get-ontology lists the types`);
   const query = bounds?.query ?? b.query.bind(b);
+  const cut = bounds?.cut ?? NO_CUT;
 
-  // Fields every node has besides its type's attributes: `ref_id` and the
-  // core stamp, under the name the writer gives it on this type.
+  // Fields every node has besides its type's attributes: `ref_id`, when it
+  // last changed (`updated_at`, epoch ms) and the core stamp, under the name
+  // the writer gives it on this type.
   const stamp = stampKey(schema);
-  const fields: Record<string, string> = { ...schema.attributes, ref_id: "string", [stamp]: "float" };
+  const fields: Record<string, string> = { [UPDATED_AT]: "float", ...schema.attributes, ref_id: "string", [stamp]: "float" };
   const known = Object.keys(fields).sort();
   // jarvis's name for the stamp, still accepted where it is not the type's own field.
   const canonicalField = (name: string) => (name === "date_added_to_graph" && stamp === "created_at" ? "created_at" : name);
@@ -134,7 +141,7 @@ export async function findNodes(b: GraphBackend, input: FindInput): Promise<Find
   // A run on a Concept branch reads the branch's Concepts, and nothing else there.
   const at = branchedNamespaceOf(b, type, ns);
   if ((bounds && !readsNamespace(bounds.list, ns, b.namespace)) || !onBranchSide(b, type, at)) return { node_type: type, nodes: [], returned: 0, ...(input.count ? { total: 0 } : {}) };
-  const params: Record<string, unknown> = { ns: at, default_ns: DEFAULT_NAMESPACE };
+  const params: Record<string, unknown> = { ns: at, default_ns: DEFAULT_NAMESPACE, ...cut.params };
   let p = 0;
   const param = (name: string, value: unknown): string => {
     const base = baseOf(fields[name]!);
@@ -152,7 +159,7 @@ export async function findNodes(b: GraphBackend, input: FindInput): Promise<Find
     return `$${key}`;
   };
 
-  const clauses = [d.live("n"), `coalesce(n.namespace, $default_ns) = $ns`];
+  const clauses = [d.live("n"), `coalesce(n.namespace, $default_ns) = $ns${cut.node("n")}`];
   // jarvis's hide flag, which every Neo4j read honors (the file keeps none).
   // Not its blocked statuses: a `status: failed` is an app's data here.
   if (b.kind === "neo4j") clauses.push(`(n.is_muted IS NULL OR n.is_muted <> true)`);
@@ -197,9 +204,21 @@ export async function findNodes(b: GraphBackend, input: FindInput): Promise<Find
   const order = field(input.orderBy ? canonicalField(input.orderBy) : stamp, "orderBy");
   const dir = (input.orderBy ? input.desc : input.desc ?? true) ? "DESC" : "ASC";
 
+  let selected: Set<string> | null = null;
+  if (input.fields !== undefined) {
+    selected = new Set<string>();
+    for (const rawField of input.fields) {
+      const name = canonicalField(String(rawField));
+      field(name, "fields");
+      selected.add(name);
+    }
+  }
+  const titleFields = (schema.title_key?.match(/\{(\w+)\}/g)?.map((m) => m.slice(1, -1)) ?? [schema.title_key ?? "name"]).filter((f) => f in fields);
+  const projected = selected ? [...new Set(["ref_id", "title", ...selected, ...titleFields])] : [...new Set([...known, "title"])];
+
   const rows = await query(
     `${match}
-     RETURN {${[...new Set([...known, "title"])].map((f) => `\`${f}\`: ${col(f)}`).join(", ")}} AS props
+     RETURN {${projected.map((f) => `\`${f}\`: ${col(f)}`).join(", ")}} AS props
      ORDER BY ${order} ${dir}, n.\`ref_id\`
      SKIP ${offset} LIMIT ${limit + 1}`,
     params,
@@ -215,6 +234,12 @@ export async function findNodes(b: GraphBackend, input: FindInput): Promise<Find
     const name = nodeTitle(props, schema.title_key) || props["name"];
     // The core title is the node's `name` here; `properties` are the type's fields.
     if (!("title" in fields)) delete props["title"];
+    if (selected) {
+      for (const k of Object.keys(props)) {
+        if (k === "date_added_to_graph" && stamp === "created_at" && selected.has("created_at")) continue;
+        if (!selected.has(k)) delete props[k];
+      }
+    }
     return { ref_id, node_type: type, ...(typeof name === "string" && name ? { name } : {}), properties: props };
   });
 

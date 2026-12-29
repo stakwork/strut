@@ -183,7 +183,7 @@ export interface EditableField {
 export interface CardField {
   label: string;
   value: string;
-  kind?: "text" | "code" | "markdown" | "ref";
+  kind?: "text" | "code" | "markdown" | "ref" | "diff";
   danger?: boolean;
   /** A setting most people need not read: a host folds it under "Details"
    *  (a host that does not know the flag shows it with the rest). A danger
@@ -249,6 +249,20 @@ export interface RunTrial {
    *  when the solver never opened it or missed a newly added child Concept
    *  (routing miss). */
   root?: string;
+  /** A past job's case (`Case.cut`, src/job-case.ts): when that job was
+   *  asked, ISO. The run sees the server as it was then: the graph, its job
+   *  lookups, its run reads and the conversations (src/runner.ts
+   *  `bindTrial`), its Recent Work (context/recent) and its checkouts
+   *  (git/checkout). It writes nothing to the graph and publishes nothing.
+   *  Inherited by every run it starts, as the trial is. */
+  cut?: string;
+  /** With a `cut`: the Concepts the run reads as they are NOW, by name,
+   *  whenever they were made: those the test is about (a page written because
+   *  of that job, put to the job again) and those the past job's own turn read
+   *  (`Case.read`), which it is told to follow. Each one's text and the link
+   *  that puts it under its parent, not what was put under it since. A sealed
+   *  claim's page is never named here: the list is in the run's log. */
+  pages?: string[];
 }
 
 /**
@@ -405,6 +419,10 @@ export interface StepContext<TServices = unknown> {
    *  step that would start a job, record a proposal or reach another strut
    *  answers that it was held. */
   trial?: RunTrial;
+  /** The run is a TEST's: a trial, a check's (`origin: "verify"`), or a run
+   *  one of those started. A version it publishes names no job
+   *  (`publishedFrom`, src/workspace.ts). Absent otherwise. */
+  test?: true;
   /** The APP this call or run works for (plans/apps.md §5), the twin of
    *  `job`: set by the app door (`step_run`) for a page's call, and carried
    *  by a run the app launched (`run/launch`) — never by a launch body. A
@@ -449,6 +467,12 @@ export interface StepContext<TServices = unknown> {
    *  request (plans/mothership-cost-control.md §2). Strut stores and forwards
    *  it, never interprets it. Absent when nobody is known. */
   actor?: string;
+  /** `actor` is no known person of this strut's: another strut's key named
+   *  them (`origin: "peer"` without `peerPerson`), the run is a stranger's
+   *  (`public`), or one of those started it (`RunEvent.unknownActor`). What
+   *  it publishes keeps the name and makes no `Person`, as its run's node
+   *  has none (graph/projector.ts `personOf`). */
+  unknownActor?: true;
   /** Who this run's spend is billed to: the actor, else the workflow's
    *  owner (§2, the principal rule). What `llmAuth` receives. */
   principal?: string;
@@ -482,6 +506,12 @@ export interface StepContext<TServices = unknown> {
    *  Absent when the turn named none: the job runs on the agent's own
    *  default, as the turn did. */
   acpModel?: string;
+  /** The model strut's own agent turn runs on (canonical `provider/id`),
+   *  set by the `agent` step on the context its tools get, so a job its
+   *  job/start or job/continue launches runs on it when the person picked
+   *  none: the turn's own default (the deployment's connected model, or
+   *  its workflow's), not the job workflow's. Absent on an ACP turn's tools. */
+  turnModel?: string;
   /** The run's own cost cap in dollars, when it has one below its
    *  workflow's (a public run's, plans/paid-runs.md §7): `stepAuth` hands it
    *  to `llmAuth`, and the Mothership's run link carries the smaller of the
@@ -661,6 +691,21 @@ export type RunEventType =
  *  — a person's click in the viewer's name, so the run carries `app` too. */
 export type RunOrigin = "verify" | "schedule" | "peer" | "app" | "public" | "host";
 
+/** Is a run's actor somebody this strut knows? Not a name another strut's key
+ *  gave with no person's credential behind it, nor a stranger's, nor either
+ *  handed on to a run it started (`unknownActor`). */
+export const knowsActor = (run: { origin?: RunOrigin; peerPerson?: boolean; unknownActor?: boolean }): boolean =>
+  !run.unknownActor && run.origin !== "public" && (run.origin !== "peer" || run.peerPerson === true);
+
+/** How a PUBLIC run came in, beside who paid and which visit: the app whose
+ *  page a visitor launched it from (never `app`, whose runs act for the app),
+ *  and whether it is nobody's use: a load test's token carried it
+ *  (src/tests.ts), or strut's own browser opened that page. */
+export interface PublicVia {
+  app?: string;
+  test?: true;
+}
+
 /** The APP a run or a step works for (plans/apps.md §5): what `step_run`
  *  sets as `ctx.app` for the page's call, and what a run the app launches
  *  records on `run.start` as a job run records `job`. A workspace app at a
@@ -736,6 +781,11 @@ export interface WorkspaceAppRef {
    *  (src/apps/peer-pages.ts), never from a request: what lets a worker
    *  package answer such a page for that peer's work alone. */
   peer?: string;
+  /** false: NOBODY'S USE of the app, a load test's call or strut's own
+   *  browser looking at the page (app/look). Set by the app door alone and
+   *  carried by every run the page launches, which the usage lines
+   *  (src/usage.ts) then leave out. */
+  use?: false;
 }
 
 /** A HOST's call of an app's tool (plans/people-and-hosts.md §3), as a step
@@ -818,6 +868,9 @@ export interface RunEvent {
   /** On a host run's `run.start` (`origin: "host"`): the host's name, as in
    *  `STRUT_HOST_KEYS`. Read back by a resume. */
   host?: string;
+  /** On `run.start` of a run a WORKFLOW key launched (src/workflow-keys.ts):
+   *  the key's id, what lets that key read the run back, and nothing else. */
+  workflowKey?: string;
   /** On a peer run's `run.start`: launched by a PERSON's credential (scope
    *  `peer:person`), so `actor` is the credential's own and the run may
    *  open that actor's sessions (plans/chained-orchestrators.md §2). Read
@@ -841,6 +894,11 @@ export interface RunEvent {
    *  person even if the workflow's owner has changed since. */
   actor?: string;
   principal?: string;
+  /** On `run.start`: `actor` was handed on by a run whose own nobody here
+   *  knows (`StepContext.unknownActor`), and this one's `origin` does not
+   *  say so: a job it started, a package's `on:` run. Read back by a resume,
+   *  when that run is long gone. */
+  unknownActor?: true;
   /** On `run.start`: the job the run was launched under (plans/jobs.md §1),
    *  read back by a resume like `principal`. */
   job?: string;
@@ -885,6 +943,10 @@ export interface RunEvent {
    *  own run back, and nothing else. Never shown to a visitor
    *  (`PRIVATE_RUN_FIELDS`). Read back by a resume. */
   visitor?: string;
+  /** On a PUBLIC run's `run.start`: how it came in (`PublicVia`), for the
+   *  usage lines (src/usage.ts). Never shown to a visitor
+   *  (`PRIVATE_RUN_FIELDS`). Read back by a resume. */
+  via?: PublicVia;
   /** On a CHECK run's `run.start`: which check ran, over what. Lets the
    *  verify budget be computed from the run store alone (plans/claims.md
    *  §4.1): a subject's spend today is the cost of today's runs in its
@@ -1006,6 +1068,10 @@ export interface AccessedNode {
   /** Whole-tree version of a Concept's subtree (`readConceptTreeVersion`,
    *  Contract §2) recorded alongside `version` when the Concept was opened. */
   treeVersion?: string;
+  /** True when this Concept is sourced from git (strut's own or a package's). */
+  seeded?: true;
+  /** Repository the seeded Concept comes from (`host/owner/name`), when known. */
+  seededRepo?: string;
 }
 
 const ACCESSED_NAME_MAX = 200;
@@ -1041,6 +1107,8 @@ export function withAccessedNodes<T>(output: T, nodes: Array<AccessedNode | null
       ...(typeof n.peer === "string" && n.peer.trim() ? { peer: n.peer.trim() } : {}),
       ...(typeof n.version === "string" && n.version ? { version: n.version } : {}),
       ...(typeof n.treeVersion === "string" && n.treeVersion ? { treeVersion: n.treeVersion } : {}),
+      ...(n.seeded ? { seeded: true as const } : {}),
+      ...(typeof n.seededRepo === "string" && n.seededRepo.trim() ? { seededRepo: n.seededRepo.trim() } : {}),
     });
   }
   if (list.length === 0) return output;
@@ -1063,12 +1131,16 @@ export function foldAccessedNodes(into: Map<string, AccessedNode>, event: RunEve
     const name = n.name ?? prev?.name;
     const tag = n.peer ?? peer;
     const version = tag ? (n.version ?? prev?.version) : undefined;
+    const seeded = n.seeded || prev?.seeded ? (true as const) : undefined;
+    const seededRepo = n.seededRepo ?? prev?.seededRepo;
     into.set(n.ref_id, {
       ref_id: n.ref_id,
       ...(node_type ? { node_type } : {}),
       ...(name ? { name } : {}),
       ...(tag ? { peer: tag } : {}),
       ...(version ? { version } : {}),
+      ...(seeded ? { seeded } : {}),
+      ...(seededRepo ? { seededRepo } : {}),
     });
   }
 }
@@ -1322,6 +1394,8 @@ export interface RunSummary {
    *  plans/paid-runs.md §10) — on the summary so a visit's own runs are a
    *  summary scan. */
   visitor?: string;
+  /** How a public run came in, as on `run.start`. */
+  via?: PublicVia;
   /** Content hash of the workflow version the run executed (as on
    *  `run.start`) — on the summary so "runs per version" is a summary scan. */
   workflowHash?: string;

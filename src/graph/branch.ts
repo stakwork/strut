@@ -58,7 +58,7 @@ async function linkOnBranch(b: GraphBackend, query: GraphBackend["query"], branc
  *  facts, in a transaction of their own): nothing off a branch view. */
 export async function assertBranchLink(b: GraphBackend, refs: string[]): Promise<void> {
   const branch = branchOf(b);
-  if (branch) await linkOnBranch(b, boundsOf(b)!.query, branch, refs.filter(Boolean));
+  if (branch) await linkOnBranch(b, boundsOf(b)!.whole, branch, refs.filter(Boolean));
 }
 
 /**
@@ -70,7 +70,7 @@ export function onBranch(b: GraphBackend, branch: string): GraphBackend {
   if (branchOf(b) === branch) return b;
   const view = withBranch(b, branch);
   // Read past the view: what a node IS decides the rule, wherever it is.
-  const query = boundsOf(view)!.query;
+  const query = boundsOf(view)!.whole;
   const own = b.namespace;
 
   /** Where a node write of `type` asked for `ns` goes, or the refusal. */

@@ -653,8 +653,8 @@ export function graphConventions(graph: GraphBackend): string {
   );
 }
 
-/** One line on the graph behind graph_query, per backend: Neo4j (the
- *  swarm's jarvis graph) or a LadybugDB file (plans/ladybug-backend.md),
+/** One line on the graph behind graph_query, per backend: Neo4j or a
+ *  LadybugDB file (plans/ladybug-backend.md),
  *  whose node layout the model's Cypher must follow. */
 function renderGraph(graph: AiDeps["graph"]): string {
   if (!graph) return "";
