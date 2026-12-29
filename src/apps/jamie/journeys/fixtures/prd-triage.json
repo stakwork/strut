@@ -1,0 +1,56 @@
+{
+  "v": 1,
+  "title": "Custom cake orders",
+  "why": "You take cake orders by phone and messages, and details get lost. Customers should order on your website, and you should hear about each order straight away.",
+  "requirements": [
+    {
+      "id": "r1",
+      "text": "Customers order a cake on your website: size, flavour, the words on top, pickup day",
+      "status": "proposed",
+      "signal": "obvious-keep",
+      "pro": "Replaces phone/message back-and-forth with one structured order form.",
+      "con": "Needs form validation before going live."
+    },
+    {
+      "id": "r2",
+      "text": "You get a text within a minute of each order",
+      "status": "proposed",
+      "signal": "obvious-keep",
+      "pro": "Ensures you never miss a new order during busy baking hours.",
+      "con": "Requires SMS wiring and a small per-message cost."
+    },
+    {
+      "id": "r3",
+      "text": "Customers get an email confirming their order",
+      "status": "proposed",
+      "signal": "decide",
+      "pro": "Cuts follow-up texts asking if the order went through.",
+      "con": "Adds email delivery setup and a template to maintain."
+    },
+    {
+      "id": "r4",
+      "text": "Customers can upload an inspiration photo with their order",
+      "status": "proposed",
+      "signal": "likely-defer",
+      "pro": "Helps nail custom decorating styles without follow-up messages.",
+      "con": "Adds image upload and storage that can wait for v2."
+    }
+  ],
+  "decisions": [
+    {
+      "id": "d1",
+      "question": "Do customers pay when they order?",
+      "reversible": true,
+      "options": [
+        { "id": "a", "text": "They pay at pickup", "short": "Pay at pickup", "pros": ["Ready soonest"], "cons": ["Some won't show up"] },
+        { "id": "b", "text": "A deposit when ordering", "short": "A deposit", "pros": ["Fewer no-shows"], "cons": ["A payment account, small fees"] }
+      ],
+      "suggested": "a",
+      "chosen": null
+    }
+  ],
+  "questions": [
+    { "id": "q1", "text": "How many days' notice do you need?", "type": "number", "default": "3", "unit": "days", "answer": null }
+  ],
+  "out": ["Delivery"]
+}

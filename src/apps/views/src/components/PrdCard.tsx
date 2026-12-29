@@ -17,7 +17,7 @@
 // sends the same message either way.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, ListChecks, Loader2, Plus, X } from "lucide-react";
-import { nextPrdOptionId, parsePrd, prdAnswers, prdSettled, prdStanding, useHost, type Prd, type PrdDecision, type PrdOption, type PrdPicks, type PrdStanding } from "@strut/kit";
+import { nextPrdOptionId, parsePrd, prdAnswers, prdHasTriage, prdSettled, prdStanding, useHost, type Prd, type PrdDecision, type PrdOption, type PrdPicks, type PrdSignal, type PrdStanding } from "@strut/kit";
 import { cn } from "@/lib/utils";
 import { errorText } from "../lib/format";
 
@@ -86,16 +86,272 @@ function Requirement({ text, keep, onKeep, disabled }: { text: string; keep: boo
   );
 }
 
+type TriageState = "pending" | "keep" | "reject";
+type TriageFilter = "pending" | "all" | "keep" | "reject";
+type ReqViewMode = "triage" | "list";
+
+interface TriageItem {
+  key: string;
+  id?: string;
+  addedIndex?: number;
+  text: string;
+  keep: boolean;
+  triage: TriageState;
+  signal: PrdSignal;
+  pro: string;
+  con: string;
+}
+
+const SIGNAL_META: Record<PrdSignal, { label: string; className: string; order: number }> = {
+  "obvious-keep": {
+    label: "Obvious keep",
+    className: "border-success/30 bg-success/10 text-success",
+    order: 0,
+  },
+  "likely-defer": {
+    label: "Likely cut / defer",
+    className: "border-warning/35 bg-warning/10 text-warning",
+    order: 1,
+  },
+  decide: {
+    label: "Needs decision",
+    className: "border-primary/35 bg-primary/10 text-primary",
+    order: 2,
+  },
+};
+
+function RequirementsTriageTable({
+  items,
+  filter,
+  onFilter,
+  onSetTriage,
+  onKeepObvious,
+  onCutDefer,
+  disabled,
+}: {
+  items: TriageItem[];
+  filter: TriageFilter;
+  onFilter: (f: TriageFilter) => void;
+  onSetTriage: (item: TriageItem, next: TriageState) => void;
+  onKeepObvious: () => void;
+  onCutDefer: () => void;
+  disabled: boolean;
+}) {
+  const pendingItems = items.filter((r) => r.triage === "pending");
+  const keptItems = items.filter((r) => r.triage === "keep");
+  const rejectedItems = items.filter((r) => r.triage === "reject");
+
+  const obviousKeepCount = pendingItems.filter((r) => r.signal === "obvious-keep").length;
+  const likelyDeferCount = pendingItems.filter((r) => r.signal === "likely-defer").length;
+
+  const visible = (
+    filter === "pending" ? pendingItems : filter === "keep" ? keptItems : filter === "reject" ? rejectedItems : items
+  )
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => {
+      const oa = SIGNAL_META[a.item.signal].order;
+      const ob = SIGNAL_META[b.item.signal].order;
+      return oa !== ob ? oa - ob : a.idx - b.idx;
+    })
+    .map(({ item }) => item);
+
+  const filterButtons: Array<{ id: TriageFilter; label: string; count: number }> = [
+    { id: "pending", label: "Needs review", count: pendingItems.length },
+    { id: "all", label: "All", count: items.length },
+    { id: "keep", label: "Kept", count: keptItems.length },
+    { id: "reject", label: "Rejected", count: rejectedItems.length },
+  ];
+
+  return (
+    <div className="flex flex-col gap-2.5" data-testid="prd-triage">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 p-2">
+        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Filter requirements by triage status">
+          {filterButtons.map((btn) => {
+            const active = filter === btn.id;
+            return (
+              <button
+                key={btn.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-testid={`prd-filter-${btn.id}`}
+                onClick={() => onFilter(btn.id)}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors",
+                  active
+                    ? "border-primary/40 bg-primary/15 text-primary"
+                    : "border-border bg-transparent text-muted-foreground hover:border-foreground/30 hover:text-foreground",
+                )}
+              >
+                {btn.label}{" "}
+                <span className="text-[11px] opacity-80">({btn.count})</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {!disabled && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={obviousKeepCount === 0}
+              onClick={onKeepObvious}
+              data-testid="prd-batch-keep"
+              className="inline-flex items-center gap-1 rounded-md border border-success/35 bg-success/10 px-2.5 py-1 text-xs font-medium text-success transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-40"
+            >
+              <Check className="size-3" />
+              Keep {obviousKeepCount} obvious
+            </button>
+            <button
+              type="button"
+              disabled={likelyDeferCount === 0}
+              onClick={onCutDefer}
+              data-testid="prd-batch-cut"
+              className="inline-flex items-center gap-1 rounded-md border border-warning/35 bg-warning/10 px-2.5 py-1 text-xs font-medium text-warning transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-40"
+            >
+              <X className="size-3" />
+              Cut {likelyDeferCount} likely defer
+            </button>
+          </div>
+        )}
+      </div>
+
+      {visible.length === 0 ? (
+        <div className="rounded-lg border bg-muted/30 px-4 py-6 text-center" data-testid="prd-triage-empty">
+          <p className="text-sm font-semibold text-foreground">
+            {filter === "pending"
+              ? "All requirements reviewed"
+              : filter === "keep"
+                ? "No requirements marked kept yet"
+                : "No requirements rejected yet"}
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {filter === "pending"
+              ? `${keptItems.length} kept and ${rejectedItems.length} cut from this card. Switch tabs to revisit your decisions.`
+              : "Use the Needs review tab to triage items."}
+          </p>
+          <button
+            type="button"
+            onClick={() => onFilter(filter === "pending" ? "all" : "pending")}
+            className="mt-3 rounded-md border bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            {filter === "pending" ? `Show all ${items.length}` : `Back to needs review (${pendingItems.length})`}
+          </button>
+        </div>
+      ) : (
+        <div className="overflow-x-auto rounded-lg border bg-background/40">
+          <table className="w-full min-w-[640px] border-collapse text-left">
+            <thead>
+              <tr className="border-b bg-muted/50 text-[11px] font-semibold text-muted-foreground">
+                <th className="w-[34%] px-3 py-2">Requirement &amp; signal</th>
+                <th className="w-[26%] px-3 py-2">Pro (why keep)</th>
+                <th className="w-[26%] px-3 py-2">Con (cost / risk)</th>
+                <th className="w-[14%] px-3 py-2 text-right">Decision</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {visible.map((r) => {
+                const sig = SIGNAL_META[r.signal];
+                return (
+                  <tr
+                    key={r.key}
+                    data-testid="prd-requirement"
+                    data-state={r.keep ? "keep" : "drop"}
+                    data-triage={r.triage}
+                    className={cn("align-top transition-colors hover:bg-muted/20", r.triage === "reject" && "opacity-55")}
+                  >
+                    <td className="px-3 py-2.5">
+                      <div className="mb-1 flex flex-wrap items-center gap-1.5">
+                        <span className={cn("inline-flex items-center rounded-full border px-2 py-px text-[11px] font-semibold", sig.className)}>
+                          {sig.label}
+                        </span>
+                      </div>
+                      <div className="text-sm leading-snug text-foreground">{r.text}</div>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <div className="flex items-start gap-1.5 text-xs leading-relaxed text-muted-foreground">
+                        <span className="shrink-0 font-bold text-success">+</span>
+                        <span>{r.pro}</span>
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <div className="flex items-start gap-1.5 text-xs leading-relaxed text-muted-foreground">
+                        <span className="shrink-0 font-bold text-warning">−</span>
+                        <span>{r.con}</span>
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5 text-right">
+                      <div className="flex flex-col items-end gap-1">
+                        <div className="inline-flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={disabled}
+                            aria-pressed={r.triage === "keep"}
+                            onClick={() => onSetTriage(r, "keep")}
+                            className={cn(
+                              "inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-xs font-medium transition-colors disabled:cursor-default disabled:opacity-60",
+                              r.triage === "keep"
+                                ? "border-success/40 bg-success/15 text-success"
+                                : "border-border bg-card text-muted-foreground enabled:hover:border-success/40 enabled:hover:text-success",
+                            )}
+                          >
+                            <Check className="size-3" />
+                            Keep
+                          </button>
+                          <button
+                            type="button"
+                            disabled={disabled}
+                            aria-pressed={r.triage === "reject"}
+                            onClick={() => onSetTriage(r, "reject")}
+                            className={cn(
+                              "inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-xs font-medium transition-colors disabled:cursor-default disabled:opacity-60",
+                              r.triage === "reject"
+                                ? "border-foreground/30 bg-muted text-foreground"
+                                : "border-border bg-transparent text-muted-foreground enabled:hover:border-foreground/30 enabled:hover:text-foreground",
+                            )}
+                          >
+                            <X className="size-3" />
+                            Reject
+                          </button>
+                        </div>
+                        {r.triage !== "pending" && !disabled && (
+                          <button
+                            type="button"
+                            onClick={() => onSetTriage(r, "pending")}
+                            className="text-[11px] text-muted-foreground hover:text-foreground hover:underline"
+                          >
+                            Undo ({r.triage === "keep" ? "kept" : "rejected"})
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function PrdCard({ prd: value, version = 1, onGo, onAnalyzeOption, answered = false, defaultOpen = true, className }: PrdCardProps) {
   const host = useHost();
   const read = parsePrd(value);
   // A version that asks nothing more (every answer in the file) is answered too.
   const closed = answered || (read.ok && prdSettled(read.prd));
+  const hasTriage = read.ok && prdHasTriage(read.prd);
+  const initialHasPending = read.ok && !closed && read.prd.requirements.some((r) => r.status === "proposed");
   const [open, setOpen] = useState(defaultOpen && !closed);
   useEffect(() => {
     if (closed) setOpen(false);
   }, [closed]);
   const [picks, setPicks] = useState<PrdPicks>({});
+  const [reqView, setReqView] = useState<ReqViewMode>(() => (hasTriage ? "triage" : "list"));
+  const [triageFilter, setTriageFilter] = useState<TriageFilter>(() => (initialHasPending ? "pending" : "all"));
+  const [triage, setTriage] = useState<Record<string, TriageState>>({});
+  const [addedTriage, setAddedTriage] = useState<Record<number, TriageState>>({});
   const [adding, setAdding] = useState("");
   const [addingChoice, setAddingChoice] = useState<Record<string, string>>({});
   const [pointState, setPointState] = useState<Record<string, { state: "loading" } | { state: "error"; error: string }>>({});
@@ -217,6 +473,101 @@ export function PrdCard({ prd: value, version = 1, onGo, onAnalyzeOption, answer
   const link = prd.canvas?.link;
   // Folding is for a long list: one line behind a button its own height saves nothing.
   const folded = !whole.requirements && shown.requirements.length > FOLD + 1;
+
+  const triageStateFor = (id: string, status: string): TriageState => {
+    if (id in triage) return triage[id]!;
+    if (status === "accepted") return "keep";
+    if (status === "dropped") return "reject";
+    return "pending";
+  };
+
+  const triageItems: TriageItem[] = [
+    ...prd.requirements.map((r, i) => {
+      const stand = shown.requirements[i]!;
+      return {
+        key: r.id,
+        id: r.id,
+        text: r.text,
+        keep: stand.keep,
+        triage: triageStateFor(r.id, r.status),
+        signal: r.signal ?? "decide",
+        pro: r.pro ?? "Directly supports the goal.",
+        con: r.con ?? "Adds scope and implementation effort.",
+      };
+    }),
+    ...(picks.added ?? []).flatMap((a, i): TriageItem[] =>
+      a.text.trim()
+        ? [
+            {
+              key: `added-${i}`,
+              addedIndex: i,
+              text: a.text,
+              keep: a.keep,
+              triage: addedTriage[i] ?? (a.keep ? "pending" : "reject"),
+              signal: "decide",
+              pro: "Added manually during requirements review.",
+              con: "Adds extra scope to the initial slice.",
+            },
+          ]
+        : [],
+    ),
+  ];
+
+  const setRequirementKeep = (id: string, keep: boolean) => {
+    if (locked) return;
+    setTriage((t) => ({ ...t, [id]: keep ? "keep" : "reject" }));
+    setPicks((p) => ({ ...p, keep: { ...p.keep, [id]: keep } }));
+  };
+
+  const setAddedKeep = (index: number, keep: boolean) => {
+    if (locked) return;
+    setAddedTriage((t) => ({ ...t, [index]: keep ? "keep" : "reject" }));
+    setPicks((p) => ({ ...p, added: (p.added ?? []).map((x, j) => (j === index ? { ...x, keep } : x)) }));
+  };
+
+  const setItemTriage = (item: TriageItem, next: TriageState) => {
+    if (locked) return;
+    if (item.id !== undefined) {
+      const reqId = item.id;
+      setTriage((t) => ({ ...t, [reqId]: next }));
+      setPicks((p) => {
+        const nextKeep = { ...(p.keep ?? {}) };
+        if (next === "pending") delete nextKeep[reqId];
+        else nextKeep[reqId] = next === "keep";
+        return { ...p, keep: nextKeep };
+      });
+    } else if (item.addedIndex !== undefined) {
+      const idx = item.addedIndex;
+      setAddedTriage((t) => ({ ...t, [idx]: next }));
+      setPicks((p) => ({
+        ...p,
+        added: (p.added ?? []).map((x, j) => (j === idx ? { ...x, keep: next !== "reject" } : x)),
+      }));
+    }
+  };
+
+  const batchTriageBySignal = (signal: PrdSignal, next: "keep" | "reject") => {
+    if (locked) return;
+    const targets = triageItems.filter((r) => r.triage === "pending" && r.signal === signal && r.id !== undefined);
+    if (!targets.length) return;
+    setTriage((t) => {
+      const copy = { ...t };
+      for (const r of targets) copy[r.id!] = next;
+      return copy;
+    });
+    setPicks((p) => {
+      const nextKeep = { ...(p.keep ?? {}) };
+      for (const r of targets) nextKeep[r.id!] = next === "keep";
+      return { ...p, keep: nextKeep };
+    });
+  };
+
+  const keptTotal = shown.requirements.filter((r) => r.keep).length + (picks.added ?? []).filter((a) => a.text.trim() && a.keep).length;
+  const reqTotal = shown.requirements.length + (picks.added ?? []).filter((a) => a.text.trim()).length;
+  const pendingCount = triageItems.filter((r) => r.triage === "pending").length;
+  const decidedKeepCount = triageItems.filter((r) => r.triage === "keep").length;
+  const decidedRejectCount = triageItems.filter((r) => r.triage === "reject").length;
+
   const go = async () => {
     if (!onGo || locked) return;
     setSent({ state: "busy" });
@@ -260,27 +611,81 @@ export function PrdCard({ prd: value, version = 1, onGo, onAnalyzeOption, answer
             )}
 
             <div>
-              <Heading>What it must do</Heading>
-              {shown.requirements.slice(0, folded ? FOLD : undefined).map((r) => (
-                <Requirement key={r.id} text={r.text} keep={r.keep} disabled={locked} onKeep={(keep) => set((p) => ({ ...p, keep: { ...p.keep, [r.id]: keep } }))} />
-              ))}
-              {folded && (
-                <button type="button" onClick={() => setWhole((w) => ({ ...w, requirements: true }))} className="px-1.5 py-1 text-xs text-muted-foreground hover:text-foreground hover:underline" data-testid="prd-more">
-                  Show all {shown.requirements.length}
-                </button>
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-xs font-semibold text-muted-foreground">What it must do</h3>
+                  {hasTriage && reqView === "triage" && (
+                    <span className="text-xs text-muted-foreground" data-testid="prd-triage-meta">
+                      {pendingCount} left to decide · {decidedKeepCount} kept · {decidedRejectCount} cut
+                    </span>
+                  )}
+                </div>
+                {hasTriage && (
+                  <div className="inline-flex items-center rounded-md border bg-muted/40 p-0.5 text-xs" role="tablist" aria-label="Requirements layout">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={reqView === "triage"}
+                      data-testid="prd-view-triage"
+                      onClick={() => setReqView("triage")}
+                      className={cn(
+                        "rounded px-2 py-0.5 font-medium transition-colors",
+                        reqView === "triage" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      Pros &amp; Cons
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={reqView === "list"}
+                      data-testid="prd-view-list"
+                      onClick={() => setReqView("list")}
+                      className={cn(
+                        "rounded px-2 py-0.5 font-medium transition-colors",
+                        reqView === "list" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      List
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {hasTriage && reqView === "triage" ? (
+                <RequirementsTriageTable
+                  items={triageItems}
+                  filter={triageFilter}
+                  onFilter={setTriageFilter}
+                  onSetTriage={setItemTriage}
+                  onKeepObvious={() => batchTriageBySignal("obvious-keep", "keep")}
+                  onCutDefer={() => batchTriageBySignal("likely-defer", "reject")}
+                  disabled={locked}
+                />
+              ) : (
+                <>
+                  {shown.requirements.slice(0, folded ? FOLD : undefined).map((r) => (
+                    <Requirement key={r.id} text={r.text} keep={r.keep} disabled={locked} onKeep={(keep) => setRequirementKeep(r.id, keep)} />
+                  ))}
+                  {folded && (
+                    <button type="button" onClick={() => setWhole((w) => ({ ...w, requirements: true }))} className="px-1.5 py-1 text-xs text-muted-foreground hover:text-foreground hover:underline" data-testid="prd-more">
+                      Show all {shown.requirements.length}
+                    </button>
+                  )}
+                  {(picks.added ?? []).map((a, i) =>
+                    a.text.trim() ? (
+                      <Requirement
+                        key={`added-${i}`}
+                        text={a.text}
+                        keep={a.keep}
+                        disabled={locked}
+                        onKeep={(keep) => setAddedKeep(i, keep)}
+                      />
+                    ) : null,
+                  )}
+                </>
               )}
-              {(picks.added ?? []).map((a, i) =>
-                a.text.trim() ? (
-                  <Requirement
-                    key={`added-${i}`}
-                    text={a.text}
-                    keep={a.keep}
-                    disabled={locked}
-                    onKeep={(keep) => set((p) => ({ ...p, added: (p.added ?? []).map((x, j) => (j === i ? { ...x, keep } : x)) }))}
-                  />
-                ) : null,
-              )}
-              <div className="flex items-center gap-2 px-1.5 py-1 text-muted-foreground">
+              <div className="mt-1 flex items-center gap-2 px-1.5 py-1 text-muted-foreground">
                 <Plus className="size-3.5 shrink-0" />
                 <input
                   value={adding}
@@ -456,10 +861,19 @@ export function PrdCard({ prd: value, version = 1, onGo, onAnalyzeOption, answer
 
           {(onGo || link) && (
             <div className="flex items-center justify-end gap-3 border-t px-3 py-2.5">
-              {link && (
-                <button type="button" onClick={() => void host.openLink(link)} className="mr-auto shrink-0 text-xs text-muted-foreground hover:text-foreground hover:underline" data-testid="prd-canvas">
-                  Open on the canvas
-                </button>
+              {(link || hasTriage) && (
+                <div className="mr-auto flex items-center gap-3">
+                  {link && (
+                    <button type="button" onClick={() => void host.openLink(link)} className="shrink-0 text-xs text-muted-foreground hover:text-foreground hover:underline" data-testid="prd-canvas">
+                      Open on the canvas
+                    </button>
+                  )}
+                  {hasTriage && (
+                    <span className="text-xs text-muted-foreground" data-testid="prd-kept-summary">
+                      {keptTotal} of {reqTotal} kept
+                    </span>
+                  )}
+                </div>
               )}
               {sent.state === "failed" && <span className="min-w-0 flex-1 text-xs text-warning">{sent.error}</span>}
               {onGo && (

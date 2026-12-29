@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { nextPrdOptionId, parsePrd, prdAnswers, prdSettled, prdStanding, type Prd } from "./prd.js";
+import { nextPrdOptionId, parsePrd, prdAnswers, prdHasTriage, prdSettled, prdStanding, type Prd } from "./prd.js";
 
 /** The bakery's card (plans/requirements-card.md, the mock's). */
 const CAKES = {
@@ -199,6 +199,30 @@ describe("parsePrd", () => {
     assert.deepEqual(problems([1]), ["not an object"]);
     assert.deepEqual(problems({}), ["none of a card's parts"]);
     assert.deepEqual(problems({ v: 1, title: " ", requirements: [{ status: "proposed" }], decisions: [{ options: [] }], out: [""] }), ["none of a card's parts"]);
+  });
+
+  it("reads requirement pros, cons, and triage signals forgivingly, and detects triage cards with prdHasTriage", () => {
+    assert.equal(prdHasTriage(parsed(CAKES)), false);
+    const prd = parsed({
+      title: "Triage test",
+      requirements: [
+        { id: "r1", text: "Core step", status: "proposed", pro: "Essential for v1.", con: "One-time setup.", signal: "obvious-keep" },
+        { id: "r2", text: "Later step", status: "proposed", pros: ["Nice to have", "Compounds"], cons: ["Heavy scope"], signal: "likely cut" },
+        { id: "r3", text: "Judgment call", status: "proposed", pro: "High upside.", con: "Risky.", triage: "Needs Decision" },
+        { id: "r4", text: "Unknown signal", status: "proposed", signal: "bogus" },
+      ],
+    });
+    assert.equal(prdHasTriage(prd), true);
+    assert.deepEqual(prd.requirements, [
+      { id: "r1", text: "Core step", status: "proposed", pro: "Essential for v1.", con: "One-time setup.", signal: "obvious-keep" },
+      { id: "r2", text: "Later step", status: "proposed", pro: "Nice to have; Compounds", con: "Heavy scope", signal: "likely-defer" },
+      { id: "r3", text: "Judgment call", status: "proposed", pro: "High upside.", con: "Risky.", signal: "decide" },
+      { id: "r4", text: "Unknown signal", status: "proposed" },
+    ]);
+    const s = prdStanding(prd);
+    assert.equal(s.requirements[0]!.pro, "Essential for v1.");
+    assert.equal(s.requirements[0]!.con, "One-time setup.");
+    assert.equal(s.requirements[0]!.signal, "obvious-keep");
   });
 });
 

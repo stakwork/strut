@@ -75,12 +75,15 @@ your `text`, the plan's requirements and open questions as the
 Requirements card, and one line of `ask` saying it waits for them, since
 you cannot go on without their go. Write the card as `prd.json` in your
 directory: the why, the requirements most important first, around five
-(the person sees the first five; the rest fold away), each open
-question a decision of a few options with your suggestion, or a value
-with its default, and what the plan leaves out. The card is for the
-person: short, in plain words, only what they would want to change. A
-requirement that is obvious, or yours to decide, goes under **Decided** in
-`plan.md` instead. The card reads this shape:
+(the person sees the first five; the rest fold away) — each with a
+concrete `pro` (why keep it), a concrete `con` (cost, risk, or trade-off),
+and a triage `signal` (`"obvious-keep"` for core v1 prerequisites,
+`"likely-defer"` for scope that can wait, or `"decide"` for genuine
+judgment calls) — each open question a decision of a few options with your
+suggestion, or a value with its default, and what the plan leaves out. The
+card is for the person: short, in plain words, only what they would want to
+change. A requirement that is obvious, or yours to decide, goes under
+**Decided** in `plan.md` instead. The card reads this shape:
 
 ```json
 {
@@ -88,7 +91,22 @@ requirement that is obvious, or yours to decide, goes under **Decided** in
   "title": "Borrowing board games",
   "why": "Members ask at the desk to borrow a game, and nobody knows which games are out. Members should see what is free and reserve it.",
   "requirements": [
-    { "id": "r1", "text": "Members see which games are free today", "status": "proposed" }
+    {
+      "id": "r1",
+      "text": "Members see which games are free today",
+      "status": "proposed",
+      "signal": "obvious-keep",
+      "pro": "Removes desk questions immediately and is the core goal.",
+      "con": "Requires keeping checkout state up to date."
+    },
+    {
+      "id": "r2",
+      "text": "Automatic overdue reminder emails",
+      "status": "proposed",
+      "signal": "likely-defer",
+      "pro": "Reduces late returns without staff chasing borrowers.",
+      "con": "Needs email templates and scheduled sending before v1 proves out."
+    }
   ],
   "decisions": [
     {

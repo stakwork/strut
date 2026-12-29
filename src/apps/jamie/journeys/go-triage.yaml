@@ -1,0 +1,28 @@
+claim: A requirements card with pros, cons, and signals opens in the triage table so bulk Keep/Cut and row decisions clear items off Needs review and Go sends the kept and dropped choices
+viewport: desktop
+seed:
+  workflows: { orchestrator: fixtures/assistant.yaml, job: fixtures/job.yaml }
+  files: { journey/prd.json: fixtures/prd-triage.json }
+steps:
+  - open: strut/jamie
+  - fill: { placeholder: "Ask Jamie to build, check, or explain something", value: "Plan custom cake orders for my bakery." }
+  - press: Enter
+  - expect:
+      text: [Custom cake orders, Obvious keep, Likely cut / defer, Needs decision, Keep 2 obvious, Cut 1 likely defer]
+  - tap: Keep 2 obvious
+  - tap: Cut 1 likely defer
+  - expect:
+      text: [Customers get an email confirming their order, "Needs review (1)"]
+      no_text: [You get a text within a minute of each order, Customers can upload an inspiration photo with their order]
+  - tap: { text: Keep, near: Customers get an email confirming their order }
+  - expect:
+      text: [All requirements reviewed, "3 kept and 1 cut from this card"]
+  - tap: { text: Go, exact: true }
+  - expect: { text: ["3 things it must do · Pay at pickup · 3 days"] }
+  - tap: What Go sent
+  - expect:
+      text:
+        - "- keep: r1, r2, r3"
+        - "- drop: r4"
+        - '- d1 "Do customers pay when they order?": a "They pay at pickup"'
+        - "- q1 \"How many days' notice do you need?\": \"3\" days"
