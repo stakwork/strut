@@ -18,7 +18,7 @@ import {
   type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Check, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Filter, Layers, Loader2 } from "lucide-react";
+import { Check, ChevronsDownUp, ChevronsUpDown, Filter, Layers, Loader2 } from "lucide-react";
 import { useHost, useStrutClient } from "@strut/kit";
 import { cn } from "@/lib/utils";
 import { edgeColor, nodeColor } from "../lib/colors";
@@ -46,9 +46,8 @@ import {
   expandNeighborhood,
   fetchAllEdgeTypeNeighbors,
   HIDDEN_EDGE_ROW_HEIGHT,
-  LANE_HEADER_HEIGHT,
+  layoutGraph,
   layoutHoverPreview,
-  layoutSwimlanes,
   mergeNeighborExpansion,
   type HoverController,
   type LayoutNodeInput,
@@ -193,23 +192,7 @@ interface CardNodeData extends Record<string, unknown> {
   onHoverEnd?: (refId: string) => void;
 }
 
-interface SwimlaneNodeData extends Record<string, unknown> {
-  groupKey: string;
-  edgeType: string;
-  side: "incoming" | "outgoing";
-  totalCount: number;
-  collapsed: boolean;
-  scrollable: boolean;
-  isPreview?: boolean;
-  highlighted?: boolean;
-  dimmed?: boolean;
-  width: number;
-  height: number;
-  items: CardNodeData[];
-  onToggleCollapse: (groupKey: string) => void;
-}
-
-const NodeCardContent = memo(function NodeCardContent({ data, inLane }: { data: CardNodeData; inLane?: boolean }) {
+const NodeCardContent = memo(function NodeCardContent({ data }: { data: CardNodeData }) {
   const color = data.isProposed ? "#10b981" : nodeColor(data.nodeType);
   const label = readableLabel(data.name) || data.refId.slice(0, 8);
   const ringShadow = data.isSelected
@@ -219,13 +202,13 @@ const NodeCardContent = memo(function NodeCardContent({ data, inLane }: { data: 
       : undefined;
   return (
     <div
-      data-testid={data.isProposed ? "proposed-card" : inLane ? "swimlane-card" : "center-card"}
+      data-testid={data.isProposed ? "proposed-card" : data.isCenter ? "center-card" : "node-card"}
       data-node-id={data.refId}
       data-preview={data.isPreview ? "true" : undefined}
       data-highlighted={data.highlighted ? "true" : undefined}
       data-dimmed={data.dimmed ? "true" : undefined}
       style={{
-        width: inLane ? "100%" : data.width,
+        width: data.width,
         height: data.height,
         borderColor: data.isProposed
           ? "color-mix(in oklab, #10b981 65%, var(--border))"
@@ -245,35 +228,14 @@ const NodeCardContent = memo(function NodeCardContent({ data, inLane }: { data: 
       }}
       onMouseEnter={!data.isProposed && !data.isPreview && data.onHoverStart ? () => data.onHoverStart?.(data.refId) : undefined}
       onMouseLeave={!data.isProposed && !data.isPreview && data.onHoverEnd ? () => data.onHoverEnd?.(data.refId) : undefined}
-      onClick={
-        inLane && !data.isProposed
-          ? (e) => {
-              e.stopPropagation();
-              data.onSelectNode?.({ ref_id: data.refId, node_type: data.nodeType, name: data.name });
-            }
-          : undefined
-      }
-      onContextMenu={
-        inLane && !data.isProposed
-          ? (e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              data.onOpenFilter(data.refId, e.clientX, e.clientY);
-            }
-          : undefined
-      }
       className={cn(
         "relative flex shrink-0 flex-col justify-center rounded-lg px-3 py-1.5 shadow-xs transition-[opacity,box-shadow] duration-150 hover:shadow-sm",
-        inLane && !data.isProposed && !data.isPreview && "cursor-pointer",
+        !data.isProposed && !data.isPreview && "cursor-pointer",
         data.isPreview && "pointer-events-none",
       )}
     >
-      {!inLane && (
-        <>
-          <Handle type="target" position={Position.Left} id="left" className="!border-0 !bg-transparent" />
-          <Handle type="source" position={Position.Right} id="right" className="!border-0 !bg-transparent" />
-        </>
-      )}
+      <Handle type="target" position={Position.Left} id="left" className="!border-0 !bg-transparent" />
+      <Handle type="source" position={Position.Right} id="right" className="!border-0 !bg-transparent" />
       {data.filterSummary && (
         <button
           type="button"
@@ -402,88 +364,11 @@ const NodeCardContent = memo(function NodeCardContent({ data, inLane }: { data: 
   );
 });
 
-const SwimlaneNode = memo(function SwimlaneNode({ data }: NodeProps<Node<SwimlaneNodeData>>) {
-  const color = edgeColor(data.edgeType);
-  return (
-    <div
-      data-testid={`swimlane-${data.edgeType}`}
-      data-scrollable={data.scrollable ? "true" : undefined}
-      data-preview={data.isPreview ? "true" : undefined}
-      data-highlighted={data.highlighted ? "true" : undefined}
-      data-dimmed={data.dimmed ? "true" : undefined}
-      style={{
-        width: data.width,
-        height: data.height,
-        background: `color-mix(in oklab, ${color} 6%, var(--card))`,
-        borderColor: `color-mix(in oklab, ${color} ${data.highlighted ? 55 : 32}%, var(--border))`,
-        borderStyle: data.isPreview ? "dashed" : "solid",
-        opacity: data.dimmed ? 0.35 : 1,
-      }}
-      className={cn(
-        "relative flex flex-col rounded-xl border shadow-xs transition-opacity duration-150",
-        data.isPreview && "pointer-events-none",
-      )}
-    >
-      <Handle type="target" position={Position.Left} id="left" className="!border-0 !bg-transparent" />
-      <Handle type="source" position={Position.Right} id="right" className="!border-0 !bg-transparent" />
-      <div
-        data-testid="swimlane-header"
-        style={{ height: LANE_HEADER_HEIGHT }}
-        className="flex w-full shrink-0 cursor-grab items-center gap-1.5 rounded-t-xl px-2.5 text-left active:cursor-grabbing"
-      >
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            data.onToggleCollapse(data.groupKey);
-          }}
-          title={data.collapsed ? `Expand ${data.edgeType} (${data.totalCount})` : `Collapse ${data.edgeType}`}
-          aria-label={data.collapsed ? `Expand ${data.edgeType}` : `Collapse ${data.edgeType}`}
-          className="nodrag nopan -ml-1 rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
-        >
-          {data.collapsed ? (
-            <ChevronRight className="size-3.5 shrink-0" />
-          ) : (
-            <ChevronDown className="size-3.5 shrink-0" />
-          )}
-        </button>
-        <span className="size-2 shrink-0 rounded-full" style={{ background: color }} />
-        <span className="min-w-0 flex-1 truncate font-mono text-[11px] font-semibold tracking-tight text-foreground">
-          {data.edgeType}
-        </span>
-        <span
-          className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium tabular-nums"
-          style={{
-            background: `color-mix(in oklab, ${color} 15%, transparent)`,
-            color,
-          }}
-        >
-          {data.totalCount}
-        </span>
-      </div>
-      {!data.collapsed && (
-        <div
-          data-testid="swimlane-items"
-          className={cn(
-            "flex min-h-0 flex-1 flex-col gap-2 px-3 pb-2.5",
-            data.scrollable && "nowheel nodrag nopan overflow-y-auto",
-          )}
-        >
-          {data.items.map((item) => (
-            <NodeCardContent key={item.refId} data={item} inLane />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-});
-
 const CardNode = memo(function CardNode({ data }: NodeProps<Node<CardNodeData>>) {
   return <NodeCardContent data={data} />;
 });
 
 const NODE_TYPES: NodeTypes = {
-  swimlane: SwimlaneNode,
   card: CardNode,
 };
 
@@ -556,10 +441,11 @@ function isPointerOverNodeCard(
 }
 
 /**
- * A node's neighbourhood in React Flow, arranged in left-to-right edge-grouped
- * swimlane columns: incoming/parents on the left, the selected node in the
- * centre, outgoing/children on the right. Each swimlane is coloured by edge
- * type, collapsible, and paginated; each node card is accented by node type.
+ * A node's neighbourhood in React Flow, arranged in left-to-right columns:
+ * incoming/parents on the left, the selected node in the centre, and
+ * outgoing/children on the right. Each node renders directly as a card accented
+ * by node type, with edge names and directional arrows drawn on the connecting
+ * lines.
  */
 export function NodeGraph({
   refId,
@@ -586,7 +472,6 @@ export function NodeGraph({
   const [hiddenEdgeTypes, setHiddenEdgeTypes] = useState<Map<string, Set<string>>>(new Map());
   const [revealedDefaultHidden, setRevealedDefaultHidden] = useState<Map<string, Set<string>>>(new Map());
   const [loadingHiddenEdge, setLoadingHiddenEdge] = useState<string | null>(null);
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [manualPositions, setManualPositions] = useState<Map<string, { x: number; y: number }>>(new Map());
   const [measuredDimensions, setMeasuredDimensions] = useState<
     Map<string, { width: number; height: number; layoutWidth: number; layoutHeight: number }>
@@ -881,7 +766,6 @@ export function NodeGraph({
     setHiddenEdgeTypes(new Map());
     setRevealedDefaultHidden(new Map());
     setLoadingHiddenEdge(null);
-    setCollapsedGroups(new Set());
     setManualPositions(new Map());
     setMeasuredDimensions(new Map());
     setLimitReached(false);
@@ -1013,15 +897,14 @@ export function NodeGraph({
   );
   const baseLayout = useMemo(() => {
     const reachableNodes = [...baseVisible.values()].filter((p) => baseReachable.has(p.ref_id));
-    return layoutSwimlanes({
+    return layoutGraph({
       rootId: refId,
       nodes: reachableNodes,
       links: baseShown.map(([, e]) => e),
-      collapsedGroups,
-      expandedNodes: expanded,
+      proposedId,
       nodeExtraHeight,
     });
-  }, [refId, baseVisible, baseReachable, baseShown, collapsedGroups, expanded, nodeExtraHeight]);
+  }, [refId, baseVisible, baseReachable, baseShown, proposedId, nodeExtraHeight]);
 
   const baseVisibleIds = useMemo(() => new Set(baseVisible.keys()), [baseVisible]);
   /** Incident edge counts strictly from committed `(placed, links)`, invariant during hover preview. */
@@ -1051,20 +934,10 @@ export function NodeGraph({
   /** The edges both of whose ends are drawn. */
   const shown = useMemo(() => activeLinks.filter(([, e]) => reachable.has(e.source) && reachable.has(e.target)), [activeLinks, reachable]);
 
-  const toggleGroupCollapse = useCallback((groupKey: string) => {
-    setCollapsedGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(groupKey)) next.delete(groupKey);
-      else next.add(groupKey);
-      return next;
-    });
-    fitPending.current = true;
-  }, []);
-
-  // A filter or swimlane toggle moves what is drawn: refit to it.
+  // A filter toggle moves what is drawn: refit to it.
   useEffect(() => {
     fit();
-  }, [hiddenTypes, hiddenEdgeTypes, revealedDefaultHidden, collapsedGroups, fit]);
+  }, [hiddenTypes, hiddenEdgeTypes, revealedDefaultHidden, fit]);
 
   const openMenuAt = useCallback((nodeId: string, clientX: number, clientY: number) => {
     const rect = containerRef.current?.getBoundingClientRect();
@@ -1262,54 +1135,8 @@ export function NodeGraph({
     const out: Node[] = [];
     const sizes = new Map<string, { width: number; height: number }>();
 
-    // 1. Swimlane containers (cards render inside so >5-item lanes scroll immediately)
-    for (const lane of layout.lanes) {
-      const items = lane.nodes.map(toCardData);
-      if (proposedId) items.sort((a, b) => Number(!!b.isProposed) - Number(!!a.isProposed));
-      const isPreviewLane = lane.nodes.length > 0 && lane.nodes.every((n) => effective.addedNodeIds.has(n.ref_id));
-      const highlighted = !!focusHighlight && focusHighlight.linkedLaneIds.has(lane.id);
-      const dimmed = !!focusHighlight && !focusHighlight.linkedLaneIds.has(lane.id);
-      sizes.set(lane.id, { width: lane.width, height: lane.height });
-      const m = measuredDimensions.get(lane.id);
-      const measured =
-        m && m.layoutWidth === lane.width && m.layoutHeight === lane.height
-          ? { width: m.width, height: m.height }
-          : undefined;
-      out.push({
-        id: lane.id,
-        type: "swimlane",
-        position: manualPositions.get(lane.id) ?? { x: lane.x, y: lane.y },
-        width: lane.width,
-        height: lane.height,
-        initialWidth: lane.width,
-        initialHeight: lane.height,
-        ...(measured ? { measured } : {}),
-        selectable: false,
-        draggable: !isPreviewLane,
-        focusable: !isPreviewLane,
-        className: isPreviewLane ? "pointer-events-none" : undefined,
-        zIndex: 0,
-        data: {
-          groupKey: lane.groupKey,
-          edgeType: lane.edgeType,
-          side: lane.side,
-          totalCount: lane.totalCount,
-          collapsed: lane.collapsed,
-          scrollable: lane.scrollable,
-          isPreview: isPreviewLane,
-          highlighted,
-          dimmed,
-          width: lane.width,
-          height: lane.height,
-          items,
-          onToggleCollapse: toggleGroupCollapse,
-        } satisfies SwimlaneNodeData,
-      });
-    }
-
-    // 2. Centre node card
-    if (layout.center) {
-      const p = layout.center;
+    const pushCardNode = (p: { ref_id: string; name: string; node_type: string; x: number; y: number; width: number; height: number; degree: number; edges?: Record<string, number>; from?: string; edgeType?: string }, zIndex: number) => {
+      const isPreview = effective.addedNodeIds.has(p.ref_id);
       sizes.set(p.ref_id, { width: p.width, height: p.height });
       const m = measuredDimensions.get(p.ref_id);
       const measured =
@@ -1325,9 +1152,22 @@ export function NodeGraph({
         initialWidth: p.width,
         initialHeight: p.height,
         ...(measured ? { measured } : {}),
-        zIndex: 10,
+        draggable: !isPreview,
+        focusable: !isPreview,
+        className: isPreview ? "pointer-events-none" : undefined,
+        zIndex,
         data: toCardData(p),
       });
+    };
+
+    // 1. Neighbour node cards (rendered directly without enclosing swimlane boxes)
+    for (const p of layout.nodes) {
+      pushCardNode(p, 5);
+    }
+
+    // 2. Centre node card
+    if (layout.center) {
+      pushCardNode(layout.center, 10);
     }
 
     layoutSizesRef.current = sizes;
@@ -1353,8 +1193,8 @@ export function NodeGraph({
     loading,
     manualPositions,
     measuredDimensions,
-    toggleGroupCollapse,
     handleToggleExpand,
+    handleToggleHiddenEdge,
     openMenuAt,
     handleSelectNode,
     handleHoverStart,
@@ -1375,15 +1215,8 @@ export function NodeGraph({
   const flowEdges = useMemo<Edge[]>(() => {
     const out: Edge[] = [];
 
-    // Map each visible node id to its React Flow node id (the centre card or its containing swimlane).
-    const nodeToFlowId = new Map<string, string>();
-    if (layout.center) nodeToFlowId.set(layout.center.ref_id, layout.center.ref_id);
-    for (const lane of layout.lanes) {
-      for (const n of lane.nodes) nodeToFlowId.set(n.ref_id, lane.id);
-    }
-
-    // Trunk edges: smooth coloured cubic Beziers from centre/parent to each swimlane
-    for (const t of layout.trunkEdges) {
+    // Primary edges: smooth coloured cubic Beziers directly between connected node cards
+    for (const t of layout.primaryEdges) {
       const color = edgeColor(t.edgeType);
       const isLinked = !focusHighlight || focusHighlight.linkedEdgeIds.has(t.id);
       const isEmphasized = !!focusHighlight && focusHighlight.linkedEdgeIds.has(t.id);
@@ -1413,15 +1246,13 @@ export function NodeGraph({
     const crossList: Array<{ key: string; pairKey: string; source: string; target: string; type: string }> = [];
     const pairCounts = new Map<string, number>();
     for (const e of layout.crossEdges) {
-      const source = nodeToFlowId.get(e.source);
-      const target = nodeToFlowId.get(e.target);
-      if (!source || !target || source === target) continue;
-      const key = `${source}|${e.type}|${target}`;
+      if (!layout.nodePositions.has(e.source) || !layout.nodePositions.has(e.target) || e.source === e.target) continue;
+      const key = `${e.source}|${e.type}|${e.target}`;
       if (seenCross.has(key)) continue;
       seenCross.add(key);
-      const pairKey = source < target ? `${source}|${target}` : `${target}|${source}`;
+      const pairKey = e.source < e.target ? `${e.source}|${e.target}` : `${e.target}|${e.source}`;
       pairCounts.set(pairKey, (pairCounts.get(pairKey) ?? 0) + 1);
-      crossList.push({ key, pairKey, source, target, type: e.type });
+      crossList.push({ key, pairKey, source: e.source, target: e.target, type: e.type });
     }
     const pairIndex = new Map<string, number>();
     for (const item of crossList) {
