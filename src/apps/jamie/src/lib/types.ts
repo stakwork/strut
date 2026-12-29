@@ -294,6 +294,10 @@ export interface ConversationTurn {
   concepts?: RunConcept[];
   /** Unfamiliar or out-of-context words flagged on a human turn for inline Lingo approval. */
   unknownTerms?: UnknownTerm[];
+  /** While it runs: its newest tool call, or its reply as it begins, in a
+   *  person's words ("Searching the web", "Writing the reply") and when it
+   *  started (strut's src/turn-doing.ts). */
+  doing?: { text: string; at: string };
 }
 
 /** How a run touched a Concept, strongest first (strut's `ConceptUse`,

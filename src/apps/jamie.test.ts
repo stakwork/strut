@@ -31,7 +31,7 @@ import { appKey, artifactDownloadLink, artifactLink, artifactShareUrl, cardWord,
 import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, followsLive, holdRows, isJobRunning, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
 import { CLEAR_P, SHIFT_WORDS, fisherP, headlineOf, shareText, shiftOf, testTotals } from "./jamie/src/lib/test-result.js";
 import { keepPages, keptLine, rulePage } from "./jamie/src/lib/keep.js";
-import { amountOf, isPageCard, testChangesPrompt } from "./jamie/src/lib/test-changes.js";
+import { amountOf, isPageCard, testChangesLabel, testChangesPrompt } from "./jamie/src/lib/test-changes.js";
 import { displayHost, fallbackPath, isRawUrlLabel, shortenedTitle, sidebarLinkHref, webUrlOf } from "./jamie/src/lib/link-metadata.js";
 import { makeSentPrdRecord, newerSentPrdRecord, parseSentPrdRecord, prdHasNewAsk, prdSentStateKey, PRD_SENT_TTL_MS, readSentPrd, sentPrdCovers, staleSentPrds, writeSentPrd, type MinimalStorage } from "./jamie/src/lib/prd-sent.js";
 import type { Prd } from "../../kit/src/folds/prd.js";
@@ -222,6 +222,21 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(line([page("Billing", "01")], [{ job: "j1", runId: "r1" }]), "Started a job: Fix the login bug");
     assert.equal(line([page("Billing", "09")], [{ job: "j1", runId: "r1" }]), "Reading Billing", "a page read after the job started");
     assert.equal(line([page("Billing", "09")], [{ job: "j2", runId: "r2" }]), "Started a job", "a job whose view has not loaded: just appeared, no title yet");
+  });
+
+  it("workingLine: what strut says the turn is doing (its newest tool call, its reply), newest of all wins", () => {
+    const page = (name: string, at: string) => ({ ref_id: name, name, uses: ["opened"], at: `2026-12-28T10:00:${at}Z` });
+    const doing = (text: string, at: string) => ({ text, at: `2026-12-28T10:00:${at}Z` });
+    const jobs = new Map([["j1", { job: "j1", title: "Fix the login bug", runs: [{ workflow: "job", runId: "r1", status: "running", at: "2026-12-28T10:00:05Z" }] }]]);
+    const line = (d: { text: string; at: string } | undefined, concepts: unknown[] = [], started: Array<{ job: string; runId: string }> = []) =>
+      workingLine({ concepts: concepts as never, jobs: started, ...(d ? { doing: d } : {}) }, jobs as never);
+    assert.equal(line(doing("Searching the web", "01")), "Searching the web", "a tool call alone");
+    assert.equal(line(doing("Searching the web", "01"), [page("Billing", "02")]), "Reading Billing", "a page read after the call");
+    assert.equal(line(doing("Reading a web page", "03"), [page("Billing", "02")]), "Reading a web page", "a call after the page");
+    assert.equal(line(doing("Searching the web", "01"), [], [{ job: "j1", runId: "r1" }]), "Started a job: Fix the login bug", "a job started after the call");
+    assert.equal(line(doing("Writing the reply", "07"), [page("Billing", "02")], [{ job: "j1", runId: "r1" }]), "Writing the reply", "the reply, after the page and the job");
+    assert.equal(line(doing("Writing the reply", "07"), [], [{ job: "j2", runId: "r2" }]), "Started a job", "a job just appeared is newest");
+    assert.equal(line(undefined, [page("Billing", "02")]), "Reading Billing", "no doing: as before");
   });
 
   it("planConcepts: each read under the plan step under way then; read before any plan, before it", () => {
@@ -2974,7 +2989,9 @@ describe("test these changes: a chat's page cards, and what Jamie is asked", () 
   });
 
   it("names the chat and the amount the person gave", () => {
-    assert.equal(testChangesPrompt("ann/chat-1", 5), "Test the page changes from the chat ann/chat-1 on past work: the pages without them against the pages with them. Spend up to $5.");
+    assert.equal(testChangesLabel(1), "1 Concept change in this chat");
+    assert.equal(testChangesLabel(5), "5 Concept changes in this chat");
+    assert.equal(testChangesPrompt("ann/chat-1", 5), "Test the Concept changes from the chat ann/chat-1 on past work: the Concepts without them against the Concepts with them. Spend up to $5.");
     assert.deepEqual(["5", "$7.5", " 12 ", "0", "-3", "abc", ""].map(amountOf), [5, 7.5, 12, null, null, null, null]);
   });
 });

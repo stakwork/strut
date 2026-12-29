@@ -61,6 +61,7 @@ import { briefOf, listProposals, proposalsRoot, type Proposal, type ProposalBrie
 import { APP_NAMESPACE, PEER_NAMESPACE, PUBLIC_NAMESPACE, appOfSession, appSessionPrefix, encodeId, hostOfSession, idProblem, type SessionStore, type SessionTurn } from "./session-store.js";
 import { flowCacheTtl } from "./steps/core/agent.js";
 import { enrichRunConcepts, runConcepts, type RunConcept } from "./run-concepts.js";
+import { turnDoing, type TurnDoing } from "./turn-doing.js";
 import type { ConceptSources } from "./concept-sources.js";
 import { objectOf, turnDetails, type TurnDetails } from "./run-details.js";
 import { pullRequestAt } from "./git-hosts.js";
@@ -604,6 +605,10 @@ export interface ConversationTurn {
   /** Unfamiliar or out-of-context terms flagged on a human turn, filtered
    *  against code/URLs and the live Lingo vocabulary. */
   unknownTerms?: UnknownTerm[];
+  /** While it runs: its newest tool call, or its reply as it begins, in a
+   *  person's words and when it started (`turnDoing`, src/turn-doing.ts):
+   *  what a page's working card says. Absent before either and once it ended. */
+  doing?: TurnDoing;
 }
 
 export interface ConversationView {
@@ -1380,6 +1385,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     const woken = mark && ended ? await wakeJobsOf(mark) : undefined;
     const delivered = woken?.delivered;
     const concepts = await enrichRunConcepts(runConcepts(events), deps.conceptSources);
+    const doing = ended ? undefined : turnDoing(events);
     const inputPrompt = typeof input?.["prompt"] === "string" ? input["prompt"] : undefined;
     const prompt = inputPrompt ?? (!summary && !start ? launchedPrompts.get(key) : undefined);
     if (summary || start) launchedPrompts.delete(key);
@@ -1404,6 +1410,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       ...(summary && ended && summary.status !== "waiting" ? { details: turnDetails(summary, events) } : {}),
       ...(concepts.length ? { concepts } : {}),
       ...(unknownTerms?.length ? { unknownTerms } : {}),
+      ...(doing ? { doing } : {}),
     };
     // Kept once its summary is written too: the log's end comes first, and a
     // turn read between the two (a view woken by the end) has no details yet.

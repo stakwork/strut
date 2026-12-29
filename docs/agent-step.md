@@ -156,6 +156,10 @@ index. A change in this area updates this file, not AGENTS.md.
   nothing, whatever else it called (`finalAnswerOf`): another `final_answer`
   in the same step that ran does not end the run, and with `stream: true`
   its `text` is not sent as `reply.delta` when it starts after the refusal.
+  With `stream` off, the step (not a sub-agent) still writes ONE
+  `reply.delta` per answer, with empty `text`, as its text begins
+  (`createReplyTap`'s `startsOnly`): the mark that the reply is being
+  written, which a conversation turn's `doing` reads (src/turn-doing.ts).
   With no steps left, the forced final-answer turn answers. (2026-11-21: one
   orchestrator step held the real answer, refused for malformed JSON, and a
   second call `{ text: "x" }`, which ran: a person was sent "x".)
