@@ -1169,10 +1169,11 @@ While draining:
   paused), the verify pass and the graph projection after a run (best
   effort).
 
-### 8.2 Secrets — the deployment's and each person's (`src/secret-store.ts`, `src/actor-secrets.ts`)
+### 8.2 Secrets — the deployment's, each person's and each package's (`src/secret-store.ts`, `src/actor-secrets.ts`, `src/package-secrets.ts`)
 
 A step reads both through `ctx.services.secrets.get(NAME)`: the run's
-person's value first, then the deployment's, then strut's environment. No
+person's value first, then the deployment's, then strut's environment. A
+package's step reads its package's own value before all three. No
 route returns a value. All are 501 when the host injected its own `secrets`.
 
 | Method | Path | Description |
@@ -1180,6 +1181,9 @@ route returns a value. All are 501 when the host injected its own `secrets`.
 | GET    | `/secrets` | `{ secrets: [{ name, createdAt, updatedAt }] }`, the deployment's |
 | PUT    | `/secrets/:name` | `{ value }` → `{ ok, name }`. A name is letters, digits and `_`, not starting with a digit; one only the server reads (`STRUT_SECRET_KEY`, `CONNECT_TOKEN`, `LIGHTNING_*`) is a 400 |
 | DELETE | `/secrets/:name` | `{ ok, name }`; 404 |
+| GET    | `/packages/:publisher/:name/secrets` | `{ package, secrets: [{ name, createdAt, updatedAt }] }`, one package's own |
+| PUT    | `/packages/:publisher/:name/secrets/:secret` | `{ value }` → `{ ok, package, name }`: a value that package's steps alone read. Names as above |
+| DELETE | `/packages/:publisher/:name/secrets/:secret` | `{ ok, package, name }`; 404 |
 | GET    | `/actors/:actor/secrets` | `{ actor, secrets: [{ name, createdAt, updatedAt }] }`, one person's |
 | PUT    | `/actors/:actor/secrets/:name` | `{ value, expires_in?, refresh_token?, provider? }` → `{ ok, actor, name }`. The last three come together or not at all (400) |
 | DELETE | `/actors/:actor/secrets/:name` | `{ ok, actor, name }`; 404 |

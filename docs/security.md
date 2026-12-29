@@ -862,6 +862,17 @@ instead of baked into env at deploy time.
   `list_secrets`. A run's `input` is persisted on `run.start`, so this is
   how a per-user credential reaches a workflow without ever being in it.
 
+- **A package's own value** (`src/package-secrets.ts`). `PUT
+  /packages/:publisher/:name/secrets/:secret { value }` sets a secret for
+  that package's steps alone. The fence reads it before the person's and the
+  deployment's (`secretFor`, src/capabilities.ts), so two packages that
+  declare the same name can each have a value of their own, and a step
+  changes nothing. It counts as set for `missing` and the subscription gate.
+  Peel gives each app the connection to its own server this way. Kept in
+  `actor-secrets.json` as `P_<hex(package)>_<NAME>`; never in `GET /secrets`.
+  An uninstall leaves it, as it leaves the deployment's: whoever set it
+  deletes it.
+
 - **A person's secret that refreshes itself** (`src/actor-secrets.ts`;
   stadeum plans/software.md §5 item 8, plans/gmail.md §2). An OAuth access
   token, Google's, lasts about an hour. The connect seam writes it with
