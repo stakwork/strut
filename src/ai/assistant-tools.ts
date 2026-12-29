@@ -41,7 +41,7 @@ import { CHAT_LIST_MAX_LIMIT, type ChatMeta, type ChatStore } from "../chat-stor
 import type { ArtifactRef } from "../artifact-refs.js";
 import type { Automations } from "../scheduler.js";
 import { listWorkflowEntries, DEFAULT_WORKFLOW_LIST_LIMIT } from "../authoring.js";
-import { RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX } from "../runs.js";
+import { RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, leftOutTrial } from "../runs.js";
 import { buildChatView, DEFAULT_CHAT_VIEW_LIMIT, type ChatView } from "../chat-view.js";
 import { fileScopeOf, fileToken } from "../auth.js";
 import { jobFileUrl } from "../artifact-refs.js";
@@ -365,8 +365,9 @@ export function buildAssistantTools(deps: AssistantDeps): ToolSet {
         limit: z.number().int().positive().default(20).describe(`Max runs (default 20, at most ${RUN_LIST_MAX_LIMIT}).`),
         status: z.enum(["running", "success", "error", "cancelled"]).optional().describe(`Only runs with this status — among the newest ${RUN_LIST_SCAN_MAX} runs.`),
         since: z.string().optional().describe("Only runs started at or after this ISO time (e.g. your last check)."),
+        trials: z.boolean().optional().describe("Also a trial's runs: a test's samples, each a case run again to be judged. Left out by default."),
       }),
-      execute: async ({ workflow, limit, status, since }) => {
+      execute: async ({ workflow, limit, status, since, trials }) => {
         const ids = await deps.store.listRuns(workflow);
         const sinceMs = since ? Date.parse(since) : NaN;
         const runs: Array<Record<string, unknown>> = [];
@@ -380,6 +381,7 @@ export function buildAssistantTools(deps: AssistantDeps): ToolSet {
           const s = await deps.store.getRunSummary(workflow, runId);
           const st = s?.status ?? "running";
           if (status && st !== status) continue;
+          if (leftOutTrial(s ?? (await deps.store.getRunStart(workflow, runId).catch(() => null)), undefined, trials)) continue;
           runs.push({
             runId,
             status: st,

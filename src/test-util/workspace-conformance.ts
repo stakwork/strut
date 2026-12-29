@@ -1094,5 +1094,22 @@ export function workspaceConformance(impl: WorkspaceImpl): void {
       const { edges } = await b.reader.neighbors(concept!.ref_id, { edge_types: ["ABOUT"], direction: "forward" });
       assert.deepEqual(edges.map((e) => e.target).sort(), [String(wf!["ref"]), artifact!.ref_id].sort());
     });
+
+    it("a graph holds a trial's mark on the run, its sessions and tool calls, and its job, and a reader of work leaves them out by it", { skip: impl.graph ? false : "not a graph" }, async () => {
+      const b = impl.graph!();
+      const at = "2026-12-29T00:00:00.000Z";
+      const types = (await Promise.all(["StrutRun", "StrutAgentSession", "StrutToolCall", "StrutJob"].map(async (t) => [t, await b.schemas.schema(t)] as const))).filter(([, s]) => s);
+      for (const [t, s] of types) assert.equal(s!.attributes["trial"], "?boolean", `${t}.trial`);
+      await b.nodes.writeMany([
+        { type: "StrutRun", data: { run_id: "1", workflow_name: "job", run_status: "success", started_at: at, job: "trial-t0123456789-00000000", trial: true } },
+        { type: "StrutRun", data: { run_id: "2", workflow_name: "job", run_status: "success", started_at: at, job: "j-1" } },
+        { type: "StrutJob", data: { job_id: "trial-t0123456789-00000000", started_at: at, trial: true } },
+        { type: "StrutJob", data: { job_id: "j-1", started_at: at } },
+      ]);
+      const work = await b.query(`MATCH ${b.dialect.node("r", "StrutRun")} WHERE r.trial IS NULL RETURN r.run_id AS run`);
+      assert.deepEqual(work.map((r) => r["run"]), ["2"]);
+      const jobs = await b.query(`MATCH ${b.dialect.node("j", "StrutJob")} WHERE j.trial = true RETURN j.job_id AS job`);
+      assert.deepEqual(jobs.map((r) => r["job"]), ["trial-t0123456789-00000000"]);
+    });
   });
 }

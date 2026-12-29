@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { withoutSealed } from "./ledger.js";
-import { runsAsOf, type TrialCaller } from "./runs.js";
+import { runsAsOf, workRuns, type TrialCaller } from "./runs.js";
 import { coerceJsonArg, foldAccessedNodes, withAccessedNodes, withUsage, type AccessedNode, type ModelUsage, type AnyStepDef, type Flow, type McpServer, type RunEvent, type RunResult, type RunSummary, type RunTrial, type StepRegistry } from "./core.js";
 import { buildRunView, type RunViewOptions } from "./run-view.js";
 import { claimsBlockOf, flowFromYaml, provenance, publishedBy, workflowDisabled, type PublishedBy, type PublishOptions, type WorkflowMetadata, type WorkspaceStore } from "./workspace.js";
@@ -210,13 +210,17 @@ export async function readWorkflow(
 
 // ── Run-history reads (shared mechanism) ───────────────────────────────────
 
-/** List a workflow's recent runs (newest first) as slim summaries. */
+/** List a workflow's recent runs (newest first) as slim summaries. A
+ *  trial's runs are left out but for `trials` and the asking trial's own
+ *  sample's (`workRuns`, src/runs.ts). */
 export async function listRunSummaries(
   store: Pick<RunStore, "listRuns" | "getRunSummary" | "getRunEvents">,
   name: string,
   limit: number,
+  by?: TrialCaller,
+  trials?: boolean,
 ) {
-  const ids = (await store.listRuns(name)).slice(0, limit);
+  const ids = await workRuns(store, name, await store.listRuns(name), limit, by, trials);
   return Promise.all(
     ids.map(async (runId) => {
       const s = await store.getRunSummary(name, runId);
@@ -260,6 +264,10 @@ export interface RunSearchOptions {
   maxMatches?: number;
   /** Case-insensitive matching. Default true (signature hunting favors recall). */
   ignoreCase?: boolean;
+  /** The newest runs include a trial's (`workRuns`): left out without it. */
+  trials?: boolean;
+  /** The asking run, when a trial's: its own sample's runs are searched. */
+  by?: TrialCaller;
 }
 
 /** One matching event from a run search. */
@@ -301,9 +309,10 @@ export async function searchRunEvents(
     return { error: `Invalid pattern: ${err instanceof Error ? err.message : String(err)}` };
   }
 
+  // Runs named are read whatever they are; the newest are a trial's only when asked for (`workRuns`).
   const runIds = opts.runIds?.length
     ? opts.runIds
-    : (await store.listRuns(name)).slice(0, runLimit);
+    : await workRuns(store, name, await store.listRuns(name), runLimit, opts.by, opts.trials);
   // Named runs are read whole, an archived log restored. The default, the
   // newest `runLimit`, is a scan: it reads this disk only.
   const runs = opts.runIds?.length ? store : localRuns(store);
@@ -644,7 +653,8 @@ export interface AuthoringCapability {
   ): Promise<RunResult | { error: string }>;
   /** `by` (here and on the two below): the trial that asks, set by the runner
    *  (`bindTrial`). With a `cut`, the runs of then and its own (`runsAsOf`). */
-  listRuns(name: string, limit?: number, by?: TrialCaller): Promise<unknown>;
+  /** A trial's runs too with `trials` (`workRuns`): left out without it. */
+  listRuns(name: string, limit?: number, by?: TrialCaller, trials?: boolean): Promise<unknown>;
   getRun(name: string, runId: string, opts?: RunViewOptions, by?: TrialCaller): Promise<unknown>;
   searchRuns(name: string, pattern: string, opts?: RunSearchOptions, by?: TrialCaller): Promise<unknown>;
   /** Resume a run (RUN_CONTROL_SPEC §5): unpause a live one, or heal a dead
@@ -1154,10 +1164,10 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
       }
     },
 
-    async listRuns(name, limit = 20, by) {
+    async listRuns(name, limit = 20, by, trials) {
       const gate = await sealedGate(name, "read its runs");
       if (gate) return { error: gate };
-      return { workflow: name, runs: await listRunSummaries(runsAsOf(store, by), name, limit) };
+      return { workflow: name, runs: await listRunSummaries(runsAsOf(store, by), name, limit, by, trials) };
     },
 
     async getRun(name, runId, opts = {}, by) {
@@ -1169,7 +1179,7 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
     async searchRuns(name, pattern, opts, by) {
       const gate = await sealedGate(name, "read its runs");
       if (gate) return { error: gate };
-      return searchRunEvents(runsAsOf(store, by), name, pattern, opts);
+      return searchRunEvents(runsAsOf(store, by), name, pattern, { ...opts, ...(by ? { by } : {}) });
     },
 
     async resumeRun(name, runId, body, caller = {}) {

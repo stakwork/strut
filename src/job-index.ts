@@ -28,7 +28,7 @@ import type { SessionInfo, SessionStore } from "./session-store.js";
 import { idProblem, sessionInfo } from "./session-store.js";
 import { artifactEntriesOf, artifactIdOf, artifactKind, resolveArtifactRefs, type ArtifactRef } from "./artifact-refs.js";
 import { aboutNodes, liveLinks, type AboutLink } from "./about.js";
-import { jobBudgetOf, jobFileExists, jobFilePath, jobHolder, jobRoot, jobsAbout, jobsByUse, jobSpentUsd, listJobFiles, noteJobSessions, openJobFiles, readJobRecord, turnOf, type JobBudget, type JobHold, type JobRecord, type JobRun } from "./jobs.js";
+import { isTrialJob, jobBudgetOf, jobFileExists, jobFilePath, jobHolder, jobRoot, jobsAbout, jobsByUse, jobSpentUsd, listJobFiles, noteJobSessions, openJobFiles, readJobRecord, turnOf, type JobBudget, type JobHold, type JobRecord, type JobRun } from "./jobs.js";
 import { pastCut } from "./job-case.js";
 import { foldJobThreads, type JobThread, type ThreadRun } from "./job-threads.js";
 import { enrichRunConcepts, runConcepts, type RunConcept } from "./run-concepts.js";
@@ -255,8 +255,12 @@ export interface JobIndex {
    *  search reads further. `asOf` keeps the jobs made before `cut`, and
    *  `own` (a past job's case, src/job-case.ts `jobsAsOf`), decided before
    *  a job counts toward `limit`. `count` reads on past `limit` to say
-   *  how many match (`total`), for a second at most; not with `q`. */
-  list(opts?: { q?: string; workflow?: string; actor?: string; prefix?: string; about?: string; limit?: number; count?: boolean; artifacts?: boolean; asOf?: { cut: string; own?: string } }): Promise<JobList>;
+   *  how many match (`total`), for a second at most; not with `q`. A
+   *  trial's own jobs (`isTrialJob`: one sample of a case each, src/trials.ts)
+   *  are no work done here, and a listing leaves them out but for `trials`
+   *  (an admin looking at a trial's samples) and the past job a case replays
+   *  as (`asOf.own`). */
+  list(opts?: { q?: string; workflow?: string; actor?: string; prefix?: string; about?: string; limit?: number; count?: boolean; artifacts?: boolean; asOf?: { cut: string; own?: string }; trials?: boolean }): Promise<JobList>;
   /** One job; `null` when there is neither a record nor a directory. */
   get(job: string, opts?: GetJobOptions): Promise<JobView | null>;
   /** The job's runs as its record lists them, newest first — no status,
@@ -575,10 +579,11 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
       let oldest: string | undefined;
       let searchedSince: string | undefined;
       const found: Array<{ name: string; description?: string; row: JobListing }> = [];
-      const keep = opts.prefix ? (job: string) => job.startsWith(opts.prefix!) : undefined;
+      // Decided on the id, before a record is read: an app's own, and no trial's sample.
+      const keep = (job: string) => (!opts.prefix || job.startsWith(opts.prefix)) && (!!opts.trials || !isTrialJob(job) || job === opts.asOf?.own);
       const count = !!opts.count && !q;
       let total: number | undefined = count ? 0 : undefined;
-      const records = opts.about ? (await jobsAbout(deps.dataDir, opts.about)).filter((r) => !keep || keep(r.name)) : jobsByUse(deps.dataDir, keep);
+      const records = opts.about ? (await jobsAbout(deps.dataDir, opts.about)).filter((r) => keep(r.name)) : jobsByUse(deps.dataDir, keep);
       for await (const rec of records) {
         if (q && oldest !== undefined && Date.now() - started >= budget) {
           searchedSince = oldest;

@@ -28,11 +28,12 @@ export default defineStep({
       .default(50)
       .describe("Stop after this many; narrow the pattern rather than raising it"),
     ignoreCase: z.boolean().default(true).describe("Case-insensitive"),
+    trials: z.boolean().optional().describe("Also trial runs (test samples)"),
     peer: peerField,
   }),
   output: z.any(),
   async run(cfg, ctx) {
-    const opts = { runIds: cfg.runIds, runLimit: cfg.runLimit, maxMatches: cfg.maxMatches, ignoreCase: cfg.ignoreCase };
+    const opts = { runIds: cfg.runIds, runLimit: cfg.runLimit, maxMatches: cfg.maxMatches, ignoreCase: cfg.ignoreCase, ...(cfg.trials ? { trials: true } : {}) };
     if (cfg.peer) return (await import("../../../peer-reads.js")).searchPeerRuns(requirePeers(ctx.services), cfg.peer, cfg.name, cfg.pattern, opts);
     return requireAuthoring(ctx.services).searchRuns(cfg.name, cfg.pattern, opts);
   },

@@ -79,6 +79,12 @@
  * record's `createdBy`), wherever it was started. `people.db` stays the
  * record of who someone is; the node is how the graph reaches what they did.
  *
+ * Trials (src/trials.ts): a trial's run is projected as any run is, since its
+ * verdicts are evidence on its `StrutRun`, and every node it writes (the run,
+ * its sessions and tool calls) says `trial: true`, as does the `StrutJob` of a
+ * trial's own job (`isTrialJob`). It is a case run again, never work done
+ * here: a reader of the box's work leaves those out (docs/knowledge.md).
+ *
  * Not projected: `PROMOTED_FROM` — promotions publish a new version without
  * recording the source run.
  *
@@ -101,6 +107,7 @@ import { hostSessionId, idProblem, peerSessionId, publicSessionId } from "../ses
 import { artifactEntriesOf, artifactIdOf } from "../artifact-refs.js";
 import { pullRequestAt } from "../git-hosts.js";
 import type { JobIndex, JobView } from "../job-index.js";
+import { isTrialJob } from "../jobs.js";
 import type { ConversationRecord, Conversations } from "../conversations.js";
 import type { Proposal, ProposalsCapability } from "../proposals.js";
 import type { PeopleReader } from "../people.js";
@@ -314,6 +321,9 @@ export function projectRunEvents(workflow: string, runId: string, events: RunEve
   const logRef = `${workflow}/${runId}`;
   // The job (plans/jobs.md §1): on `run.start`, and on the summary.
   const job = typeof start?.job === "string" ? start.job : summary?.job;
+  // A trial's run (src/trials.ts): marked on every node it writes, so a
+  // reader of the box's work leaves it out (docs/knowledge.md).
+  const trial = start?.trial || summary?.trial ? true : undefined;
   const app = start?.app ?? summary?.app;
   // A run cut off before its summary has its spend in its log.
   const totals = summary?.totals ?? countUsage(events);
@@ -350,6 +360,7 @@ export function projectRunEvents(workflow: string, runId: string, events: RunEve
       input_tokens: spent ? totals.usage.inputTokens + totals.usage.cacheReadTokens + totals.usage.cacheWriteTokens : undefined,
       output_tokens: spent ? totals.usage.outputTokens : undefined,
       failed_step: failed?.path,
+      trial,
       unique_source_id: `strutrun:${runId}`,
     }),
   };
@@ -414,6 +425,7 @@ export function projectRunEvents(workflow: string, runId: string, events: RunEve
         session_id: thread,
         session_turn: thread !== undefined && typeof turn === "number" ? turn : undefined,
         job,
+        trial,
         unique_source_id: `strutagentsession:${runId}:${keyOf(e)}`,
       }),
     });
@@ -460,6 +472,7 @@ export function projectRunEvents(workflow: string, runId: string, events: RunEve
           duration_ms: end?.durationMs,
           error_message: end?.error?.message,
           log_ref: logRef,
+          trial,
           unique_source_id: `struttoolcall:${runId}:${keyOf(e)}:${seq}`,
         }),
       },
@@ -511,6 +524,7 @@ export function jobNode(view: JobView): NodeInput {
       run_count: view.runs.length,
       artifact_count: view.artifacts.length,
       log_ref: view.job,
+      trial: isTrialJob(view.job) || undefined,
       unique_source_id: `strutjob:${view.job}`,
     }),
     ...(view.createdBy ? { created_by: view.createdBy } : {}),
