@@ -16,14 +16,12 @@ export default defineStep({
   type: "knowledge/test-result",
   effect: "read",
   description:
-    "One TEST's result (knowledge/test), by the Concept it is on and its id: { settled, test, concept, inUse? (the wording tried is the page now), running?, checks: [{ claim, text, before: { held, of, costUsd }, after: { held, of, costUsd } }], errors?, problem? }. " +
-    "For each check on the page, how often it held without the change (`before`) and with it (`after`), out of how many judged runs, and what those runs cost. `settled` once none of the test's runs is still going. " +
-    "`detail: true` adds each side's `runs` ([{ run, held, reason?, costUsd? }], the judge's line) and `wording: { before, after }`, the page's two texts. " +
-    "{ settled: true, error } when there is no such Concept or test.",
+    "One test's result (from knowledge/test), by Concept and test id: for each check, how often it held without the change (`before`) and with it (`after`), out of how many runs, and their cost. " +
+    "`settled` once no run is still going. `detail: true` adds each run's verdict and reason, and both wordings.",
   input: z.object({
-    concept: z.string().describe("The Concept the test is on, by its exact name (knowledge/test answers it as `batch.concept`)."),
-    test: z.string().describe("The test's id (knowledge/test answers it as `test`)."),
-    detail: z.boolean().optional().describe("Each run's verdict and the judge's line, and the two wordings: what a card draws."),
+    concept: z.string().describe("The Concept's exact name (knowledge/test's `batch.concept`)."),
+    test: z.string().describe("The test id (knowledge/test's `test`)."),
+    detail: z.boolean().optional().describe("Add each run's verdict and the two wordings."),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext) {

@@ -12,7 +12,7 @@
  * NOTHING ON IT SENDS MONEY. It does not pay out, read the wallet, change
  * the payout settings or name where money goes. A person withdraws through
  * strut's own door (src/payments/payouts.ts), inside its switch, minimum,
- * day caps and solvency check.
+ * day caps and wallet check.
  *
  * NAMESPACED. Every row is the calling package's: a reference `ref` is kept
  * as `<package>:<ref>` (the `pay` row's lease and task, an adjustment's key

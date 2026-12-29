@@ -20,10 +20,7 @@ const selfShape = z.object({
 export default defineStep({
   type: "strut/list-peers",
   description:
-    "List the OTHER strut servers that strut/run-workflow can run a workflow on: { self?, peers: [{ id, label?, description?, repos? }] }. " +
-    "`self` is THIS server (its repos are the code here); `peers` are the others. " +
-    "`id` is what strut/run-workflow's `peer` takes (hive registers each by its slug, what a person types as @<slug>); " +
-    "`repos` are the repositories that server holds, so code that is not here can be found there.",
+    "List the other strut servers strut/run-workflow can run a workflow on. `self` is this server; a peer's `id` is what strut/run-workflow's `peer` takes (a person types @<id>), and its `repos` say what code it holds.",
   input: z.object({}),
   output: z.object({
     self: selfShape.optional(),

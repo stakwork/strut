@@ -2392,7 +2392,7 @@ export async function createStrut<TServices = unknown>(
   // A worker's withdrawal (plans/human-steps.md §8.2, src/payments/payouts.ts):
   // the payer's THIRD door — a keysend to the Sphinx address the worker's
   // sign-in gave, with nobody's yes per payment, inside the payout settings
-  // (off until an admin turns them on), the solvency check and the ledger's
+  // (off until an admin turns them on), the wallet's balance and the ledger's
   // reserve. Held for the staff's `/tasks/payouts` routes and `POST
   // /visitors/withdraw`; a bag carries only one person's own door to it
   // (`payouts.of`, `workerServicesOf`).

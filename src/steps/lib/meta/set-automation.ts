@@ -26,18 +26,15 @@ import { requireAuthoring } from "./_shared.js";
 export default defineStep({
   type: "meta/set-automation",
   description:
-    "Schedule a workflow you published: create an automation on it, or (with `id`) change one — only the fields you pass change; " +
-    "pause with { id, enabled: false }; delete with { id, remove: true }. Only on a workflow whose active version you published through " +
-    "meta/publish-workflow, never a seeded or a person's workflow. It runs only on the person's yes: where this strut server gates it, the call " +
-    "becomes a proposal, applied when they accept it (after the publish of that workflow if that is waiting too); where it does not, " +
-    "it is refused and you tell the person to schedule it themselves. Returns the automation and its next fires.",
+    "Schedule a workflow whose active version you published with meta/publish-workflow: create an automation, or change one by `id` (only the fields you pass). " +
+    "Pause with { id, enabled: false }, delete with { id, remove: true }. It applies only once the person accepts it; where it can't be proposed it is refused, so ask them to schedule it.",
   input: z.object({
-    workflow: z.string().min(1).describe("A workflow you published (meta/publish-workflow)."),
-    id: z.string().optional().describe("An existing automation's id on that workflow, to change or remove it. Omit to create."),
-    name: z.string().trim().min(1).max(100).optional().describe("Short human label, e.g. 'Weekly YouTube top 5'. Required to create."),
-    trigger: triggerSchema.optional().describe("WHEN it runs. Required to create. " + (triggerSchema.description ?? "")),
+    workflow: z.string().min(1).describe("A workflow you published."),
+    id: z.string().optional().describe("The automation to change or remove. Omit to create."),
+    name: z.string().trim().min(1).max(100).optional().describe("Short label. Required to create."),
+    trigger: triggerSchema.optional().describe("Required to create. " + (triggerSchema.description ?? "")),
     input: automationInputSchema.optional(),
-    enabled: z.boolean().optional().describe("false = paused. Default true."),
+    enabled: z.boolean().optional().describe("false: paused."),
     remove: z.literal(true).optional().describe("Delete the automation `id`."),
   }),
   output: z.any(),

@@ -20,19 +20,12 @@ import { onJobsServer, requireJobIndex } from "./_shared.js";
 export default defineStep({
   type: "job/get",
   description:
-    `One job, read back: its runs ({ workflow, runId, status, at, parentRunId?, durationMs?, error? }, newest first — a run with a parentRunId is one a turn launched, not a turn), ` +
-    `its threads (sessions: [{ id, turns, updatedAt, busy? }] — a thread's id is what an agent step's \`session\` takes to CONTINUE it; busy = mid-turn now), ` +
-    `its holds (each with a \`url\` when what it holds has an address) and \`urls\` — the first hold of each kind that has one, then each hold's named links, { pod: "https://…", admin: "https://…" } — its repos and files, \`dir\` (its directory on this host; files and artifact paths are relative to it; \`filesError\` when its files could not be brought back from the archive), ` +
-    `\`artifacts\`: the job's CURRENT deliverables, the latest version of each — { id, kind, title, summary?, url, path?, runId } (\`path\` is what job/read takes; one tagged \`peer\` is on that server, in its \`job\` there — job/read cannot open it) — and \`text\`, the job's latest reply. ` +
-    `\`claims\` (where claims are kept here): what the job must deliver, each claim with its status — supported | refuted | stale (verified on an earlier turn) | unknown (never verified) — its latest evidence (content, \`about\` = the turn, \`locator\` = a screenshot's url) and its checks; refuted or unknown means the work is not done. ` +
-    `A run of a sealed workflow shows its status and nothing more. ` +
-    `\`about\`: the graph nodes the job is linked to, each { node, type, name, status?, why?, by, at, open } — \`open\` opens it in the app that shows it. ` +
-    `With \`threads: true\`, also \`threads\`: the job's agent threads — every agent execution grouped by session, each turn with its run, tool-call count, tokens and cost, and what it spawned (sub-agents, child runs, peer runs) — the job's execution as a tree. ` +
-    `With \`concepts: true\` (or the threads), each run's \`concepts\`: the Concepts it read or was given — { ref_id, name, peer?, uses, at }, in the order first read — and, once it settled, \`details\`: its model, effort, time, tokens, cost and calls per tool.`,
+    `Read one job: its runs, threads (a thread's \`id\` is the \`session\` that continues it), holds and \`urls\`, files, current \`artifacts\` (\`path\` is what job/read takes; one tagged \`peer\` is on that server, out of job/read's reach), ` +
+    `latest reply \`text\`, and \`claims\`: what it must deliver, each supported, refuted, stale or unknown. A refuted or unknown claim means the work is not done.`,
   input: z.object({
-    job: z.string().describe("The job id, from job/list."),
-    threads: z.boolean().default(false).describe("Also fold the job's agent threads (turns with tokens and cost, what each spawned). Off by default: the runs and deliverables are usually enough."),
-    concepts: z.boolean().default(false).describe("Also list each run's Concepts (what it read or was given) and a settled run's details, read off its log. Off by default."),
+    job: z.string().describe("job id, from job/list"),
+    threads: z.boolean().default(false).describe("also each agent thread's turns, tokens, cost and what they spawned"),
+    concepts: z.boolean().default(false).describe("also each run's Concepts and a settled run's model, tokens and cost"),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {

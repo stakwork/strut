@@ -40,10 +40,10 @@ const input = z.object({
   package: z
     .string()
     .min(1)
-    .describe("The package by name, `publisher/name` (looked up in the indexes this strut server follows), or a `pk:<key>/<publisher>/<name>` ref with its `url`."),
-  index: z.string().optional().describe("Which followed index to resolve the name through, when more than one lists its publisher."),
-  digest: z.string().optional().describe("`sha256:<hex>`: pin this release; else the newest not yanked."),
-  url: z.string().optional().describe("With a `pk:` ref: where the publisher's public catalog is served."),
+    .describe("publisher/name, or a pk:<key>/<publisher>/<name> ref with `url`"),
+  index: z.string().optional().describe("followed index to resolve the name through, if several list it"),
+  digest: z.string().optional().describe("sha256:<hex> to pin a release; default the newest"),
+  url: z.string().optional().describe("with a pk: ref, the publisher's catalog URL"),
 });
 
 const words = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
@@ -63,11 +63,8 @@ export default defineStep({
   type: "package/install",
   effect: "write",
   description:
-    "Install a package — the workflows, steps, apps and Concepts someone published — on this strut server, on the person's yes. " +
-    "The call becomes a proposal the person approves on a card that says what the package brings, what it can spend or act on, and which secrets it needs; " +
-    "strut installs it when they accept, and tells you the result on a later turn. Find the name with package/search first (its `detail` says what a package holds) " +
-    "and put the reason in `rationale`, in the person's terms. Never installs on its own: a direct call is refused. " +
-    "Only an ADMIN of this strut server accepts it: when the person is not one, the call is refused (admin_required:) — tell them an admin installs packages (from Packages) and to ask one.",
+    "Install a published package on this server. The call becomes a card an admin approves, showing what it brings, can spend or act on, and needs; the result comes on a later turn. " +
+    "Find the name with package/search first and put the reason in `rationale`. If refused with admin_required, tell the person to ask an admin, who installs it from Packages.",
   input,
   output: z.any(),
   approver: "admin",

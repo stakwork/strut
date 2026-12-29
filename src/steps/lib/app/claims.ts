@@ -14,8 +14,8 @@ export default defineStep({
   type: "app/claims",
   effect: "read",
   description:
-    "An app's CLAIMS — its journeys — as they stand, nothing played: { app, version, journeys: [{ journey, claim, status, verdict?, walkthrough?, at?, asserted? }] }, " +
-    "`status` on the live version (supported, refuted; stale: the newest play was of an older version; unknown: never played). app/verify plays them.",
+    "An app's journeys as claims, as they stand; nothing is played (app/verify plays them). " +
+    "Each has its `status` on the live version (supported, refuted, stale: last played on an older version, unknown: never played) and the newest play's verdict and walkthrough.",
   input: z.object({ name: z.string().describe("The app's name.") }),
   output: z.any(),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {

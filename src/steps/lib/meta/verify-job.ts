@@ -12,10 +12,11 @@ import { requireAuthoring } from "./_shared.js";
 export default defineStep({
   type: "meta/verify-job",
   description:
-    "Verify the JOB's claims NOW — the work itself (the page renders, the endpoint answers), not this run's shape — and wait: run every check on every claim about the job, with THIS turn as the version, and return the job's ledger: each claim's status (supported | refuted | stale | unknown) with the evidence's content and locator (a screenshot's url) and each check's lastVerify ({ ran } | { skipped: policy | budget | cannot-launch | superseded | denied, reason? } | { planned: <evidence id> } — an external check waiting on a person). Checks on a job are `manual` by default: this is what fires them. Call it when you believe the work is ready, act on anything refuted or unknown (fix, or fix the check), verify again, and only then answer. A second call on the same turn measures again — a pod that was restarting is up now. `claims` narrows to claim ids; `job` defaults to this run's job.",
+    "Run every check on the job's claims now, with this turn as the version, and wait; returns each claim's status and evidence. Job checks are manual by default, so this is what runs them. " +
+    "Call it when you believe the work is ready, fix anything refuted or unknown (or its check), verify again, and only then answer.",
   input: z.object({
-    job: z.string().optional().describe("The job id (default: the job this run was launched under)."),
-    claims: z.array(z.string()).optional().describe("Claim ids to verify (default: every claim about the job)."),
+    job: z.string().optional().describe("Default: this run's job."),
+    claims: z.array(z.string()).optional().describe("Claim ids. Default: all."),
   }),
   output: z.any(),
   async run(cfg, ctx) {

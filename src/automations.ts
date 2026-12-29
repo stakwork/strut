@@ -47,8 +47,8 @@ const tz = z
   .string()
   .refine(isValidTimeZone, "must be an IANA time zone, e.g. \"America/New_York\"")
   .optional()
-  .describe("IANA time zone the times are in, e.g. \"America/New_York\". Omitted = the SERVER's zone — say which zone you assumed.");
-const at = z.array(hhmm).min(1).describe("Times of day, 24-hour \"HH:MM\". One fire per time.");
+  .describe("IANA time zone. Default: the server's; say which you assumed.");
+const at = z.array(hhmm).min(1).describe("Times of day, 24-hour HH:MM.");
 const type = z.literal("schedule").default("schedule");
 
 const monthDay = z.union([
@@ -64,10 +64,10 @@ export const triggerSchema = z
     z.object({
       type,
       every: z.literal("interval"),
-      minutes: z.number().int().min(1).describe("Gap between fires, in minutes (2 hours = 120)."),
-      anchor: z.string().optional().describe("ISO instant the rhythm starts from (fires are anchor + k·minutes). Omitted = now."),
-      on: z.array(day).min(1).optional().describe("Only fire on these days."),
-      between: z.array(hhmm).length(2).optional().describe("Only fire inside this time-of-day window, inclusive, e.g. [\"09:00\",\"17:00\"]."),
+      minutes: z.number().int().min(1).describe("Minutes between fires."),
+      anchor: z.string().optional().describe("ISO time the rhythm starts from. Default: now."),
+      on: z.array(day).min(1).optional().describe("Only on these days."),
+      between: z.array(hhmm).length(2).optional().describe("Only within this HH:MM window, inclusive."),
       tz,
     }),
     z.object({ type, every: z.literal("day"), at, tz }),
@@ -75,14 +75,14 @@ export const triggerSchema = z
     z.object({
       type,
       every: z.literal("month"),
-      day: monthDay.describe("Day of the month 1–28, \"last\" (the last day), or { nth: 1–4 | \"last\", weekday } (e.g. the last Friday). 29–31 do not exist: use \"last\"."),
+      day: monthDay.describe("1–28, \"last\", or { nth, weekday } (e.g. the last Friday). For 29–31 use \"last\"."),
       at,
       tz,
     }),
     z.object({
       type,
       every: z.literal("once"),
-      at: z.string().regex(LOCAL_DATETIME_RE, "must be a local date-time \"YYYY-MM-DDTHH:MM\"").describe("The single local date-time to fire at, \"YYYY-MM-DDTHH:MM\"."),
+      at: z.string().regex(LOCAL_DATETIME_RE, "must be a local date-time \"YYYY-MM-DDTHH:MM\"").describe("Local date-time, YYYY-MM-DDTHH:MM."),
       tz,
     }),
   ])
@@ -105,10 +105,7 @@ export const triggerSchema = z
       }
     }
   })
-  .describe(
-    "WHEN the workflow runs — a closed grammar, never a cron string. Shapes by `every`: " +
-      "`interval` { minutes, on?, between? } · `day` { at } · `week` { on, at } · `month` { day, at } · `once` { at }.",
-  );
+  .describe("A schedule by `every`, never a cron string.");
 
 export type TriggerDraft = z.infer<typeof triggerSchema>;
 /** A stored trigger: `tz` always present, and `anchor` on an interval. */

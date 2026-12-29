@@ -11,11 +11,10 @@ export default defineStep({
   type: "app/journey-list",
   effect: "read",
   description:
-    "The apps on this server that have JOURNEYS (YAML files in their `journeys/`, which app/journey plays), each with its journeys' names: { apps: [{ app, journeys }] }. " +
-    "`apps` narrows to those apps (one named that has none is listed with none); `journeys` to those names. With neither: every app that has any.",
+    "The apps on this server that have journeys, each with its journeys' names. `apps` and `journeys` narrow the list.",
   input: z.object({
-    apps: z.array(z.string()).optional().describe("Only these apps, by name."),
-    journeys: z.array(z.string()).optional().describe("Only these journeys, by name."),
+    apps: z.array(z.string()).optional().describe("Only these apps."),
+    journeys: z.array(z.string()).optional().describe("Only these journeys."),
   }),
   output: z.object({ apps: z.array(z.object({ app: z.string(), journeys: z.array(z.string()) })) }),
   async run(cfg, ctx) {

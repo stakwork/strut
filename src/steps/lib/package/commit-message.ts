@@ -14,23 +14,19 @@ import { notOpened } from "./_shared.js";
  */
 
 const input = z.object({
-  package: z.string().regex(PACKAGE_NAME, "a package is named publisher/name").describe("The package, `publisher/name`: opened here as a repo, kept here (made here under its name, or released here before), the team's (followed here from a linked server), or installed here — the message then waits for its move to a repo."),
+  package: z.string().regex(PACKAGE_NAME, "a package is named publisher/name").describe("publisher/name"),
   message: z
     .string()
     .optional()
-    .describe("The whole message, for every edit not yet committed: a title line, then a blank line and what else the person should know. It replaces the saved one; empty clears it. Leave it out to read the saved one."),
+    .describe("the whole message for every uncommitted edit: a title line, a blank line, then details; empty clears it, omit to read it"),
 });
 
 export default defineStep({
   type: "package/commit-message",
   effect: "write",
   description:
-    "The commit message for edits to a package this strut server works on — opened as a git repository, kept here, or the team's (followed from a linked server): what the person's Commit starts from. " +
-    "After you change its workflows, steps, apps or Concepts, save what changed, in the person's terms. " +
-    "It covers every edit not yet committed and a call replaces it, so read it first (leave `message` out; the answer also lists what changed here) and keep what is still true. " +
-    "A package installed here and not opened as a repo keeps the message too, for its first Commit once moved (package/move-to-repo); the answer's `next` says so. " +
-    "A FOLLOWED one (a subscription keeps it up to date) is refused: a change to it is a code change in the repository it follows. " +
-    "Nothing is pushed.",
+    "Save the commit message for edits to a package on this server, which the person's Commit starts from. After changing its workflows, steps, apps or Concepts, say what changed, in the person's terms. " +
+    "A call replaces the saved message, so read it first (omit `message`) and keep what is still true. Nothing is pushed.",
   input,
   output: z.any(),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
