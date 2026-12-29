@@ -85,6 +85,7 @@ export function promptCachePolicy(
     case "maple":
     case "numes":
     case "tokenfactory":
+    case "tinker":
       return { mode: "implicit", effortInvalidates: true };
     case "openrouter":
       // Anthropic via OpenRouter requires explicit cache_control breakpoints,

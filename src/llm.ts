@@ -1034,10 +1034,11 @@ export async function listModelOptions(
       keyed[p] = !!fromSecrets?.trim() || aieo.hasApiKeyForProvider(p);
     }
   }
-  const tables: Partial<Record<Provider, Record<string, { pricing: TokenPricing }>>> = {
+  const tables: Partial<Record<Provider, Record<string, { pricing?: TokenPricing }>>> = {
     maple: aieo.MAPLE_MODELS,
     numes: aieo.NUMES_MODELS,
     tokenfactory: aieo.TOKENFACTORY_MODELS,
+    tinker: aieo.TINKER_MODELS,
   };
   const models = new Map<string, ModelOption>();
   const add = (provider: Provider, modelId: string, alias?: string) => {
