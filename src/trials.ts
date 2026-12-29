@@ -41,7 +41,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { branchNamespace, type BranchesCapability } from "./branches.js";
 import { fileArtifactsCapability, type ArtifactsCapability } from "./capabilities.js";
 import type { CheckSpecInput, ClaimsAuthoring } from "./claims-authoring.js";
-import { caseSchema, type Case, type CaseStart, type PageClaim } from "./claims-schemas.js";
+import { caseSchema, type Case, type CasePerson, type CaseStart, type PageClaim } from "./claims-schemas.js";
 import { parseConceptFile, renderConceptPage, type ConceptFiles } from "./concept-seed.js";
 import { applyTextEdits, type TextEdit } from "./graph/text-edits.js";
 import type { ConceptSources, ProposedCheckout } from "./concept-sources.js";
@@ -98,8 +98,9 @@ export interface Sample {
   /** A trial's: how long its run took, in milliseconds, and what its model
    *  calls cost, in dollars (0 when none did), from the run's own summary
    *  (`durationMs`, `totals.cost`: its sub-agents and the runs it waited on
-   *  included). Not a verdict: read beside one, so a change that passes as
-   *  often in half the time shows. */
+   *  included), every turn's together when a case's person answered it. Not
+   *  a verdict: read beside one, so a change that passes as often in half
+   *  the time shows. */
   ms?: number;
   cost?: number;
 }
@@ -133,6 +134,10 @@ export interface SampleRow {
   verdicts: Array<{ claim: string; text: string; check: string; supports: boolean; content?: string }>;
   /** Every run of its work, the root first (src/work.ts). */
   runs: RunRef[];
+  /** A case with a person (`Case.person`): what their stand-in said, one
+   *  message a turn, in order; each is that turn's input. Absent: nobody
+   *  answered. Its `ms` and `cost` are then every turn's together. */
+  said?: string[];
   /** Each agent turn those runs recorded (`step.end.messages`: the system
    *  prompt, the task and every message after), with `transcripts`. */
   transcripts?: Array<RunRef & { step: string; messages: unknown[] }>;
@@ -383,7 +388,7 @@ export interface TrialsDeps {
   verifier: { verifyRun(key: string, runId: string, opts?: { root?: string; services?: unknown }): Promise<{ skipped?: string; subjects?: readonly SubjectRef[] }> };
   /** `getRunEvents`: what a past job's first turn was launched with, to make a case of it,
    *  and the pages each trial run read, which its case learns. */
-  store: Pick<RunStore, "getRunSummary"> & Partial<Pick<RunStore, "getRunEvents">>;
+  store: Pick<RunStore, "getRunSummary"> & Partial<Pick<RunStore, "getRunEvents" | "getRunStart">>;
   branches?: BranchesCapability;
   sources?: ConceptSources;
   /** The pages strut ships, from their files: what a run reads where no graph
@@ -413,6 +418,12 @@ export interface TrialsDeps {
    *  the branch's changed pages and its runs get its params; its kept runs
    *  say the branch. Without it such a case is not run. */
   fresh?(c: { workflow: string; start: CaseStart; branch?: string }, o: { actor?: string }): Promise<{ run: TrialsDeps["run"]; services: unknown; close(): Promise<void> }>;
+  /** The stand-in for a case's person (`Case.person`, specs/EVAL_SPEC.md
+   *  §3): what they say to the latest reply in `thread`, or null when they
+   *  say nothing. It runs here, on main: never in a sample's fresh strut or
+   *  on its branch, so every candidate answers to the same person. Without
+   *  it a case with a person is not run. */
+  person?(p: { knows: string; thread: string }, o: { actor?: string; budgetJob?: string }): Promise<string | null>;
   /** A case whose workflow is one of `workflows` IS a job: each sample runs as a job of its own, and
    *  `close` lets the job go once the sample is judged (what it held, its directory, its record). */
   jobs?: { workflows: readonly string[]; close(id: string): Promise<void> };
@@ -428,11 +439,45 @@ const str = (v: unknown): string => (typeof v === "string" ? v : "");
 /** The cards a chat changes pages with (`test({ conversation })`). */
 const CHAT_PAGE_STEPS = ["knowledge/edit-page", "knowledge/add-page"] as const;
 
+/** The most times a case's person answers a sample, when the case does not say (`CasePerson.turns`). */
+export const PERSON_TURNS = 3;
+
+/** One turn of a sample with a person: the run's reply (its output, or
+ *  its error), and what the person said back, if they did. */
+export interface PersonTurn {
+  reply: unknown;
+  error?: string;
+  said?: string;
+}
+
+/** Pure: the conversation of a sample with a person, as its stand-in reads
+ *  it: what was asked (the case's `prompt`, else its input), then each
+ *  reply (a job's `text` and what it `ask`s, else the output as JSON) and
+ *  what the person answered. */
+export function personThread(input: Record<string, unknown>, turns: readonly PersonTurn[]): string {
+  const asked = typeof input["prompt"] === "string" ? input["prompt"] : JSON.stringify(input);
+  const replyOf = (t: PersonTurn): string => {
+    if (t.error) return `The turn failed: ${t.error}`;
+    const o = t.reply as { text?: unknown; ask?: { message?: unknown } } | null | undefined;
+    if (o && typeof o === "object" && typeof o.text === "string") {
+      const ask = typeof o.ask?.message === "string" && o.ask.message.trim() ? `\n\nIt asks you: ${o.ask.message.trim()}` : "";
+      return `${o.text.trim()}${ask}`;
+    }
+    return typeof t.reply === "string" ? t.reply : JSON.stringify(t.reply ?? null);
+  };
+  const parts = [`YOU ASKED:\n${asked.trim()}`];
+  for (const t of turns) {
+    parts.push(`THE REPLY:\n${replyOf(t)}`);
+    if (t.said) parts.push(`YOU ANSWERED:\n${t.said}`);
+  }
+  return parts.join("\n\n");
+}
+
 /** The share of a job's budget its trials and tests never start a sample
  *  into: the job's, to report what they showed (`spentOut`). */
 const REPORT_SHARE = 0.1;
 /** A case's `TestCase` id. */
-const caseIdOf = (c: Case): string => testCaseId(c.workflow, c.input, c.params, c.cut, c.start);
+const caseIdOf = (c: Case): string => testCaseId(c.workflow, c.input, c.params, c.cut, c.start, c.person);
 /** A case in a line, for the node's name: its `prompt` (a past job's case
  *  carries its kind and repositories beside it), else its one string, else
  *  its input as JSON. */
@@ -713,9 +758,37 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
 
   /** The cases a claim is tested by, first written first, with their `TESTS` edges. */
   const linkedTo = (claim: string) => reader.testCasesFor(claim, { includeSealed: true });
-  const caseOfRow = ({ id, workflow, input, params, cut, pages, read, start }: Omit<TestCaseRow, "edge_ref_id">): TestCase =>
-    ({ id, workflow, input, ...(params ? { params } : {}), ...(cut ? { cut } : {}), ...(pages ? { pages } : {}), ...(read ? { read } : {}), ...(start ? { start } : {}) });
+  const caseOfRow = ({ id, workflow, input, params, cut, pages, read, start, person }: Omit<TestCaseRow, "edge_ref_id">): TestCase =>
+    ({ id, workflow, input, ...(params ? { params } : {}), ...(cut ? { cut } : {}), ...(pages ? { pages } : {}), ...(read ? { read } : {}), ...(start ? { start } : {}), ...(person ? { person } : {}) });
   const casesOf = async (claim: string): Promise<TestCase[]> => (await linkedTo(claim)).map(caseOfRow);
+  /** The turns of a sample's work after its first, each answering the one
+   *  before with what the case's person said (`trial.after`), in order;
+   *  none for a sample nobody answered. */
+  const answeredTurns = async (workflow: string, run: string): Promise<Array<RunRef & { said: string }>> => {
+    const getRunStart = deps.store.getRunStart?.bind(deps.store);
+    if (!getRunStart) return [];
+    const out: Array<RunRef & { said: string }> = [];
+    for (const m of (await membersOf(deps.dataDir, { workflow, runId: run }).catch(() => [] as RunRef[])).slice(1)) {
+      const start = await getRunStart(m.workflow, m.runId).catch(() => null);
+      const said = (start?.input as { prompt?: unknown } | undefined)?.prompt;
+      if (start?.trial?.after) out.push({ ...m, said: typeof said === "string" ? said : "" });
+    }
+    return out;
+  };
+  /** A sample's time and cost: its first turn's summary, plus each turn a
+   *  person answered (`answeredTurns`). Its children are in each turn's own. */
+  const spendOf = async (workflow: string, run: string): Promise<Pick<Sample, "ms" | "cost">> => {
+    const refs = [{ workflow, runId: run }, ...(await answeredTurns(workflow, run))];
+    let ms: number | undefined;
+    let cost: number | undefined;
+    for (const r of refs) {
+      const sum = await deps.store.getRunSummary(r.workflow, r.runId).catch(() => null);
+      if (!sum) continue;
+      if (typeof sum.durationMs === "number") ms = (ms ?? 0) + sum.durationMs;
+      cost = (cost ?? 0) + (sum.totals?.cost ?? 0);
+    }
+    return { ...(ms !== undefined ? { ms } : {}), ...(cost !== undefined ? { cost } : {}) };
+  };
   const caseNode = (c: Case) => {
     const p = canonicalParams(c.params);
     return {
@@ -730,6 +803,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         ...(c.pages?.length ? { case_pages: JSON.stringify(c.pages) } : {}),
         ...(c.read ? { case_read: JSON.stringify(c.read) } : {}),
         ...(c.start ? { case_start: JSON.stringify(c.start) } : {}),
+        ...(c.person ? { case_person: JSON.stringify(c.person) } : {}),
       },
     };
   };
@@ -1092,6 +1166,9 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     }
     for (const c of cases) {
       if (!(await deps.hasWorkflow(c.workflow))) return `no workflow "${c.workflow}" here: a case is a workflow and one input to it`;
+      // What the person knows is the case's, on this server's graph: work run
+      // here could read it, and play to it. Fresh, the work never sees it.
+      if (c.person && !c.start) return "a case with a person runs fresh: give it a `start`, so its work cannot read what the person knows";
       if (c.params && Object.keys(c.params).length && deps.validateParams) {
         const widened = await deps.validateParams(c.workflow, c.params);
         if (widened) return `params may not widen what the workflow "${c.workflow}" allows — more tools, or fewer approvals: ${widened}`;
@@ -1325,6 +1402,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     const spent = budgetJob ? await spentOut(budgetJob, batch.id) : undefined;
     if (spent) return notRun(spent);
     if (s.c.start && !deps.fresh) return notRun("this server runs no case fresh (`start`)");
+    if (s.c.person && !deps.person) return notRun("this server has no stand-in for a case's person");
     const job = deps.jobs?.workflows.includes(s.c.workflow) ? trialJobId(batch.id) : undefined;
     let open: string[];
     let pages: string[] | undefined;
@@ -1360,17 +1438,40 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const logsRoot = !!s.root && (!!batch.test || !batch.claim || open.includes(batch.claim));
       // A fresh case's sample runs in a strut of its own (`deps.fresh`).
       if (s.c.start) fresh = await deps.fresh!({ workflow: s.c.workflow, start: s.c.start, ...(s.branch ? { branch: s.branch } : {}) }, actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {});
-      const res = await (fresh ?? deps).run(s.c.workflow, s.c.input, {
-        ...(actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {}),
-        ...(s.branch ? { branch: s.branch } : {}),
-        trial: { case: s.c.id, claims: open, ...(logsRoot ? { root: s.root! } : {}), ...(s.c.cut ? { cut: s.c.cut, pages: pages! } : {}) },
-        ...(s.c.params ? { params: s.c.params } : {}),
-        ...(job ? { job } : {}),
-        ...(budgetJob ? { budgetJob } : {}),
-      });
+      const runner = fresh ?? deps;
+      const actor = actors.get(batch.id);
+      const trial: RunTrial = { case: s.c.id, claims: open, ...(logsRoot ? { root: s.root! } : {}), ...(s.c.cut ? { cut: s.c.cut, pages: pages! } : {}) };
+      const turn = (input: unknown, after?: string) =>
+        runner.run(s.c.workflow, input, {
+          ...(actor ? { actor } : {}),
+          ...(s.branch ? { branch: s.branch } : {}),
+          trial: after ? { ...trial, after } : trial,
+          ...(s.c.params ? { params: s.c.params } : {}),
+          ...(job ? { job } : {}),
+          ...(budgetJob ? { budgetJob } : {}),
+        });
+      const res = await turn(s.c.input);
       runId = res.runId;
       output = res.output;
       if (res.status !== "success") batch.errors.push(res.error?.message ?? `the run ended ${res.status}`);
+      // A case with a person: after each turn its stand-in reads the
+      // conversation and answers, and the answer is the next turn's message
+      // (the job's own session goes on), until they say nothing or have
+      // answered `turns` times. Each turn belongs to the first one's work
+      // (`trial.after`), which the checks then judge whole.
+      if (s.c.person) {
+        const turns: PersonTurn[] = [{ reply: res.output, ...(res.status !== "success" ? { error: res.error?.message ?? res.status } : {}) }];
+        let last = res;
+        for (let n = 0; n < (s.c.person.turns ?? PERSON_TURNS) && last.status === "success"; n++) {
+          const said = await deps.person!({ knows: s.c.person.knows, thread: personThread(s.c.input, turns) }, { ...(actor ? { actor } : {}), ...(budgetJob ? { budgetJob } : {}) });
+          if (!said) break;
+          turns.at(-1)!.said = said;
+          last = await turn({ ...s.c.input, prompt: said }, last.runId);
+          turns.push({ reply: last.output, ...(last.status !== "success" ? { error: last.error?.message ?? last.status } : {}) });
+          if (last.status !== "success") batch.errors.push(last.error?.message ?? `the run ended ${last.status}`);
+        }
+        output = last.output;
+      }
       const sample: { claims: string[]; run: string; case: string; opened?: boolean } = { claims: s.claims, run: res.runId, case: s.c.id };
       ran.get(batch.id)?.push(sample);
       const pass = await deps.verifier.verifyRun(s.c.workflow, res.runId, { ...(s.root && !logsRoot ? { root: s.root } : {}), ...(fresh ? { services: fresh.services } : {}) });
@@ -1531,20 +1632,12 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           if (readTree) treeVerdicts.set(c.id, tv);
         }),
       );
-      // A trial's time and cost, from its run's summary: read once a run,
-      // however many claims judged it.
+      // A trial's time and cost, from its runs' summaries (`spendOf`): read
+      // once a run, however many claims judged it.
       const spend = new Map<string, Promise<Pick<Sample, "ms" | "cost">>>();
       const spentBy = (workflow: string, run: string) => {
         const k = `${workflow}\n${run}`;
-        if (!spend.has(k)) {
-          spend.set(
-            k,
-            deps.store.getRunSummary(workflow, run).then(
-              (r) => (r ? { ...(typeof r.durationMs === "number" ? { ms: r.durationMs } : {}), cost: r.totals?.cost ?? 0 } : {}),
-              () => ({}),
-            ),
-          );
-        }
+        if (!spend.has(k)) spend.set(k, spendOf(workflow, run).catch(() => ({})));
         return spend.get(k)!;
       };
       // A tree's test reads each check's verdicts on its own page by the runs
@@ -2284,6 +2377,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         const summary = await deps.store.getRunSummary(workflow, run).catch(() => null);
         const runs = await membersOf(deps.dataDir, { workflow, runId: run });
         const known = caseId ? cases.get(caseId) : undefined;
+        const said = (await answeredTurns(workflow, run)).map((t) => t.said);
+        const spent = said.length ? await spendOf(workflow, run) : undefined;
         const row: SampleRow = {
           run,
           workflow,
@@ -2292,10 +2387,10 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           ...(caseId ? { case: known ? caseOfRow(known) : { id: caseId } } : {}),
           ...(r.trial ? { trial: true as const } : {}),
           ...(r.at !== undefined ? { at: r.at } : {}),
-          ...(typeof summary?.durationMs === "number" ? { ms: summary.durationMs } : {}),
-          ...(summary ? { cost: summary.totals?.cost ?? 0 } : {}),
+          ...(spent ? spent : { ...(typeof summary?.durationMs === "number" ? { ms: summary.durationMs } : {}), ...(summary ? { cost: summary.totals?.cost ?? 0 } : {}) }),
           verdicts: r.verdicts,
           runs,
+          ...(said.length ? { said } : {}),
         };
         if (o.transcripts && deps.store.getRunEvents) {
           row.transcripts = [];
