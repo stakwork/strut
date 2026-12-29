@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync, rmSync, statSync } from "node:fs";
-import { appendFile, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, open, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { z } from "zod";
@@ -479,10 +479,23 @@ export const UPLOADS_DIR = join(tmpdir(), "strut-uploads");
 export const UPLOAD_KEEP_MS = 60 * 60 * 1000;
 const UPLOAD_ID = /^[A-Za-z0-9_-]{24}$/;
 
-/** One PART of a file sent in parts: `bytes` written at `at`, which must be
- *  the size sent so far (0 to start one, with no `upload`), so a part sent
- *  twice or out of order is refused rather than kept. Returns the upload's
- *  id and its size now. Refused past `MAX_ATTACHMENT_BYTES`. */
+/** Error prefix when a partial upload is no longer on disk (expired or already taken),
+ *  telling clients to restart cleanly from byte 0. */
+export const UPLOAD_EXPIRED_PREFIX = "upload_expired:";
+
+/** One PART of a file sent in parts: `bytes` written at `at` (0 to start one,
+ *  with no `upload`). Idempotent on retries:
+ *  - `at === size`: appends `bytes` and returns `{ upload, size: size + bytes.length }`.
+ *  - `at < size` and `at + bytes.length <= size`: verifies `bytes` matches the
+ *    existing slice `[at, at + bytes.length)` on disk; if identical, returns
+ *    `{ upload, size }` (no-op); if different, throws a conflict error.
+ *  - `at < size` and `at + bytes.length > size`: verifies overlap `[at, size)`;
+ *    if identical, appends only the tail `[size - at, bytes.length)` and returns
+ *    `{ upload, size: at + bytes.length }`.
+ *  - `at > size`: throws an offset-mismatch error.
+ *  - Missing/expired `upload`: throws `upload_expired: ...` so clients restart
+ *    cleanly from byte 0.
+ *  Refused past `MAX_ATTACHMENT_BYTES`. */
 export async function appendUploadPart(upload: string | undefined, at: number, bytes: Buffer): Promise<{ upload: string; size: number }> {
   const dir = UPLOADS_DIR;
   await mkdir(dir, { recursive: true });
@@ -493,9 +506,35 @@ export async function appendUploadPart(upload: string | undefined, at: number, b
     upload = randomBytes(18).toString("base64url");
   } else {
     if (!UPLOAD_ID.test(upload)) throw new Error(`no upload ${JSON.stringify(upload)}`);
-    size = (await stat(join(dir, upload)).catch(() => null))?.size ?? -1;
-    if (size < 0) throw new Error(`no upload ${upload} — one is named by one call, within ${UPLOAD_KEEP_MS / 60_000} minutes; send the file again`);
-    if (at !== size) throw new Error(`upload ${upload} has ${size} bytes, and this part is for ${at}`);
+    const path = join(dir, upload);
+    size = (await stat(path).catch(() => null))?.size ?? -1;
+    if (size < 0) {
+      throw new Error(`${UPLOAD_EXPIRED_PREFIX} no upload ${upload} — one is named by one call, within ${UPLOAD_KEEP_MS / 60_000} minutes; send the file again`);
+    }
+    if (at > size) throw new Error(`upload ${upload} has ${size} bytes, and this part is for ${at}`);
+    if (at < size) {
+      const overlapLen = Math.min(size, at + bytes.length) - at;
+      if (overlapLen > 0) {
+        const existing = Buffer.alloc(overlapLen);
+        const fh = await open(path, "r");
+        try {
+          const { bytesRead } = await fh.read(existing, 0, overlapLen, at);
+          if (bytesRead !== overlapLen || !existing.equals(bytes.subarray(0, overlapLen))) {
+            throw new Error(`upload ${upload} conflict at ${at}: bytes differ from already-written data`);
+          }
+        } finally {
+          await fh.close();
+        }
+      }
+      if (at + bytes.length <= size) return { upload, size };
+      const tail = bytes.subarray(overlapLen);
+      if (at + bytes.length > MAX_ATTACHMENT_BYTES) {
+        await rm(path, { force: true });
+        throw new Error(`the file is over ${formatBytes(MAX_ATTACHMENT_BYTES)}, the most one file may be`);
+      }
+      await appendFile(path, tail, { flag: "a" });
+      return { upload, size: at + bytes.length };
+    }
   }
   if (size + bytes.length > MAX_ATTACHMENT_BYTES) {
     await rm(join(dir, upload), { force: true });
@@ -516,7 +555,7 @@ export function openUpload(upload: string, label: string): { path: string; size:
   const path = join(UPLOADS_DIR, upload);
   const size = statSync(path, { throwIfNoEntry: false })?.size;
   if (size === undefined) {
-    throw new Error(`${label}: no upload ${upload} — one is named by one call, within ${UPLOAD_KEEP_MS / 60_000} minutes; send the file again`);
+    throw new Error(`${label}: no upload ${upload} — ${UPLOAD_EXPIRED_PREFIX} one is named by one call, within ${UPLOAD_KEEP_MS / 60_000} minutes; send the file again`);
   }
   return { path, size };
 }

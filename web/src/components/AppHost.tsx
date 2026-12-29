@@ -3,7 +3,7 @@ import * as api from "../api";
 import { useFileScope } from "../use-artifact-url";
 import { connectAppHost, hostWallet, sellerOf, type AppHostConnection, type WithdrawAsk } from "../app-host";
 import { nativeWalletOf } from "@strut/kit/wallet";
-import { appToolInput, artifactDownload, isPreviewVersion, namesApp, peerAppLink, uiBaseAddress } from "../app-links";
+import { appKey, appToolInput, artifactDownload, isPreviewVersion, namesApp, peerAppLink, uiBaseAddress } from "../app-links";
 import { APP_UPDATE_MIN_GAP_MS, APP_UPDATE_POLL_MS, buildStamp, detectAppUpdate, updateKey, type AppUpdate } from "../app-update";
 import { frameAttributes, strangerFrameAttributes } from "../frame-permissions";
 import { nativeWalletApp, signInNote, type SignInAsk, type WalletAsk } from "../native-pay";
@@ -286,11 +286,16 @@ export function AppHost(props: {
         const resolvedBrand = await brand;
         if (cancelled) return;
         setScheme(resolvedBrand?.scheme);
+        const identity = appIdentityOf(html);
+        const actor = visitor ? undefined : await api.pageActor();
+        if (cancelled) return;
         conn = await connectAppHost({
           frame,
-          // The identity whether or not a widget is drawn: the host's own
-          // `<package>/me` (or the page's package's `me`) behind its withdraw sheet calls as the app's viewer.
-          ...(visitor ? { identity: appIdentityOf(html) } : {}),
+          // The identity the host's own calls are made with: the upload
+          // queue's, and a visitor's account widget and withdraw sheet's.
+          ...(identity ? { identity } : {}),
+          appName: appKey(app),
+          ...(actor ? { actor } : {}),
           // Whose worker steps the widget and the withdraw sheet call: the page's package's, when it names one.
           ...(workerPackageOf(html) ? { worker: workerPackageOf(html)! } : {}),
           ...(placement ? { account: placement } : {}),

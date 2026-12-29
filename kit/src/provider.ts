@@ -11,6 +11,7 @@ import { NO_HAPTICS, type HapticsClient } from "./haptics/client.js";
 import { NO_LOCATION, type LocationClient } from "./location/client.js";
 import { NO_IMAGES, type ImageClient } from "./image/client.js";
 import { NO_LIVE_VIDEO, type LiveVideoClient } from "./live-video/client.js";
+import { NO_UPLOAD_QUEUE, type UploadQueueClient } from "./upload-queue/client.js";
 
 const ClientContext = createContext<StrutClient | null>(null);
 const HostContext = createContext<StrutHost | null>(null);
@@ -23,6 +24,7 @@ const HapticsContext = createContext<HapticsClient>(NO_HAPTICS);
 const LocationContext = createContext<LocationClient>(NO_LOCATION);
 const ImagesContext = createContext<ImageClient>(NO_IMAGES);
 const LiveVideoContext = createContext<LiveVideoClient>(NO_LIVE_VIDEO);
+const UploadQueueContext = createContext<UploadQueueClient>(NO_UPLOAD_QUEUE);
 
 /** The query defaults every hook runs under: a step result is deterministic
  *  (no retry, but a network failure is retried quietly: see network-error.ts), an iframe gets focus events it should not refetch on, and a
@@ -60,6 +62,8 @@ export interface StrutProviderProps {
   images?: ImageClient;
   /** The host's live video publisher; a page with none gets `NO_LIVE_VIDEO`. */
   liveVideo?: LiveVideoClient;
+  /** The host's persistent upload queue; a page with none gets `NO_UPLOAD_QUEUE`. */
+  uploadQueue?: UploadQueueClient;
   queryClient?: QueryClient;
   children?: ReactNode;
 }
@@ -67,7 +71,7 @@ export interface StrutProviderProps {
 /** What an app is mounted under (§2.4): the client, the host and a
  *  react-query client. A host's own page wraps kit components in it with its
  *  own client. */
-export function StrutProvider({ client, host, wallet, channels, visitor, account, camera, haptics, location, images, liveVideo, queryClient, children }: StrutProviderProps) {
+export function StrutProvider({ client, host, wallet, channels, visitor, account, camera, haptics, location, images, liveVideo, uploadQueue, queryClient, children }: StrutProviderProps) {
   const qc = useMemo(() => queryClient ?? createKitQueryClient(), [queryClient]);
   const h = useMemo(() => host ?? createStaticHost(), [host]);
   return createElement(
@@ -82,7 +86,7 @@ export function StrutProvider({ client, host, wallet, channels, visitor, account
         createElement(
           ChannelsContext.Provider,
           { value: channels ?? NO_CHANNELS },
-          createElement(VisitorContext.Provider, { value: visitor ?? NO_VISITOR }, createElement(AccountContext.Provider, { value: account ?? NO_ACCOUNT }, createElement(CameraContext.Provider, { value: camera ?? NO_CAMERA }, createElement(HapticsContext.Provider, { value: haptics ?? NO_HAPTICS }, createElement(LocationContext.Provider, { value: location ?? NO_LOCATION }, createElement(ImagesContext.Provider, { value: images ?? NO_IMAGES }, createElement(LiveVideoContext.Provider, { value: liveVideo ?? NO_LIVE_VIDEO }, createElement(QueryClientProvider, { client: qc }, children)))))))),
+          createElement(VisitorContext.Provider, { value: visitor ?? NO_VISITOR }, createElement(AccountContext.Provider, { value: account ?? NO_ACCOUNT }, createElement(CameraContext.Provider, { value: camera ?? NO_CAMERA }, createElement(HapticsContext.Provider, { value: haptics ?? NO_HAPTICS }, createElement(LocationContext.Provider, { value: location ?? NO_LOCATION }, createElement(ImagesContext.Provider, { value: images ?? NO_IMAGES }, createElement(LiveVideoContext.Provider, { value: liveVideo ?? NO_LIVE_VIDEO }, createElement(UploadQueueContext.Provider, { value: uploadQueue ?? NO_UPLOAD_QUEUE }, createElement(QueryClientProvider, { client: qc }, children))))))))),
         ),
       ),
     ),
@@ -149,5 +153,10 @@ export function useStrutImages(): ImageClient {
 /** The live video publisher client of the nearest `StrutProvider` — what `<LiveVideo publish />` is over. */
 export function useStrutLiveVideo(): LiveVideoClient {
   return useContext(LiveVideoContext);
+}
+
+/** The persistent upload queue client of the nearest `StrutProvider` — what `useUploadQueue` is over. */
+export function useStrutUploadQueue(): UploadQueueClient {
+  return useContext(UploadQueueContext);
 }
 
