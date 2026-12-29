@@ -290,7 +290,7 @@ describe("dictation's vocabulary beside another Lingo (neo4j)", { skip: neo.skip
     await createNodeSchema(b, b.schemas, { type: "Lingo", attributes: { name: "string" }, key: "ref_id", role: "entity" });
     const seed = await seedStrutDomain(b);
     assert.deepEqual([seed.foreign, seed.replaced], [{}, {}]);
-    assert.deepEqual(seed.reconciled["Lingo"], ["alt_names", "description"]);
+    assert.deepEqual(seed.reconciled["Lingo"], ["alt_names", "description", "source", "source_conversation_id", "source_quote", "source_run_id"]);
     await run(add, { heard: "stack work", written: "Stakwork" }, ctx());
     assert.deepEqual((await run(lexiconStep, {}, ctx())).entities.map((e: any) => e.name), ["Stakwork"]);
   });

@@ -14,21 +14,24 @@ import { LINGO_CACHE_TTL_MS, graphLingoMatcher, invalidateLingoCache } from "../
 import { readLexicon } from "../dictation/_shared.js";
 import enable from "../dictation/enable.js";
 import remove from "../dictation/remove.js";
+import undo from "../dictation/undo.js";
 import lexiconStep from "../memory/lexicon.js";
 import correct from "./correct.js";
+import save from "./save.js";
 
 // lingo/correct: this server's vocabulary applied to lines of text with no
 // model, one-word pairs included. The same cases on a Ladybug file and on Neo4j.
 
 type Step = { input: { parse(v: unknown): unknown }; run: (cfg: any, ctx: any) => Promise<any> };
 const run = (step: Step, cfg: Record<string, unknown>, ctx: unknown): Promise<any> => step.run(step.input.parse(cfg), ctx);
-const ctxOf = (services: object) =>
-  ({ runId: "r-1", path: "t/s", workflow: "t", scope: {}, input: undefined, emit: async () => {}, services }) as unknown as StepContext;
+const ctxOf = (services: object, actor?: string) =>
+  ({ runId: "r-1", path: "t/s", workflow: "t", scope: {}, input: undefined, emit: async () => {}, services, ...(actor ? { actor } : {}) }) as unknown as StepContext;
 const texts = (out: { lines: Array<{ text?: string | null }> }) => out.lines.map((l) => l.text);
 
-it("lingo/correct is a read step strut's registry finds", async () => {
+it("lingo/correct is a read step and lingo/save is a write step strut's registry finds", async () => {
   const reg = await createRegistry([]);
   assert.equal(reg["lingo/correct"]?.effect, "read");
+  assert.equal(reg["lingo/save"]?.effect, "write");
 });
 
 for (const tb of testBackends()) {
@@ -156,6 +159,43 @@ for (const tb of testBackends()) {
       ]);
     });
 
+    it("appends inline autocorrection footnotes when footnote: true while keeping plain replacement by default", async () => {
+      await vocabulary();
+      const line = "make sure we save that data in stadium";
+
+      // Default (omitted) and explicit footnote: false keep plain replacement.
+      const plainDefault = await correctLines([{ text: line }]);
+      assert.equal(plainDefault.lines[0].text, "make sure we save that data in Stadeum");
+      const plainFalse = await run(correct, { lines: [{ text: line }], footnote: false }, ctx);
+      assert.equal(plainFalse.lines[0].text, "make sure we save that data in Stadeum");
+
+      // footnote: true appends the inline footnote while keeping `changes` and `heard` unchanged.
+      const footnoted = await run(
+        correct,
+        {
+          footnote: true,
+          lines: [
+            { text: line },
+            { text: "Ask Stack Work about stadium, not `stadium` or https://stadium.example.com." },
+            { text: "No replacements here." },
+          ],
+        },
+        ctx,
+      );
+      assert.deepEqual(texts(footnoted), [
+        "make sure we save that data in Stadeum (autocorrection, user originally typed: stadium)",
+        "Ask Stakwork (autocorrection, user originally typed: Stack Work) about Stadeum (autocorrection, user originally typed: stadium), not `stadium` or https://stadium.example.com.",
+        "No replacements here.",
+      ]);
+      assert.equal(footnoted.lines[0].heard, line);
+      assert.equal(footnoted.lines[2].heard, undefined);
+      assert.deepEqual(footnoted.changes, [
+        { line: 0, heard: "stadium", written: "Stadeum", at: "make sure we save that data in ".length },
+        { line: 1, heard: "Stack Work", written: "Stakwork", at: 4 },
+        { line: 1, heard: "stadium", written: "Stadeum", at: "Ask Stack Work about ".length },
+      ]);
+    });
+
     it("caches the compiled matcher in memory and skips graph queries on cache hits", async () => {
       await vocabulary();
       invalidateLingoCache(b);
@@ -276,5 +316,122 @@ for (const tb of testBackends()) {
         assert.equal((await correctLines([{ text: "onto stadium" }])).lines[0].text, "onto Stadeum");
       });
     }
+
+    it("lingo/save creates a Lingo node with created_by, timestamps, origin metadata, and immediately invalidates cachedLingoMatcher", async () => {
+      await vocabulary();
+      // Prime the cache before saving.
+      const before = await graphLingoMatcher(b);
+      assert.ok(!before.words.includes("Zorbex"));
+
+      const userCtx = ctxOf({ graph: b }, "alice@example.com");
+      const saved = await run(
+        save,
+        {
+          name: "Zorbex",
+          description: "Internal deployment controller",
+          source: "jamie-chat",
+          conversationId: "alice/conv-1",
+          runId: "run-42",
+          quote: "Deploy it to Zorbex please",
+        },
+        userCtx,
+      );
+      assert.equal(saved.created, true);
+      assert.equal(saved.name, "Zorbex");
+      assert.equal(saved.description, "Internal deployment controller");
+      assert.ok(saved.ref_id);
+
+      // Verify stored properties directly on the graph node (including created_by & timestamps).
+      const d = b.dialect;
+      const createdCol = d.kind === "neo4j" ? "n.date_added_to_graph" : "n.created_at";
+      const rows = await b.query(
+        `MATCH ${d.node("n", "Lingo")} WHERE n.ref_id = $id
+         RETURN n.name AS name, n.description AS description, n.created_by AS created_by,
+                ${createdCol} AS created_at, n.updated_at AS updated_at,
+                n.source AS source, n.source_conversation_id AS source_conversation_id,
+                n.source_run_id AS source_run_id, n.source_quote AS source_quote`,
+        { id: saved.ref_id },
+      );
+      assert.equal(rows.length, 1);
+      const row = rows[0]!;
+      assert.equal(row["name"], "Zorbex");
+      assert.equal(row["description"], "Internal deployment controller");
+      assert.equal(row["created_by"], "alice@example.com");
+      assert.ok(Number(row["created_at"]) > 0, "created_at is stamped");
+      assert.ok(Number(row["updated_at"]) > 0, "updated_at is stamped");
+      assert.equal(row["source"], "jamie-chat");
+      assert.equal(row["source_conversation_id"], "alice/conv-1");
+      assert.equal(row["source_run_id"], "run-42");
+      assert.equal(row["source_quote"], "Deploy it to Zorbex please");
+
+      // Cache must be invalidated immediately (no waiting for 60s TTL).
+      const after = await graphLingoMatcher(b);
+      assert.notEqual(after.matcher, before.matcher);
+      assert.ok(after.words.includes("Zorbex"));
+    });
+
+    it("lingo/save updates an existing live Lingo node case-insensitively and only fills absent origin fields", async () => {
+      const userCtx = ctxOf({ graph: b }, "alice@example.com");
+      const first = await run(
+        save,
+        {
+          name: "Peel",
+          description: "Mobile client",
+          source: "jamie-chat",
+          conversationId: "alice/c1",
+        },
+        userCtx,
+      );
+      assert.equal(first.created, true);
+
+      const second = await run(
+        save,
+        {
+          name: "peel",
+          description: "Active mobile client for Stadeum",
+          source: "knowledge",
+          conversationId: "bob/c2",
+          runId: "run-99",
+          quote: "Check Peel on Android",
+        },
+        ctxOf({ graph: b }, "bob@example.com"),
+      );
+      assert.equal(second.created, false);
+      assert.equal(second.ref_id, first.ref_id);
+      assert.equal(second.name, "Peel");
+      assert.equal(second.description, "Active mobile client for Stadeum");
+
+      const d = b.dialect;
+      const rows = await b.query(
+        `MATCH ${d.node("n", "Lingo")} WHERE n.ref_id = $id
+         RETURN n.description AS description, n.created_by AS created_by,
+                n.source AS source, n.source_conversation_id AS source_conversation_id,
+                n.source_run_id AS source_run_id, n.source_quote AS source_quote`,
+        { id: first.ref_id },
+      );
+      assert.equal(rows.length, 1);
+      const row = rows[0]!;
+      assert.equal(row["description"], "Active mobile client for Stadeum");
+      assert.equal(row["created_by"], "alice@example.com", "original creator preserved");
+      assert.equal(row["source"], "jamie-chat", "existing source preserved");
+      assert.equal(row["source_conversation_id"], "alice/c1", "existing conversationId preserved");
+      assert.equal(row["source_run_id"], "run-99", "absent runId filled in");
+      assert.equal(row["source_quote"], "Check Peel on Android", "absent quote filled in");
+    });
+
+    it("leaves dictation's created_by: 'dictation' and dictation/undo intact", async () => {
+      await run(add, { heard: "stadium", written: "Stadeum" }, ctx);
+      const d = b.dialect;
+      const rows = await b.query(
+        `MATCH ${d.node("n", "Lingo")} WHERE ${d.live("n")} AND n.name = 'Stadeum' RETURN n.ref_id AS ref_id, n.created_by AS created_by`,
+      );
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0]!["created_by"], "dictation");
+      await run(undo, { undo: [String(rows[0]!["ref_id"])] }, ctx);
+      const afterUndo = await b.query(
+        `MATCH ${d.node("n", "Lingo")} WHERE ${d.live("n")} AND n.name = 'Stadeum' RETURN n.ref_id AS ref_id`,
+      );
+      assert.equal(afterUndo.length, 0);
+    });
   });
 }

@@ -261,6 +261,11 @@ export interface Delivery {
   artifacts: ArtifactRef[];
 }
 
+export interface UnknownTerm {
+  word: string;
+  suggestion?: string;
+}
+
 export interface ConversationTurn {
   turn: number;
   runId: string;
@@ -287,6 +292,8 @@ export interface ConversationTurn {
   details?: TurnDetails;
   /** The Concepts its run read or was given, in the order it first did. */
   concepts?: RunConcept[];
+  /** Unfamiliar or out-of-context words flagged on a human turn for inline Lingo approval. */
+  unknownTerms?: UnknownTerm[];
 }
 
 /** How a run touched a Concept, strongest first (strut's `ConceptUse`,

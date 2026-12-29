@@ -54,6 +54,7 @@ import { ShareMenu } from "./Share";
 import { DayDivider, GapHeader, Timestamp } from "./Timestamp";
 import { TurnAttachments } from "./Attachments";
 import { TestChanges } from "./TestChanges";
+import { LingoSavedNotice, PromptWithLingo } from "./UnknownTermHighlight";
 import { isPageCard, testChangesPrompt } from "../lib/test-changes";
 import { OpenInJamieContext, ReadOnlyContext, useReadOnly, useViewer } from "../viewer";
 
@@ -178,6 +179,8 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
   /** The artifacts panel beside the thread, and what it shows. */
   const [panel, setPanel] = useState<PanelView | null>(null);
   const [panelExpanded, setPanelExpanded] = useState(false);
+  /** Unknown Lingo term keys saved or dismissed during this session. */
+  const [resolvedLingoTerms, setResolvedLingoTerms] = useState<Set<string>>(() => new Set());
   const [panelNarrow, setPanelNarrow] = useState(() => typeof window !== "undefined" && window.innerWidth < 1024);
   useEffect(() => {
     const onResize = () => setPanelNarrow(window.innerWidth < 1024);
@@ -193,6 +196,7 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
     stop.reset();
     rename.reset();
     setPanelExpanded(false);
+    setResolvedLingoTerms(new Set());
   }, [session]);
   // Its coding agent: chosen by its first message, then its own.
   const begun = !draft && (conv.view?.conversation.turns ?? 0) > 0;
@@ -797,6 +801,17 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
                             onSecretStored={appName && !embed ? async () => {} : reading || hosted ? undefined : onSecretStored}
                             onEditPrompt={reading || hosted || running ? undefined : (prompt) => setRestore({ id: `${t.runId}:${Date.now()}`, text: prompt, force: true })}
                             onRetry={reading || hosted || running ? undefined : (prompt) => onSend(prompt, [], startedAgent ? (pickedAgent(remembered) === startedAgent ? remembered : "") : (pickedAgent(remembered) ? "" : remembered))}
+                            resolvedLingoTerms={resolvedLingoTerms}
+                            onLingoResolved={(keys, savedName) => {
+                              setResolvedLingoTerms((prev) => {
+                                const next = new Set(prev);
+                                for (const k of keys) next.add(k);
+                                return next;
+                              });
+                              if (savedName) {
+                                void qc.invalidateQueries({ queryKey: ["assistant", "conversation"] });
+                              }
+                            }}
                           />
                         </Fragment>
                       );
@@ -973,6 +988,8 @@ function Turn({
   onSecretStored,
   onEditPrompt,
   onRetry,
+  resolvedLingoTerms,
+  onLingoResolved,
 }: {
   turn: ConversationTurn;
   conversation: string;
@@ -990,9 +1007,17 @@ function Turn({
   onEditPrompt?: (prompt: string) => void;
   /** Send this turn's message again, on the conversation's agent. */
   onRetry?: (prompt: string) => Promise<unknown>;
+  resolvedLingoTerms: ReadonlySet<string>;
+  onLingoResolved: (keys: string[], savedName?: string) => void;
 }) {
   const viewer = useViewer();
   const readOnly = useReadOnly();
+  const [savedLingo, setSavedLingo] = useState<string | null>(null);
+  useEffect(() => {
+    if (!savedLingo) return;
+    const t = setTimeout(() => setSavedLingo(null), 3500);
+    return () => clearTimeout(t);
+  }, [savedLingo]);
   const working = inFlight(turn.status);
   // Its coding agent is not signed in: how to sign in, and on the newest
   // turn the message again — its words back in the composer when it had files.
@@ -1041,7 +1066,18 @@ function Turn({
         <div className="flex flex-col items-end gap-1">
           {turn.prompt && (
             <div data-chat-bubble="you" className="group/you relative max-w-[85%] whitespace-pre-wrap break-words rounded-2xl bg-primary py-2 pl-3 pr-8 text-sm text-primary-foreground shadow-sm">
-              {turn.prompt}
+              <PromptWithLingo
+                prompt={turn.prompt}
+                unknownTerms={turn.unknownTerms}
+                readOnly={readOnly}
+                conversationId={conversation}
+                runId={turn.runId}
+                resolvedTerms={resolvedLingoTerms}
+                onResolved={(keys, savedName) => {
+                  onLingoResolved(keys, savedName);
+                  if (savedName) setSavedLingo(savedName);
+                }}
+              />
               <CopyButton
                 text={turn.prompt}
                 label="Copy message"
@@ -1049,6 +1085,7 @@ function Turn({
               />
             </div>
           )}
+          {savedLingo && <LingoSavedNotice name={savedLingo} />}
           {turn.attachments?.length ? <TurnAttachments files={turn.attachments} workflow={turn.workflow} runId={turn.runId} /> : null}
           {userRel && userExact && (
             <div className="flex items-center px-1">

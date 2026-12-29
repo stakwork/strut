@@ -2424,6 +2424,7 @@ describe("strut/jamie — seeded at boot beside strut/views", () => {
     assert.match(html, new RegExp(NEW_CHAT_PLACEHOLDER.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
     assert.ok(app.manifest.grants.steps.includes("people/names"), "grants people/names for personalized greeting");
     assert.ok(app.manifest.grants.steps.includes("proposal/list"), "grants proposal/list for For you approvals");
+    assert.ok(app.manifest.grants.steps.includes("lingo/save"), "grants lingo/save for inline unknown-term saving");
     assert.doesNotMatch(html, /SPRINT-AF/, "the views gallery's fixtures stay out");
     assert.ok(info.bytes < 2_000_000, `${info.bytes} bytes`);
 

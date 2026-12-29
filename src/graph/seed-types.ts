@@ -409,6 +409,10 @@ export const LINGO_SCHEMA: NodeSchema = seedType(LINGO_TYPE, "ref_id", ["name", 
   name: "string",
   description: "?string",
   alt_names: "?list",
+  source: "?string",
+  source_conversation_id: "?string",
+  source_run_id: "?string",
+  source_quote: "?string",
 }, { role: "entity" });
 // Read by dictation alone, by `entity_ref_id`.
 export const MISHEARING_SCHEMA: NodeSchema = { ...seedType(MISHEARING_TYPE, "ref_id", [], "value", "value", {

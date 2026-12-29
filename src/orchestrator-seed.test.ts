@@ -798,18 +798,32 @@ for (const tb of testBackends()) {
 
     const runOrchestratorTurn = async (
       prompt: string,
-      opts: { prepared?: { brief: string; title: string; from?: string }; wake?: { runId: string; job?: string }; graph?: GraphBackend | null } = {},
+      opts: {
+        prepared?: { brief: string; title: string; from?: string };
+        wake?: { runId: string; job?: string };
+        graph?: GraphBackend | null;
+        unknownTerms?: Array<{ word: string; suggestion?: string }>;
+      } = {},
     ) => {
       const flow = flowFromYaml(ORCHESTRATOR_WORKFLOW, "v1", await orchestratorWorkflowYaml());
       const base = await createRegistry([]);
-      const captured: Array<{ prompt: string; message: string; reply?: unknown }> = [];
+      const captured: Array<{ prompt: string; message: string; reply?: unknown; schema?: any }> = [];
       const agentStub = defineStep({
         type: "agent",
         input: z.any(),
         output: z.any(),
         async run(cfg: any) {
-          captured.push({ prompt: cfg.prompt, message: cfg.message, reply: cfg.reply });
-          return { text: "ok", object: { text: "ok", artifacts: [] }, cost: 0, session: { id: cfg.session ?? "s" } };
+          captured.push({ prompt: cfg.prompt, message: cfg.message, reply: cfg.reply, schema: cfg.schema });
+          return {
+            text: "ok",
+            object: {
+              text: "ok",
+              artifacts: [],
+              ...(opts.unknownTerms ? { unknownTerms: opts.unknownTerms } : {}),
+            },
+            cost: 0,
+            session: { id: cfg.session ?? "s" },
+          };
         },
       });
       const events: RunEvent[] = [];
@@ -833,14 +847,16 @@ for (const tb of testBackends()) {
       return { res, turn: captured[0]!, lingoEvent };
     };
 
-    it("rewrites single-word and multi-word Lingo pairs in place with zero model calls while preserving verbatim input in message", async () => {
+    it("rewrites single-word and multi-word Lingo pairs with autocorrection footnotes and zero model calls while preserving verbatim input in message", async () => {
       const original = "Ask stack work about stadium and stret deployments.";
       const { turn, lingoEvent } = await runOrchestratorTurn(original);
-      assert.equal(turn.prompt, "Mon 28 Dec 10:00. Ask Stakwork about Stadeum and Strut deployments.");
+      const expected =
+        "Ask Stakwork (autocorrection, user originally typed: stack work) about Stadeum (autocorrection, user originally typed: stadium) and Strut (autocorrection, user originally typed: stret) deployments.";
+      assert.equal(turn.prompt, `Mon 28 Dec 10:00. ${expected}`);
       assert.equal(turn.message, original);
       assert.ok(lingoEvent && lingoEvent.type === "step.end");
       const out = lingoEvent.output as { lines: Array<{ text: string }>; changes: Array<{ heard: string; written: string }>; words: string[] };
-      assert.equal(out.lines[0]?.text, "Ask Stakwork about Stadeum and Strut deployments.");
+      assert.equal(out.lines[0]?.text, expected);
       assert.deepEqual(out.changes.map((c) => [c.heard, c.written]), [
         ["stack work", "Stakwork"],
         ["stadium", "Stadeum"],
@@ -854,7 +870,7 @@ for (const tb of testBackends()) {
       const { turn } = await runOrchestratorTurn(original);
       assert.equal(
         turn.prompt,
-        "Mon 28 Dec 10:00. Fix Stadeum in `stadium/config` and https://stadium.example.com/stret/app plus:\n```\nconst x = 'stack work stadium';\n```",
+        "Mon 28 Dec 10:00. Fix Stadeum (autocorrection, user originally typed: stadium) in `stadium/config` and https://stadium.example.com/stret/app plus:\n```\nconst x = 'stack work stadium';\n```",
       );
       assert.equal(turn.message, original);
     });
@@ -886,6 +902,18 @@ for (const tb of testBackends()) {
       assert.equal(turn.prompt, `Mon 28 Dec 10:00. ${original}`);
       assert.equal(turn.message, original);
       assert.ok(lingoEvent && lingoEvent.type === "step.end");
+    });
+
+    it("declares optional unknownTerms on turn schema and passes it through the result pack", async () => {
+      const flagged = [{ word: "Zorbex", suggestion: "Internal deployment tool" }];
+      const { res, turn } = await runOrchestratorTurn("Check Zorbex status", { unknownTerms: flagged });
+      const props = turn.schema?.properties;
+      assert.ok(props?.unknownTerms, "turn schema declares unknownTerms");
+      assert.ok(!turn.schema?.required?.includes("unknownTerms"), "unknownTerms is optional");
+      assert.deepEqual((res.output as { unknownTerms?: unknown })?.unknownTerms, flagged);
+
+      const { res: resNone } = await runOrchestratorTurn("Check status");
+      assert.equal((resNone.output as { unknownTerms?: unknown })?.unknownTerms, undefined);
     });
   });
 }

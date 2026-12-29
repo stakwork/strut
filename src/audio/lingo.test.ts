@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
-  applyEdits, assess, compileLingoMatcher, fillers, heardOnly, lexiconFrom, mishearings, questions, recall, retraction, rewrite, saidAlike, soundsAlike,
+  appearsOutsideCodeAndUrls, applyEdits, assess, compileLingoMatcher, fillers, filterUnknownTerms, footnoteEdits, formatLingoFootnote, heardOnly, lexiconFrom, mishearings, questions, recall, retraction, rewrite, saidAlike, soundsAlike,
   type Fixer, type JudgeQuestion, type Lexicon, type NameQuestion, type Retraction, type ScoreSentence,
 } from "./lingo.js";
 
@@ -510,5 +510,84 @@ describe("lingo: compileLingoMatcher", () => {
     const text = "Fix stadium first:\n```js\nconst x = 'stadium';";
     const edits = matcher.match(text, { oneWord: true, skipCodeAndUrls: true });
     assert.equal(applyEdits(text, edits, false), "Fix Stadeum first:\n```js\nconst x = 'stadium';");
+  });
+
+  it("formats replacements with inline autocorrection footnotes via formatLingoFootnote and footnoteEdits", () => {
+    assert.equal(
+      formatLingoFootnote("Stadeum", "stadium"),
+      "Stadeum (autocorrection, user originally typed: stadium)",
+    );
+
+    const single = "make sure we save that data in stadium";
+    const singleEdits = matcher.match(single, { oneWord: true, skipCodeAndUrls: true });
+    assert.equal(
+      applyEdits(single, footnoteEdits(singleEdits), false),
+      "make sure we save that data in Stadeum (autocorrection, user originally typed: stadium)",
+    );
+
+    const multi = "Ask Stack Work about stadium and stret, not `stadium`.";
+    const multiEdits = matcher.match(multi, { oneWord: true, skipCodeAndUrls: true });
+    assert.equal(
+      applyEdits(multi, footnoteEdits(multiEdits), false),
+      "Ask Stakwork (autocorrection, user originally typed: Stack Work) about Stadeum (autocorrection, user originally typed: stadium) and Strut (autocorrection, user originally typed: stret), not `stadium`.",
+    );
+
+    // Removals (empty `to`) are left untouched.
+    assert.deepEqual(footnoteEdits([{ from: "um", to: "", at: 0 }]), [{ from: "um", to: "", at: 0 }]);
+  });
+});
+
+describe("lingo: filterUnknownTerms", () => {
+  it("keeps unfamiliar words outside code and URLs, deduplicates, and filters known Lingo terms case-insensitively", () => {
+    const prompt = "Can we deploy Zorbex and Zorbex's worker on Stadeum? Also ask Glitch Mob.";
+    const filtered = filterUnknownTerms(
+      [
+        { word: "Zorbex", suggestion: "Internal deployment tool" },
+        { word: "zorbex", suggestion: "duplicate" },
+        { word: "Stadeum", suggestion: "Known platform" },
+        { word: "Glitch Mob" },
+        { word: "   " },
+        { word: "NotInPrompt" },
+      ],
+      prompt,
+      ["stadeum", "Stakwork"],
+    );
+    assert.deepEqual(filtered, [
+      { word: "Zorbex", suggestion: "Internal deployment tool" },
+      { word: "Glitch Mob" },
+    ]);
+  });
+
+  it("excludes terms that only appear inside inline code, fenced code blocks, URLs, or slash paths", () => {
+    const prompt = [
+      "Check `blarg`, https://qux.example.com/flim, and src/glorp/index.ts.",
+      "```ts",
+      "const x = snorf;",
+      "```",
+      "Meanwhile, `blarg` is separate from wumpus and `wumpus`.",
+    ].join("\n");
+
+    assert.equal(appearsOutsideCodeAndUrls(prompt, "blarg"), false);
+    assert.equal(appearsOutsideCodeAndUrls(prompt, "qux"), false);
+    assert.equal(appearsOutsideCodeAndUrls(prompt, "flim"), false);
+    assert.equal(appearsOutsideCodeAndUrls(prompt, "glorp"), false);
+    assert.equal(appearsOutsideCodeAndUrls(prompt, "snorf"), false);
+    assert.equal(appearsOutsideCodeAndUrls(prompt, "https://qux.example.com/flim"), false);
+    assert.equal(appearsOutsideCodeAndUrls(prompt, "src/glorp/index.ts"), false);
+    assert.equal(appearsOutsideCodeAndUrls(prompt, "wumpus"), true);
+
+    assert.deepEqual(
+      filterUnknownTerms(
+        [
+          { word: "blarg" },
+          { word: "qux" },
+          { word: "glorp" },
+          { word: "snorf" },
+          { word: "wumpus", suggestion: "Test creature" },
+        ],
+        prompt,
+      ),
+      [{ word: "wumpus", suggestion: "Test creature" }],
+    );
   });
 });

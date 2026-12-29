@@ -413,6 +413,97 @@ async function vocabularyHere(b: GraphBackend): Promise<void> {
   }
 }
 
+export interface SaveLingoInput {
+  name: string;
+  description?: string;
+  source?: string;
+  conversationId?: string;
+  runId?: string;
+  quote?: string;
+}
+
+export interface SaveLingoResult {
+  ref_id: string;
+  name: string;
+  description?: string;
+  created: boolean;
+}
+
+/** Save a word to the live `Lingo` vocabulary (`lingo/save`). Finds an existing
+ *  live `Lingo` node with the same name (case-insensitive) in the target
+ *  namespace and updates its description (and origin metadata where absent), or
+ *  creates a new `Lingo` node with `created_by: ctx.actor` and origin metadata.
+ *  Writes through `NodeWriter` so `NodeWriter.mutated` invalidates
+ *  `cachedLingoMatcher` immediately. */
+export async function graphSaveLingo(ctx: StepContext<unknown>, input: SaveLingoInput): Promise<SaveLingoResult> {
+  const b = await backend(ctx);
+  await vocabularyHere(b);
+  const namespace = b.kind === "ladybug" ? await b.reader.resolveNamespace(PRIVATE_NAMESPACE) : b.namespace;
+  const columns = b.kind === "ladybug" ? (await readCatalog(raw(b))).columns : null;
+  const col = (c: string) => (!columns || c in columns ? `n.${c}` : "NULL");
+  const name = input.name.trim();
+  const description = input.description?.trim() || undefined;
+  const source = input.source?.trim() || undefined;
+  const source_conversation_id = input.conversationId?.trim() || undefined;
+  const source_run_id = input.runId?.trim() || undefined;
+  const source_quote = input.quote?.trim() || undefined;
+  const by = typeof ctx.actor === "string" && ctx.actor.trim() ? ctx.actor.trim() : undefined;
+
+  return exclusive(b, () => b.tx(async (tx) => {
+    const d = b.dialect;
+    const rows = await tx.run(
+      `MATCH ${d.node("n", LINGO_TYPE)}
+       WHERE ${d.live("n")} AND ${d.lower("coalesce(n.name, n.title)")} = $lower AND coalesce(n.namespace, $defaultNs) = $ns
+       RETURN n.ref_id AS ref_id, coalesce(n.name, n.title) AS name, ${col("description")} AS description,
+              ${col("source")} AS source, ${col("source_conversation_id")} AS source_conversation_id,
+              ${col("source_run_id")} AS source_run_id, ${col("source_quote")} AS source_quote
+       LIMIT 1`,
+      { lower: name.toLowerCase(), ns: namespace, defaultNs: b.namespace },
+    );
+    if (rows.length > 0) {
+      const existing = rows[0]!;
+      const ref_id = String(existing["ref_id"]);
+      const existingName = String(existing["name"] ?? name);
+      const existingDesc = str(existing["description"]) ?? undefined;
+      const set: Record<string, unknown> = {};
+      if (description !== undefined) set["description"] = description;
+      if (source && !str(existing["source"])) set["source"] = source;
+      if (source_conversation_id && !str(existing["source_conversation_id"])) set["source_conversation_id"] = source_conversation_id;
+      if (source_run_id && !str(existing["source_run_id"])) set["source_run_id"] = source_run_id;
+      if (source_quote && !str(existing["source_quote"])) set["source_quote"] = source_quote;
+      if (Object.keys(set).length > 0) {
+        await b.nodes.update(ref_id, { set }, { tx });
+      }
+      const finalDesc = description ?? existingDesc;
+      return {
+        ref_id,
+        name: existingName,
+        ...(finalDesc !== undefined ? { description: finalDesc } : {}),
+        created: false,
+      };
+    }
+    const data: Record<string, unknown> = {
+      name,
+      ...(description !== undefined ? { description } : {}),
+      ...(source ? { source } : {}),
+      ...(source_conversation_id ? { source_conversation_id } : {}),
+      ...(source_run_id ? { source_run_id } : {}),
+      ...(source_quote ? { source_quote } : {}),
+    };
+    const created = await b.nodes.write(
+      { type: LINGO_TYPE, data, ...(by ? { created_by: by } : {}) },
+      "create",
+      { namespace, tx },
+    );
+    return {
+      ref_id: created.ref_id,
+      name,
+      ...(description !== undefined ? { description } : {}),
+      created: true,
+    };
+  }));
+}
+
 /** dictation/add's and dictation/correction's write: the pair on the node that writes it (with `name`, the
  *  node of that full name), else on a new word (with `name`, a new person;
  *  on Neo4j, refused). A `term` is the new word alone. Returns what

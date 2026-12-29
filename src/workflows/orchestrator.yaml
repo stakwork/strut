@@ -198,11 +198,12 @@ steps:
           repos: "{{ $prepared.repos }}"
         artifacts: []
   # Deterministic Lingo spelling lookup on human turns: rewrite taught
-  # mishearings in place before Jamie reads the message, while keeping the
-  # verbatim `input.prompt` in `message` for chat history. Runs in parallel
-  # with the other pre-turn steps; skipped on `$prepared` workflow-started
-  # turns and job `$wake` turns. An error falls back to the original prompt so
-  # a chat turn never fails on vocabulary lookup.
+  # mishearings with an inline autocorrection footnote before Jamie reads the
+  # message (`footnote: true`), while keeping the verbatim `input.prompt` in
+  # `message` for chat history. Runs in parallel with the other pre-turn steps;
+  # skipped on `$prepared` workflow-started turns and job `$wake` turns. An
+  # error falls back to the original prompt so a chat turn never fails on
+  # vocabulary lookup.
   - id: human
     type: if
     depends: []
@@ -213,6 +214,7 @@ steps:
     depends: human
     when: true
     config:
+      footnote: true
       lines:
         - text: "{{ input.prompt }}"
     options:
@@ -324,6 +326,16 @@ steps:
             properties:
               message: { type: string }
               secret: { type: string, description: "A secret this server lacks and the work needs, by NAME (letters, digits, _), only where the line before the person's message says their app shows a masked box for one: they paste its value, or choose its file, in the box under your question — never into a message — and your next message begins `[secret] NAME stored` (or `[secret] NAME is already set here`). One per turn; `message` says what it is for. Never ask for a value in `text` or `message`." }
+          unknownTerms:
+            type: array
+            description: "Only on a person's message when it contains an unfamiliar or out-of-context word or short term that is not a normal English word in context, code, a URL, or already a known Lingo term. Leave out when none. Include a short suggested description when helpful."
+            items:
+              type: object
+              additionalProperties: false
+              required: [word]
+              properties:
+                word: { type: string, minLength: 1, description: "The exact unfamiliar or out-of-context word or short phrase from the person's message." }
+                suggestion: { type: string, description: "Optional short suggested description for the term when helpful." }
   # The job the reply asked to start (`start`), started after the turn so a
   # turn is ONE model call. job/start is the same step the agent's tool is:
   # detached, and the job inherits this run's `jobCallback` (specs/CALLBACKS.md
@@ -377,6 +389,7 @@ steps:
       startError: "{{ started?.error }}"
       artifacts: "{{ turn.object?.artifacts }}"
       ask: "{{ turn.object?.ask }}"
+      unknownTerms: "{{ turn.object?.unknownTerms }}"
       # The job the reply started: { job, runId, callback, workflow }; undefined when none.
       job: "{{ started?.job }}"
       runId: "{{ started?.runId }}"
