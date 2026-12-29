@@ -484,4 +484,6 @@ export interface ModelOption {
 export interface ModelCatalog {
   default: string;
   models: ModelOption[];
+  /** Active internal model for opt-in Workflow Builder routing (`STRUT_WORKFLOW_BUILDER_MODEL`), when configured on the server. */
+  workflowBuilderModel?: string;
 }

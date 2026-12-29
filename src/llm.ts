@@ -946,6 +946,14 @@ export async function defaultModel(fallback: string, secrets?: SecretsCapability
   return (await deploymentSetting("STRUT_DEFAULT_MODEL", secrets)) ?? fallback;
 }
 
+/** The active internal model for opt-in Workflow Builder routing:
+ *  `STRUT_WORKFLOW_BUILDER_MODEL`, read per call from the secret store, then
+ *  env. Blank or unset disables the opt-in toggle and keeps Workflow Builder
+ *  on the caller's selected model. */
+export async function workflowBuilderModel(secrets?: SecretsCapability): Promise<string | undefined> {
+  return deploymentSetting("STRUT_WORKFLOW_BUILDER_MODEL", secrets);
+}
+
 /** `STRUT_MODELS`: the models the host lets people use, a JSON array of
  *  model names (canonical `provider/id`). `undefined` when it is unset, and
  *  when it is not such an array (with a warning, once per value): then a
@@ -1006,6 +1014,9 @@ export interface ModelCatalog {
   listed: boolean;
   /** provider → the env var / secret NAME that holds its key. */
   keyNames: Record<string, string>;
+  /** Active internal model for opt-in Workflow Builder routing
+   *  (`STRUT_WORKFLOW_BUILDER_MODEL`), when configured on the server. */
+  workflowBuilderModel?: string;
 }
 
 /** Every model aieo knows — its aliases, and every Maple, Numes and Token Factory model
@@ -1099,5 +1110,12 @@ export async function listModelOptions(
     if (group) group.push(m);
     else byProvider.set(m.provider, [m]);
   }
-  return { default: def, models: [...byProvider.values()].flat(), listed: !!allowed, keyNames: { ...aieo.API_KEY_ENV } };
+  const wbModel = await workflowBuilderModel(opts.secrets);
+  return {
+    default: def,
+    models: [...byProvider.values()].flat(),
+    listed: !!allowed,
+    keyNames: { ...aieo.API_KEY_ENV },
+    ...(wbModel ? { workflowBuilderModel: wbModel } : {}),
+  };
 }

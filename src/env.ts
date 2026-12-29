@@ -126,6 +126,7 @@ export const HIDDEN_FROM_STEPS_NAMES: readonly string[] = ["L402_ROOT", "CONNECT
  *  name goes here only when a step of strut's own reads it. */
 export const STEP_READABLE_STRUT: readonly string[] = [
   "STRUT_DEFAULT_MODEL", // agent, llm, grade/judge (llm.ts `defaultModel`)
+  "STRUT_WORKFLOW_BUILDER_MODEL", // Workflow Builder opt-in internal model (llm.ts `workflowBuilderModel`)
   "STRUT_MODELS", // llm.ts `hostModels`
   "STRUT_PROVIDERS", // llm.ts `providerRecords`
   "STRUT_MEMORY_DB", // memory/* (steps/lib/memory/_db.ts)

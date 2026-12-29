@@ -5,7 +5,7 @@
 // Its text is each chat's own draft, kept until it is sent (`useDraft`); files
 // are not kept. A chat opened puts the focus in it, except on a touch screen.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Check, ChevronDown, FileText, Loader2, Lock, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, FileText, Loader2, Lock, Paperclip, Square, Wrench, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
@@ -57,6 +57,9 @@ export interface ComposerProps {
   sending?: boolean;
   /** The conversation's effort; no `onChange` while it is held. */
   effort?: { value: string; onChange?: (v: string) => void; cacheExpiresAt?: string; lockReason?: EffortLockReason; cacheMode?: PromptCacheMode };
+  /** Opt-in routing of Workflow Builder jobs to the server's active internal
+   *  model (`STRUT_WORKFLOW_BUILDER_MODEL`). Absent when none is configured. */
+  workflowBuilderModel?: { enabled: boolean; model: string; onChange: (v: boolean) => void };
   /** The conversation has started: its coding agent, when it has one. */
   started?: { agent?: string } | null;
   /** Visual presentation: elevated centered composer on empty New chat, or
@@ -67,7 +70,7 @@ export interface ComposerProps {
   popoverSide?: "top" | "bottom";
 }
 
-export function Composer({ placeholder, draft, focusKey, onSend, running, restore, disabled, sending, effort, started = null, variant = "docked", popoverSide = "top" }: ComposerProps) {
+export function Composer({ placeholder, draft, focusKey, onSend, running, restore, disabled, sending, effort, workflowBuilderModel, started = null, variant = "docked", popoverSide = "top" }: ComposerProps) {
   const [text, setText] = useDraft(draft);
   const [files, setFiles] = useState<File[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -355,6 +358,14 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
             {...(effort.cacheMode ? { cacheMode: effort.cacheMode } : {})}
           />
         )}
+        {workflowBuilderModel && !started?.agent && !pickedAgent(model) && (
+          <WorkflowBuilderToggle
+            enabled={workflowBuilderModel.enabled}
+            model={workflowBuilderModel.model}
+            onChange={workflowBuilderModel.onChange}
+            disabled={disabled}
+          />
+        )}
         {fileError && <span className="truncate text-xs text-amber-700 dark:text-amber-300">{fileError}</span>}
         <div className="ml-auto shrink-0">
           {running ? (
@@ -567,3 +578,49 @@ function EffortPicker({
     </Popover>
   );
 }
+
+/** Opt-in toggle for routing Workflow Builder jobs to the server's active
+ *  internal model (`STRUT_WORKFLOW_BUILDER_MODEL`). Shown only when the server
+ *  configures one; off by default. */
+function WorkflowBuilderToggle({
+  enabled,
+  model,
+  onChange,
+  disabled,
+}: {
+  enabled: boolean;
+  model: string;
+  onChange: (v: boolean) => void;
+  disabled?: boolean;
+}) {
+  const tooltip = enabled
+    ? `Workflow Builder uses internal model (${model}). Orchestrator and other jobs stay on your selected model.`
+    : `Use internal model for Workflow Builder (${model}). Orchestrator and other jobs stay on your selected model.`;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          aria-pressed={enabled}
+          aria-label="Use internal model for Workflow Builder"
+          data-testid="workflow-builder-model-toggle"
+          disabled={disabled}
+          onClick={() => onChange(!enabled)}
+          className={cn(
+            "flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs transition-colors disabled:opacity-50",
+            enabled
+              ? "bg-primary/12 text-foreground font-medium ring-1 ring-inset ring-primary/30 hover:bg-primary/20"
+              : "text-muted-foreground hover:bg-muted hover:text-foreground",
+          )}
+        >
+          <Wrench className="size-3 shrink-0" />
+          <span>Internal builder</span>
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="top" sideOffset={6} className="max-w-72 break-words">
+        {tooltip}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+

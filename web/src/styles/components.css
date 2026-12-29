@@ -3973,6 +3973,37 @@ body.is-resizing-flyout iframe { pointer-events: none !important; }
   color: var(--text);
   outline: none;
 }
+.chat-model:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.chat-internal-builder {
+  font: inherit;
+  font-size: 12px;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  padding: 3px var(--sp-2);
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 80ms, border-color 80ms, color 80ms;
+}
+.chat-internal-builder:hover:not(:disabled) {
+  background: var(--surface);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.chat-internal-builder.is-active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--text);
+  font-weight: 500;
+}
+.chat-internal-builder:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 .chat-model-custom {
   width: 180px;
   background: var(--surface);

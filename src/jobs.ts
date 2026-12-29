@@ -213,6 +213,17 @@ export type JobWorkflow = (typeof JOB_WORKFLOWS)[number];
  *  prompt, and the job opens the one under it in full. */
 export const BUILD_KIND = "Workflow Builder";
 
+/** True when a workflow launch is a local Workflow Builder job — either the
+ *  `builder` workflow (not dispatching to a peer) or a `job` of kind
+ *  `Workflow Builder` running on strut's own agent (not a local ACP coding
+ *  agent). Used to scope opt-in `STRUT_WORKFLOW_BUILDER_MODEL` routing so
+ *  the orchestrator and non-Workflow-Builder jobs stay on the user's model. */
+export function isWorkflowBuilderJob(workflow: string, input: unknown): boolean {
+  const rec = input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : undefined;
+  if (rec?.["peer"] || rec?.["agent"]) return false;
+  return workflow === "builder" || (workflow === "job" && rec?.["kind"] === BUILD_KIND);
+}
+
 /** What a job's next turn takes from its newest turn's launch (`run.start`
  *  input) when the launch that strut makes names none of its own:
  *  `job/continue`, a follow-up's turn, a pull request's fix. The job stays

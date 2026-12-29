@@ -59,6 +59,13 @@ export const chatModel = {
   set: (name: string | null) => (name ? save("chatModel", name) : remove("chatModel")),
 };
 
+/** Whether the AI workflow builder flyout opts in to the server's active
+ *  internal Workflow Builder model (`STRUT_WORKFLOW_BUILDER_MODEL`). Off by default. */
+export const chatUseWorkflowBuilderModel = {
+  get: (): boolean => load<boolean>("chatUseWorkflowBuilderModel", false) === true,
+  set: (on: boolean) => (on ? save("chatUseWorkflowBuilderModel", true) : remove("chatUseWorkflowBuilderModel")),
+};
+
 /** Most recent run-input form values, keyed by workflow name. */
 export const recentRunInput = {
   get: (workflow: string) =>

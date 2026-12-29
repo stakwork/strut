@@ -197,6 +197,7 @@ export function ChatFlyout(props: {
   // message and recorded on the chat by the server. null = server default.
   const [catalog, setCatalog] = useState<api.LlmModelsResponse | null>(null);
   const [model, setModel] = useState<string | null>(() => storage.chatModel.get());
+  const [useInternalBuilder, setUseInternalBuilder] = useState<boolean>(() => storage.chatUseWorkflowBuilderModel.get());
   const [customModel, setCustomModel] = useState(false);
   useEffect(() => {
     let cancelled = false;
@@ -216,6 +217,9 @@ export function ChatFlyout(props: {
     return () => { cancelled = true; };
   }, []);
   useEffect(() => { storage.chatModel.set(model); }, [model]);
+  useEffect(() => { storage.chatUseWorkflowBuilderModel.set(useInternalBuilder); }, [useInternalBuilder]);
+  const internalBuilderModel = catalog?.workflowBuilderModel;
+  const internalBuilderActive = Boolean(internalBuilderModel) && useInternalBuilder;
   const noKeys = !!catalog && !catalog.models.some((m) => m.available);
   const providerGroups: [string, api.LlmModelOption[]][] = [];
   for (const m of catalog?.models ?? []) {
@@ -562,8 +566,9 @@ export function ChatFlyout(props: {
       const { chatId: id, turn } = await api.sendChat(
         text,
         chatId ?? undefined,
-        model ?? undefined,
+        internalBuilderActive ? undefined : (model ?? undefined),
         sent.map(({ name, mediaType, data }) => ({ name, mediaType, data })),
+        internalBuilderActive ? { useWorkflowBuilderModel: true } : undefined,
       );
       if (!chatId) {
         setChatId(id);
@@ -588,7 +593,7 @@ export function ChatFlyout(props: {
       setFiles(sent);
       setLoading(false);
     }
-  }, [loading, chatId, model, attach, loadChat, stopDictation]);
+  }, [loading, chatId, model, internalBuilderActive, attach, loadChat, stopDictation]);
   const send = useCallback(() => sendText(input.trim(), files), [sendText, input, files]);
 
   // The host's two ways in (plans/apps.md §7.3): a draft for the composer
@@ -811,7 +816,8 @@ export function ChatFlyout(props: {
                 <select
                   class="chat-model"
                   aria-label="Model"
-                  title="Model for the next message"
+                  title={internalBuilderActive ? `Overridden by internal Workflow Builder model (${internalBuilderModel})` : "Model for the next message"}
+                  disabled={internalBuilderActive}
                   value={model ?? catalog.default}
                   onChange={(e) => {
                     const v = (e.target as HTMLSelectElement).value;
@@ -832,6 +838,24 @@ export function ChatFlyout(props: {
                   <option value={CUSTOM_MODEL}>Custom…</option>
                 </select>
               )
+            )}
+            {internalBuilderModel && (
+              <button
+                type="button"
+                class={`chat-internal-builder${internalBuilderActive ? " is-active" : ""}`}
+                aria-pressed={internalBuilderActive}
+                aria-label="Use internal model for Workflow Builder"
+                data-testid="workflow-builder-model-toggle"
+                title={
+                  internalBuilderActive
+                    ? `Using internal Workflow Builder model (${internalBuilderModel})`
+                    : `Use internal Workflow Builder model (${internalBuilderModel})`
+                }
+                disabled={loading}
+                onClick={() => setUseInternalBuilder((cur) => !cur)}
+              >
+                Internal model
+              </button>
             )}
             <div class="chat-composer-actions">
               <input

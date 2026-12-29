@@ -268,6 +268,30 @@ export function useEffortPick(): { pick: string; set: (v: string) => void } {
   return { pick: validEffort(raw), set };
 }
 
+/** Whether the viewer opted in to routing Workflow Builder jobs to the server's
+ *  active internal model (`STRUT_WORKFLOW_BUILDER_MODEL`). Off by default;
+ *  remembered per viewer (`useAppState`, key `"workflowBuilderModel"`). Only
+ *  active while `llm/models` reports one configured on the server. */
+export function useWorkflowBuilderModelPick(): {
+  available: boolean;
+  model?: string;
+  enabled: boolean;
+  set: (v: boolean) => void;
+} {
+  const [raw, setPick, { flush }] = useAppState<boolean>("workflowBuilderModel", false);
+  const models = useModels();
+  const model = models.data?.workflowBuilderModel;
+  const available = Boolean(model);
+  const set = useCallback(
+    (v: boolean) => {
+      setPick(Boolean(v));
+      flush();
+    },
+    [setPick, flush],
+  );
+  return { available, ...(model ? { model } : {}), enabled: available && raw === true, set };
+}
+
 /** How long typing pauses before a draft is kept: each write of the viewer's
  *  state draws the whole page again, so not one per key. */
 const DRAFT_SAVE_MS = 300;
@@ -394,13 +418,13 @@ export function useConceptPage(name: string | undefined) {
 export function useSend() {
   const client = useStrutClient();
   return useMutation({
-    mutationFn: async (v: { session: string; prompt: string; context: Record<string, unknown>; model?: string; agent?: string; agentModel?: string; effort?: string; about?: string; wake?: boolean; files?: readonly File[] }) => {
+    mutationFn: async (v: { session: string; prompt: string; context: Record<string, unknown>; model?: string; agent?: string; agentModel?: string; effort?: string; useWorkflowBuilderModel?: boolean; about?: string; wake?: boolean; files?: readonly File[] }) => {
       const attachments = v.files?.length ? await filesData(v.files, client) : undefined;
       return client.run<{ runId: string }>("run/launch", {
         workflow: ASSISTANT,
         // A coding agent's model is the turn's `input.model`; strut's own is `params.model`.
         input: { prompt: v.prompt, session: v.session, context: v.context, ...(v.agent ? { agent: v.agent, ...(v.agentModel ? { model: v.agentModel } : {}) } : {}) },
-        ...modelParams(v.model ?? "", v.effort ?? ""),
+        ...modelParams(v.model ?? "", v.effort ?? "", v.useWorkflowBuilderModel ?? false),
         ...(attachments ? { attachments } : {}),
         // A new chat about a node: linked as strut writes the chat.
         ...(v.about ? { about: v.about } : {}),

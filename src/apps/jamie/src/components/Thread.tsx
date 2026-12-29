@@ -33,7 +33,7 @@ import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib
 import { formatDuration, formatExactDateTime, hasUserMessage, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "../lib/time";
 import { conceptsReadBy, conversationDeliverables, conversationJobIds, conversationLive, conversationRuns, conversationTraceTree, workingLine } from "../lib/trace";
 import type { ConversationListItem, ConversationTurn, JobView, WakeMark } from "../lib/types";
-import { useAgents, useConversation, useConversationJobs, useEffortPick, useFork, useModelPick, useModels, useNow, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
+import { useAgents, useConversation, useConversationJobs, useEffortPick, useFork, useModelPick, useModels, useNow, useReached, useSend, useStop, useUpdateConversation, useWorkflowBuilderModelPick } from "../hooks";
 import { ArtifactCard, type ArtifactGallery, type TurnRuns } from "./ArtifactCard";
 import { ConceptGroup } from "./Concepts";
 import { ConversationPanel, type PanelView } from "./ConversationPanel";
@@ -258,6 +258,7 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
   // Default runs on what strut resolves it to, so it follows the conversation's own cache.
   const cacheMode = selectedModel ? modelCachePolicy(selectedModel, models.data)?.mode : conv.view?.conversation.cacheMode;
   const { pick: rememberedEffort, set: setRememberedEffort } = useEffortPick();
+  const wbModel = useWorkflowBuilderModelPick();
   const [effortPick, setEffortPick] = useState<{ value: string; clearAfterRev?: number } | null>(null);
   useEffect(() => setEffortPick(null), [session]);
   useEffect(() => {
@@ -397,7 +398,13 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
   // thread, by name alone (never the value), on the viewer's model.
   const onSecretStored = async (prompt: string, model: string) => {
     if (!session) return;
-    await send.mutateAsync({ session, prompt, context: contextNow(), ...(model ? { model } : {}) });
+    await send.mutateAsync({
+      session,
+      prompt,
+      context: contextNow(),
+      ...(model ? { model } : {}),
+      ...(wbModel.enabled && !started?.agent ? { useWorkflowBuilderModel: true } : {}),
+    });
     conv.refresh();
     void qc.invalidateQueries({ queryKey: ["assistant", "list"] });
     setPinned(true);
@@ -556,6 +563,8 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
         context: contextNow(asked?.context),
         ...(agent ? { agent, ...(agentModel ? { agentModel } : {}) } : pick ? { model: pick } : {}),
         ...(agent || effortFixed ? {} : { effort }),
+        ...(wbModel.enabled && !agent && !started?.agent ? { useWorkflowBuilderModel: true } : {}),
+        ...(wbModel.enabled && !agent && !started?.agent ? { useWorkflowBuilderModel: true } : {}),
         ...(unsaid && node ? { about: node } : {}),
         ...(embed ? { wake: true } : {}),
         files,
@@ -872,6 +881,7 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
                       ...(effortState.lockReason ? { lockReason: effortState.lockReason } : {}),
                       ...(effortState.cacheMode ? { cacheMode: effortState.cacheMode } : {}),
                     }}
+                    workflowBuilderModel={wbModel.available ? { enabled: wbModel.enabled, model: wbModel.model!, onChange: wbModel.set } : undefined}
                     started={started}
                     running={running ? { stopping, onStop } : null}
                     restore={restore}
