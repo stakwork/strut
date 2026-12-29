@@ -212,7 +212,7 @@ export const makePublicInput = z.object({
     .string()
     .min(1)
     .optional()
-    .describe("The version to make public (v3), as app/publish answered it. Left out: the version live when you ask, which the card names and the yes holds."),
+    .describe("The version to make public (v3), as app/publish answered it; left out, the live one."),
 });
 export type MakePublic = z.infer<typeof makePublicInput>;
 

@@ -9,17 +9,13 @@ const EXAMPLE = `- id: sizes
 
 export default defineStep({
   type: "graph/count",
+  example: EXAMPLE,
   effect: "read",
   description:
-    "How many nodes of each type and edges of each type this server's graph holds, with the totals, in ONE call — use it instead of " +
-    "graph/query whenever the question is a count by type (\"how many messages are there\", \"what is in the graph\"): it works the same " +
-    "on every graph backend, with no Cypher. Counts what the other reads show: live nodes in the namespace (soft-deleted and muted ones " +
-    "left out) of the types the caller may read, and the live edges between them. " +
-    "Returns `{ namespace, nodes: { total, by_type: { Type: n } }, edges: { total, by_type: { EDGE_TYPE: n } } }`, each by_type largest first. " +
-    "For the nodes of one type that match properties use graph/find (`count: true`); for one node's edges, graph/graph-get.\n\n" +
-    EXAMPLE,
+    "Count the graph's nodes and edges by type, with totals, on any backend. Use it instead of graph/query for counts by type; " +
+    "for nodes of one type that match properties, graph/find (`count: true`).",
   input: z.object({
-    namespace: z.string().optional().describe("The data partition to count (default: this server's)."),
+    namespace: z.string().optional().describe("Namespace to count (default: this server's)."),
     exclude_domains: z.string().optional().describe(excludeDomainsInput),
   }),
   output: z.any(),

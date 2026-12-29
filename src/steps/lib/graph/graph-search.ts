@@ -44,87 +44,61 @@ export default defineStep({
   type: "graph/graph-search",
   effect: "read",
   description:
-    "Search the knowledge graph for nodes of any type it holds — what this deployment ingested (the code of its repositories — files, functions, endpoints, … with written descriptions — plus documents, concepts, tasks, …) and strut's own workflows, steps, runs and chats. " +
-    "Narrow with `type` to find one kind, or with `domains` to find a family of kinds (code is often a domain of its own); graph_get_ontology lists the types and domains this graph has. " +
-    "A type whose schema says `untyped_search: false` (graph_get_ontology shows it) is found only by a search that names it in `type` or its domain in `domains`. " +
-    "Leave test or mock code out by path with `exclude`. " +
-    "Keep only results tied to a kind of node by an edge with `linked`. " +
-    "Provide at least one of `q`, `input_q`, `output_q` — they can be combined, each acting as its own " +
-    "retriever fused into one ranked result set. " +
-    "Each result includes an `edges` map ({EDGE_TYPE: count}) showing how connected the node is and " +
-    "which relationship types you can traverse next with graph_graph_neighbors. " +
-    "A code result also carries where it lives, so you can open it: `repo` (the repository's address) and `path`, with lines `start` and `end` as an editor numbers them; " +
-    "or, from a code graph without `repo`, `file`, with `start` and `end` counted from 0 (add 1 for the line number an editor shows). " +
-    "Call graph_get_ontology first to discover valid values for the `type` parameter. " +
-    "Pass `facts: true` when you are looking for what is true about someone or something (where a person works, lives, who they know): " +
-    "the search then also finds facts — sentences on edges, \"Tom works at Stakwork\" — and returns `{ nodes, facts }`, each fact with its sentence, both ends and its dates. " +
-    "Only current facts are returned unless `include_ended` (history too) or `as_of` (what was true then) says otherwise. A search with `type`, `domains` or `linked` finds no facts. " +
-    "Without `facts: true` the result is the list of nodes alone.",
+    "Search the knowledge graph by words or meaning: ingested code (files, functions, endpoints), documents, Concepts, tasks, and strut's own workflows, steps, runs and chats. " +
+    "Give at least one of `q`, `input_q`, `output_q`. Narrow with `type` or `domains` (graph_get_ontology lists them); a type marked `untyped_search: false` is found only when named. " +
+    "Each result has an `edges` map of counts to traverse with graph_graph_neighbors. " +
+    "A code result gives `repo` and `path` with editor line numbers `start`/`end`, or `file` with 0-based `start`/`end` (add 1 for the editor's). " +
+    "`facts: true` also finds facts (sentences on edges, \"Tom works at Stakwork\") and returns `{ nodes, facts }`; a search with `type`, `domains` or `linked` finds none.",
   graphNotes: {
     ladybugInputs: ["include_deleted"],
     ladybug:
-      "`include_ended` is what used to be true. A fact's `sources` say where it came from and who said it: a node there that is not the user is someone else's word. " +
-      "A name finds the names a node holds (its name and `alt_names`), never a short or long form it was not given: when one finds nothing, search its other forms (Katie → Kate, Bob → Robert). " +
-      "Search reads words, not who they mean: for the user (I, me, my), get them with graph/graph-get owner: true and walk their edges; for who is linked to whom (who works with Kate), walk graph/graph-neighbors from what you found. " +
+      "A fact's `sources` say who said it: one that is not the user is someone else's word. " +
+      "A name matches only the names a node holds (`name`, `alt_names`): when one finds nothing, try its other forms (Katie → Kate, Bob → Robert). " +
+      "Search matches words, not who they mean: for the user (I, me, my) use graph_graph_get `owner: true` and walk their edges; for who is linked to whom, walk graph_graph_neighbors from what you found. " +
       TRUST_NOTE,
   },
   input: z.object({
     q: z
       .string()
       .optional()
-      .describe(
-        "General hybrid (keyword + semantic) search query over node names, descriptions, summaries, and schemas. " +
-          "Ask in plain words to search by meaning; put an exact string (an error message, a header name, a config key) in double quotes to match it as written.",
-      ),
+      .describe("Search text, matched by meaning; double-quote an exact string (an error message, a key) to match it as written."),
     input_q: z
       .string()
       .optional()
-      .describe(
-        "Semantic search scoped to node INPUT schemas — find nodes by what they take as input, " +
-        "e.g. 'a video file url'. Applies to node types with input embeddings (StrutWorkflowVersion, StrutStep).",
-      ),
+      .describe("Find workflows and steps by what they take as input, e.g. 'a video file url'."),
     output_q: z
       .string()
       .optional()
-      .describe(
-        "Semantic search scoped to node OUTPUT schemas — find nodes by what they produce, " +
-        "e.g. 'transcript with word-level timestamps'. Applies to node types with output embeddings (StrutWorkflowVersion, StrutStep).",
-      ),
+      .describe("Find workflows and steps by what they produce, e.g. 'transcript with word timestamps'."),
     type: z
       .string()
       .optional()
-      .describe("Comma-separated node type filter, e.g. 'StrutWorkflow' or 'StrutRun,StrutChat'. Call graph_get_ontology to see all valid values."),
+      .describe("Comma-separated node types, e.g. 'StrutRun,StrutChat'."),
     exclude: z
       .string()
       .optional()
       .describe(
-        "Path parts to leave out, comma-separated: a directory name (`__tests__`, `test`, `mock`) or several (`src/app/api/mock`) matches whole segments of a result's `path` or `file`; " +
-          "a pattern with `*` (`*.test.ts`, `*_test.go`) matches the file name. " +
-          "For a question about how the code works, leaving test code out is usually right — `__tests__,test,tests,spec,*.test.*,*.spec.*` — " +
-          "and add a repository's own mock or fixture directories once you see them in results. Results with neither are never left out.",
+        "Comma-separated path parts to leave out: a directory (`__tests__`) matches whole path segments, a `*` pattern (`*.test.ts`) the file name. " +
+          "For how code works, `__tests__,test,tests,spec,*.test.*,*.spec.*` is usually right.",
       ),
     linked: z
       .string()
       .optional()
-      .describe(
-        "Keep only results with an edge of a type to a node of a type: `EDGE>Type` for an edge from the result (`MODIFIES>File` — a Concept that summarizes code files), " +
-          "`EDGE<Type` for one into it (`TOUCHES<PullRequest`). Comma-separated: a result passes with any of them. " +
-          "Each result's `edges` map shows the edge types a node has.",
-      ),
-    limit: z.number().optional().default(10).describe("Maximum number of results to return"),
+      .describe("Keep results with such an edge: `EDGE>Type` out of the result (`MODIFIES>File`), `EDGE<Type` into it. Comma-separated, any one passes."),
+    limit: z.number().optional().default(10).describe("Max results."),
     domains: z
       .string()
       .optional()
-      .describe("Comma-separated domain filter, e.g. 'strut' or 'strut,entity'. Not required. Call graph_get_ontology to see valid domains."),
+      .describe("Comma-separated domains, e.g. 'strut,entity'."),
     namespace: z
       .string()
       .optional()
-      .describe("Scope the search to one namespace (who the data is for: `private`, `shared`). Default: every namespace this caller may read."),
+      .describe("One namespace to search (`private`, `shared`). Default: all this caller may read."),
     exclude_domains: z.string().optional().describe(excludeDomainsInput),
     facts: z
       .boolean()
       .optional()
-      .describe("Also find facts (sentences on edges) and return `{ nodes, facts }` instead of the list of nodes. Use it to find what is true about someone or something."),
+      .describe("Also find facts (sentences on edges): for what is true about someone or something."),
     ...timeInputs,
   }),
   output: z.any(),

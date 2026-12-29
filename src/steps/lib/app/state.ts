@@ -14,10 +14,10 @@ import { readAppState, updateAppState } from "../../../apps/state.js";
 export default defineStep({
   type: "app/state",
   description:
-    "An APP page's per-viewer state (the kit's useAppState calls this): `{}` reads it, `{ set: { key: value } }` sets keys (null removes one); both return { state }, the viewer's whole state. " +
-    "Only from an app's page (step_run): keyed by the app and the viewer. Small (256 KB a viewer) — a tab, a filter, a draft; data others or an agent should see goes in the graph.",
+    "An app page's per-viewer state (the kit's useAppState): `{}` reads it, `{ set }` sets keys (null removes one); both return the whole state. Only from an app's page. " +
+    "At most 256 KB a viewer, for a tab, a filter, a draft; data others or an agent should see goes in the graph.",
   input: z.object({
-    set: z.record(z.string(), z.any()).optional().describe("Keys to set; a null value removes the key."),
+    set: z.record(z.string(), z.any()).optional().describe("Keys to set; null removes one."),
   }),
   output: z.object({ state: z.record(z.string(), z.any()) }),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {

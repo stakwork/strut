@@ -7,12 +7,12 @@ import { publishedFrom } from "../../../workspace.js";
 export default defineStep({
   type: "meta/edit-workflow",
   description:
-    "Publish a NEW VERSION of an EXISTING workflow by `edits` — exact-string replacements applied in order to the ACTIVE version's YAML, each matching once — for a small change (one params default, one config value) without resending the whole YAML. Call meta/get-workflow first to read the current source. The result is published exactly as meta/publish-workflow would publish it (same checks, same refusals); identical content is a no-op. To replace the whole YAML, use meta/publish-workflow.",
+    "Publish a new version of an existing workflow by exact-string `edits` to its YAML, for a small change. Read it first with meta/get-workflow. Same checks as meta/publish-workflow, which replaces the whole YAML.",
   input: z.object({
-    name: z.string().describe("Existing workflow name to edit"),
+    name: z.string().describe("Workflow to edit"),
     edits: editsSchema,
-    description: z.string().optional().describe("one-line summary stored with the workflow"),
-    category: z.string().optional().describe("Optional sidebar grouping label. Omit to leave unchanged."),
+    description: z.string().optional().describe("One-line summary"),
+    category: z.string().optional().describe("Sidebar group; omit to keep"),
     claims: claimsArgSchema,
   }),
   output: z.any(),

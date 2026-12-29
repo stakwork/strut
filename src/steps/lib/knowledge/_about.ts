@@ -17,7 +17,7 @@ export const aboutInput = z
   .array(z.string())
   .max(20)
   .optional()
-  .describe("The records this Concept is about (a job, an app, an error), by their ref_ids as you were handed them: each becomes an ABOUT link from the Concept. Links it already has stay.");
+  .describe("ref_ids you were handed of records this Concept is about (a job, an app, an error). Adds to its links.");
 
 /** Why each of these is not linked, by ref; empty when all may be. */
 async function unlinkable(about: readonly string[], page: string | undefined, ctx: StepContext<StrutCapabilities>): Promise<Map<string, string>> {

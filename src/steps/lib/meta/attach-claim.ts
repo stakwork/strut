@@ -6,8 +6,8 @@ import { subjectSchema } from "../../../claims-schemas.js";
 export default defineStep({
   type: "meta/attach-claim",
   description:
-    "Attach an EXISTING claim — anyone's — to a subject this surface published: how a contract is shared across a lineage (its checks come along), never by copying it. Each subject gets its own status. Idempotent: an existing attachment is a no-op.",
-  input: z.object({ id: z.string().describe("Claim id"), subject: subjectSchema }),
+    "Attach an existing claim, anyone's, to a step or workflow you published, or a job; its checks come along. Share a claim this way, never by copying it.",
+  input: z.object({ id: z.string().describe("Claim id."), subject: subjectSchema }),
   output: z.any(),
   async run(cfg, ctx) {
     return requireAuthoring(ctx.services).attachClaim(cfg.id, cfg.subject);

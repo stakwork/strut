@@ -26,12 +26,12 @@ import { sellerOf, usdText, type RemoteListing, type RemoteRunnable } from "../.
  */
 
 const input = z.object({
-  url: z.string().describe("The seller: a strut server's base URL, https (what remote/list was given)."),
+  url: z.string().describe("the seller's base URL, https"),
   usd: z
     .number()
     .min(0.01)
     .max(1000)
-    .describe("How many dollars of credit to buy there (0.01 to 1000) — at least what the runs to come need: a run sets its item's `reserve` aside to start."),
+    .describe("dollars of credit to buy: at least what the coming runs need, each sets its `reserve` aside to start"),
 });
 
 /** The card's read of the seller, at most: the agent's turn waits on it. */
@@ -60,10 +60,8 @@ export default defineStep({
   effect: "write",
   approver: "admin",
   description:
-    "Buy credit at another strut server — dollars of credit its public door sells over Lightning — so remote/run-workflow and remote/call can spend it there. " +
-    "The call becomes a proposal an ADMIN of this strut server approves on a card that says who the seller is, what it sells at what price, what recent runs were charged and what is held there now; " +
-    "strut pays from this server's wallet when they accept, and tells you the result on a later turn. Read what the seller sells with remote/list first, and put the reason in `rationale`, in the person's terms. " +
-    "Never pays on its own: a direct call is refused. When the person is not an admin, the call is refused (admin_required:) — tell them an admin buys credit, and to ask one.",
+    "Buy credit at another strut server so remote/run-workflow and remote/call can spend it there. The call becomes a card an admin approves, and strut pays from this server's wallet; the result comes on a later turn. " +
+    "Read what the seller sells with remote/list first and put the reason in `rationale`. If refused with admin_required, tell the person to ask an admin.",
   input,
   output: z.any(),
   async describe(cfg, ctx: StepContext<StrutCapabilities>) {

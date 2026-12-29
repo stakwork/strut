@@ -11,11 +11,11 @@ export const subjectSchema = z
     kind: z
       .enum(["step", "workflow", "job"])
       .describe(
-        "What the claim is about: a custom step type, a published workflow, or a JOB — one piece of work across its turns (its version is the turn: the job's newest run). A job claim says what the WORK must deliver (\"the settings page renders\"); a step or workflow claim says how the TEMPLATE behaves on every run.",
+        "A job claim says what the work must deliver; a step or workflow claim, how it behaves on every run.",
       ),
-    name: z.string().describe("Workflow name, custom step type (e.g. 'clip/compute-times'), or the job id."),
+    name: z.string().describe("Workflow name, custom step type, or job id."),
   })
-  .describe("A claim's subject — the STABLE identity, never a version: the claim applies to whatever version is active when a run is verified (for a job, to its newest turn).");
+  .describe("What the claim is about, by name, never a version.");
 
 /**
  * A subject at a door that keeps the Concept tree (the `/claims` routes):
@@ -64,39 +64,39 @@ export const checkSpecSchema = z
       .string()
       .optional()
       .describe(
-        "Registry step that RUNS the check: `exec` (a script — free, observed; prefer it. Config is { cmd, args?, script?, cwd? } — see get_step(\"exec\"); set cwd: \"{{ input.artifactsDir }}\" to work on the files the run produced), a custom step, `llm` / `agent` (a judgment — costs money, recorded as asserted), or `subflow` (a whole workflow, for anything bigger than a one-liner: config = { workflow, version?, input }). OMIT for an EXTERNAL check — one code cannot run — and give `description` instead.",
+        "Step that runs it: `exec` (a script, free, preferred; config { cmd, args?, script?, cwd? }), a custom step, `llm` or `agent` (a model's judgment: costs money, counts as asserted), or `subflow` (config { workflow, version?, input }). Omit for an external check and give `description`.",
       ),
     config: z
       .record(z.string(), z.any())
       .optional()
       .describe(
-        "That step's config. The observed subject IS the check's input: `{{ input.output.* }}` is the step's output, `{{ input.input.* }}` its resolved config (for a workflow: the run's input, with `{{ input.params.* }}` beside it), `{{ input.error.message }}` when it failed, plus `{{ input.runId }}`, `{{ input.path }}`, `{{ input.artifactsDir }}`. A JOB check reads the job's STATE instead: `{{ input.dir }}` (its directory — an exec's cwd), `{{ input.urls.<kind> }}` (the address of what it holds: `{{ input.urls.pod }}/settings`), `{{ input.artifacts }}` (its current deliverables), `{{ input.holds }}`, `{{ input.repos }}`, `{{ input.output }}` / `{{ input.text }}` (the turn's reply), `{{ input.runId }}` (the turn). A `publish` check reads `{{ input.source }}` (step) / `{{ input.yaml }}` (workflow). The check must RETURN { supports: boolean, content: string, locator?: { path?, start_time?, end_time?, url? } } — never throw on a failed assertion, return supports:false. A bare `exec` with no JSON on stdout maps from its exit code (0 = supports) with the output tail as content.",
+        "The step's config, templated over what it checks. A run: `{{ input.output.* }}`, `{{ input.input.* }}` (its config, or the workflow's input), `{{ input.params.* }}`, `{{ input.error.message }}`, `{{ input.artifactsDir }}` (its files), `{{ input.runId }}`. A job: `{{ input.dir }}`, `{{ input.urls.<kind> }}`, `{{ input.artifacts }}`, `{{ input.repos }}`, `{{ input.text }}` (the reply). Publish: `{{ input.source }}` or `{{ input.yaml }}`. Return { supports, content, locator?: { url?, path?, start_time?, end_time? } }: supports false on failure, never throw. An exec without JSON passes on exit 0.",
       ),
-    name: z.string().optional().describe("Short label, e.g. 'stt fuzzy-match'. Defaults to the step type."),
+    name: z.string().optional().describe("Short label."),
     description: z
       .string()
       .optional()
-      .describe("What the check observes. REQUIRED for an external check: what to look at, and why code cannot check it."),
+      .describe("What it observes. Required for an external check: what to look at, and why code can't."),
     when: z
       .enum(["run", "publish"])
       .optional()
-      .describe("`run` (default): fires on an execution of the subject. `publish`: fires when a new version is published, over its source — for lints."),
+      .describe("`run` (default): each run. `publish`: each new version, over its source."),
     policy: z
       .enum(["always", "on_change", "sample", "manual"])
       .optional()
       .describe(
-        "When a run check fires. `always`: every verified run, at most once a minute per version of the subject (default for free code checks — coverage comes from inputs). `on_change`: when the subject's version (or the check's own code) changed, it has no evidence yet, or its evidence is older than freshnessDays (default for llm/agent checks and external checks). `sample`: a sampleRate fraction of runs. `manual`: only on verify_run. On a JOB `manual` is the default whatever the check (the work is verified when it is said to be ready — meta/verify-job, or a person's Verify), `on_change` means once per turn, and `sample` is refused.",
+        "`always` (default for code): every run. `on_change` (default otherwise): when the subject or check changed, or evidence is missing or past freshnessDays. `sample`: a sampleRate share of runs. `manual`: only on an explicit verify. On a job: `manual` by default, `on_change` once per turn, no `sample`.",
       ),
-    freshnessDays: z.number().int().positive().optional().describe("For on_change: re-run when the latest evidence is older than this (default 7) — catches environment drift."),
-    sampleRate: z.number().gt(0).lte(1).optional().describe("For sample: fraction of runs, in (0, 1]."),
+    freshnessDays: z.number().int().positive().optional().describe("on_change: oldest evidence to trust, in days (default 7)."),
+    sampleRate: z.number().gt(0).lte(1).optional().describe("sample: fraction of runs."),
   })
-  .describe("One instrument that can test the claim: a step check ({ type, config }) or an external check ({ description }).");
+  .describe("A step check ({ type, config }) or an external check ({ description }).");
 
 export const claimSpecSchema = z.object({
   text: z
     .string()
-    .describe("ONE plain sentence about how the subject should BEHAVE — not its mechanism, and never its output schema restated. Describes the desired end state of a process. (e.g. 'The clip's audio contains the requested quote', 'Fetches only the requested caption languages', 'The file was downloaded from youtube', 'This is a valid birthday for this person')."),
-  checks: z.array(checkSpecSchema).min(1).describe("At least one check. If code cannot check it, one external check saying what to look at and why."),
+    .describe("One plain sentence on how the subject should behave: the end state, not the mechanism or its output schema."),
+  checks: z.array(checkSpecSchema).min(1).describe("If code can't check it, one external check."),
 });
 
 /** A claim as a person's door (POST /claims) and a workflow's own `claims:`
@@ -104,14 +104,14 @@ export const claimSpecSchema = z.object({
  *  or writes (src/sealed.ts `sealedCaller`), so never in the meta surface's
  *  tools. A block may seal one only in a sealed workflow of this server's. */
 export const sealableClaimSpecSchema = claimSpecSchema.extend({
-  sealed: z.boolean().optional().describe("An eval's claim: its text, checks and evidence hidden from every caller but an admin and a sealed workflow."),
+  sealed: z.boolean().optional().describe("An eval's claim, hidden from all but an admin and a sealed workflow."),
 });
 
 export const claimsArgSchema = z
   .array(claimSpecSchema)
   .optional()
   .describe(
-    "The contract: claims about how this should behave, each with its checks. Author them IN THE SAME CALL as the code, before the first run. This arg only ever ADDS — a claim whose text exactly matches an active one is skipped, so republishing with the same list is a no-op; reword with edit_claim, remove with retire_claim. A workflow may instead carry the same list as a top-level `claims:` block in its YAML (the contract then travels with the file: seeded, exported, versioned); the two are merged by text.",
+    "Claims on how this should behave, with their checks, written in the same call as the code. Only adds: an active claim's exact text is skipped; reword or remove with edit-claim or retire-claim. A workflow's YAML may carry them as `claims:` instead.",
   );
 
 /** The `claims:` block of a workflow YAML — the publish arg's shape, in
@@ -124,25 +124,25 @@ export type ClaimsBlock = NonNullable<z.infer<typeof claimsBlockSchema>>;
  *  runs it as a fresh run, and the claim judges what the run did. */
 /** A case's `start`: what the fresh strut it runs in holds. */
 export const caseStartSchema = z.object({
-  packages: z.array(z.string().min(1)).default([]).describe("Packages installed in it first, each a ref `package/install` takes (`file:<dir>`, a git URL)."),
+  packages: z.array(z.string().min(1)).default([]).describe("Packages to install first, as package/install refs (`file:<dir>` or a git URL)."),
 });
 
 /** A case's `person`: who the work is for, played by a stand-in between its
  *  turns (specs/EVAL_SPEC.md §3). What they know never reaches the work. */
 export const casePersonSchema = z.object({
-  knows: z.string().min(1).describe("What the person wants and knows, beyond what they asked: what they would answer, and how they would correct work that misses it. Never shown to the work."),
-  turns: z.number().int().min(1).max(5).optional().describe("The most times they answer the work's reply before its checks judge it (default 3)."),
+  knows: z.string().min(1).describe("What they want and know beyond their ask, and how they'd correct work that misses it. Never shown to the work."),
+  turns: z.number().int().min(1).max(5).optional().describe("Most replies they give before the checks judge (default 3)."),
 });
 
 export const caseSchema = z.object({
-  workflow: z.string().min(1).describe("The workflow the case runs, by name."),
-  input: z.record(z.string(), z.any()).describe("That workflow's input for this case, e.g. { prompt: \"Can you use bash?\" }."),
-  params: z.record(z.string(), z.any()).optional().describe("Optional overrides for the workflow's `params` knobs (narrower grants only)."),
-  cut: z.string().refine((s) => !Number.isNaN(Date.parse(s)), "an ISO time").optional().describe("A past job's case: when that job was asked (ISO). Its runs see the jobs, Recent Work and repositories as they were then."),
-  pages: z.array(z.string().min(1)).optional().describe("The pages the case read: a past job's, those that job read, and every case adds those its runs read. A test of a page change runs it only when it read a changed page; a case that has never run, written by hand, always runs."),
-  read: z.array(z.string().min(1)).optional().describe("With a `cut`: the pages that job's own turn was handed or opened, never one it wrote. Its runs read them as they are now, and a run that could not read one is not started."),
-  start: caseStartSchema.optional().describe("Run it in a FRESH strut that holds only these, its checks there too (specs/EVAL_SPEC.md §3); absent: here."),
-  person: casePersonSchema.optional().describe("Who the work is for: after each turn, a stand-in for them reads the reply and answers it, or says nothing once the work is what they want; each answer is the next turn's message. Only with `start`, so the work cannot read what they know."),
+  workflow: z.string().min(1).describe("Workflow to run."),
+  input: z.record(z.string(), z.any()).describe("The workflow's input."),
+  params: z.record(z.string(), z.any()).optional().describe("Overrides of the workflow's params (narrower grants only)."),
+  cut: z.string().refine((s) => !Number.isNaN(Date.parse(s)), "an ISO time").optional().describe("For a past job's case: when it was asked (ISO time). Its runs see the workspace as it was then."),
+  pages: z.array(z.string().min(1)).optional().describe("Pages the case read; its runs add theirs. A page-change test runs it only if it read a changed page."),
+  read: z.array(z.string().min(1)).optional().describe("With `cut`: pages the job's turn was handed or opened, never ones it wrote. Runs read them as they are now."),
+  start: caseStartSchema.optional().describe("Run it in a fresh strut holding only these. Absent: here."),
+  person: casePersonSchema.optional().describe("A stand-in for who the work is for: answers each reply until the work is what they want. Only with `start`."),
 });
 export type Case = z.infer<typeof caseSchema>;
 /** Who a case's work is for (`Case.person`). */

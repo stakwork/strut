@@ -23,32 +23,28 @@ import { publishedFrom } from "../../../workspace.js";
 const names = z.array(z.string().min(1));
 
 const input = z.object({
-  package: z.string().regex(PACKAGE_NAME, "a package is named publisher/name").describe("The package to make, `publisher/name`: the prefix its items are named under."),
-  url: z.string().min(1).describe("The EMPTY repository to push it to, https (https://github.com/acme/moonlander)."),
-  version: z.string().min(1).default("0.1.0").describe("The version the first commit records."),
-  branch: z.string().min(1).optional().describe("The branch to create (default main)."),
-  path: z.string().min(1).optional().describe("A folder to put the package in, when not the repository's root."),
+  package: z.string().regex(PACKAGE_NAME, "a package is named publisher/name").describe("publisher/name: the prefix its items are named under"),
+  url: z.string().min(1).describe("https URL of an empty repository"),
+  version: z.string().min(1).default("0.1.0").describe("version the first commit records"),
+  branch: z.string().min(1).optional().describe("branch to create (default main)"),
+  path: z.string().min(1).optional().describe("folder for the package, if not the root"),
   description: z.string().optional(),
   license: z.string().optional(),
-  workflows: names.optional().describe("Workflows by their names here, each with everything it can execute."),
-  steps: names.optional().describe("Custom steps beyond what the workflows reach."),
-  apps: names.optional().describe("Apps, each with what its grants can execute."),
-  concepts: names.optional().describe("Concept pages, each with the pages under it."),
-  conceptsAlone: names.optional().describe("Concept pages carried alone."),
-  types: names.optional().describe("Graph types by name."),
+  workflows: names.optional().describe("workflow names, each with what it runs"),
+  steps: names.optional().describe("custom steps beyond what the workflows reach"),
+  apps: names.optional().describe("app names, each with what its grants run"),
+  concepts: names.optional().describe("Concept pages, each with the pages under it"),
+  conceptsAlone: names.optional().describe("Concept pages without the pages under them"),
+  types: names.optional().describe("graph type names"),
 });
 
 export default defineStep({
   type: "package/create-repo",
   effect: "write",
   description:
-    "Make a package of what was made on this strut server and put it in a NEW, EMPTY git repository: its workflows, steps, apps and Concepts are built as `publisher/name`, pushed as the repository's first commit as the person, " +
-    "and opened here as a repo (Commit and Pull then work). Items already named under `publisher/name/` are taken as they are; bare ones are copied under it and their originals stay. " +
-    "Use it when the package is neither installed nor opened here (package/move-to-repo and package/commit refuse it); it is the Create repo of the Packages page. " +
-    "The repository must be empty; the name must not be installed here. " +
-    "The call becomes a proposal the person approves on a card naming the package, what goes in it and the repository; strut pushes when they accept and tells you the result on a later turn. " +
-    "Put why in `rationale`. Never runs on its own: a direct call is refused. " +
-    "Only an ADMIN of this strut server accepts it: when the person is not one, the call is refused (admin_required:) — tell them an admin uses Create repo on the package's page (Packages).",
+    "Make a package of items made on this server, push it as the first commit of a new, empty git repository, and open it here as a repo. Items not yet named under publisher/name/ are copied under it. " +
+    "Use it only when the package is neither installed nor opened here. The call becomes a card an admin approves; the result comes on a later turn. " +
+    "Put why in `rationale`. If refused with admin_required, tell the person an admin uses Create repo in Packages.",
   input,
   output: z.any(),
   approver: "admin",

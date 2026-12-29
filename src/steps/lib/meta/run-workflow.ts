@@ -5,27 +5,22 @@ import { requireAuthoring } from "./_shared.js";
 export default defineStep({
   type: "meta/run-workflow",
   description:
-    "Run a published workflow with a given input, awaiting the result: { runId, status, output?, error? }. It runs as its OWN persisted run (inspect it with meta/get-run). Any workflow — a candidate you authored, a seeded one like pod-pr — except a SEALED one (a grading harness), which is refused by name. Sees steps and workflows published earlier in this same run (the registry is re-read fresh). Launched from a job run (POST …/run { job }) the child carries the same job: its {{ $job }} resolves to it and job/dir hands it the SAME directory, shared with this run rather than job_busy. The graph nodes the child run touched are reported on this step too (its log's step.end.nodes, deduplicated), so a reader of this run sees what the whole tree read or wrote. " +
-    "`branch` runs it on a Concept branch (POST /branches makes one): its Concepts are the branch's, the rest of the graph live. A run on a branch runs every child on its own and may name no other.",
+    "Run a published workflow and wait for its result: { runId, status, output?, error? }. It is a run of its own; read it with meta/get-run. Started from a job's run, it is on the same job and shares its directory.",
   input: z.object({
-    name: z.string().describe("Workflow name to run"),
+    name: z.string().describe("Workflow name"),
     input: z
       .any()
       .optional()
-      .describe(
-        "Input passed to the workflow as a JSON OBJECT (not a string), referenced in its steps via {{ input.* }}. Use {} if none.",
-      ),
+      .describe("Input as a JSON object, not a string; {} if none"),
     params: z
       .record(z.string(), z.any())
       .optional()
-      .describe(
-        "Optional overrides for the workflow's `params` knobs (prompts, thresholds), shallow-merged over its defaults — those are runs, not versions.",
-      ),
-    version: z.string().optional().describe("Optional specific version. Defaults to the active version."),
+      .describe("Overrides for the workflow's params, merged over its defaults"),
+    version: z.string().optional().describe("Version label; default the active one"),
     branch: z
       .string()
       .optional()
-      .describe("Run it on this Concept branch (GET /branches lists them). Only from a run on main: a run on a branch runs its children on its own."),
+      .describe("Concept branch to run it on. Only from a run on main: a run on a branch keeps its children on it."),
   }),
   output: z.any(),
   async run(cfg, ctx) {

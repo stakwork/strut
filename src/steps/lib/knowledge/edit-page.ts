@@ -66,10 +66,9 @@ export default defineStep({
   // Sealed: only a workflow strut ships holds it (the dream, the assistant, a job), never one an agent wrote, and never meta/run-step (src/sealed.ts).
   sealed: true,
   description:
-    "Change ONE Concept of the tree, by its ref_id (as knowledge_page or graph_graph_get gave it). Change its docs with `edits`: each quotes the text as it is (`old`, found exactly once) and what it becomes (`new`), so the rest of the Concept stays as it was; " +
-    "a Concept that already has docs refuses new docs in node_data. `node_data: { description }` is its one line; `properties_to_be_deleted` removes an attribute; `about` links it to the records it is about, alone or beside a change. " +
-    "A Concept whose text comes from git (one strut or a package ships) is never changed here: where this strut can write its file, the change becomes a proposal a person accepts (`status: pending`), " +
-    "otherwise it is skipped (`status: skipped`); either way the answer's `note` says so, and so should you (in the lesson's change, when you are writing one).",
+    "Change one Concept by ref_id. Edit its docs with `edits`, each quoting the current text exactly (`old`, found once) and its `new`; a Concept with docs refuses whole new docs in node_data. " +
+    "`node_data.description` is its one line; `about` links it to records, alone or with a change. " +
+    "A Concept whose text comes from git is never changed here: the change becomes a proposal (`pending`) or is skipped, as the answer's `note` says: say so in your answer.",
   input: editNode.input.extend({ about: aboutInput }),
   output: editNode.output,
   // The same card as graph/edit-node's (a person reviewing the tree sees the

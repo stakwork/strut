@@ -21,24 +21,20 @@ import { journeyCheckResult } from "../../../journeys/claims.js";
 export default defineStep({
   type: "app/journey",
   description:
-    "PLAY an app's journeys — the YAML files in its `journeys/` (a one-line `claim` and the steps a person takes) — each on a THROWAWAY copy of this strut (the apps it opens, their workflows, the journey's seeded task types, test personas, a fake camera and wallet; nothing live is touched), in strut's own app host, as app/look opens an app. " +
-    "`journey` runs one (its file's name), else all of them; `version` a published version, `path` an app directory not yet published. " +
-    "`spec`: one journey's YAML, played in place of the app's files (a hidden journey, a sealed claim's check). With no `app`, the newest app on this server. " +
-    "`mode`: `free` (default) — deterministic, the apps' model calls answered from the last full run's recording, `judge` steps not judged; `full` — the apps' real AI, and `judge` steps ask a model (a few cents a journey). " +
-    "Returns { app, results: [{ journey, claim, layer, pass, failed?: { step, verb, expected, seen }, choices?: [fix-app, update-test], notJudged, needsFullRun?, walkthrough, cost }] } — a walkthrough (a frame per step) for each. " +
-    "`needsFullRun`: free mode had no recording for a model call: run it once in full mode; it says nothing about the app. " +
-    "With one `journey`, it also answers as that journey's claim's check: { supports, content, locator, asserted?, cost }, or { notEvaluated } when the play never reached the app.",
+    "Play an app's journeys (the YAML files in its `journeys/`), each on a throwaway copy of this server, so nothing live is touched; app/verify plays live versions and records the results. " +
+    "`mode`: `free` (default) replays recorded model answers and skips `judge` steps; `full` uses real AI and judges (a few cents a journey). " +
+    "`needsFullRun` says nothing about the app: free mode had no recording, so run once in full mode.",
   input: z
     .object({
-      app: z.string().optional().describe("The app's name on this server; the newest app here when omitted."),
-      journey: z.string().optional().describe("One journey, by its file's name (journeys/<name>.yaml); all of them when omitted. With `spec`, the name it is played as."),
-      spec: z.string().optional().describe("One journey's YAML, played in place of the app's journey files."),
-      journeys: z.array(z.string()).optional().describe("Only these journeys, by name; the ones the app does not have are left out."),
+      app: z.string().optional().describe("The app's name; the newest app here when omitted."),
+      journey: z.string().optional().describe("One journey, by file name (journeys/<name>.yaml); all when omitted. With `spec`, the name it plays as."),
+      spec: z.string().optional().describe("One journey's YAML, played instead of the app's files."),
+      journeys: z.array(z.string()).optional().describe("Only these journeys, by name."),
       version: z.string().optional().describe("A published version; the live one when omitted. Not with `path`."),
-      path: z.string().optional().describe("An app directory not yet published, relative to the job's (or run's) directory."),
-      job: z.string().optional().describe("With `path`: another job whose directory it is relative to."),
+      path: z.string().optional().describe("An unpublished app directory, relative to the job's directory."),
+      job: z.string().optional().describe("With `path`: another job whose directory it is in."),
       mode: z.enum(["free", "full"]).default("free"),
-      model: z.string().optional().describe("The model `judge` steps ask (full mode); a sensible default when omitted."),
+      model: z.string().optional().describe("The model `judge` steps use in full mode."),
     })
     .refine((q) => !(q.path && q.version), { message: "app/journey takes `path` (a directory, unpublished) or `version`, not both" })
     .refine((q) => !(q.spec && q.journeys?.length), { message: "app/journey plays one `spec` journey: name it with `journey`, not `journeys`" }),

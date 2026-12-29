@@ -26,16 +26,6 @@ import {
   type GitOpts,
 } from "./_shared.js";
 
-const EXAMPLE = `- id: checkout
-  type: git/checkout
-  config:
-    repo: "https://github.com/{{ input.owner }}/{{ input.repo }}"
-- id: change
-  type: agent
-  config:
-    cwd: "{{ checkout.path }}"
-    prompt: "{{ input.prompt }}"`;
-
 /**
  * A fresh, isolated working copy of a repository at a ref — what an `agent`
  * or `exec` step works in (`cwd`). Internally a credential-free bare cache
@@ -64,29 +54,34 @@ const EXAMPLE = `- id: checkout
  * `STRUT_WORKDIR_TTL_DAYS` — the job's other files stay. What an agent
  * `session` works in; `workdir: "{{ $job }}"` on a run launched with a job.
  */
+const EXAMPLE = `- id: checkout
+  type: git/checkout
+  config:
+    repo: "https://github.com/{{ input.owner }}/{{ input.repo }}"
+- id: change
+  type: agent
+  config:
+    cwd: "{{ checkout.path }}"
+    prompt: "{{ input.prompt }}"`;
+
 export default defineStep({
   type: "git/checkout",
+  example: EXAMPLE,
   effect: "read",
   description:
-    `Check out a git repository into a fresh, isolated working copy for this run and return its path — the cwd for an agent or exec step. ` +
-    `Keeps one credential-free cache per repository, fetched every run; the working copy lives inside the run's own directory (the one job/dir returns on a run without a job: <artifacts>/<runId>/<repo>) and is removed when the run ends. ` +
-    `In the working copy the remote's branches are origin/<name>, as in any clone; a branch made there is the copy's own. ` +
-    `ref: a branch, tag or commit sha (default: the remote's default branch). ` +
-    `workdir: the JOB whose directory keeps the working copy (usually "{{ $job }}") — the next run naming it finds the same path with every edit, untracked and ignored file in place (reused: true), which is how the files follow an agent's \`session\`. ` +
-    `Auth: the run's token for the repository's host — the secret that serves it (GITHUB_TOKEN for github.com; a package's provides.git for another host), the person's own first — needed for private repos; it only ever reaches git's child env, for that host alone, never the log or the checkout. ` +
-    `In a test of a past job it is the default branch as it was when that job was asked, with no other branches and no remote. ` +
-    `Output: { path, sha, ref, branch, repo, host, url, reused?, package? } — branch is the remote's default branch. ` +
-    `\`package\`: the repository is a package's on this server (opened here as a repo, or installed from it) — a change to that package is made here and committed with package/commit, not in this checkout (the \`Packages\` page).\n\n${EXAMPLE}`,
+    `Check out a git repository into an isolated working copy and return its path, the cwd for an agent or exec step. ` +
+    `The copy is removed when the run ends, unless \`workdir\` keeps it in a job's directory. Private repos use the run's token for the host. ` +
+    `When the output has \`package\`, the repo is a package on this server: change it with package/commit, not in this checkout.`,
   input: z.object({
-    repo: z.string().min(1).describe("repository URL, e.g. https://github.com/owner/repo — no credentials in the URL"),
-    ref: z.string().min(1).optional().describe("branch, tag or commit sha to check out; omit for the remote's default branch"),
+    repo: z.string().min(1).describe("repository URL, no credentials in it"),
+    ref: z.string().min(1).optional().describe("branch, tag or sha; default the remote's default branch"),
     workdir: z
       .string()
       .optional()
       .describe(
-        'KEEP the working copy in this JOB\'s directory (<dataDir>/jobs/<name>/<repo>; usually "{{ $job }}", the job the run was launched with — an agent calling this as a tool passes its job id itself): it is not removed when the run ends, and the next run that names it gets the same path exactly as it was left (output `reused: true`; `ref` only applies when the copy is created, `sha` is its current HEAD). One run at a time per job (a second fails with `job_busy:`). Names are GLOBAL, like session ids; letters, digits and ". _ -" in `/`-separated segments. A job idle for STRUT_WORKDIR_TTL_DAYS (default 7) loses its repositories, not its other files — the next run starts from a fresh copy (`reused: false`). Omit for a fresh copy per run.',
+        'job whose directory keeps the copy (usually "{{ $job }}"; as a tool, your job id): later runs naming it get it as left (reused: true; `ref` applies only on creation). One run per job at a time. Omit for a fresh copy.',
       ),
-    timeoutMs: z.number().int().positive().default(600_000).describe("per git command (default 10 min)"),
+    timeoutMs: z.number().int().positive().default(600_000).describe("per git command, ms"),
   }),
   output: z.object({
     path: z.string(),

@@ -18,61 +18,51 @@ const EXAMPLE = `- id: evidence_type
 
 export default defineStep({
   type: "graph/create-schema",
+  example: EXAMPLE,
   description:
-    "Register a NODE TYPE in the knowledge graph's ontology (a Schema node — on Neo4j and on a LadybugDB file alike), or add attributes to an existing one. " +
-    "graph/create-node and graph/create-triplet refuse a node whose type has no schema, or whose properties the schema " +
-    "does not declare — call this first when the type (or attribute) you need is missing from graph_get_ontology. " +
-    "`attributes` maps attribute name → type: string | boolean | int | float | complex | datetime | list, with a `?` prefix " +
-    "for OPTIONAL (e.g. '?float'); no prefix = REQUIRED on every node. `name` (string) every type has, always " +
-    "available. `key_spec` is the identity: `-`-joined attribute names (default 'name') — two nodes with the same key_spec " +
-    "values in a namespace are the same node (`node_key` is accepted as its old name). `index` (default: the key_spec attributes) lists the searchable attributes. " +
-    "`title_key` names the attribute a node's title comes from, or a template like '{first} {last}' (default 'name'). " +
-    "If the type ALREADY EXISTS this is add-only: attributes it lacks are added, nothing existing changes, and " +
-    "parent/key_spec/index are left alone (status 'Warning' with `added_attributes`) — except the rules role, identifiers, embed, untyped_search, erase_on_delete, find_by and key, which are set when given. Strut's own types (StrutRun, " +
-    "StrutWorkflow, …) are a closed registry and cannot be created or extended. A type name or alias names ONE type: a name " +
-    "that is already another type's name or alias is refused. On a LadybugDB file every attribute is a real column, so an " +
-    "attribute name another type already holds with a different type (say `score` as int vs float) is refused. Edge types between node types are NOT " +
-    "schemas — create them with graph/create-triplet's create_schema_if_missing.\n\n" +
-    EXAMPLE,
+    "Register a node type in the graph's ontology, or add attributes to an existing one. Call it when graph_get_ontology lacks a type or attribute you need: node writes refuse undeclared types and properties. " +
+    "On an existing type it only adds missing attributes; parent, key_spec and index stay, and role, identifiers, embed, untyped_search, erase_on_delete, find_by and key are set when given. " +
+    "Strut's own types (StrutRun, …) can't be created or extended, and a name or alias another type already uses is refused. On a LadybugDB file an attribute name keeps one type across all types. " +
+    "Edge types are not schemas: graph/create-triplet's create_schema_if_missing makes them.",
   input: z.object({
-    type: z.string().describe("The node type label to register, e.g. 'Evidence'. Letters/digits/underscore, starts with a letter."),
-    parent: z.string().optional().describe("Parent type in the ontology (must exist), whose attributes it inherits. Leave out for a top-level type."),
+    type: z.string().describe("Type name, e.g. 'Evidence': letters, digits, underscore; starts with a letter."),
+    parent: z.string().optional().describe("Parent type (must exist); its attributes are inherited."),
     attributes: z
       .record(z.string(), z.string())
-      .describe("Attribute name → type string ('string', '?float', 'list', …). '?' prefix = optional. May be {} to only rely on inherited attributes."),
+      .describe("Attribute name → type: string, boolean, int, float, complex, datetime or list. A '?' prefix ('?float') is optional, else required. `name` always exists. May be {}."),
     key_spec: z
       .string()
       .optional()
-      .describe("Identity key: '-'-joined attribute names, e.g. 'name' or 'claim_text-speaker_name'. Every token must be a declared (or inherited) attribute. Default 'name'."),
-    node_key: z.string().optional().describe("The old name of key_spec, still accepted."),
-    index: z.array(z.string()).optional().describe("Searchable attributes (fulltext). Default: the key_spec attributes."),
-    title_key: z.string().optional().describe("Attribute a node's title comes from, or a template like '{first} {last}' (default: name)."),
+      .describe("Identity: '-'-joined declared attributes (default 'name'). Nodes with equal values in a namespace are one node."),
+    node_key: z.string().optional().describe("Old name of key_spec."),
+    index: z.array(z.string()).optional().describe("Fulltext-searchable attributes (default: the key_spec ones)."),
+    title_key: z.string().optional().describe("Attribute or template ('{first} {last}') for a node's title (default name)."),
     description_key: z.string().optional().describe("Attribute that describes a node (default: description)."),
-    domain: z.string().optional().describe("Domain the type belongs to (a `Domain_<domain>` label on its nodes). Default 'entity'."),
-    type_description: z.string().optional().describe("Human/LLM-facing description of what the type represents."),
-    aliases: z.array(z.string()).optional().describe("Other names the type answers to (e.g. 'Company' for Organization). Each must not already name another type."),
+    domain: z.string().optional().describe("Domain the type belongs to (default 'entity')."),
+    type_description: z.string().optional().describe("What the type represents."),
+    aliases: z.array(z.string()).optional().describe("Other names for the type; none may name another type."),
     role: z
       .enum(["entity", "concept", "claim", "source", "record"])
       .optional()
-      .describe("What its nodes are, inherited by subtypes: an entity or concept must have a title; a source (dictation, a transcript, a message) is keyword-searched only, with no embedding."),
-    identifiers: z.array(z.string()).optional().describe("Attributes whose value names one node in a namespace (e.g. ['email']): a second node with the same value is refused."),
-    embed: z.boolean().optional().describe("false: keyword search only, no embedding. Default false for a source, else true."),
+      .describe("What its nodes are (inherited): entity and concept need a title; a source (a transcript, a message) is keyword-searched only."),
+    identifiers: z.array(z.string()).optional().describe("Attributes whose value is unique in a namespace, e.g. ['email']."),
+    embed: z.boolean().optional().describe("false: keyword search only (the default for a source)."),
     untyped_search: z
       .boolean()
       .optional()
-      .describe("false: a search that names no type and no domain leaves its nodes out; a search that names the type or its domain finds them. For types with many nodes (an index of code) that would crowd every other search. Inherited by subtypes. Default true."),
+      .describe("false: only searches naming this type or its domain find it (for large types, like a code index). Inherited."),
     erase_on_delete: z
       .boolean()
       .optional()
-      .describe("true: deleting a node of the type removes it, its edges and its vector for good, instead of hiding it; nothing is left to restore. For nodes copied from somewhere else that can be made again (an index of code). Inherited by subtypes. Default false."),
+      .describe("true: delete erases nodes for good instead of hiding them (for data that can be made again). Inherited."),
     find_by: z
       .array(z.string())
       .optional()
-      .describe("The fields its nodes are looked up by with graph/find (e.g. ['status', 'owner']): each gets an index, so a lookup reads the nodes that match instead of every node of the type. One-value attributes of the type. Not inherited."),
+      .describe("Single-value attributes graph/find looks nodes up by; each gets an index. Not inherited."),
     key: z
       .string()
       .optional()
-      .describe("The type's key, like key_spec, or 'ref_id' for a type whose every write is a new node (two people may share a name). On an EXISTING type a different key re-keys its nodes, refused when two would share one."),
+      .describe("Like key_spec, or 'ref_id' to make every write a new node. Changing it re-keys nodes; refused if two would collide."),
   }),
   output: z.any(),
   /** The person's card where a job proposes a type: what it is called, what

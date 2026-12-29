@@ -14,7 +14,7 @@ import { requireApps } from "./_shared.js";
 export default defineStep({
   type: "app/recent",
   description:
-    "The apps you most likely mean: { items: [{ name, what (its title, whose it is — you opened it, you made it, on this server —, where it comes from when not made here — strut's own, from <address>; package <name>; package <name>, followed from <address>; repo <address>, opened here — and its description), at?, shipped? }], total }, the ones you opened in the last hour first, then yours, then the rest, each group by the day, then by name. " +
+    "The apps the person most likely means: the ones they opened in the last hour first, then theirs, then the rest, each with its title, whose it is, where it comes from and its description. " +
     "app/get for one, app/look to see it.",
   effect: "read",
   input: z.object({}),

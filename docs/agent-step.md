@@ -236,6 +236,15 @@ index. A change in this area updates this file, not AGENTS.md.
     via `agentTools: ["gitsee/boot", "gitsee/read-logs", …]`: each step's
     `input` schema becomes the tool schema and its `run` is the executor,
     invoked with the agent's `ctx` (so tool-steps reach `ctx.services`).
+    The tool's description is the step's `description`, and its fields'
+    `.describe()` text goes with it. Every tool goes out with every call, so
+    a step that is a tool keeps that text short: what it does, when to pick
+    it over a sibling, and the rules a model must not break. How it works
+    goes in comments and docs, and instructions on Concept pages. A job's
+    93 step tools were 64,000 tokens a call before their text was cut to
+    42,000 (2026-12-29); the rest is schema structure. A step's YAML example
+    goes in `example`: a lookup of the step returns it (`meta/get-step`, the
+    chat builder's `get_step`), and a tool leaves it out.
     Resolved through the runner-populated **`ctx.registry`** (see Key
     concepts) — keeps the AI-SDK loop in the step rather than promoting `agent`
     to a container step. Merged ON TOP of the built-ins (not subject to
