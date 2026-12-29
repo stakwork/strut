@@ -37,6 +37,7 @@ export default defineStep({
     limit: z.number().int().optional().describe("Nodes per page, 1–500 (default 50)."),
     cursor: z.string().optional().describe("The `cursor` the previous page returned."),
     count: z.boolean().optional().describe("Also count every match (`total`)."),
+    fields: z.array(z.string()).optional().describe("Only return these fields in `properties` (omitted: every field)."),
     namespace: z.string().optional().describe("The data partition to read (default: this server's)."),
     exclude_domains: z.string().optional().describe(excludeDomainsInput),
   }),

@@ -1115,7 +1115,7 @@ describe("strut/knowledge — seeded at boot beside strut/views", () => {
     assert.equal(app.manifest.title, "Knowledge");
     assert.deepEqual(app.manifest.grants.workflows, []);
     assert.deepEqual(app.manifest.grants.steps, [
-      "graph/create-node", "graph/delete-node", "graph/edit-node",
+      "graph/count", "graph/create-node", "graph/delete-node", "graph/edit-node",
       "graph/find", "graph/get-ontology", "graph/graph-edges", "graph/graph-get-batched", "graph/graph-neighbors", "graph/graph-search", "history/read",
       // The learning loop: the Concepts that carry claims; a Concept's checks and the tests of its page, which an
       // admin runs, adds to and uses; what the dream learned (an admin's), and its changes a person decides here.
@@ -1217,6 +1217,21 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
     const nodes = [...found.result.nodes, ...rest.result.nodes];
     assert.deepEqual(nodes.map((n: any) => conceptOf(n).name).sort(), ["Apps", "Codebase", "Loose", "strut"]);
     assert.equal(conceptOf(nodes.find((n: any) => n.ref_id === cb)).docs, "# Codebase\n\nEvery repository the team builds.");
+
+    // Field projection: omitting `docs` returns lightweight Concept rows for the tree.
+    const slim = await call("graph/find", { node_type: "Concept", orderBy: "name", limit: 10, fields: ["name", "description"] });
+    assert.equal(slim.error, undefined, slim.error);
+    assert.equal(slim.result.nodes.length, 4);
+    const slimCb = slim.result.nodes.find((n: any) => n.ref_id === cb);
+    assert.equal(slimCb.name, "Codebase");
+    assert.equal(slimCb.properties.docs, undefined, "projected query omits docs");
+    const badField = await call("graph/find", { node_type: "Concept", fields: ["no_such_field"] });
+    assert.match(String(badField.result ?? badField.error), /has no field "no_such_field"/);
+
+    // Single-call node counts (`graph/count`) replace per-type `graph/find` storms in readOntology.
+    const counts = await call("graph/count", {});
+    assert.equal(counts.error, undefined, counts.error);
+    assert.equal(counts.result.nodes.by_type.Concept, 4);
 
     const ids = nodes.map((n: any) => n.ref_id);
     const edges = await call("graph/graph-edges", { ref_ids: ids, among: ids });
@@ -1727,3 +1742,53 @@ describe("strut/knowledge: node type delete guards and confirmation helpers", ()
     assert.equal(current?.ref_id, "c1");
   });
 });
+
+describe("conceptSources.fromGitByRefs: uses repos.records() once per batch without view(rec)", () => {
+  it("reads open package repo URLs via records() once and never calls repos.get()", async () => {
+    const { createConceptSources } = await import("../concept-sources.js");
+    let recordsCalls = 0;
+    let getCalls = 0;
+    let isOpenCalls = 0;
+    const fakeGraph = {
+      namespace: "default",
+      dialect: {
+        node: (a: string, t: string) => `(${a}:${t})`,
+        live: (a: string) => `${a}.deleted_at IS NULL`,
+      },
+      async query() {
+        return [
+          { ref_id: "r1", name: "Canvas Planning", usid: "pkg/stadeum/canvas/Canvas Planning.md@abc123" },
+          { ref_id: "r2", name: "Canvas Upkeep", usid: "pkg/stadeum/canvas/Canvas Upkeep.md@def456" },
+          { ref_id: "r3", name: "Code Change", usid: "pkg/stadeum/code/Code Change.md@789abc" },
+        ];
+      },
+    } as any;
+    const sources = createConceptSources({
+      graph: fakeGraph,
+      dataDir: "/tmp/strut-test-concept-sources",
+      repos: () => ({
+        async records() {
+          recordsCalls++;
+          return [{ package: "stadeum/canvas", url: "https://github.com/stakwork/strut-canvas" }] as any;
+        },
+        async isOpen() {
+          isOpenCalls++;
+          throw new Error("isOpen should not be called when records() is available");
+        },
+        async get() {
+          getCalls++;
+          throw new Error("get() / view(rec) should not be called during batch classification");
+        },
+      }),
+      home: async (pkg) => (pkg === "stadeum/code" ? { repository: "github.com/stakwork/strut-code" } as any : undefined),
+    });
+    const found = await sources.fromGitByRefs(["r1", "r2", "r3"]);
+    assert.equal(recordsCalls, 1, "records() read once for the whole batch");
+    assert.equal(isOpenCalls, 0);
+    assert.equal(getCalls, 0);
+    assert.equal(found.get("r1")?.repository, "github.com/stakwork/strut-canvas");
+    assert.equal(found.get("r2")?.repository, "github.com/stakwork/strut-canvas");
+    assert.equal(found.get("r3")?.repository, "github.com/stakwork/strut-code");
+  });
+});
+

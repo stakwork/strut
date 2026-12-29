@@ -182,7 +182,7 @@ export interface ConceptSourcesDeps {
    *  in a git checkout and may be written. Empty: none. */
   dev?: readonly string[];
   /** The repos opened here (read lazily: they are made after the bag). */
-  repos?: () => Pick<Repos, "get" | "isOpen"> | undefined;
+  repos?: () => (Pick<Repos, "get" | "isOpen"> & Partial<Pick<Repos, "records">>) | undefined;
   /** An installed package's home (`GET /packages`' `home`). Absent: every
    *  package not opened here is from git, as before homes. */
   home?: (pkg: string) => Promise<PackageHome | undefined>;
@@ -290,7 +290,42 @@ export function createConceptSources(deps: ConceptSourcesDeps): ConceptSources {
     };
   };
 
-  const classify = async (name: string, stamp: unknown, homeOf = homes()): Promise<PageSource | null> => {
+  /** Open repo records by package name, read once per call without `view(rec)`'s git/edit scans. */
+  const openRepos = () => {
+    let all: Promise<Map<string, { url?: string }> | null> | undefined;
+    const fallback = new Map<string, Promise<{ open: boolean; url?: string }>>();
+    return async (pkg: string): Promise<{ open: boolean; url?: string }> => {
+      const repos = deps.repos?.();
+      if (!repos) return { open: false };
+      if (typeof repos.records === "function") {
+        if (!all) {
+          all = repos
+            .records()
+            .then((list) => new Map(list.map((r) => [r.package, r])))
+            .catch(() => null);
+        }
+        const map = await all;
+        if (map) {
+          const rec = map.get(pkg);
+          return rec ? { open: true, url: rec.url } : { open: false };
+        }
+      }
+      if (!fallback.has(pkg)) {
+        fallback.set(
+          pkg,
+          (async () => {
+            const open = await repos.isOpen(pkg).catch(() => false);
+            if (!open) return { open: false };
+            const repo = await repos.get(pkg).catch(() => undefined);
+            return { open: true, url: repo?.url };
+          })(),
+        );
+      }
+      return fallback.get(pkg)!;
+    };
+  };
+
+  const classify = async (name: string, stamp: unknown, homeOf = homes(), repoOf = openRepos()): Promise<PageSource | null> => {
     const at = parseStamp(stamp);
     if (!at) return null;
     const set = ownSet(at.prefix);
@@ -307,10 +342,9 @@ export function createConceptSources(deps: ConceptSourcesDeps): ConceptSources {
     }
     const pkg = /^pkg\/([^/]+\/[^/]+)\/$/.exec(at.prefix)?.[1];
     if (pkg) {
-      const open = await deps.repos?.()?.isOpen(pkg).catch(() => false);
+      const { open, url } = await repoOf(pkg);
       if (open) {
-        const repo = await deps.repos?.()?.get(pkg).catch(() => undefined);
-        const repository = repo?.url ? repoAddress(repo.url) : undefined;
+        const repository = url ? repoAddress(url) : undefined;
         return { name, set: at.prefix, file: at.file, checkout: pkg, ...(repository ? { repository } : {}) };
       }
       const home = await homeOf(pkg);
@@ -359,9 +393,10 @@ export function createConceptSources(deps: ConceptSourcesDeps): ConceptSources {
       if (!list.length) return out;
       const found = await findConcepts(graph, await schemaOf(), list);
       const homeOf = homes();
+      const repoOf = openRepos();
       for (const [name, node] of found) {
         if (node.deleted) continue;
-        const source = await classify(name, node.unique_source_id, homeOf);
+        const source = await classify(name, node.unique_source_id, homeOf, repoOf);
         if (source) out.set(name, source);
       }
       return out;
@@ -386,9 +421,10 @@ export function createConceptSources(deps: ConceptSourcesDeps): ConceptSources {
         { ns: graph.namespace, refs: list },
       );
       const homeOf = homes();
+      const repoOf = openRepos();
       for (const row of rows) {
         if (typeof row["ref_id"] !== "string" || typeof row["name"] !== "string") continue;
-        const source = await classify(row["name"], row["usid"], homeOf);
+        const source = await classify(row["name"], row["usid"], homeOf, repoOf);
         if (source) out.set(row["ref_id"], source);
       }
       return out;
