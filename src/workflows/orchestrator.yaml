@@ -198,11 +198,12 @@ steps:
           repos: "{{ $prepared.repos }}"
         artifacts: []
   # Deterministic Lingo spelling lookup on human turns: rewrite taught
-  # mishearings in place before Jamie reads the message, while keeping the
-  # verbatim `input.prompt` in `message` for chat history. Runs in parallel
-  # with the other pre-turn steps; skipped on `$prepared` workflow-started
-  # turns and job `$wake` turns. An error falls back to the original prompt so
-  # a chat turn never fails on vocabulary lookup.
+  # mishearings with an inline autocorrection footnote before Jamie reads the
+  # message (`footnote: true`), while keeping the verbatim `input.prompt` in
+  # `message` for chat history. Runs in parallel with the other pre-turn steps;
+  # skipped on `$prepared` workflow-started turns and job `$wake` turns. An
+  # error falls back to the original prompt so a chat turn never fails on
+  # vocabulary lookup.
   - id: human
     type: if
     depends: []
@@ -213,6 +214,7 @@ steps:
     depends: human
     when: true
     config:
+      footnote: true
       lines:
         - text: "{{ input.prompt }}"
     options:

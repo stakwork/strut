@@ -812,6 +812,19 @@ export function retraction(text: string, wrong: string, cue: string): Edit | nul
 
 // ── Applying edits ──────────────────────────────────────────────────────────
 
+/** Formats a Lingo replacement with an inline footnote showing what the user
+ *  originally typed, for model prompts (never plain transcripts). */
+export function formatLingoFootnote(written: string, heard: string): string {
+  return `${written} (autocorrection, user originally typed: ${heard})`;
+}
+
+/** Maps replacement edits so each renders with an inline autocorrection
+ *  footnote (`<written> (autocorrection, user originally typed: <heard>)`).
+ *  Removals (`to === ""`) are left unchanged. */
+export function footnoteEdits(edits: ReadonlyArray<Edit>): Edit[] {
+  return edits.map((e) => (e.to ? { ...e, to: formatLingoFootnote(e.to, e.from) } : e));
+}
+
 /** Applies edits at their offsets in `text` (right to left, so each offset
  *  holds), then tidies the spacing and punctuation a removal leaves. A
  *  removal that began a sentence (at the start, or after . ? !) leaves the

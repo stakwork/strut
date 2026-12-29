@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
-  applyEdits, assess, compileLingoMatcher, fillers, heardOnly, lexiconFrom, mishearings, questions, recall, retraction, rewrite, saidAlike, soundsAlike,
+  applyEdits, assess, compileLingoMatcher, fillers, footnoteEdits, formatLingoFootnote, heardOnly, lexiconFrom, mishearings, questions, recall, retraction, rewrite, saidAlike, soundsAlike,
   type Fixer, type JudgeQuestion, type Lexicon, type NameQuestion, type Retraction, type ScoreSentence,
 } from "./lingo.js";
 
@@ -510,5 +510,29 @@ describe("lingo: compileLingoMatcher", () => {
     const text = "Fix stadium first:\n```js\nconst x = 'stadium';";
     const edits = matcher.match(text, { oneWord: true, skipCodeAndUrls: true });
     assert.equal(applyEdits(text, edits, false), "Fix Stadeum first:\n```js\nconst x = 'stadium';");
+  });
+
+  it("formats replacements with inline autocorrection footnotes via formatLingoFootnote and footnoteEdits", () => {
+    assert.equal(
+      formatLingoFootnote("Stadeum", "stadium"),
+      "Stadeum (autocorrection, user originally typed: stadium)",
+    );
+
+    const single = "make sure we save that data in stadium";
+    const singleEdits = matcher.match(single, { oneWord: true, skipCodeAndUrls: true });
+    assert.equal(
+      applyEdits(single, footnoteEdits(singleEdits), false),
+      "make sure we save that data in Stadeum (autocorrection, user originally typed: stadium)",
+    );
+
+    const multi = "Ask Stack Work about stadium and stret, not `stadium`.";
+    const multiEdits = matcher.match(multi, { oneWord: true, skipCodeAndUrls: true });
+    assert.equal(
+      applyEdits(multi, footnoteEdits(multiEdits), false),
+      "Ask Stakwork (autocorrection, user originally typed: Stack Work) about Stadeum (autocorrection, user originally typed: stadium) and Strut (autocorrection, user originally typed: stret), not `stadium`.",
+    );
+
+    // Removals (empty `to`) are left untouched.
+    assert.deepEqual(footnoteEdits([{ from: "um", to: "", at: 0 }]), [{ from: "um", to: "", at: 0 }]);
   });
 });

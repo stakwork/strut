@@ -156,6 +156,43 @@ for (const tb of testBackends()) {
       ]);
     });
 
+    it("appends inline autocorrection footnotes when footnote: true while keeping plain replacement by default", async () => {
+      await vocabulary();
+      const line = "make sure we save that data in stadium";
+
+      // Default (omitted) and explicit footnote: false keep plain replacement.
+      const plainDefault = await correctLines([{ text: line }]);
+      assert.equal(plainDefault.lines[0].text, "make sure we save that data in Stadeum");
+      const plainFalse = await run(correct, { lines: [{ text: line }], footnote: false }, ctx);
+      assert.equal(plainFalse.lines[0].text, "make sure we save that data in Stadeum");
+
+      // footnote: true appends the inline footnote while keeping `changes` and `heard` unchanged.
+      const footnoted = await run(
+        correct,
+        {
+          footnote: true,
+          lines: [
+            { text: line },
+            { text: "Ask Stack Work about stadium, not `stadium` or https://stadium.example.com." },
+            { text: "No replacements here." },
+          ],
+        },
+        ctx,
+      );
+      assert.deepEqual(texts(footnoted), [
+        "make sure we save that data in Stadeum (autocorrection, user originally typed: stadium)",
+        "Ask Stakwork (autocorrection, user originally typed: Stack Work) about Stadeum (autocorrection, user originally typed: stadium), not `stadium` or https://stadium.example.com.",
+        "No replacements here.",
+      ]);
+      assert.equal(footnoted.lines[0].heard, line);
+      assert.equal(footnoted.lines[2].heard, undefined);
+      assert.deepEqual(footnoted.changes, [
+        { line: 0, heard: "stadium", written: "Stadeum", at: "make sure we save that data in ".length },
+        { line: 1, heard: "Stack Work", written: "Stakwork", at: 4 },
+        { line: 1, heard: "stadium", written: "Stadeum", at: "Ask Stack Work about ".length },
+      ]);
+    });
+
     it("caches the compiled matcher in memory and skips graph queries on cache hits", async () => {
       await vocabulary();
       invalidateLingoCache(b);

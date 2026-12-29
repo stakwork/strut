@@ -833,14 +833,16 @@ for (const tb of testBackends()) {
       return { res, turn: captured[0]!, lingoEvent };
     };
 
-    it("rewrites single-word and multi-word Lingo pairs in place with zero model calls while preserving verbatim input in message", async () => {
+    it("rewrites single-word and multi-word Lingo pairs with autocorrection footnotes and zero model calls while preserving verbatim input in message", async () => {
       const original = "Ask stack work about stadium and stret deployments.";
       const { turn, lingoEvent } = await runOrchestratorTurn(original);
-      assert.equal(turn.prompt, "Mon 28 Dec 10:00. Ask Stakwork about Stadeum and Strut deployments.");
+      const expected =
+        "Ask Stakwork (autocorrection, user originally typed: stack work) about Stadeum (autocorrection, user originally typed: stadium) and Strut (autocorrection, user originally typed: stret) deployments.";
+      assert.equal(turn.prompt, `Mon 28 Dec 10:00. ${expected}`);
       assert.equal(turn.message, original);
       assert.ok(lingoEvent && lingoEvent.type === "step.end");
       const out = lingoEvent.output as { lines: Array<{ text: string }>; changes: Array<{ heard: string; written: string }>; words: string[] };
-      assert.equal(out.lines[0]?.text, "Ask Stakwork about Stadeum and Strut deployments.");
+      assert.equal(out.lines[0]?.text, expected);
       assert.deepEqual(out.changes.map((c) => [c.heard, c.written]), [
         ["stack work", "Stakwork"],
         ["stadium", "Stadeum"],
@@ -854,7 +856,7 @@ for (const tb of testBackends()) {
       const { turn } = await runOrchestratorTurn(original);
       assert.equal(
         turn.prompt,
-        "Mon 28 Dec 10:00. Fix Stadeum in `stadium/config` and https://stadium.example.com/stret/app plus:\n```\nconst x = 'stack work stadium';\n```",
+        "Mon 28 Dec 10:00. Fix Stadeum (autocorrection, user originally typed: stadium) in `stadium/config` and https://stadium.example.com/stret/app plus:\n```\nconst x = 'stack work stadium';\n```",
       );
       assert.equal(turn.message, original);
     });
