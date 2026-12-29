@@ -224,7 +224,7 @@ describe("the orchestrator workflow strut ships", () => {
     // under it.
     assert.ok(
       system.includes("A Concept whose text comes from git (shipped by this server or a package) is reset on every startup, so `knowledge/edit-page` skips changes to it and names its source repository.") &&
-        system.includes("When the user can change that repository (it is one of their repositories here), make the change as a code change in that repository via a job."),
+        system.includes("When the user can change that repository (`git/repositories` lists it), make the change as a code change in that repository via a job."),
       system,
     );
     // Every reply matches the person's tone: technical only with a technical person, and brief.
