@@ -19,6 +19,7 @@
 import type { MediaKind, PromptCachePolicy, Provider, ProviderRecord, TokenPricing } from "./aieo/index.js";
 export type { PromptCachePolicy };
 import type { SecretsCapability } from "./capabilities.js";
+import type { ProvidersDoor } from "./gateway-providers.js";
 import { workflowOf, type StepContext } from "./core.js";
 import { bootEnv } from "./env.js";
 import { applyModelWrappers } from "./extensions.js";
@@ -165,6 +166,11 @@ export interface LlmGrants {
   /** The same, billed to `principal` — and, with `budgetJob`, held to that
    *  job's budget: the runner's call. */
   forPrincipal?(principal: string, budgetJob?: string): LlmGrants;
+  /** Adds a model provider to the host's gateway, with the key's value the
+   *  step read, as the apply of an `llm/add-provider` proposal an admin
+   *  accepted (src/gateway-providers.ts). Absent where the host has no such
+   *  door (`STRUT_MOTHERSHIP_PROVIDERS_URL`). */
+  addProvider?: ProvidersDoor["addProvider"];
 }
 
 export interface ResolveModelOptions {

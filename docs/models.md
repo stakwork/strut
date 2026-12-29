@@ -211,6 +211,45 @@ variables. The runner binds `llm` to the run's principal as it binds
 grant's spend is outside the run's own cap. Tests: `src/mothership.test.ts`
 ("grants for a machine outside strut"), against a fake host endpoint.
 
+**Adding a provider to the host's gateway** (plans/add-model-provider.md).
+On a box every model call goes through the gateway, so a provider strut
+knows, with its key in strut's secrets, is still refused ("tinker is not
+enabled on this server") until the gateway has it. The door is
+`ctx.services.llm.addProvider(input, value, { proposal, actor })`
+(`src/gateway-providers.ts`), on the bag beside `grant` and `revoke`
+whenever `STRUT_MOTHERSHIP_PROVIDERS_URL` is set (`createMothership({
+providersUrl })`; with it and no grants URL, `grant` answers null and
+`revoke` does nothing).
+- **`input`** is `addProviderInput`, what `llm/add-provider` will ask:
+  `{ name, address, key, allow, prices? }`. `name` is the provider's,
+  which starts its models' names here; `address` its `https://`
+  OpenAI-compatible address; `key` the NAME of the secret its key is
+  stored as, which must be `providerKeyName(name)` (`tinker` →
+  `TINKER_API_KEY`, `together-ai` → `TOGETHER_AI_API_KEY`), so no proposal
+  sends a key stored for anything else; `allow` the provider's own ids of
+  the models people may pick (the ones strut knows for it are allowed
+  anyway); `prices` by id in `allow`, USD per million tokens.
+- **The record is the proof.** It sends only when `proposal` names an
+  ACCEPTED `llm/add-provider` proposal on disk (`<dataDir>/proposals`), one
+  only an admin could accept (`approver: "admin"`), whose input, with the
+  admin's edits merged, parses to exactly `input`. Otherwise
+  `add_provider_needs_admin:`, and nothing is sent. `value` is the key the
+  step read as the run's person; an empty one is refused.
+- **The call:** `POST <STRUT_MOTHERSHIP_PROVIDERS_URL>` with
+  `Authorization: Bearer <STRUT_MOTHERSHIP_PROVIDERS_TOKEN>` (never
+  strut's admin key or the grants key: unset, it refuses), `x-strut-actor`
+  the admin who accepted (`decision.by`), body `{ name, address, key:
+  <value>, allow, prices }`. Stadeum's route checks that person is an
+  admin there too, refuses a private address and a provider that is there
+  already (409), adds it and allows its models (stadeum `docs/models.md`,
+  "A provider strut adds"). It answers `{ provider, working, reason?,
+  allowed }`; a refusal is `add_provider_refused: <url> answered <status>:
+  <its error>`.
+- **The value** is in the request body alone: in no answer or error, and
+  replaced by `[the key]` should the host or the network repeat it.
+- Tests: `src/gateway-providers.test.ts`, against a fake host route and
+  proposal records on disk.
+
 ## Key concepts
 
 - **Model picker** (`src/llm.ts` + `GET /llm/models`). The chat runs on
@@ -476,7 +515,11 @@ what a MEDIA step shares (`image` now, `video` next): `saveMedia` — the file w
 
 ### `src/mothership.ts`
 
-OPT-IN Mothership cost control (plans/mothership-cost-control.md §3): createMothership({ dataDir, grantsUrl? }) → { llmAuth, grants?, mount }. `grants` is `ctx.services.llm` (model calls for a machine outside strut, a key the host makes per grant: "Grants" above). The host pushes one standing delegation per person (PUT /llm/delegations/:actor); strut extends it with a link per run and per step so the gateway bills user × workflow × step and caps the run. `openDelegation` picks the format: Baklava (`bklv1_…`, `@stakwork/baklava`) and v2 (gatekey 1.x, signed blocks with a proof key) here, v1 in src/mothership-v1.ts; each hands back a `Link` (`extend`, `encode`). Delegations live in a second encrypted file (mothership.json), never on the services bag. A public run's own cap (`LlmAuthContext.maxCostUsd`, from `ctx.maxCostUsd` through `stepAuth`) makes the run link carry the smaller of it and the workflow's (src/run-cap.ts). Core never imports it
+OPT-IN Mothership cost control (plans/mothership-cost-control.md §3): createMothership({ dataDir, grantsUrl?, providersUrl? }) → { llmAuth, grants?, mount }. `grants` is `ctx.services.llm` (model calls for a machine outside strut, a key the host makes per grant: "Grants" above; with `providersUrl`, `addProvider` too: "Adding a provider to the host's gateway" above). The host pushes one standing delegation per person (PUT /llm/delegations/:actor); strut extends it with a link per run and per step so the gateway bills user × workflow × step and caps the run. `openDelegation` picks the format: Baklava (`bklv1_…`, `@stakwork/baklava`) and v2 (gatekey 1.x, signed blocks with a proof key) here, v1 in src/mothership-v1.ts; each hands back a `Link` (`extend`, `encode`). Delegations live in a second encrypted file (mothership.json), never on the services bag. A public run's own cap (`LlmAuthContext.maxCostUsd`, from `ctx.maxCostUsd` through `stepAuth`) makes the run link carry the smaller of it and the workflow's (src/run-cap.ts). Core never imports it
+
+### `src/gateway-providers.ts`
+
+The providers door, `ctx.services.llm.addProvider` ("Adding a provider to the host's gateway" above): `addProviderInput` (what `llm/add-provider` asks), `providerKeyName` (the secret a provider's key must be stored as), and `createProvidersDoor({ url, dataDir })`, which sends a stored key to the host's gateway only for an admin's accepted proposal on disk. Light: zod, the env and the proposal records, so the step can import its schema.
 
 ### `src/mothership-v1.ts`
 

@@ -65,7 +65,7 @@ describe("the env boundary (src/env.ts)", () => {
   it("a step reads none of the server's credentials: every STRUT_ name but strut's step settings, the graph's password and the browser's path answer nothing", async () => {
     const hidden = [
       "STRUT_API_KEY", "strut_api_key", "STRUT_PEER_KEY", "STRUT_HOST_KEYS", "STRUT_PEERS", "STRUT_VOICE_TOKEN",
-      "STRUT_MOTHERSHIP_GRANTS_TOKEN", "STRUT_SECRET_KEY", "STRUT_ARCHIVE_S3_SECRET_ACCESS_KEY", "STRUT_RUN_RETENTION",
+      "STRUT_MOTHERSHIP_GRANTS_TOKEN", "STRUT_MOTHERSHIP_PROVIDERS_TOKEN", "STRUT_SECRET_KEY", "STRUT_ARCHIVE_S3_SECRET_ACCESS_KEY", "STRUT_RUN_RETENTION",
       "STRUT_NOT_YET_INVENTED", "NEO4J_PASSWORD", "BROWSER_WS_PATH", "L402_ROOT", "CONNECT_TOKEN", "LIGHTNING_DAEMON_TOKEN",
     ];
     const readable = [...STEP_READABLE_STRUT, "NEO4J_URI", "NEO4J_USER", "GITHUB_TOKEN", "ANTHROPIC_API_KEY", "PODS_TOKEN"];

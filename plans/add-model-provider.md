@@ -1,9 +1,13 @@
 # Add a model provider: Jamie sets one up from a pasted key
 
-Status (2026-12-29): a plan. Work item 1 is stakwork/stadeum#247 (open);
-nothing else is built. Code read at strut `main`
-`8b4d2cfd` and stadeum `main` `3e756d6`, plus what happened on the dev box
-that day (below). Proposed throughout; each open question has a default.
+Status (2026-12-29): work items 1 to 3 are built. Items 1 (the form's
+fix) and 2 (the route) are stakwork/stadeum#247, open; item 3 (the door)
+is `src/gateway-providers.ts`, stakwork/strut#1530. Items 4 to 6
+(the step, the Secrets sentence, the live check) are not. Code read at
+strut `main` `8b4d2cfd` and stadeum `main` `3e756d6`, plus what happened on
+the dev box that day (below). §2 and §3 say what was built where it
+differs from what was proposed; open questions 1, 3 and 4 were built at
+their defaults.
 
 Companions: `docs/models.md` (the Mothership, grants), `docs/security.md`
 ("A person fills a blank from Jamie"), `src/steps/lib/app/make-public.ts`
@@ -133,16 +137,32 @@ Nobody types the key twice, and Jamie never sees it.
 
 ### 2. The door: strut asks Stadeum
 
-- `ctx.services.llm.addProvider(...)`, beside `grant` and `revoke`, sent the
-  same way the grants client sends: `STRUT_MOTHERSHIP_PROVIDERS_URL`
-  (stadeum sets `http://stadeum-ui:3000/api/mothership/providers`), Bearer
-  `STRUT_MOTHERSHIP_PROVIDERS_TOKEN`, `x-strut-actor` the person.
-- The door checks the accepted proposal on disk for exactly this input
-  before it sends anything, as `publicView.addApp` does. A step that reaches
-  the door without an admin's yes sends nothing.
-- Absent when the URL is unset; that is the no-door case in §1.
+Built: `src/gateway-providers.ts`, docs/models.md "Adding a provider to the
+host's gateway".
+
+- `ctx.services.llm.addProvider(input, value, { proposal, actor })`, beside
+  `grant` and `revoke`: `STRUT_MOTHERSHIP_PROVIDERS_URL` (stadeum sets
+  `http://stadeum-ui:3000/api/mothership/providers`), Bearer
+  `STRUT_MOTHERSHIP_PROVIDERS_TOKEN` with no fallback (unset, it refuses;
+  never strut's admin key), `x-strut-actor` the admin who accepted
+  (`decision.by`), not the person who asked.
+- `input` is `addProviderInput`, the schema the step will use, which holds
+  the name rule (§4.2, `providerKeyName`). `value` is the key the step read.
+- The door checks the accepted proposal on disk for exactly this input,
+  the admin's edits merged, before it sends anything, as `publicView.addApp`
+  does. A step that reaches the door without an admin's yes sends nothing
+  (`add_provider_needs_admin:`).
+- Absent when the URL is unset; that is the no-door case in §1. With the
+  URL and no grants URL, `ctx.services.llm` is there with a `grant` that
+  answers null.
 
 ### 3. The route: Stadeum
+
+Built in stakwork/stadeum#247 (stadeum `docs/models.md`, "A provider strut
+adds"). Beyond what follows, it also refuses an IP address, a name or
+password in the address and `*.internal`/`*.local`/`*.localhost` names,
+answers 403 for an actor it doesn't know, and answers
+`{ provider, working, reason?, allowed }`.
 
 `POST /api/mothership/providers { name, address, key, allow?, prices? }`,
 on the box's network only (Caddy's `/api/mothership/*` 404 already covers
@@ -246,12 +266,14 @@ and the route, not on the page.
 ## Work items, in order
 
 1. **stadeum:** "Add a provider" also allows the provider's catalog models,
-   as "Save key" does, with a test. A small PR of its own: it fixes step 3
-   of 2026-12-29 by itself. stakwork/stadeum#247, open.
+   as "Save key" does, with a test. It fixes step 3 of 2026-12-29 by
+   itself. Built: stakwork/stadeum#247, open.
 2. **stadeum:** the route, its key in `stack/stadeum.yml`, `docs/models.md`
-   and `docs/stack-spec.md` ("The box's keys"), with tests.
+   and `docs/stack-spec.md` ("The box's keys"), with tests. Built: in the
+   same PR, stakwork/stadeum#247.
 3. **strut:** the door on `ctx.services.llm`, the two variables
-   (`docs/environment.md`), `docs/models.md`, with tests.
+   (`docs/environment.md`), `docs/models.md`, with tests. Built:
+   `src/gateway-providers.ts`, stakwork/strut#1530.
 4. **strut:** `llm/add-provider`, on both approval lists (`job.yaml`,
    `orchestrator.yaml`), `docs/models.md`, with tests.
 5. **strut:** the sentence on the `Secrets` page.

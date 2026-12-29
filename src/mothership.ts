@@ -68,6 +68,7 @@ import { carriesApiKey, principalRequired, requireApiKey } from "./auth.js";
 import { FileSecretStore, type SecretStore } from "./secret-store.js";
 import type { WorkspaceStore } from "./workspace.js";
 import type { LlmAuth, LlmAuthContext, LlmAuthResult, LlmGrant, LlmGrants } from "./llm.js";
+import { createProvidersDoor } from "./gateway-providers.js";
 import { gatewayLacksProvider } from "./llm.js";
 import { bootEnv } from "./env.js";
 import { DEFAULT_RUN_CAP_USD, resolveRunCap, workflowRunCap } from "./run-cap.js";
@@ -437,16 +438,21 @@ export interface MothershipOptions {
   /** Injectable clock (tests). */
   now?: () => Date;
   /** Where strut asks the host for a grant's key (`STRUT_MOTHERSHIP_GRANTS_URL`;
-   *  stadeum-ui's `/api/mothership/keys`). Unset: no `grants`. */
+   *  stadeum-ui's `/api/mothership/keys`). Unset: a `grant` answers null. */
   grantsUrl?: string;
-  /** The fetch for `grantsUrl` (tests). */
+  /** Where strut adds a provider to the host's gateway
+   *  (`STRUT_MOTHERSHIP_PROVIDERS_URL`; stadeum-ui's
+   *  `/api/mothership/providers`; src/gateway-providers.ts). Unset: no
+   *  `addProvider`. With neither URL: no `grants`. */
+  providersUrl?: string;
+  /** The fetch for `grantsUrl` and `providersUrl` (tests). */
   fetch?: typeof globalThis.fetch;
 }
 
 export interface Mothership {
   /** Hand to `createStrut({ llmAuth })`. */
   llmAuth: LlmAuth;
-  /** `ctx.services.llm`, with `grantsUrl`: hand to `createStrut({ services })`. */
+  /** `ctx.services.llm`, with `grantsUrl` or `providersUrl`: hand to `createStrut({ services })`. */
   grants?: LlmGrants;
   delegations: DelegationStore;
   /** Adds the delegation routes to the app and gives the hook the workspace
@@ -619,6 +625,7 @@ export function createMothership(opts: MothershipOptions): Mothership {
 
   const grantsUrl = opts.grantsUrl?.replace(/\/+$/, "");
   const doFetch = opts.fetch ?? globalThis.fetch;
+  const providers = opts.providersUrl ? createProvidersDoor({ url: opts.providersUrl, dataDir: opts.dataDir, fetch: doFetch }) : undefined;
   /** One call to the host's grants endpoint, with the key the host gave
    *  strut for it (`STRUT_MOTHERSHIP_GRANTS_TOKEN`), else the deployment key. */
   const askHost = async (method: "POST" | "DELETE", url: string, body?: unknown, actor?: string) => {
@@ -643,6 +650,8 @@ export function createMothership(opts: MothershipOptions): Mothership {
     if (typeof hours !== "number" || !Number.isFinite(hours) || hours <= 0 || hours > MAX_GRANT_HOURS) {
       throw new Error(`llm.grant: hours must be a positive number, at most ${MAX_GRANT_HOURS}`);
     }
+    // A host that adds providers but grants no keys: nothing to grant through.
+    if (!grantsUrl) return null;
     // What the gateway bills it as, and the host's name for the key.
     const name = stepAgentName(asked).slice(0, 64);
     const now = clock();
@@ -678,6 +687,7 @@ export function createMothership(opts: MothershipOptions): Mothership {
   /** The host deletes the key. No actor: a job's sweep releases with none. */
   async function revoke(id: string): Promise<void> {
     if (typeof id !== "string" || !id) throw new Error("llm.revoke: id (a string) is required");
+    if (!grantsUrl) return;
     const res = await askHost("DELETE", `${grantsUrl}/${encodeURIComponent(id)}`);
     if (!res.ok && res.status !== 404) throw new Error(`could not revoke grant ${id}: ${grantsUrl} answered ${res.status} ${res.text.slice(0, 300)}`);
   }
@@ -686,6 +696,7 @@ export function createMothership(opts: MothershipOptions): Mothership {
     grant: (req) => grant(principal, req, job),
     revoke,
     forPrincipal: grantsFor,
+    ...(providers ? { addProvider: providers.addProvider } : {}),
   });
 
   function mount(strut: { app: Hono; workspace: WorkspaceStore }): void {
@@ -734,7 +745,7 @@ export function createMothership(opts: MothershipOptions): Mothership {
     });
   }
 
-  return { llmAuth, ...(grantsUrl ? { grants: grantsFor(undefined) } : {}), delegations, mount };
+  return { llmAuth, ...(grantsUrl || providers ? { grants: grantsFor(undefined) } : {}), delegations, mount };
 }
 
 /**

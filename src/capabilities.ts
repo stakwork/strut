@@ -806,8 +806,10 @@ export interface StrutCapabilities {
   /** Model calls for a machine outside strut (src/llm.ts `LlmGrants`;
    *  stakwork/pods PLAN.md §3.2): `grant({ name, hours })` → `{ id, env }`,
    *  billed to the run's principal through the gateway, and `revoke(id)`.
-   *  Present only where the Mothership can grant (`STRUT_MOTHERSHIP_GRANTS_URL`);
-   *  absent, or a `grant` that answers null, means no grant. */
+   *  Present only where the Mothership can grant (`STRUT_MOTHERSHIP_GRANTS_URL`)
+   *  or add a provider (`addProvider`, `STRUT_MOTHERSHIP_PROVIDERS_URL`,
+   *  src/gateway-providers.ts); absent, or a `grant` that answers null,
+   *  means no grant. */
   llm?: LlmGrants;
   /** The server's wallet, its RECEIVE side (plans/paid-runs.md §9,
    *  src/payments/lightning.ts): make an invoice, look one up, list what

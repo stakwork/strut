@@ -1235,7 +1235,8 @@ instead of baked into env at deploy time.
   namespace and embeddings, the privacy vault's key), so STRUT_API_KEY
   (the admin key, which also signs sessions, invites and file links),
   STRUT_SECRET_KEY, STRUT_PEER_KEY, STRUT_HOST_KEYS, STRUT_PEERS,
-  STRUT_VOICE_TOKEN, STRUT_MOTHERSHIP_GRANTS_TOKEN and any server
+  STRUT_VOICE_TOKEN, STRUT_MOTHERSHIP_GRANTS_TOKEN,
+  STRUT_MOTHERSHIP_PROVIDERS_TOKEN and any server
   credential added later are hidden unless listed. A test in env.test.ts
   keeps the list equal to the `STRUT_` names strut's code reads through a
   step's secrets. `NEO4J_PASSWORD` (the whole graph, past every reader
