@@ -75,8 +75,8 @@ export const CASES_MAX = 20;
 export const BUDGETED_MAX = 100;
 /** Default byte cap on retained deliverable files copied from a closed trial sample job (`STRUT_TRIAL_ARTIFACTS_MAX_BYTES`). */
 export const DEFAULT_TRIAL_ARTIFACTS_MAX_BYTES = 50 * 1024 * 1024;
-/** Trial runs in flight at once, across every batch. */
-const CONCURRENCY = 4;
+/** Default trial samples in flight at once, across every batch (`STRUT_TRIAL_CONCURRENCY`). */
+export const DEFAULT_TRIAL_CONCURRENCY = 4;
 /** Who a claim strut's own page files carry is by. */
 export const SEED_SPEAKER = "strut";
 /** A test's branch: `test-<id>`. */
@@ -567,6 +567,16 @@ function pool(n: number) {
   };
 }
 
+/** Trial samples in flight at once on this server, across every batch
+ *  (`STRUT_TRIAL_CONCURRENCY`: a whole number from 1, default 4). Each
+ *  fresh sample is a throwaway strut of its own, so this is what a box's
+ *  memory and CPU bound (docs/environment.md). */
+export function trialConcurrency(env: Record<string, string | undefined> = bootEnv()): number {
+  const raw = env["STRUT_TRIAL_CONCURRENCY"];
+  const n = raw === undefined || raw === "" ? NaN : Number(raw);
+  return Number.isInteger(n) && n >= 1 ? n : DEFAULT_TRIAL_CONCURRENCY;
+}
+
 /** Byte cap for trial artifact retention (`STRUT_TRIAL_ARTIFACTS_MAX_BYTES`, default 50 MB). */
 export function trialArtifactsMaxBytes(env: Record<string, string | undefined> = bootEnv()): number {
   const raw = env["STRUT_TRIAL_ARTIFACTS_MAX_BYTES"];
@@ -734,7 +744,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   const testsDir = join(deps.dataDir, "trials", "tests");
   const artifactsCap: Pick<ArtifactsCapability, "dir" | "list"> = deps.artifacts ?? fileArtifactsCapability(join(deps.dataDir, "artifacts"));
   const env = () => deps.env ?? bootEnv();
-  const limit = pool(CONCURRENCY);
+  const concurrency = trialConcurrency(env());
+  const limit = pool(concurrency);
   const batches = new Map<string, Batch>();
   const newId = () => `t${randomBytes(5).toString("hex")}`;
   const branchOf = (test: string) => `${TEST_BRANCH}${test}`;
@@ -1133,11 +1144,11 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     const b = await deps.budget?.(job).catch(() => undefined);
     if (!b) return undefined;
     if (b.leftUsd <= 0) return budgetSpentMessage(job, b);
-    // Runs already under way finish whatever is left (up to CONCURRENCY of
+    // Runs already under way finish whatever is left (up to `concurrency` of
     // them), so what is kept covers them too, at what a sample has cost so far.
     const spend = batch ? batchSpend.get(batch) : undefined;
     const each = spend?.finished ? Math.max(0, b.spentUsd - spend.start) / spend.finished : 0;
-    if (b.leftUsd < Math.max(b.usd * REPORT_SHARE, CONCURRENCY * each)) {
+    if (b.leftUsd < Math.max(b.usd * REPORT_SHARE, concurrency * each)) {
       return `job_budget_kept: job "${job}" has $${b.leftUsd.toFixed(2)} of its $${b.usd} budget left, kept for the job to say what its runs showed (the runs under way finish in it) — a person raises the budget to run more`;
     }
     return undefined;

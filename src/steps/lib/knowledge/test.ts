@@ -24,7 +24,7 @@ const conceptChangeSchema = z.object({
  */
 
 /** How long strut follows a test before it sends the job a turn saying it
- *  never settled: its runs go four at a time, and each may be a whole job's turn. */
+ *  never settled: its runs go a few at a time (`STRUT_TRIAL_CONCURRENCY`, 4 by default), and each may be a whole job's turn. */
 const FOLLOW_MINUTES = 720;
 export default defineStep({
   type: "knowledge/test",

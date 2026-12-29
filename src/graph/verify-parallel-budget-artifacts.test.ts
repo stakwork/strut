@@ -28,7 +28,7 @@ import { MemoryRunStore } from "../store.js";
 import { fileArtifactsCapability, shellCapability } from "../capabilities.js";
 import { buildClaimsAuthoring, type ClaimActor, type ClaimsAuthoring } from "../claims-authoring.js";
 import { DEFAULT_VERIFY_CONCURRENCY, verifyConcurrency, type Verifier } from "../verify.js";
-import { BUDGETED_MAX, CASES_MAX, DEFAULT_TRIAL_ARTIFACTS_MAX_BYTES, retainTrialArtifacts, trialArtifactsMaxBytes, type TrialsCapability } from "../trials.js";
+import { BUDGETED_MAX, CASES_MAX, DEFAULT_TRIAL_ARTIFACTS_MAX_BYTES, DEFAULT_TRIAL_CONCURRENCY, retainTrialArtifacts, trialArtifactsMaxBytes, trialConcurrency, type TrialsCapability } from "../trials.js";
 import { jobRoot, readJobRecord, type JobsCapability } from "../jobs.js";
 import { PAGE_CALL } from "./scope.js";
 import type { WorkCapability } from "../work.js";
@@ -82,6 +82,15 @@ describe("Item 3 pure helpers: verifyConcurrency, trialArtifactsMaxBytes, retain
     assert.equal(trialArtifactsMaxBytes({ STRUT_TRIAL_ARTIFACTS_MAX_BYTES: "0" }), 0);
     assert.equal(trialArtifactsMaxBytes({ STRUT_TRIAL_ARTIFACTS_MAX_BYTES: "4096" }), 4096);
     assert.equal(trialArtifactsMaxBytes({ STRUT_TRIAL_ARTIFACTS_MAX_BYTES: "-5" }), DEFAULT_TRIAL_ARTIFACTS_MAX_BYTES);
+  });
+
+  it("parses STRUT_TRIAL_CONCURRENCY (a whole number from 1, default 4)", () => {
+    assert.equal(DEFAULT_TRIAL_CONCURRENCY, 4);
+    assert.equal(trialConcurrency({}), 4);
+    for (const bad of ["", "0", "-3", "2.5", "eight", " "]) assert.equal(trialConcurrency({ STRUT_TRIAL_CONCURRENCY: bad }), 4, JSON.stringify(bad));
+    assert.equal(trialConcurrency({ STRUT_TRIAL_CONCURRENCY: "1" }), 1);
+    assert.equal(trialConcurrency({ STRUT_TRIAL_CONCURRENCY: "12" }), 12);
+    assert.equal(trialConcurrency({ STRUT_TRIAL_CONCURRENCY: "64" }), 64);
   });
 
   it("retainTrialArtifacts keeps an app the sample made as its folder, apps/<name>", async () => {
@@ -181,7 +190,7 @@ for (const tb of testBackends()) describe(`Item 3 parallel checks, budgetJob & r
     const { seedStrutDomain } = await import("./schema-seed.js");
     await seedStrutDomain(backend);
     backend.schemas.invalidate();
-    for (const k of ["STRUT_VERIFY_CONCURRENCY", "STRUT_VERIFY_BUDGET_USD", "STRUT_VERIFY_BUDGET_USD_PER_DAY", "STRUT_TRIAL_ARTIFACTS_MAX_BYTES"]) {
+    for (const k of ["STRUT_VERIFY_CONCURRENCY", "STRUT_VERIFY_BUDGET_USD", "STRUT_VERIFY_BUDGET_USD_PER_DAY", "STRUT_TRIAL_ARTIFACTS_MAX_BYTES", "STRUT_TRIAL_CONCURRENCY"]) {
       savedEnv[k] = process.env[k];
     }
   });
@@ -203,6 +212,7 @@ for (const tb of testBackends()) describe(`Item 3 parallel checks, budgetJob & r
     delete process.env["STRUT_VERIFY_BUDGET_USD"];
     delete process.env["STRUT_VERIFY_BUDGET_USD_PER_DAY"];
     delete process.env["STRUT_TRIAL_ARTIFACTS_MAX_BYTES"];
+    delete process.env["STRUT_TRIAL_CONCURRENCY"];
   });
 
   async function boot(extraSteps: AnyStepDef[] = []): Promise<Strut> {
@@ -574,6 +584,67 @@ for (const tb of testBackends()) describe(`Item 3 parallel checks, budgetJob & r
     const unbudgeted = ok(await trials.trial({ claim: c.id, n: 1 }));
     assert.equal(unbudgeted.batch.total, CASES_MAX, "the claim's first CASES_MAX cases");
     await waitTrials("EvalRoot");
+  });
+
+  it("(b2) runs a trial's samples STRUT_TRIAL_CONCURRENCY at once across the server", async () => {
+    // Each run waits until `want` runs are in its step (or a while passes), so
+    // the peak reaches the pool's size whenever the pool lets it, and never
+    // passes it unless the pool is wrong.
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let want = 0;
+    const slow = defineStep({
+      type: "item3/slow",
+      input: z.any(),
+      output: z.any(),
+      async run() {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        for (let i = 0; i < 100 && inFlight < want; i++) await sleep(20);
+        await sleep(20);
+        inFlight--;
+        return { text: "done" };
+      },
+    });
+    const fastCheck = defineStep({
+      type: "item3/fast-check",
+      input: z.any(),
+      output: z.any(),
+      async run() {
+        return { supports: true, content: "fast ok" };
+      },
+    });
+    let booted = false;
+    /** One claim with two cases, `n` samples of each: `2n` runs of the slow step. */
+    const peakOf = async (setting: string, n: number, expected: number): Promise<number> => {
+      process.env["STRUT_TRIAL_CONCURRENCY"] = setting;
+      if (booted) {
+        await projectionsSettled(backend);
+        await strut.close();
+        await tb.clear(backend);
+      }
+      booted = true;
+      await boot([slow, fastCheck] as AnyStepDef[]);
+      await ws.publishWorkflowByContent(
+        "slow-wf",
+        ["name: slow-wf", "steps:", "  - id: read", "    type: context/concept", "    config: { name: Paced, frame: false }", "  - id: out", "    type: item3/slow", "    config: {}", ""].join("\n"),
+      );
+      await backend.nodes.writeMany([{ type: "Concept", data: { name: "Paced", description: "A paced page", docs: "Go slow." } }]);
+      const c = ok(await trials.addCheck({ concept: "Paced", text: "Goes slow", checks: [{ type: "item3/fast-check", config: {}, policy: "always" }] }, ADMIN_PAGE));
+      ok(await trials.setCases({ claim: c.id, cases: [{ workflow: "slow-wf", input: { a: 1 } }, { workflow: "slow-wf", input: { a: 2 } }] }));
+      inFlight = 0;
+      maxInFlight = 0;
+      want = expected;
+      const started = ok(await trials.trial({ claim: c.id, n }));
+      assert.equal(started.batch.total, 2 * n);
+      await waitTrials("Paced");
+      assert.equal((await trials.checks("Paced"))!.checks[0]!.samples.length, 2 * n, "every sample ran and was judged");
+      return maxInFlight;
+    };
+
+    // Unset, it is DEFAULT_TRIAL_CONCURRENCY (the parse, above): below it and above it here.
+    assert.equal(await peakOf("2", 2, 2), 2, "two at once when the setting says 2");
+    assert.equal(await peakOf("6", 4, 6), 6, "six at once when it says 6 and eight are waiting");
   });
 
   it("(c) retains trial job deliverables in artifacts/<runId>/ after close, releases holds, and regrades edited checks with zero solver re-runs", async () => {
