@@ -11,10 +11,11 @@ to do differently. Its description carries the lesson in a line. Work
 starts with the names of the newest few in view; the rest are found by what
 the work is about, so give an event the words that work would use.
 
-Most of what happens is not an event. A job that finished is found without
-a Concept; it is an event when it changes how the next piece of work should
-go, and then the Concept points at the job, app or pull request it happened
-in. One that changes nothing any more goes.
+An event is a breakage, a decision, a change of direction, or a mistake
+caught before it broke anything. Most of what happens is none of these: a
+job that finished is found without a Concept. An event points at the job,
+app or pull request it happened in. It comes out 30 days after it
+happened, once its lesson is kept where it belongs.
 
 This Concept itself is strut's and is put back on every start: write under
 it, never on it.

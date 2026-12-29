@@ -3,7 +3,7 @@ import type { KnowledgeCapability } from "../../../knowledge.js";
 const DAY = 86_400_000;
 
 /**
- * How a tree's pages were used, for the dream to promote by
+ * How a tree's pages were used, beside the dream's daily look over the tree
  * (plans/organization-memory.md §5): in how many turns each was picked or
  * opened since it was last said. Said once a day however often the dream
  * runs: an hour's turns say little.

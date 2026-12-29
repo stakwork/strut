@@ -1,10 +1,13 @@
+import { z } from "zod";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { defineStep, type CardField, type ProposalDescription, type StepContext } from "../../../core.js";
 import createTriplet from "../graph/create-triplet.js";
+import moveNode from "../graph/move-node.js";
 import { describeNodes, namesOf } from "../graph/_shared.js";
 import { graphFor } from "../../../graph/scope.js";
 import { aboutField, aboutInput, aboutRefused, withAbout } from "./_about.js";
 import { requireTree, stampRefused } from "./_shared.js";
+import { moveRefused } from "./_tree.js";
 
 /**
  * The way to ADD a page to the Concept tree — the dream's, which tends it,
@@ -25,8 +28,35 @@ import { requireTree, stampRefused } from "./_shared.js";
  * link; such a call is refused before it is proposed, and the answer says
  * other nodes go in through a workflow's graph/* steps. The records a page
  * is about are named in `about` (_about.ts), and nothing else is linked.
+ *
+ * A page MOVED (2026-12-24, plans: the dream sorts what it learns): with
+ * `from`, the parent an existing page is listed under now, the call re-hangs
+ * it under `source_ref_id` instead of listing it twice, with everything under
+ * it, through `graph/move-node` (its claims and links stay on it, and the
+ * history records the move under the run). Where the new parent lists it
+ * already, only the listing under `from` goes. Refused for a page from git
+ * (as any call naming one), a root, a move under itself, and, for a dream, a
+ * page outside the tree it tends (_tree.ts `moveRefused`).
  */
-type Cfg = Parameters<typeof createTriplet.run>[0] & { about?: string[] };
+type Cfg = Parameters<typeof createTriplet.run>[0] & { about?: string[]; from?: string };
+
+const fromInput = z
+  .string()
+  .optional()
+  .describe("With target_ref_id, an existing Concept: the parent it is listed under now. The call MOVES it from there to source_ref_id, with everything under it, instead of listing it under both.");
+
+/** graph/move-node's input for a move: the page's PARENT_OF from `from` re-pointed at the new parent. */
+const moveOf = (cfg: Cfg) => ({ ref_id: cfg.target_ref_id!, edge_type: "PARENT_OF", direction: "reverse" as const, from_ref_id: cfg.from!, to_ref_id: cfg.source_ref_id! });
+
+/** The refusal for a move that is not to be made, or undefined (also for a call that moves nothing). */
+async function notAMove(cfg: Cfg, ctx: StepContext<StrutCapabilities>): Promise<Record<string, unknown> | undefined> {
+  if (!cfg.from) return undefined;
+  if (!cfg.source_ref_id || !cfg.target_ref_id || cfg.source_data || cfg.target_data) {
+    return { status: "refused", note: "Nothing moved: `from` moves an existing Concept. Give its ref_id as target_ref_id and the new parent's as source_ref_id, with no target_data or source_data." };
+  }
+  const why = await moveRefused(cfg.target_ref_id, cfg.from, cfg.source_ref_id, ctx);
+  return why ? { status: "refused", note: `Nothing moved: ${why}.` } : undefined;
+}
 const isConcept = (t: unknown) => typeof t === "string" && t.trim().toLowerCase() === "concept";
 
 /** The refusal for a call that is not a page under a page, or undefined.
@@ -76,7 +106,7 @@ async function describePage(cfg: Cfg, ctx: StepContext<StrutCapabilities>): Prom
   const data = cfg.target_data as Record<string, unknown> | undefined;
   const name = typeof data?.["name"] === "string" ? data["name"].trim() : "";
   if (!name || !isConcept(cfg.target_type) || String(cfg.edge_type ?? "").toUpperCase().replace(/ /g, "_") !== "PARENT_OF") {
-    const card = await createTriplet.describe?.(cfg, ctx);
+    const card = cfg.from && cfg.target_ref_id && cfg.source_ref_id ? await moveNode.describe?.(moveOf(cfg), ctx) : await createTriplet.describe?.(cfg, ctx);
     return card && cfg.about?.length ? { ...card, fields: [...(card.fields ?? []), ...(await aboutField(cfg.about, ctx))] } : card;
   }
   const parent = (cfg.source_ref_id ? (await namesOf(ctx, [cfg.source_ref_id])).get(cfg.source_ref_id) : undefined) ?? (cfg.source_data as Record<string, unknown> | undefined)?.["name"];
@@ -105,8 +135,10 @@ export default defineStep({
   description:
     "Add ONE new Concept to the tree, under its parent: source_ref_id the parent's (as knowledge_page or graph_graph_get gave it), edge_type PARENT_OF, target_type Concept, target_data { name, description, docs }. " +
     "A new Concept is yours whatever its parent. A call that would change a Concept whose text comes from git (naming it, or moving it under another parent) is refused: change such a Concept with knowledge_edit_page. " +
+    "With target_ref_id, an existing Concept, it lists that Concept under the parent too; with `from` as well (the parent it is under now) it MOVES it there instead, with everything under it, and where the new parent lists it already only the listing under `from` goes. " +
+    "A move is refused for a Concept from git, a root, a move under itself, and, for a dream, a Concept outside the tree it tends. " +
     "Concepts only: a node of another type, or another link, is refused; `about` links the Concept to the records it is about.",
-  input: createTriplet.input.extend({ about: aboutInput }),
+  input: createTriplet.input.extend({ about: aboutInput, from: fromInput }),
   output: createTriplet.output,
   describe: describePage,
   applyEdits(cfg, _ctx, edits) {
@@ -123,13 +155,13 @@ export default defineStep({
   },
   async answerGated(cfg, ctx: StepContext<StrutCapabilities>) {
     requireTree(ctx, "knowledge/add-page");
-    return stamped(cfg) ?? (await notAPage(cfg, ctx)) ?? (await touchesGit(cfg, ctx)) ?? aboutRefused(cfg.about, cfg.target_ref_id, ctx);
+    return stamped(cfg) ?? (await notAPage(cfg, ctx)) ?? (await touchesGit(cfg, ctx)) ?? (await notAMove(cfg, ctx)) ?? aboutRefused(cfg.about, cfg.target_ref_id, ctx);
   },
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     requireTree(ctx, "knowledge/add-page");
-    const no = stamped(cfg) ?? (await notAPage(cfg, ctx)) ?? (await touchesGit(cfg, ctx));
+    const no = stamped(cfg) ?? (await notAPage(cfg, ctx)) ?? (await touchesGit(cfg, ctx)) ?? (await notAMove(cfg, ctx));
     if (no) return no;
-    const out = await createTriplet.run(cfg, ctx);
-    return withAbout(out, (out as { target_ref_id?: string } | undefined)?.target_ref_id, cfg.about, ctx);
+    const out = cfg.from ? await moveNode.run(moveOf(cfg), ctx) : await createTriplet.run(cfg, ctx);
+    return withAbout(out, cfg.from ? cfg.target_ref_id : (out as { target_ref_id?: string } | undefined)?.target_ref_id, cfg.about, ctx);
   },
 });

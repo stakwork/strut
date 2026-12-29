@@ -58,15 +58,21 @@ tree, the tool answers that it waits for their yes: leave it to them.
 Change the Concepts under the tree's root, never the root itself. A root is a
 short Concept that stays as it is; the tree grows under it.
 
-- No Concept says it: the line goes in the docs of the Concept it belongs on.
+Look before you decide: the hour you read is a small part of the work. When
+what you read fits no goal, search past work on its topic, months back,
+before you write anything. What barely comes back gets nothing written.
+
+- A rule goes under the goal whose work it came from: on the Concept there it
+  belongs on, or a new Concept under that goal. In a tree with no `Goals`,
+  under the Concept it belongs on.
+- A rule no goal owns gets nothing: no Concept, no claim.
+- Nothing is added or listed directly under the root, however often it is
+  used.
 - The Concept says it, the work opened the Concept, and it still went wrong:
   reword the line so it cannot be misread, and put it first.
 - The Concept says it and the work never opened the Concept: before it opens a
   Concept the assistant sees only its name and description, in its parent's
   list. The description should say when to open it.
-- It applies on almost every turn: put it on a Concept directly under the
-  root, with a description that says when it applies. The root's list of
-  names and descriptions is what the assistant always sees.
 - The Concept's text comes from git, and a change to it is skipped: it is
   put back on every start. Make the change on a Concept under it instead,
   one made for this server, with a description that says when to open
@@ -85,33 +91,41 @@ stays until a person says otherwise.
 
 ## Events and goals
 
-An event is something that happened here and changes how the next piece of
-work should go: something broke, a decision was made, a mistake was caught
-before it broke anything. Where the tree has a `Recent Events` Concept, an
-event is a Concept under it: what happened, when, what it led to and what to
-do differently, with the lesson in its description and links to the records
-it happened in. Work that only finished is not an event. What an event
-teaches about a kind of work goes where a lesson goes; the event says that
-it happened, and goes once it changes nothing any more.
+A goal never says how a piece of work stands: that is on the work's own
+record, and wrong on the goal by the next day. A goal links its work and
+never retells it.
 
-A goal is what the people here say the work is for.
-Where the tree has a `Goals` Concept, a goal is a Concept under it. Write
-one only when a person says what the work is for: work alone never makes
-one, however much of it serves one end. What one piece of work could finish
-is work under a goal, not a goal. Link work to the goal it serves, apps
-first, and never retell it: how it stands is on its own record, and wrong
-here by the next day.
+A goal is what the work here is for. Where the tree has a `Goals`
+Concept, a goal is a Concept under it, named for the lasting end. Write one
+only for an end a person named, or one that work came back to in 3 or more
+separate weeks, as past work shows when you search it. One found from the
+work says "Found from the work, not yet named by a person" until someone
+names it. What one piece of work could finish is work under a goal, not a
+goal: one feature, job or fix never makes one. Link work to the goal it
+serves, apps first.
 
 Of two that turn out to be the same, one says what both are for and the
 other goes; so does one that is one piece of work, its links moved to that
 work's goal. A goal with no live work under it says so
 on its own Concept, or is folded into the goal it served.
 
+An event is something that happened here and changes how the next piece of
+work should go: a breakage, a decision, a change of direction, a mistake
+caught before it broke anything. Where the tree has a `Recent Events` Concept,
+an event is a Concept under it: what happened, when, what it led to and what
+to do differently, with the lesson in its description and links to the
+records it happened in. Work that only finished is not an event. What an
+event teaches goes where a lesson goes, and the event comes out 30 days
+after it happened, once its lesson is kept there.
+
 ## How the tree is used
 
-Now and then you are also told in how many of the assistant's turns each
-Concept was used. One used on almost every turn belongs directly under the
-root: list it there too. A few turns say little, and then you change nothing.
-A Concept that is not named was not needed in those turns, or was needed and
-not found: its use says nothing of whether it is right, and is no reason for
-it to go.
+Once a day you are also told in how many of the assistant's turns each
+Concept was used. Then look over what sits directly under the root and
+under `Goals`, and put right what the rules above say is misplaced: move a
+Concept under the goal whose work it came from, or out of a listing under
+the root, and take out what no goal owns and an event past its 30 days. The
+numbers only say which goals are still worked on: use never puts a Concept
+directly under the root. A Concept that is not named was not needed in those
+turns, or was needed and not found: its use says nothing of whether it is
+right, and is no reason for it to go.
