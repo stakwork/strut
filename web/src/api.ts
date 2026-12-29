@@ -1570,6 +1570,9 @@ export interface LlmModelsResponse {
   listed?: boolean;
   /** provider → the env var / secret name that holds its key. */
   keyNames: Record<string, string>;
+  /** Active internal model for opt-in Workflow Builder routing
+   *  (`STRUT_WORKFLOW_BUILDER_MODEL`), when configured on the server. */
+  workflowBuilderModel?: string;
 }
 
 export const listLlmModels = () => fetchJSON<LlmModelsResponse>("/llm/models");
@@ -1755,6 +1758,7 @@ export async function sendChat(
   chatId?: string,
   model?: string,
   attachments?: { name: string; mediaType: string; data: string }[],
+  opts?: { useWorkflowBuilderModel?: boolean },
 ): Promise<{ chatId: string; turn: number }> {
   const res = await apiFetch(`/chat`, {
     method: "POST",
@@ -1764,6 +1768,7 @@ export async function sendChat(
       ...(chatId ? { chatId } : {}),
       ...(model ? { model } : {}),
       ...(attachments?.length ? { attachments } : {}),
+      ...(opts?.useWorkflowBuilderModel ? { useWorkflowBuilderModel: true } : {}),
     }),
   });
   if (!res.ok) {

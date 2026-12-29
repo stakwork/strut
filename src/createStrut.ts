@@ -39,7 +39,7 @@ import { GraphWorkspaceStore } from "./graph/workspace-store.js";
 import { resolveTemplate } from "./expr.js";
 import { parseStepRef } from "./step-ref.js";
 import { zodToFields } from "./ai/schemaHelpers.js";
-import { resolveModel, resolveCanonicalModel, listModelOptions, defaultModel, createWebTools, type LlmAuth } from "./llm.js";
+import { resolveModel, resolveCanonicalModel, listModelOptions, defaultModel, workflowBuilderModel, createWebTools, type LlmAuth } from "./llm.js";
 import type { StepSources } from "./steps/registry.js";
 import { bindPrincipal, runWorkflow, settleUnfinishedRun, summaryFromLog } from "./runner.js";
 import { RunController, runLineage } from "./run-control.js";
@@ -270,7 +270,7 @@ import { shellCapability, type ShellCapability } from "./capabilities.js";
 import { launcherMode, launcherSettings, sandboxRule } from "./agent-launcher/runs.js";
 import { sandboxedSteps, type SandboxedSteps } from "./step-runner.js";
 import { inOwnSandbox, type RunSandbox, type SandboxFor } from "./shell.js";
-import { CARRIED_INPUTS, JOB_WORKFLOWS, archiveIdleJobs, deleteJob, jobBudgetOf, jobBudgetProblem, jobFileExists, jobFilePath, jobRoot, jobsCapability, listJobFiles, openJobFiles, useJobArchive, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, settleJobChecklist, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobRun, type JobsCapability } from "./jobs.js";
+import { CARRIED_INPUTS, JOB_WORKFLOWS, archiveIdleJobs, deleteJob, isWorkflowBuilderJob, jobBudgetOf, jobBudgetProblem, jobFileExists, jobFilePath, jobRoot, jobsCapability, listJobFiles, openJobFiles, useJobArchive, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, settleJobChecklist, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobRun, type JobsCapability } from "./jobs.js";
 import { createPrChecks, type Reporter } from "./pr-checks.js";
 import type { PullRequestStatus as PrStatus } from "./steps/lib/git/_forge.js";
 import { createFollowUps } from "./follow-ups.js";
@@ -11346,12 +11346,20 @@ export async function createStrut<TServices = unknown>(
       // prompt cache is warm for this turn's model): every run of it with a
       // `reasoning` knob runs at it, whatever its launch sends — the lock is
       // the server's, not the page's.
-      const params = effort && flow.params && "reasoning" in flow.params ? { ...body.params, reasoning: effort } : body.params;
+      let params = effort && flow.params && "reasoning" in flow.params ? { ...body.params, reasoning: effort } : body.params;
       // Its CODING AGENT (`ConversationRecord.agent`), chosen by its first
       // turn: every later turn and wake runs on it, since another agent
       // cannot continue the agent's own thread.
       const takesAgent = (flow.input as { shape?: Record<string, unknown> }).shape?.["agent"] !== undefined;
       const input = agent && takesAgent ? { ...(body.input as Record<string, unknown> | undefined), agent } : (body.input ?? {});
+      // Opt-in internal Workflow Builder model routing (`STRUT_WORKFLOW_BUILDER_MODEL`):
+      // only local Workflow Builder jobs (`builder`, or `job` with kind `Workflow Builder`
+      // on strut's own agent) route to it; the orchestrator and all other jobs keep
+      // the caller's selected model.
+      if (params?.["useWorkflowBuilderModel"] === true && isWorkflowBuilderJob(flow.name, input)) {
+        const wbModel = await workflowBuilderModel(secretsCap);
+        if (wbModel) params = { ...params, model: wbModel };
+      }
       // Container mode: a conversation's turn reads the jobs it started
       // with the agent's own tools too, from folders its sandbox mounts
       // read-only (plans/agent-containers.md §2.3).
@@ -11765,15 +11773,17 @@ export async function createStrut<TServices = unknown>(
    *  model its launch picked (`params.model`, a person's pick in their
    *  assistant; absent on the template's own) — read off its `run.start`,
    *  the one record of both. */
-  async function launchingTurnOf(runId: string): Promise<{ startedBy?: StartedBy; model?: string }> {
+  async function launchingTurnOf(runId: string): Promise<{ startedBy?: StartedBy; model?: string; useWorkflowBuilderModel?: boolean }> {
     const root = rootRunOf(runId);
     if (!root) return {};
     const start = (await store.getRunEvents(root.workflow, root.runId).catch(() => [])).find((e) => e.type === "run.start");
     const session = threadOfRun(start);
     const model = start?.params?.["model"];
+    const useWorkflowBuilderModel = start?.params?.["useWorkflowBuilderModel"] === true;
     return {
       startedBy: { workflow: root.workflow, runId: root.runId, ...(session ? { session } : {}) },
       ...(typeof model === "string" && model ? { model } : {}),
+      ...(useWorkflowBuilderModel ? { useWorkflowBuilderModel: true } : {}),
     };
   }
   /** Is the person the run `runId` is for an ADMIN of this strut server
@@ -11877,8 +11887,12 @@ export async function createStrut<TServices = unknown>(
       // on (the deployment's connected model, never the job workflow's own
       // default); job/continue reads the turn that continues it, so a new
       // pick reaches the job's next turn.
-      const { startedBy, model: picked } = await launchingTurnOf(from);
+      const { startedBy, model: picked, useWorkflowBuilderModel } = await launchingTurnOf(from);
       const model = picked ?? turnModel;
+      const jobParams: Record<string, unknown> = {
+        ...(model ? { model } : {}),
+        ...(useWorkflowBuilderModel ? { useWorkflowBuilderModel: true } : {}),
+      };
       // The job INHERITS the launching run's job callback: on file before
       // the run starts, so its first update finds it — the latest launch
       // that carries one wins, as over HTTP; a run launched with none
@@ -11893,7 +11907,7 @@ export async function createStrut<TServices = unknown>(
       }
       // The launching run's Concept branch: a job a run on a branch starts is on it (src/branches.ts).
       const branch = controllersByRunId.get(from)?.branch;
-      const runId = launchDetached(flow, { input, job, ...(title ? { title } : {}), ...(model ? { params: { model } } : {}), ...(branch ? { branch } : {}) }, {
+      const runId = launchDetached(flow, { input, job, ...(title ? { title } : {}), ...(Object.keys(jobParams).length ? { params: jobParams } : {}), ...(branch ? { branch } : {}) }, {
         ...(actor ? { actor } : {}),
         ...(principal ? { principal } : {}),
         ...(startedBy ? { startedBy } : {}),
@@ -14005,6 +14019,7 @@ export async function createStrut<TServices = unknown>(
         message?: string;
         title?: string;
         model?: string;
+        useWorkflowBuilderModel?: boolean;
         callback?: { url?: string } | null;
         attachments?: unknown;
       }>();
@@ -14032,14 +14047,18 @@ export async function createStrut<TServices = unknown>(
       // Without one the chat keeps its recorded model (else the default);
       // launchChatTurn resolves that per turn.
       let pickedModel: string | undefined;
-      if (body.model !== undefined) {
-        if (typeof body.model !== "string" || !body.model.trim()) {
+      const requestedModel =
+        body.useWorkflowBuilderModel === true
+          ? ((await workflowBuilderModel(secretsCap)) ?? body.model)
+          : body.model;
+      if (requestedModel !== undefined) {
+        if (typeof requestedModel !== "string" || !requestedModel.trim()) {
           return c.json({ error: "model must be a non-empty string" }, 400);
         }
         try {
           pickedModel = (
             await resolveModel({
-              model: body.model.trim(),
+              model: requestedModel.trim(),
               secrets: secretsCap,
               // Through the gateway the key is the actor's grant, not ours —
               // same auth the turn will use (a strut behind the Mothership

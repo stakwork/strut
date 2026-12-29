@@ -407,8 +407,16 @@ export function sentModel(pick: string, catalog: ModelCatalog | undefined): stri
  *  job turns the cards send (Fix, a captcha's answer, a stored secret) alike
  *  — and the jobs a message starts get its model from strut — so a
  *  conversation and its jobs run on one model. */
-export function modelParams(model: string, effort = ""): { params?: { model?: string; reasoning?: string } } {
-  const params = { ...(model ? { model } : {}), ...(effort ? { reasoning: effort } : {}) };
+export function modelParams(
+  model: string,
+  effort = "",
+  useWorkflowBuilderModel = false,
+): { params?: { model?: string; reasoning?: string; useWorkflowBuilderModel?: boolean } } {
+  const params = {
+    ...(model ? { model } : {}),
+    ...(effort ? { reasoning: effort } : {}),
+    ...(useWorkflowBuilderModel ? { useWorkflowBuilderModel: true } : {}),
+  };
   return Object.keys(params).length ? { params } : {};
 }
 

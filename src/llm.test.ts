@@ -2,7 +2,7 @@ import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 
 import { MAPLE_MODELS, NUMES_MODELS, TINKER_MODELS, TOKENFACTORY_MODELS } from "./aieo/index.js";
-import { resolveModel, resolveCanonicalModel, listModelOptions, canonicalModelName, createWebTools, defaultModel, modelProvider, gatewayIdleTimeout, GATEWAY_IDLE_TIMEOUT } from "./llm.js";
+import { resolveModel, resolveCanonicalModel, listModelOptions, canonicalModelName, createWebTools, defaultModel, workflowBuilderModel, modelProvider, gatewayIdleTimeout, GATEWAY_IDLE_TIMEOUT } from "./llm.js";
 import { secretsCapability } from "./capabilities.js";
 import { MemorySecretStore } from "./secret-store.js";
 import { zodToFields } from "./ai/schemaHelpers.js";
@@ -39,6 +39,7 @@ const ENV = [
   "LLM_PROVIDER",
   "STRUT_MODELS",
   "STRUT_DEFAULT_MODEL",
+  "STRUT_WORKFLOW_BUILDER_MODEL",
   "STRUT_PROVIDERS",
 ];
 
@@ -826,6 +827,33 @@ describe("llm: the llmAuth seam (plans/mothership-cost-control.md §1)", () => {
     const r = await resolveModel({ model: "gpt", llmAuth: async () => (calls++, { apiKey: "never" }) });
     assert.equal(calls, 0);
     assert.equal(r.apiKey, "env");
+  });
+
+  it("STRUT_WORKFLOW_BUILDER_MODEL: resolves Tinker checkpoint IDs from secret store then env, exposed in listModelOptions when set", async () => {
+    const ckptA = "tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving;tinker://065d1a02-1004-5f4a-a1b2-751e20f1b423:train:0/sampler_weights/strut-work-cycle2-sft";
+    const ckptB = "tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving;tinker://11111111-2222-3333-4444-555555555555:train:0/sampler_weights/strut-work-cycle3-rl";
+
+    // Unset: undefined and omitted from catalog.
+    assert.equal(await workflowBuilderModel(), undefined);
+    const emptyCatalog = await listModelOptions();
+    assert.equal("workflowBuilderModel" in emptyCatalog, false);
+
+    // Env var: preserved intact including colons, semicolons, and tinker:// URI.
+    process.env["STRUT_WORKFLOW_BUILDER_MODEL"] = `  ${ckptA}  `;
+    assert.equal(await workflowBuilderModel(), ckptA);
+    assert.equal((await listModelOptions()).workflowBuilderModel, ckptA);
+
+    // Secret store overrides env var so swapping checkpoints requires no deploy.
+    const store = new MemorySecretStore();
+    await store.set("STRUT_WORKFLOW_BUILDER_MODEL", ckptB);
+    const secrets = secretsCapability(store);
+    assert.equal(await workflowBuilderModel(secrets), ckptB);
+    assert.equal((await listModelOptions({ secrets })).workflowBuilderModel, ckptB);
+
+    // Blank / whitespace is treated as unset.
+    process.env["STRUT_WORKFLOW_BUILDER_MODEL"] = "   ";
+    assert.equal(await workflowBuilderModel(), undefined);
+    assert.equal("workflowBuilderModel" in (await listModelOptions()), false);
   });
 
   it("a grant with explainError wraps the model: a gateway 402 the auth layer recognises is rethrown with its explanation", async () => {

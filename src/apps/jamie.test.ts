@@ -849,6 +849,8 @@ describe("strut/jamie — the pure parts", () => {
     // A conversation's effort carries whenever effort is unlocked.
     assert.deepEqual(modelParams("", "high"), { params: { reasoning: "high" } });
     assert.deepEqual(modelParams("anthropic/claude-opus-5-5", "low"), { params: { model: "anthropic/claude-opus-5-5", reasoning: "low" } });
+    assert.deepEqual(modelParams("google/gemini-4-neon", "medium", true), { params: { model: "google/gemini-4-neon", reasoning: "medium", useWorkflowBuilderModel: true } });
+    assert.deepEqual(modelParams("", "", true), { params: { useWorkflowBuilderModel: true } });
     assert.ok(!EFFORTS.some((e) => e.value === "none"), "never none: the default models cannot turn thinking off");
     assert.ok(EFFORTS.some((e) => e.value === DEFAULT_EFFORT));
     // Remembered effort: validated against EFFORTS and used for new chats without overriding a locked chat's held effort.
