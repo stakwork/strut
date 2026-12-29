@@ -59,7 +59,7 @@ import type { ClaimsAuthoring } from "../claims-authoring.js";
 import type { PageClaim } from "../claims-schemas.js";
 import { walkSteps } from "../closure.js";
 import { conceptEdited, declaredAttributes, findConcepts, parseConceptFile, retireConcepts, seedConcepts, type ConceptFile } from "../concept-seed.js";
-import type { SecretsCapability, ShellCapability } from "../capabilities.js";
+import { secretFor, type SecretsCapability, type ShellCapability } from "../capabilities.js";
 import type { Step, StepRegistry } from "../core.js";
 import { hasTemplates } from "../expr.js";
 import type { GraphBackend } from "../graph/backend.js";
@@ -1403,7 +1403,7 @@ async function missingFor(deps: PackageDeps, members: Member[], actor: string | 
   const has = pathLookup(deps.path);
   for (const m of members) {
     const req = m.info.manifest.requires ?? {};
-    for (const name of req.secrets ?? []) if (!hasValue(await view?.get(name).catch(() => undefined))) secrets.add(name);
+    for (const name of req.secrets ?? []) if (!hasValue(await secretFor(view, m.info.manifest.package, name).catch(() => undefined))) secrets.add(name);
     const lacked = await lackedTools(req, has);
     for (const bin of lacked.binaries) binaries.add(bin);
     for (const r of lacked.runtimes) runtimes.add(r);

@@ -50,7 +50,7 @@ import { createTests, testsPath, TEST_HEADER, TEST_MINUTES_MAX } from "./tests.j
 import { appStateOf, clearTestPeople, graphOf, runsOf, sessionOfPeople, type CleanupDeps } from "./test-cleanup.js";
 import { VISITOR_SESSION_DAYS } from "./auth.js";
 import { createLnurlLogins, createVisitorBudget, fromHex, hostOfRequest, isVisitorMethod, lnurlLogin, METHOD_INFO, nostrSigner, offeredMethods, keptSphinxAddress, signedInRefusal, visitorLimits, visitorWrite, VERIFIERS } from "./visitors.js";
-import { standardServices, fileArtifactsCapability, hideSecrets } from "./capabilities.js";
+import { standardServices, fileArtifactsCapability, hideSecrets, secretFor } from "./capabilities.js";
 import { archivedArtifacts, type ArchivedArtifacts } from "./artifacts-archive.js";
 import { fileResponse, type FileRequest } from "./file-response.js";
 import { fileLinks } from "./file-links.js";
@@ -129,6 +129,7 @@ import { WORKFLOW_KEYS_FILE, workflowKeys, type WorkflowKey } from "./workflow-k
 import { createVerifyWaker, type VerifyWaker } from "./ai/verify-waker.js";
 import type { RunEndInfo } from "./runner.js";
 import { FileWaitingIndex, MemoryWaitingIndex, createParking, type ParkSource, type ParkWaker, type ParkingCapability } from "./park.js";
+import { packageSecretStore } from "./package-secrets.js";
 import { ACTOR_SECRETS_FILE, actorSecretStore, connectRefresher, isValidProvider, type ActorSecretStore, type SecretRefresh } from "./actor-secrets.js";
 import { JOB_WORKFLOW, packageJobGrants, seedJobWorkflow, strutGrantProblem, withJobGrants, type JobSeedOptions } from "./job-seed.js";
 import { installedSchedules } from "./packages/schedules.js";
@@ -1658,13 +1659,14 @@ export async function createStrut<TServices = unknown>(
   // the connect seam (`CONNECT_URL`, `CONNECT_TOKEN`) when a read finds it
   // near its end; without them it is handed over as it is.
   const refresh = connectRefresher();
-  const actorSecrets: ActorSecretStore = actorSecretStore(
+  const narrowSecrets =
     opts.actorSecretStore ??
-      (secretStore instanceof FileSecretStore
-        ? new FileSecretStore(dataDir, ACTOR_SECRETS_FILE)
-        : new MemorySecretStore()),
-    refresh ? { refresh } : {},
-  );
+    (secretStore instanceof FileSecretStore
+      ? new FileSecretStore(dataDir, ACTOR_SECRETS_FILE)
+      : new MemorySecretStore());
+  const actorSecrets: ActorSecretStore = actorSecretStore(narrowSecrets, refresh ? { refresh } : {});
+  // A value for one package's steps alone, in the same file (src/package-secrets.ts).
+  const packageSecrets = packageSecretStore(narrowSecrets);
   // Peers (plans/federation.md §3): the struts this one may call, in a
   // fourth encrypted file beside the deployment's secrets — the actor-secret
   // default. Tokens never leave this process: steps and the builder get a
@@ -2079,7 +2081,7 @@ export async function createStrut<TServices = unknown>(
       })
     : undefined;
   const services = {
-    ...(standardServices({ secretStore, actorSecretStore: actorSecrets, dataDir, gitSecret, gitLocal }) as unknown as Record<
+    ...(standardServices({ secretStore, actorSecretStore: actorSecrets, packageSecretStore: packageSecrets, dataDir, gitSecret, gitLocal }) as unknown as Record<
       string,
       unknown
     >),
@@ -7339,7 +7341,7 @@ export async function createStrut<TServices = unknown>(
     const secrets = packageDeps.secrets;
     const get = secrets && ((name: string) => secrets.get(name));
     const listed = await listInstalledPackages(packageDeps);
-    const installed = light ? listed : await withMissing(listed, { get, cache: packageDeps.cache, path: packageDeps.path, imagesMissing: packageDeps.imagesMissing });
+    const installed = light ? listed : await withMissing(listed, { get, own: packageSecrets.get, cache: packageDeps.cache, path: packageDeps.path, imagesMissing: packageDeps.imagesMissing });
     // A team's package (one followed from a peer's `main`, or kept here and
     // run from this box's own latest) with what is edited, new, set aside
     // and locked here (src/packages/pushes.ts); and every package's home.
@@ -8350,7 +8352,12 @@ export async function createStrut<TServices = unknown>(
     // The gate reads what the subscription's runs would: its person's view
     // (theirs, then the deployment's, then env), or the deployment's.
     ...(secretsCap
-      ? { secret: (name: string, actor?: string) => (actor && secretsCap.forPrincipal ? secretsCap.forPrincipal(actor) : secretsCap).get(name) }
+      ? {
+          secret: (name: string, actor?: string, pkg?: string) => {
+            const view = actor && secretsCap.forPrincipal ? secretsCap.forPrincipal(actor) : secretsCap;
+            return pkg ? secretFor(view, pkg, name) : view.get(name);
+          },
+        }
       : {}),
     // A person's subscription reads its branch with their own token alone,
     // the one for the branch's host.
@@ -9211,6 +9218,36 @@ export async function createStrut<TServices = unknown>(
     if (servePoll !== false && servePoll > 0) subscriptionTimers.push(setInterval(() => void served!.sync(), servePoll * 60_000));
   }
   for (const t of subscriptionTimers) t.unref?.();
+
+  // A secret's value for one package's steps alone (src/package-secrets.ts),
+  // which they read before the deployment's: two packages that declare the
+  // same name can each have their own. Set before the package is installed
+  // or after; an uninstall leaves it, as it leaves the deployment's.
+  app.get("/packages/:publisher/:name/secrets", async (c) => {
+    if (secretsInjected) return c.json({ error: "secrets are managed by an injected capability" }, 501);
+    const pkg = `${c.req.param("publisher")}/${c.req.param("name")}`;
+    return c.json({ package: pkg, secrets: await packageSecrets.list(pkg) });
+  });
+
+  app.put("/packages/:publisher/:name/secrets/:secret", async (c) => {
+    if (secretsInjected) return c.json({ error: "secrets are managed by an injected capability" }, 501);
+    const pkg = `${c.req.param("publisher")}/${c.req.param("name")}`;
+    const name = c.req.param("secret");
+    if (!isValidSecretName(name)) return c.json({ error: `invalid secret name "${name}" — use letters, digits, underscore (not starting with a digit)` }, 400);
+    if (hiddenFromSteps(name)) return c.json({ error: `${name} is read by the server alone, never by a step` }, 400);
+    const body = await c.req.json<{ value?: unknown }>().catch(() => ({ value: undefined }));
+    if (typeof body.value !== "string" || body.value.length === 0) return c.json({ error: "value (non-empty string) is required" }, 400);
+    await packageSecrets.set(pkg, name, body.value);
+    return c.json({ ok: true, package: pkg, name });
+  });
+
+  app.delete("/packages/:publisher/:name/secrets/:secret", async (c) => {
+    if (secretsInjected) return c.json({ error: "secrets are managed by an injected capability" }, 501);
+    const pkg = `${c.req.param("publisher")}/${c.req.param("name")}`;
+    const name = c.req.param("secret");
+    if (!isValidSecretName(name) || !(await packageSecrets.delete(pkg, name))) return c.json({ error: `secret "${name}" not found for ${pkg}` }, 404);
+    return c.json({ ok: true, package: pkg, name });
+  });
 
   app.delete("/packages/:publisher/:name", async (c) => {
     const pkg = `${c.req.param("publisher")}/${c.req.param("name")}`;

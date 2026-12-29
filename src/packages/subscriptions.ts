@@ -310,8 +310,9 @@ export interface SubscriptionsDeps {
   /** A secret by NAME as a run as `actor` reads it (theirs, then the
    *  deployment's, then strut's environment), or the deployment's with no
    *  actor: the gate's `requires.secrets`, and the token of a `git+` ref
-   *  nobody subscribed to. Without it, every required secret is unset. */
-  secret?(name: string, actor?: string): Promise<string | undefined>;
+   *  nobody subscribed to. With `pkg`, as that package's steps read it.
+   *  Without it, every required secret is unset. */
+  secret?(name: string, actor?: string, pkg?: string): Promise<string | undefined>;
   /** A person's OWN secret by NAME, never the deployment's: the token a
    *  `git+` subscription they made is read with. Without it, none. */
   own?(actor: string, name: string): Promise<string | undefined>;
@@ -710,7 +711,7 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
       }
       for (const name of t.requires?.secrets ?? []) {
         // An empty value is none: compose hands strut an unset setting as "".
-        if (hasValue(await deps.secret?.(name, sub.actor).catch(() => undefined))) continue;
+        if (hasValue(await deps.secret?.(name, sub.actor, t.package).catch(() => undefined))) continue;
         secrets.add(name);
         out.add(t.package);
       }

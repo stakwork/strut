@@ -291,6 +291,8 @@ export async function imagesOf(cache: PackageCache, digest: string | undefined):
 export interface MissingDeps {
   /** The deployment's secrets capability: its store, then strut's environment. */
   get: ((name: string) => Promise<string | undefined>) | undefined;
+  /** A package's own value (src/package-secrets.ts), which its steps read first. */
+  own?: (pkg: string, name: string) => Promise<string | undefined>;
   /** Where each package's `strut.yaml` is read. */
   cache: PackageCache;
   /** PATH as the server's children see it. */
@@ -321,7 +323,7 @@ export async function withMissing(packages: InstalledPackage[], deps: MissingDep
     }
     const required = p.secrets.filter((s) => !p.optional?.includes(s));
     const secrets: string[] = [];
-    for (const name of required) if (!(await set(name))) secrets.push(name);
+    for (const name of required) if (!hasValue(await deps.own?.(p.package, name).catch(() => undefined)) && !(await set(name))) secrets.push(name);
     const tools = p.digest ? await toolsRequired(deps.cache, p.digest) : undefined;
     const images = tools?.images ?? [];
     const lackedImages = !images.length ? undefined : deps.imagesMissing ? await deps.imagesMissing(images) : images.map((i) => i.name).sort();
