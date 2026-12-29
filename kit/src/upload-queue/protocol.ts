@@ -2,10 +2,10 @@
 // An app's frame is a sandboxed document with an opaque origin (`srcdoc`
 // without `allow-same-origin`), so it cannot access IndexedDB directly. The
 // outer Strut host shell owns an IndexedDB queue (`strut-upload-queue`) scoped
-// by `(origin, app, actor, scope)`, persists every enqueued file as a raw
-// Blob, uploads it in repeatable chunks via `app/upload` with backoff +
-// auto-resume, commits it via `commitStep`, and deletes the local Blob
-// immediately once the server confirms it. No React, no DOM, no dependency.
+// by `(origin, app, actor, scope)`, persists every enqueued file, uploads it
+// in repeatable chunks via `app/upload` with backoff + auto-resume, commits it
+// via `commitStep`, and deletes the local copy immediately once the server
+// confirms it. No React, no DOM, no dependency.
 
 /** What a host puts in `ui/initialize`'s `hostCapabilities.experimental`
  *  when it provides the persistent upload queue. */
@@ -42,6 +42,9 @@ export function uploadQueueCapabilityOf(hostCapabilities: unknown): UploadQueueC
   return typeof c === "object" && c !== null && (c as { v?: unknown }).v === 1 ? (c as UploadQueueCapability) : undefined;
 }
 
+/** `retrying`: nothing answered, so it is tried again by itself for as long as
+ *  it takes. `failed`: the server refused it (`error` says why); it waits for
+ *  the person to retry or remove it, and the files after it go on. */
 export type UploadStatus = "queued" | "uploading" | "retrying" | "failed";
 
 /** Optional placement / task metadata carried alongside a queued upload so

@@ -498,6 +498,18 @@ export const pageSession: Promise<SessionInfo | null> = ticketSignIn.then(async 
   return session;
 });
 
+/** Who this page's viewer is, as far as the page knows: their session, the
+ *  person Peel's token is for, or the one a host named beside the key. */
+export async function pageActor(): Promise<string | undefined> {
+  const session = getSession() ?? (await pageSession);
+  if (session) return session.actor;
+  try {
+    return sessionStorage.getItem(ACTOR_STORAGE) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** `pageSession`, once the ticket is settled. Exported for tests. */
 export async function askSession(signedIn: TicketSignIn): Promise<SessionInfo | null> {
   if (signedIn === "refused" || servedVisit()) return null;

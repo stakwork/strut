@@ -21,7 +21,8 @@ export interface UseUploadQueue {
   items: QueuedUpload[];
   /** Number of pending uploads (`items.length`). */
   pendingCount: number;
-  /** Error message of the first retrying/failed upload, or null when healthy. */
+  /** Why the server refused the first file it refused, or null. A file that
+   *  only waits for a connection (`retrying`) is no trouble: it goes by itself. */
   trouble: string | null;
   /** Persist a file to IndexedDB and start background chunked upload + commit. */
   enqueue(input: EnqueueUploadInput): Promise<QueuedUpload>;
@@ -29,7 +30,7 @@ export interface UseUploadQueue {
   remove(id: string): Promise<boolean>;
   /** Cancel and delete all queued uploads in this scope. */
   clear(): Promise<number>;
-  /** Retry a failed/retrying item, or all items in this scope when `id` is omitted. */
+  /** Send a `failed` file again, or every one in this scope when `id` is omitted. */
   retry(id?: string): Promise<void>;
   /** Fetch a downscaled local preview data URL for a queued item (works after reload). */
   preview(id: string): Promise<string | null>;
@@ -104,11 +105,7 @@ export function useUploadQueue(scope: string | undefined, opts: UseUploadQueueOp
     [client, scope],
   );
 
-  const trouble = useMemo(() => {
-    const bad = items.find((item) => item.status === "failed" || item.status === "retrying");
-    if (!bad) return null;
-    return bad.error || "Upload paused — retrying when online";
-  }, [items]);
+  const trouble = useMemo(() => items.find((item) => item.status === "failed")?.error ?? null, [items]);
 
   return {
     available,

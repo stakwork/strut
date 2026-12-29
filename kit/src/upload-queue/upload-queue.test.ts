@@ -193,14 +193,17 @@ describe("@strut/kit/upload-queue client and useUploadQueue hook", () => {
       size: 1024,
       uploadedBytes: 512,
       status: "retrying",
-      error: "network offline",
       createdAt: 1,
     };
     await act(async () => {
       mock.emit({ scope: "lease-1", items: [retryingItem] });
     });
     assert.equal(latest.pendingCount, 1);
-    assert.equal(latest.trouble, "network offline");
+    assert.equal(latest.trouble, null, "a file waiting for a connection goes by itself");
+    await act(async () => {
+      mock.emit({ scope: "lease-1", items: [{ ...retryingItem, status: "failed", error: "lease_closed: that task is no longer open" }] });
+    });
+    assert.equal(latest.trouble, "lease_closed: that task is no longer open");
 
     await act(async () => {
       mock.emit({
