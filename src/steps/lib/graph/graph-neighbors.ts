@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { defineStep, type StepContext, withAccessedNodes } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { graphCtx, errText, deriveNodeName, describeNodes, edgeCountMap, isoDates, timeInputs, deletedOut, trustOut, seededMapFor, TRUST_NOTE, excludedNodeTypes } from "./_shared.js";
+import { graphCtx, errText, deriveNodeName, describeNodes, edgeCountMap, isoDates, timeInputs, deletedOut, trustOut, seededMapFor, excludedNodeTypes } from "./_shared.js";
 import { getMishearingRecord, mishearingsForEntity, MISHEARING_EDGE } from "./_mishearings.js";
 import { MISHEARING_TYPE } from "../../../graph/seed-types.js";
 const NEIGHBOR_CAP = 50;
@@ -10,32 +10,27 @@ export default defineStep({
   type: "graph/graph-neighbors",
   effect: "read",
   description:
-    "Return all nodes adjacent (one hop) to a node in the knowledge graph, " +
-    "with edge_type and direction. Use the ref_id from graph_graph_search or graph_graph_get. " +
-    "Each neighbor also includes an `edges` map ({EDGE_TYPE: count}) showing how " +
-    "connected that neighbor is and which relationship types you can hop along next. " +
-    "Optionally filter by edge_type and/or node_type. " +
-    "Use this to traverse relationships between workflows, versions, steps, runs, sessions, tool calls, chats, and concepts. " +
-    "A fact's edge (a sentence on an edge, \"Tom works at Stakwork\") carries its `text` and dates, and only current facts are shown unless `include_ended` or `as_of` says otherwise.",
-  graphNotes: { ladybugInputs: ["include_deleted"], ladybug: TRUST_NOTE },
+    "List the nodes one hop from a node, with each edge's type and direction and each neighbor's `edges` counts. Filter by edge_type, node_type or direction. " +
+    "A fact's edge (a sentence, \"Tom works at Stakwork\") carries its `text` and dates; only current facts show unless `include_ended` or `as_of`.",
+  graphNotes: { ladybugInputs: ["include_deleted"], ladybug: "Facts carry `evidence`, `status` and `stance`: use them as graph_graph_search says." },
   input: z.object({
-    ref_id: z.string().describe("The ref_id of the node to expand."),
+    ref_id: z.string().describe("The node's ref_id."),
     edge_type: z
       .array(z.string())
       .optional()
-      .describe('Filter edges by type, e.g. ["VERSION_OF", "USES_STEP"].'),
+      .describe('Edge types to keep, e.g. ["VERSION_OF"].'),
     node_type: z
       .array(z.string())
       .optional()
-      .describe('Filter neighbor nodes by type, e.g. ["StrutStep", "Concept"]. An app\'s or a workflow\'s daily use (`Usage`) is left out unless named here.'),
+      .describe('Neighbor types to keep, e.g. ["Concept"]. `Usage` nodes show only when named.'),
     direction: z
       .enum(["forward", "reverse"])
       .optional()
-      .describe('Filter edges by direction: "forward" (outgoing from this node) or "reverse" (incoming to this node).'),
+      .describe('"forward" for outgoing edges, "reverse" for incoming.'),
     namespace: z
       .string()
       .optional()
-      .describe("Scope neighbor edge-count computation to a namespace (data partition). Only affects each neighbor's `edges` map."),
+      .describe("Namespace for each neighbor's `edges` counts."),
     ...timeInputs,
   }),
   output: z.any(),

@@ -46,6 +46,8 @@ export interface RunListQuery {
   /** Runs one actor launched: a signed-in visitor's own (plans/app-repos.md
    *  §5.1). Set by the visitor's door alone, never from a step's config. */
   actor?: string;
+  /** A trial's runs too (`leftOutTrial`): left out without it. */
+  trials?: boolean;
 }
 
 /** One row of `run/list`: the summary without its payloads (`input`,
@@ -226,12 +228,27 @@ export const RUN_LIST_SCAN_MAX = 1_000;
  *  when missing or not a number, at most `RUN_LIST_MAX_LIMIT`). The cursor is
  *  compared, not looked up, so it holds when that run has been deleted. */
 export function runsPage(ids: string[], q: { limit?: string | number; before?: string }): string[] {
-  const n = Number(q.limit);
-  const limit = Number.isFinite(n) && n >= 1 ? Math.min(RUN_LIST_MAX_LIMIT, Math.floor(n)) : RUN_LIST_DEFAULT_LIMIT;
-  const before = q.before;
-  const after = before ? ids.filter((id) => id.localeCompare(before) < 0) : ids;
-  return after.slice(0, limit);
+  return idsAfter(ids, q.before).slice(0, pageLimit(q.limit));
 }
+
+/** `runsPage` passing over the ids `keep` refuses: it reads on until the page
+ *  is full or the ids run out, so a page shorter than `limit` still means no
+ *  older run passes. At most `scan` ids are tried. */
+export async function runsPageWhere(ids: string[], q: { limit?: string | number; before?: string }, keep: (runId: string) => Promise<boolean>, scan = Infinity): Promise<string[]> {
+  const limit = pageLimit(q.limit);
+  const out: string[] = [];
+  for (const [read, runId] of idsAfter(ids, q.before).entries()) {
+    if (out.length >= limit || read >= scan) break;
+    if (await keep(runId)) out.push(runId);
+  }
+  return out;
+}
+
+const pageLimit = (v: string | number | undefined): number => {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 1 ? Math.min(RUN_LIST_MAX_LIMIT, Math.floor(n)) : RUN_LIST_DEFAULT_LIMIT;
+};
+const idsAfter = (ids: string[], before: string | undefined): string[] => (before ? ids.filter((id) => id.localeCompare(before) < 0) : ids);
 /** `run/events` keeps this many events: the head, plus the terminal event
  *  when the log has one — so a cut log still reads as settled (the kit's
  *  `eventsSettled`); `skip` pages past the cut. */
@@ -297,6 +314,34 @@ export type TrialCaller = Pick<RunCaller, "trial" | "trialJob">;
  *  is too. */
 export const ofSample = (run: { trial?: RunTrial | undefined; job?: string | undefined } | null | undefined, by: TrialCaller): boolean =>
   !!by.trial && run?.trial?.case === by.trial.case && (run.job ?? by.trialJob) === by.trialJob;
+
+/** A TRIAL'S RUN (src/trials.ts) is a case run again to be judged, never work
+ *  done here: every listing of runs leaves it out, but for one that asks for
+ *  trials on purpose (`trials`: an admin looking at a trial's samples) and
+ *  the asking trial's own sample's (`ofSample`), which its later turns read
+ *  back. `run` is its summary or `run.start`; a run with neither says nothing. */
+export const leftOutTrial = (run: { trial?: RunTrial | undefined; job?: string | undefined } | null | undefined, by?: TrialCaller, trials?: boolean): boolean =>
+  !trials && !!run?.trial && !(by && ofSample(run, by));
+
+/** The newest `limit` of `ids` that are no trial's (`leftOutTrial`), off
+ *  each one's summary, else its `run.start`. */
+export async function workRuns(
+  store: Pick<RunStore, "getRunSummary"> & Partial<Pick<RunStore, "getRunStart">>,
+  workflow: string,
+  ids: readonly string[],
+  limit: number,
+  by?: TrialCaller,
+  trials?: boolean,
+): Promise<string[]> {
+  if (trials) return ids.slice(0, limit);
+  const out: string[] = [];
+  for (const runId of ids) {
+    if (out.length >= limit) break;
+    const run = (await store.getRunSummary(workflow, runId)) ?? (await store.getRunStart?.(workflow, runId).catch(() => null));
+    if (!leftOutTrial(run, by)) out.push(runId);
+  }
+  return out;
+}
 
 /** What a trial may read of a run. With a `cut`: of one launched before it,
  *  what it had logged by `then`; of its own sample's, `all`, whatever its

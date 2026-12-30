@@ -45,7 +45,7 @@ export type { GraphBackend };
  * top level.
  */
 /** A call's own `exclude_domains`, as the read steps take it: comma-separated. */
-export const excludeDomainsInput = "Comma-separated domains to leave out, e.g. 'strut' to skip strut's own runs, jobs and workflows. It only narrows what this caller may read.";
+export const excludeDomainsInput = "Comma-separated domains to leave out, e.g. 'strut' for strut's own runs and workflows.";
 
 /** Node types a traversal (graph-neighbors, walk) leaves out: noise, and the
  *  ontology's own `Schema` nodes (read through get-ontology instead). */
@@ -53,15 +53,15 @@ export const excludeDomainsInput = "Comma-separated domains to leave out, e.g. '
  *  graph-neighbors, walk): current ones by default. A Neo4j graph holds
  *  none, and ignores both. */
 export const timeInputs = {
-  include_ended: z.boolean().optional().describe("Also show facts (temporal edges) that ended or were replaced. Default: current ones only."),
+  include_ended: z.boolean().optional().describe("Also show facts that ended or were replaced."),
   as_of: z
     .union([z.string(), z.number()])
     .optional()
-    .describe("Show the facts (temporal edges) that were true at this time: an ISO date ('2024', '2024-06', '2024-06-01T12:00:00Z') or epoch ms. Wins over include_ended."),
+    .describe("Show facts true at this time: an ISO date ('2024-06') or epoch ms. Overrides include_ended."),
   include_deleted: z
     .boolean()
     .optional()
-    .describe("Also show deleted nodes and facts, each marked `deleted_at`. A delete hides, never erases. Default: hidden. A LadybugDB graph only."),
+    .describe("Also show deleted nodes and facts, marked `deleted_at`."),
 };
 
 /** `deleted_at` (epoch ms) as ISO, when set: what an `include_deleted` read marks. */
@@ -117,15 +117,12 @@ export function checkRunner(ctx: StepContext<StrutCapabilities>): RunStep | unde
 export const ownAgentRead = (ctx: Pick<StepContext<StrutCapabilities>, "job" | "app">): boolean => !ctx.job && !ctx.app;
 
 export const TRUST_NOTE =
-  "Each fact carries how far to trust it now, worked out when it is read. `evidence` is who backed it — `kind` owner is the user, self is the fact's subject, other is someone else, check is a check that found it (in the user's chats, say) — when it was last backed, and each piece for or against. " +
-  "`status` is what the evidence says: supported, disputed (another value is close: `rival`), stale (old for that kind of fact), hearsay (only someone else said it), unknown (too little to go on) or refuted (the user said it is false). " +
-  "`stance` is what to do with it: `state` it as fact; `cite` it with who said it and when (\"Kate told me in September…\", \"Sam said…\"); or `ask` before relying on it. " +
-  "Use them this way: (1) asked about a fact whose stance is ask, answer with what is known, then check (\"Last I heard Porto, but that was two years ago. Still there?\"); never refuse to answer. " +
-  "(2) In a general answer, build it from state and cite facts; leave ask facts out or flag them briefly as possibly out of date. " +
-  "(3) Before acting on a fact (sending, booking, updating), check any fact that is not state. " +
-  "(4) Never hold an answer back waiting on questions, and ask at most one question per reply; the answer is new evidence, so remember it. " +
-  "When the user says a fact is wrong, assert it with `refuted`; when it is merely over, with `ended`. " +
-  "`planned` is a fact that begins later.";
+  "Each fact says how far to trust it: `evidence` (who backed it and when; `kind` owner is the user, self the fact's subject, other someone else, check a check), " +
+  "`status` (supported, disputed with a `rival`, stale, hearsay, unknown, refuted) and `stance`: `state` it as fact, `cite` who said it and when (\"Sam said…\"), or `ask`. " +
+  "Asked about an ask fact, answer with what is known, then check (\"Last I heard Porto, two years ago. Still there?\"); never refuse. " +
+  "In a general answer use state and cite facts, and leave out or flag ask ones. Before acting on a fact (sending, booking), check any that is not state. " +
+  "Never hold an answer back for a question; ask at most one per reply, and remember the answer. " +
+  "A fact the user says is wrong: assert it `refuted`; one that is over: `ended`. `planned` begins later.";
 
 /** The types neighbors and the walk leave out: the ontology's own rows, and
  *  the usage lines (src/usage.ts) unless `asked` names them, in any case,

@@ -21,8 +21,7 @@ export default defineStep({
   type: "ssh/keygen",
   effect: "write",
   description:
-    "The public half of the SSH key your shell logs in with — made the first time you ask, the same one after that. Give it to the person to add as a line of `~/.ssh/authorized_keys` on the server they are letting you into, then connect with ssh from bash. " +
-    "The private half is kept for the person who launched this run and never leaves strut: no tool, file or reply holds it.",
+    "Get the public SSH key your shell logs in with (made on first call, the same after). Give it to the person to add to `~/.ssh/authorized_keys` on the server they let you into, then ssh from bash. The private key never leaves strut.",
   input: z.object({}),
   output: z.object({
     publicKey: z.string().describe("The `authorized_keys` line: ssh-ed25519 <key> strut"),

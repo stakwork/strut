@@ -2426,7 +2426,10 @@ daemon's routes were built against a stand-in (`payer.test.ts`, beside
 `sphinx-daemon.test.ts`, the receive provider's file). A `404 no route …`
 is `wallet_refused` with walletCode `no_keysend`.
 
-**The solvency check.** Before the reserve, strut reads two things: the
+**The solvency check.** *Changed 2026-12-29: a payout needs only its own
+amount and fee cap in the wallet. Counting what all workers are owed stopped
+every withdrawal on a wallet that could pay each one asked for. An admin's
+Withdraw still counts it. As built first:* before the reserve, strut reads two things: the
 wallet's balance (`lightning.balance()`, waiting at most 5 s), and what all
 workers are owed, held and withdrawable (`owedToWorkers`). It refuses when
 the balance is less than what is owed (`wallet_short`).

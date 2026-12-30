@@ -3,7 +3,7 @@
  * keysent to the Sphinx address their sign-in gave, with nobody's yes per
  * payment. With a fake wallet and a fake keysend payer, over both ledgers:
  * the switch is off until an admin turns it on; the address is the worker's
- * own; the solvency check; the reserve, the minimum and the caps; one payout
+ * own; what the wallet holds; the reserve, the minimum and the caps; one payout
  * on its way; a payout settled, pending, failed, never taken, never sent,
  * stale; a retry reads rather than pays; the books stay balanced; and
  * ruling 7's refusal of every send that is not a worker's.
@@ -284,7 +284,7 @@ for (const impl of impls) {
       assert.equal(payer.keysends()[0]!.address, ADDRESS);
     });
 
-    it("the order of the checks: the address, the switch, a wallet that can keysend, then the solvency", async () => {
+    it("the order of the checks: the address, the switch, a wallet that can keysend, then what the wallet holds", async () => {
       await earned(10_000_000);
       await assert.rejects(payouts.pay(ACTOR, { msat: 2_000_000 }), refusal("no_address"), "before the switch");
       await assert.rejects(payouts.pay(ACTOR, { address: ADDRESS, msat: 2_000_000 }), refusal("payouts_off"));
@@ -304,16 +304,26 @@ for (const impl of impls) {
       assert.equal(await total(), 10_000_000);
       assert.deepEqual((await ledger.payouts()).map((p) => p.state), ["failed"]);
       payer.noKeysend = false;
-      // The wallet: unreadable, then short of what every worker is owed.
+      // The wallet: unreadable, then short of this withdrawal and its fee cap.
       wallet.down();
       await assert.rejects(payouts.pay(ACTOR, { address: ADDRESS, msat: 2_000_000 }), refusal("wallet_unavailable"));
       wallet.down(false);
-      await earned(95_000_000, { worker: `secp:${"1".repeat(64)}` });
-      await assert.rejects(payouts.pay(ACTOR, { address: ADDRESS, msat: 2_000_000 }), refusal("wallet_short"), "short: everybody waits alike");
-      wallet.credit(10_000_000);
+      wallet.credit(-(100_000_000 - 2_009_999));
+      await assert.rejects(payouts.pay(ACTOR, { address: ADDRESS, msat: 2_000_000 }), refusal("wallet_short"), "1 msat under the amount and its fee cap");
+      await assert.rejects(payouts.pay(ACTOR, { address: ADDRESS, msat: 20_000_000 }), refusal("over_balance"), "more than is theirs says so, never what the wallet holds");
+      wallet.credit(1);
       assert.equal((await payouts.pay(ACTOR, { address: ADDRESS, msat: 2_000_000 })).state, "settled");
       const view = await payouts.view(ACTOR, { address: ADDRESS, balance: await ledger.payeeBalance(ACTOR, { now }) });
       assert.deepEqual([view.on, view.why], [true, undefined], "on says nothing of the wallet's balance: that is asked at a withdrawal");
+    });
+
+    it("a wallet that holds less than all workers are owed still pays a withdrawal it covers", async () => {
+      await payouts.saveSettings(ON);
+      await earned(15_000_000);
+      await earned(835_000_000, { worker: `secp:${"1".repeat(64)}` });
+      wallet.credit(640_000_000);
+      assert.ok((await books()).wallet!.coverMsat! < 0, "short of the total");
+      assert.equal((await payouts.pay(ACTOR, { address: ADDRESS, msat: 14_000_000 })).state, "settled");
     });
 
     it("the minimum, the balance and the day's caps, each with the most the worker may ask now", async () => {

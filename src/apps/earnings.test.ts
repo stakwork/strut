@@ -17,7 +17,7 @@ import { kitForTests } from "../test-util/app-kit.js";
 import type { KitLocation } from "./kit.js";
 import { STEP_RUN_TOOL } from "./tools.js";
 import { EARNINGS_APP, EARNINGS_DIR, seedEarningsApp } from "./earnings-seed.js";
-import { addBlocked, decidesByHand, depositAmount, pendingState, walletLine, withdrawBlocked, type PendingSend } from "./earnings/src/lib/view.js";
+import { addBlocked, decidesByHand, depositAmount, endsAt, pendingState, walletLine, withdrawBlocked, type PendingSend } from "./earnings/src/lib/view.js";
 import readInvoiceStep from "../steps/lib/earnings/read-invoice.js";
 import walletStep from "../steps/lib/earnings/wallet.js";
 import { encodeBolt11 } from "../payments/bolt11.js";
@@ -65,6 +65,13 @@ describe("strut/earnings: its words", () => {
     assert.match((depositAmount("1.5") as { error: string }).error, /whole number/);
     assert.match((depositAmount("0") as { error: string }).error, /At least/);
     assert.match((depositAmount("20000000") as { error: string }).error, /At most/);
+  });
+
+  it("an invoice's end: a time within the day, a date past it", () => {
+    const now = Date.parse("2026-12-29T12:00:00Z");
+    const [hour, week] = ["2026-12-29T13:00:00Z", "2027-01-05T12:00:00Z"];
+    assert.equal(endsAt(hour, now), new Date(hour).toLocaleTimeString());
+    assert.equal(endsAt(week, now), new Date(week).toLocaleDateString());
   });
 });
 

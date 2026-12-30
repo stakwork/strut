@@ -5,38 +5,35 @@ import { peerField, requireAuthoring, requirePeers } from "./_shared.js";
 export default defineStep({
   type: "meta/search-runs",
   description:
-    "Grep across the recent runs of a workflow: match a regex against every event's JSON (inputs, outputs, errors) and get back (runId, event path, snippet) tuples plus a per-run frequency summary. The cross-run complement to meta/get-run — use it to answer 'which runs hit this, and how often?' (e.g. environment-gap signatures like 'command not found' or 'ModuleNotFoundError' — EVOLVE_SPEC §4.2), then meta/get-run to investigate one run. Note: tool outputs are truncated in the event log (~1500 chars), so a signature deep in long output can be missed. The run history of a SEALED workflow (a grading harness) is refused.",
+    "Regex-search the events of a workflow's recent runs, to see which runs hit something and how often; meta/get-run reads one. Tool outputs are cut at about 1500 chars in the log, so a match deep in long output can be missed.",
   input: z.object({
-    name: z.string().describe("Workflow name whose runs to search (a sealed workflow is refused)"),
+    name: z.string().describe("Workflow name"),
     pattern: z
       .string()
-      .describe(
-        "JavaScript regular expression to match against each event's JSON line, e.g. \"command not found|ModuleNotFoundError\".",
-      ),
+      .describe("JavaScript regex, matched against each event's JSON line"),
     runIds: z
       .array(z.string())
       .optional()
-      .describe("Explicit run ids to search (e.g. one eval batch). Default: the newest runLimit runs."),
+      .describe("Runs to search; default the newest runLimit"),
     runLimit: z
       .number()
       .int()
       .positive()
       .default(20)
-      .describe("How many recent runs to scan when runIds is absent (default 20)."),
+      .describe("Recent runs to scan"),
     maxMatches: z
       .number()
       .int()
       .positive()
       .default(50)
-      .describe(
-        "Cap on returned matches; scanning stops once reached (truncated: true). Narrow the pattern or run window rather than raising this (default 50).",
-      ),
-    ignoreCase: z.boolean().default(true).describe("Case-insensitive matching (default true)."),
+      .describe("Stop after this many; narrow the pattern rather than raising it"),
+    ignoreCase: z.boolean().default(true).describe("Case-insensitive"),
+    trials: z.boolean().optional().describe("Also trial runs (test samples)"),
     peer: peerField,
   }),
   output: z.any(),
   async run(cfg, ctx) {
-    const opts = { runIds: cfg.runIds, runLimit: cfg.runLimit, maxMatches: cfg.maxMatches, ignoreCase: cfg.ignoreCase };
+    const opts = { runIds: cfg.runIds, runLimit: cfg.runLimit, maxMatches: cfg.maxMatches, ignoreCase: cfg.ignoreCase, ...(cfg.trials ? { trials: true } : {}) };
     if (cfg.peer) return (await import("../../../peer-reads.js")).searchPeerRuns(requirePeers(ctx.services), cfg.peer, cfg.name, cfg.pattern, opts);
     return requireAuthoring(ctx.services).searchRuns(cfg.name, cfg.pattern, opts);
   },

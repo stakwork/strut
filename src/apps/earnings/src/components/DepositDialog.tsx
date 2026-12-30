@@ -4,7 +4,7 @@ import { fmtSats, fmtUsd, usdOfMsat } from "@strut/kit/folds";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { DEPOSIT_PRESETS, depositAmount } from "../lib/view";
+import { DEPOSIT_PRESETS, depositAmount, endsAt } from "../lib/view";
 import type { DepositAnswer } from "../lib/types";
 import { CopyText } from "./Copy";
 
@@ -76,7 +76,7 @@ export function DepositDialog(props: { rate?: number; onClose: () => void }) {
         {asked && asked.state === "pending" && asked.invoice && (
           <div className="flex flex-col items-center gap-3">
             {asked.qr && <img src={asked.qr} alt="The invoice as a QR code" className="size-56 rounded-md bg-white p-2" />}
-            <div className="text-sm">{fmtSats(asked.msat)} · ends {new Date(asked.expires).toLocaleTimeString()}</div>
+            <div className="text-sm">{fmtSats(asked.msat)} · ends {endsAt(asked.expires)}</div>
             <CopyText text={asked.invoice} />
             <div className="text-xs text-muted-foreground">Waiting for the payment…{asked.error ? ` (${asked.error})` : ""}</div>
           </div>

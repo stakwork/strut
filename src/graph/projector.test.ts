@@ -42,6 +42,7 @@ import {
 } from "./projector.js";
 import { TEXT_MAX_CHARS, WORKFLOW_USAGE_FIELDS } from "./strut-schemas.js";
 import type { JobView } from "../job-index.js";
+import { trialJobId } from "../jobs.js";
 import type { ConversationRecord } from "../conversations.js";
 import { runStep } from "../run-step.js";
 import { buildRegistry, coreRegistry } from "../steps/registry.js";
@@ -295,6 +296,23 @@ describe("projectRunEvents (pure)", () => {
     // No title: the id names it. No record stamp: the oldest run's time.
     const { title: _t, createdAt: _c, ...nameless } = view;
     assert.deepEqual([jobNode(nameless).data["title"], jobNode(nameless).data["started_at"]], ["j-1", ts(0)]);
+  });
+
+  it("a trial's run says so on every node it writes, and a trial's own job on its StrutJob; any other run and job say nothing", () => {
+    const job = trialJobId("t0123456789");
+    const trial = { case: "case-1", claims: ["c-1"] };
+    const events = sampleEvents("h").map((e) => (e.type === "run.start" ? { ...e, job, trial } : e));
+    const p = projectRunEvents(WF, RUN, events, null)!;
+    assert.deepEqual([p.run.data["trial"], p.sessions.map((s) => s.data["trial"]), p.toolCalls.map((t) => t.node.data["trial"])], [true, [true], [true, true]]);
+    // From the summary alone too (a log cut off before its start was read back).
+    const fromSummary = projectRunEvents(WF, RUN, sampleEvents("h").filter((e) => e.type !== "run.start"), { runId: RUN, workflow: WF, startedAt: ts(0), status: "success", input: {}, trial });
+    assert.equal(fromSummary!.run.data["trial"], true);
+    const bare = projectRunEvents(WF, RUN, sampleEvents("h"), null)!;
+    assert.deepEqual(["trial" in bare.run.data, bare.sessions.some((s) => "trial" in s.data), bare.toolCalls.some((t) => "trial" in t.node.data)], [false, false, false]);
+
+    const view = (id: string): JobView => ({ job: id, usedAt: ts(1), holds: [], repos: [], files: [], runs: [], sessions: [], artifacts: [] });
+    assert.equal(jobNode(view(job)).data["trial"], true);
+    assert.equal("trial" in jobNode(view("trial-of-the-century")).data, false, "a person's job named like one is not one");
   });
 
   it("an assistant conversation is a StrutChat of kind assistant: its title, last status, turn count, and who first spoke", () => {
@@ -1125,6 +1143,23 @@ for (const tb of testBackends()) describe(`projector on ${tb.name}`, { skip: tb.
     assert.equal((await projectRuns(backend, store, { workflows: [WF], skipSettled: false, jobs })).jobs, 0);
     assert.equal(await count("StrutJob"), 1);
     assert.equal(await edges("IN_JOB"), 2, "re-projection does not duplicate the edges");
+  });
+
+  it("a trial's run and its own job are in the graph marked `trial`, so a reader of the box's work leaves them out by one predicate", async () => {
+    const hash = (await ws.getWorkflowHash(WF))!;
+    const RUN2 = "1788307097999";
+    const sample = trialJobId("t0123456789");
+    const runs = { [RUN]: { job: "j-real" }, [RUN2]: { job: sample, trial: { case: "case-1", claims: ["c-1"] } } };
+    for (const [runId, start] of Object.entries(runs)) for (const e of sampleEvents(hash)) await store.append(WF, runId, { ...e, runId, ...(e.type === "run.start" ? start : {}) });
+    const view = (job: string, runId: string): JobView => ({ job, usedAt: ts(9), holds: [], repos: [], files: [], runs: [{ workflow: WF, runId, at: ts(0), status: "success" }], sessions: [], artifacts: [] });
+    const jobs = { get: async (id: string) => (id === "j-real" ? view(id, RUN) : id === sample ? view(id, RUN2) : null) };
+    await projectRuns(backend, store, { workflows: [WF], jobs });
+    assert.deepEqual([await count("StrutRun"), await count("StrutJob")], [2, 2], "the trial is projected: its verdicts are evidence on its run");
+    // What an exporter of the box's work asks: the runs and jobs that are no trial's.
+    const work = await backend.query(`MATCH ${d().node("r", "StrutRun")}-[:IN_JOB]->${d().node("j", "StrutJob")} WHERE r.trial IS NULL AND j.trial IS NULL RETURN r.run_id AS run, j.job_id AS job`);
+    assert.deepEqual(work, [{ run: RUN, job: "j-real" }]);
+    const tests = await backend.query(`MATCH ${d().node("r", "StrutRun")}-[:IN_JOB]->${d().node("j", "StrutJob")} WHERE r.trial = true AND j.trial = true RETURN r.run_id AS run`);
+    assert.deepEqual(tests, [{ run: RUN2 }]);
   });
 
   // Two turns of job `j-a`: turn 1 declares `plan` and a PR; turn 2 declares

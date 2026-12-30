@@ -22,26 +22,22 @@ import { publishedFrom } from "../../../workspace.js";
  */
 
 const input = z.object({
-  package: z.string().regex(PACKAGE_NAME, "a package is named publisher/name").describe("The package installed here, `publisher/name`."),
+  package: z.string().regex(PACKAGE_NAME, "a package is named publisher/name").describe("installed package, publisher/name"),
   url: z
     .string()
     .min(1)
-    .describe("The repository to move it to: the package's own repository or the person's fork of it (one that holds it as installed here), or an EMPTY repository, which gets the package as installed as its first commit."),
-  ref: z.string().min(1).optional().describe("The branch to follow (default: the repository's default branch; `main` for an empty one)."),
-  path: z.string().min(1).optional().describe("The folder holding strut.yaml in the repository, when it is not the root and not the only one."),
+    .describe("the package's own repository, the person's fork of it, or an empty repository"),
+  ref: z.string().min(1).optional().describe("branch to follow (default the repository's default; main if empty)"),
+  path: z.string().min(1).optional().describe("folder holding strut.yaml, if not the root"),
 });
 
 export default defineStep({
   type: "package/move-to-repo",
   effect: "write",
   description:
-    "Move a package installed on this strut server to a git repository, so its edits here reach git: it is opened in place (Packages → Repos), with no uninstall, " +
-    "and what was edited here becomes the repo's pending edits, which the first Commit (package/commit) pushes as a pull request. " +
-    "The repository is the package's own or the person's fork of it — it must hold the package as installed here — or an empty one. " +
-    "A FOLLOWED package (a subscription keeps it up to date) is never moved: a change to it is a code change in the repository it follows. " +
-    "The call becomes a proposal the person approves on a card naming the package, the repository and the edits it keeps; strut moves it when they accept and tells you the result on a later turn. " +
-    "Put why in `rationale`, in the person's terms. Never moves on its own: a direct call is refused. " +
-    "Only an ADMIN of this strut server accepts it: when the person is not one, the call is refused (admin_required:) — tell them an admin moves it from Packages (Move to a repo…).",
+    "Move a package installed here into a git repository so its edits here reach git: it opens in place as a repo, and edits made here become pending, pushed by the first package/commit. " +
+    "The repository must hold the package as installed here, or be empty. A followed package is never moved. " +
+    "The call becomes a card an admin approves; the result comes on a later turn. Put why in `rationale`. If refused with admin_required, tell the person an admin moves it from Packages.",
   input,
   output: z.any(),
   approver: "admin",

@@ -64,28 +64,25 @@ async function propose(type: string, def: AnyStepDef, cfg: { config?: Record<str
 export default defineStep({
   type: "meta/run-step",
   description:
-    "Run a SINGLE step in isolation with a given config + input and return its output + events — the inner loop for authoring: meta/create-step → meta/run-step → meta/edit-step → meta/run-step until the output is right. A sealed step (a grader) is refused, and so is a step one of your tools PROPOSES rather than runs: call that tool instead. " +
-    "A step only a person may allow (an admin's: it changes this server for everyone) is PROPOSED, not run: the answer is { proposal, status: \"pending\", title, note }, a card the person accepts, and nothing changes until they do. " +
-    "In a conversation's own turn it runs only a step that READS (and proposes as above), answering { status, output } or { status, error }: any other step is a job's. " +
-    "Set cassette:'record' to run live AND capture the step's external service calls to a reusable fixture (secrets scrubbed); then cassette:'replay' to iterate OFFLINE against it — deterministic, no rate limits, no cost, no side effects. Sees steps published earlier in this same run (the registry is re-read fresh). Returns { runId, status, output?, error?, events, recorded?, kept? } — `kept` is the run-store key when the run was persisted.",
+    "Run one step alone with a config and input, and return its output and events: for testing a step while you author it. A step one of your tools proposes is refused: call that tool. A step a person must allow is proposed, not run, and nothing changes until they accept. In a conversation's own turn it runs only steps that read; any other is a job's.",
   input: z.object({
-    type: z.string().describe("Step type to run, e.g. 'candidates/my-fetcher' or 'http'."),
+    type: z.string().describe("Step type, e.g. 'http'"),
     config: z
       .record(z.string(), z.any())
       .optional()
-      .describe("The step's config (same shape as in a workflow). Templates like {{ input.* }} / {{ params.* }} are resolved."),
-    input: z.any().optional().describe("Workflow input object, referenced in config via {{ input.* }}."),
-    params: z.record(z.string(), z.any()).optional().describe("Params knobs, referenced via {{ params.* }}."),
-    rationale: z.string().optional().describe("Only for a step that is PROPOSED: one or two sentences for the person, why this change, in their terms."),
+      .describe("The step's config, as in a workflow; {{ input.* }} and {{ params.* }} resolve"),
+    input: z.any().optional().describe("Input, for {{ input.* }}"),
+    params: z.record(z.string(), z.any()).optional().describe("Params, for {{ params.* }}"),
+    rationale: z.string().optional().describe("For a proposed step: why, in a sentence or two for the person"),
     cassette: z
       .enum(["record", "replay"])
       .optional()
-      .describe("record: run live + capture external calls to a fixture. replay: serve them from the fixture (offline). Omit for a plain live run."),
+      .describe("record: run live and save its external calls to a fixture. replay: answer them from the fixture, offline."),
     cassetteName: z
       .string()
       .optional()
-      .describe("Fixture name (defaults to the step type). Use distinct names to keep multiple scenarios per step."),
-    keep: z.boolean().optional().describe('Persist this run under the run-store key `step:<type>` (read it back with list_runs / get_run on that key). Runs of a step that has claims are kept automatically — they can become evidence; set this to keep a run of a step that has none.'),
+      .describe("Fixture name (default: the step type)"),
+    keep: z.boolean().optional().describe("Keep the run, under the name `step:<type>`"),
   }),
   output: z.any(),
   async run(cfg, ctx) {

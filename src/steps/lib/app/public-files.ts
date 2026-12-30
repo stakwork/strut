@@ -25,16 +25,13 @@ export default defineStep({
   type: "app/public-files",
   effect: "read",
   description:
-    "Read the apps in this server's PUBLIC VIEW, as their sources, each at the version people open now — what anyone with the link can open, and nothing private. " +
-    "With no `app`: { apps: [{ app, version, title, description? }] }. " +
-    "With `app`: { app, version, files: [{ path, size, sha }] } — the version's source files (not dist/), each with the sha256 of its bytes, so a later read can tell what changed. " +
-    `With \`app\` and \`path\`: { app, version, path, size, sha, text } — one file's text, cut to maxChars (default ${JOB_READ_MAX_CHARS}) keeping its head and tail, \`truncated: true\` when cut; a file that is not text says \`binary: true\` instead. ` +
-    "An app that is not in the public view is refused (not_public:).",
+    "Read the sources of the apps in this server's public view, at the version people open now; nothing private. " +
+    "No `app`: the list of them. `app`: its source files (not dist/), each with the sha256 of its bytes. `app` and `path`: one file's text, head and tail kept when cut.",
   input: z
     .object({
-      app: z.string().min(1).optional().describe("An app in the public view, by name (from the list this step gives with no app)."),
-      path: z.string().min(1).optional().describe("With `app`: one of its files, as the list gives it."),
-      maxChars: z.number().int().positive().optional().describe(`Cap on a text file's content (default ${JOB_READ_MAX_CHARS}).`),
+      app: z.string().min(1).optional().describe("An app in the public view."),
+      path: z.string().min(1).optional().describe("With `app`: one of its files."),
+      maxChars: z.number().int().positive().optional().describe(`Cap on a file's text (default ${JOB_READ_MAX_CHARS}).`),
     })
     .refine((q) => !q.path || !!q.app, { message: "app/public-files: `path` needs `app`" }),
   output: z.any(),

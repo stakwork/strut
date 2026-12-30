@@ -203,10 +203,16 @@ async function getDefault(): Promise<Strut> {
     // anything reads it (src/moved.ts).
     await applyMove(dataDir);
     // With STRUT_MOTHERSHIP_GRANTS_URL, `ctx.services.llm` too: model calls
-    // for a machine outside strut, through a key the host makes for it.
+    // for a machine outside strut, through a key the host makes for it. With
+    // STRUT_MOTHERSHIP_PROVIDERS_URL, its `addProvider`: a provider added to
+    // the host's gateway on an admin's yes (src/gateway-providers.ts).
     const mothership =
       bootEnv()["STRUT_MOTHERSHIP"] === "1"
-        ? (await import("./mothership.js")).createMothership({ dataDir, grantsUrl: bootEnv()["STRUT_MOTHERSHIP_GRANTS_URL"] || undefined })
+        ? (await import("./mothership.js")).createMothership({
+            dataDir,
+            grantsUrl: bootEnv()["STRUT_MOTHERSHIP_GRANTS_URL"] || undefined,
+            providersUrl: bootEnv()["STRUT_MOTHERSHIP_PROVIDERS_URL"] || undefined,
+          })
         : null;
     const host = hostConfigFromEnv();
     const shared: Pick<StrutOptions, "llmAuth" | "services" | "publicUrl" | "eventsSink" | "job" | "orchestrator" | "builder" | "automation" | "graphReaders" | "concepts"> = {

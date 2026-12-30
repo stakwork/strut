@@ -5,7 +5,9 @@
  * Earnings tab's **Add sats**.
  *
  * - The invoice is made by the wallet's RECEIVE side (`makeInvoice`), the
- *   same one a buyer's 402 uses; nothing here can pay.
+ *   same one a buyer's 402 uses; nothing here can pay. It is `anyWallet`: no
+ *   one needs its preimage, and an admin may pay it from the Lightning node
+ *   this server's wallet sits behind.
  * - It is kept ON FILE (`<dataDir>/payments/deposits.json`) until it settles
  *   or expires, so one paid after the page closed, or across a restart, is
  *   still recorded: `check()` reads every one each minute.
@@ -32,7 +34,7 @@ import type { Deposit, LedgerStore } from "./ledger.js";
 export const DEPOSITS_FILE = join("payments", "deposits.json");
 /** How often `start()` reads them again. */
 export const DEPOSIT_CHECK_MS = 60_000;
-/** How long an invoice for a deposit stays payable. */
+/** How long an invoice for a deposit is asked to stay payable (the wallet's own word holds). */
 export const DEPOSIT_EXPIRY_SECS = 60 * 60;
 /** The most one deposit asks: 0.1 bitcoin. */
 export const DEPOSIT_MAX_SATS = 10_000_000;
@@ -242,7 +244,12 @@ export function createDeposits(deps: DepositsDeps): Deposits {
       const msat = o.sats * 1000;
       let inv;
       try {
-        inv = await lightning.makeInvoice({ msat, description: o.owner ? `${DEPOSIT_OWNER_DESCRIPTION} ${o.owner}` : DEPOSIT_DESCRIPTION, expirySecs: DEPOSIT_EXPIRY_SECS });
+        inv = await lightning.makeInvoice({
+          msat,
+          description: o.owner ? `${DEPOSIT_OWNER_DESCRIPTION} ${o.owner}` : DEPOSIT_DESCRIPTION,
+          expirySecs: DEPOSIT_EXPIRY_SECS,
+          anyWallet: true,
+        });
       } catch (err) {
         throw walletRefusal(err, "an invoice");
       }

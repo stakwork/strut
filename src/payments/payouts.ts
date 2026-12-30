@@ -3,7 +3,7 @@
  * worker withdraws what passed its hold: their page asks for an amount
  * (`<package>/withdraw { msat }`), and strut keysends it to the Sphinx address
  * their sign-in gave, with nobody's yes per payment, inside the switch, the
- * solvency check, the ledger's reserve, the minimum, the day's caps and one
+ * wallet's balance, the ledger's reserve, the minimum, the day's caps and one
  * payout on its way per worker. Each withdrawal is one payment.
  *
  * `pay` checks, in this order, before anything is reserved:
@@ -14,10 +14,10 @@
  * 2. The switch is on, and the wallet can keysend: a pay credential, a payer
  *    with the keysend route — `payouts_off`, `no_pay_credential`,
  *    `no_keysend`.
- * 3. Solvency: the wallet's balance (waited on at most 5 s) holds at least
- *    what every worker is owed, held and withdrawable, this payout included —
- *    `wallet_short`; a balance that cannot be read refuses
- *    (`wallet_unavailable`). A short wallet refuses every worker alike.
+ * 3. The wallet's balance (waited on at most 5 s) covers this payout and its
+ *    fee cap — `wallet_short`; a balance that cannot be read refuses
+ *    (`wallet_unavailable`). What other workers are owed is not counted: a
+ *    wallet short of the total still pays whoever it can.
  * 4. The ledger's reserve (`reservePayout`), one guarded transaction: the
  *    switch again, the minimum, one payout on its way, `msat + maxFeeMsat`
  *    in what is withdrawable now, the worker's and the server's day.
@@ -78,7 +78,7 @@ import { KEYSEND_STALE_MS, TEST_PERSON_REFUSAL, WithdrawError, type WithdrawAnsw
  *  caller's own payouts door. */
 export const WORKER_ADDRESS = "workerAddress";
 
-/** How long the solvency check waits for the wallet's balance. */
+/** How long a payout waits for the wallet's balance. */
 export const PAYOUT_BALANCE_MS = 5_000;
 /** A payout `out` in the ledger this long, on no pending list, was never
  *  sent: the process stopped between its reserve and its send. */
@@ -172,7 +172,7 @@ export interface PayoutsDeps {
   withdrawals: Pick<Withdrawals, "keysend" | "payout" | "read" | "resolve" | "pending">;
   /** The payer now, or null with no pay credential. */
   payer(): Promise<Payer | null>;
-  /** The wallet's receive side: its balance, for the solvency check. */
+  /** The wallet's receive side: its balance, which a payout must fit in. */
   lightning(): LightningCapability | null;
   /** The clock earnings are held by. */
   now?(): number;
@@ -430,23 +430,25 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
       const payer = await deps.payer();
       if (!payer) throw new PayoutError("no_pay_credential", "this server's wallet has no pay credential: it cannot pay out");
       if (!invoice && !payer.keysend) throw new PayoutError("no_keysend", "this server's wallet cannot pay a Sphinx address (an NWC wallet takes no route hints)");
-      // 3. Solvency: the wallet holds what every worker is owed.
+      // 3. The wallet holds this payout and its fee cap. A keysend inside the
+      // wallet's own LSP holds back nothing for a fee. One over what they may
+      // withdraw is left to the reserve, which says so: a worker never learns
+      // what the wallet holds by asking for more than is theirs.
       const ledger = await deps.ledger();
       const at = now();
       const balance = await walletBalanceMsat(deps.lightning(), balanceMs);
       if (balance === undefined) throw new PayoutError("wallet_unavailable", "this server's wallet did not say what it holds: nothing is paid while that is not known");
-      const owed = await ledger.owedToWorkers({ now: at });
-      if (balance < owed.owedMsat) {
-        throw new PayoutError("wallet_short", "this server's wallet holds less than its workers are owed: withdrawals wait until it is topped up");
+      const flat = !invoice && (await inWalletsLsp(payer, address, balanceMs));
+      const maxFeeMsat = flat ? OWN_LSP_FEE_MSAT : defaultMaxFeeMsat(msat);
+      const cost = msat + maxFeeMsat;
+      if (balance < cost && cost <= (await ledger.payeeBalance(actor, { now: at })).withdrawableMsat) {
+        throw new PayoutError("wallet_short", "this server's wallet does not hold enough for this withdrawal: ask for less, or wait until it is topped up");
       }
       // An invoice is one payout: never one a payout, a withdrawal or a send
       // still out already named.
       if (invoice && ((await ledger.payoutOf(key)) || (await ledger.withdrawalOf(key)) || (await deps.withdrawals.pending()).some((p) => p.paymentHash === key))) throw used();
       // 4. The reserve: the switch again, the minimum, one on its way, the
-      // balance, the day's caps — and the payout is out of the balance. A
-      // keysend inside the wallet's own LSP holds back nothing for a fee.
-      const flat = !invoice && (await inWalletsLsp(payer, address, balanceMs));
-      const maxFeeMsat = flat ? OWN_LSP_FEE_MSAT : defaultMaxFeeMsat(msat);
+      // balance, the day's caps — and the payout is out of the balance.
       let r;
       try {
         r = await ledger.reservePayout({ key, worker: actor, address, msat, maxFeeMsat, ...(flat ? { flatFee: true } : {}), at });

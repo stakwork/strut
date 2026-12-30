@@ -207,7 +207,7 @@ export function doorsAsOf(bag: Doors, by: TrialCaller, store: Pick<RunStore, "ge
             ["listSteps", "searchSteps", "getStep", "runStep", "listWorkflows", "recentWorkflows", "getWorkflow", "validateWorkflow", "runWorkflow", "listSecrets", "listClaims"],
             {
               // Its own sample's runs are told by the case and the job.
-              listRuns: (name, limit) => a.listRuns(name, limit, by),
+              listRuns: (name, limit, _by, trials) => a.listRuns(name, limit, by, trials),
               getRun: (name, runId, opts) => a.getRun(name, runId, opts, by),
               searchRuns: (name, pattern, opts) => a.searchRuns(name, pattern, opts, by),
               ...when(a, "verifyRun", ownRun),

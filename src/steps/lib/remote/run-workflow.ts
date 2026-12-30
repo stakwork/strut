@@ -2,7 +2,7 @@ import { z } from "zod";
 import { coerceJsonArg, defineStep, TRIAL_HELD, type RunEvent, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { RemoteError, type RemoteRunHandle } from "../../../remote.js";
-import { launchKeyOf, remoteOf, SPENDS_HELD_CREDIT, withCharge } from "./_shared.js";
+import { launchKeyOf, remoteOf, withCharge } from "./_shared.js";
 
 /**
  * Run a WORKFLOW another strut server sells (plans/paid-runs.md §3, §10 —
@@ -43,24 +43,22 @@ export default defineStep({
   type: "remote/run-workflow",
   effect: "write",
   description:
-    "Run a WORKFLOW another strut server sells to run — through its public door, with no peer record — and wait for its output. " +
-    "Find what it sells and each workflow's input with remote/list first. Returns { seller, workflow, runId, status, output?, error?, charged_usd?, credit?, durationMs }: " +
-    "`status` success | error | cancelled; `charged_usd` what the run was charged there (base + markup × its cost; a failed run its cost). " +
-    SPENDS_HELD_CREDIT,
+    "Run a workflow another strut server sells and wait for its output. Find its workflows and their input with remote/list first. " +
+    "It spends credit this server already holds there and never pays; with too little it fails, and an admin buys more with remote/buy-credit.",
   input: z.object({
-    url: z.string().describe("The seller: a strut server's base URL, https (what remote/list was given)."),
-    workflow: z.string().min(1).describe("The workflow's name, as remote/list names it."),
-    input: z.preprocess(coerceJsonArg, z.record(z.string(), z.unknown())).optional().describe("The run's input, as the workflow's `input` in remote/list asks."),
+    url: z.string().describe("the seller's base URL, https, as given to remote/list"),
+    workflow: z.string().min(1).describe("workflow name, as remote/list names it"),
+    input: z.preprocess(coerceJsonArg, z.record(z.string(), z.unknown())).optional().describe("the run's input, per the workflow's `input` in remote/list"),
     key: z
       .string()
       .min(1)
       .max(200)
       .optional()
-      .describe("Makes a retry safe: the seller returns the run this key started while it is in flight. Default: this step's own, the same on every retry."),
+      .describe("idempotency key: the seller returns the run this key started while it is in flight. Default: this step's own"),
     signIn: z
       .boolean()
       .optional()
-      .describe("true → the person this run is for signs in at the seller first, so the run there is theirs (its writes carry their name). Default false: anonymous."),
+      .describe("true: the person signs in at the seller first, so the run there is theirs. Default anonymous"),
   }),
   output: z.object({
     seller: z.string(),

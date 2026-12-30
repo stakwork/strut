@@ -13,14 +13,12 @@ import { requireApps } from "./_shared.js";
 export default defineStep({
   type: "app/calls",
   description:
-    "What YOUR open app did: the calls its page made (step_run, in any host: strut's UI, Hive, Peel), yours alone — the viewer is this run's person. " +
-    "Oldest first, each { at (the step's start), t (ms since the first listed), version, type, status (ok | refused | error | invalid), ms (the step), doorMs (strut's time before the step: the gate, the door), bytes, error?, config? (cut) }; `more` counts earlier ones `limit` left out. " +
-    "The page's own errors are its app/report-error calls, in place. Kept in memory for an hour, the last 1000 calls; a restart loses them. " +
-    "It cannot see time outside strut: the host's relay, the document's load, the page's render. Fast calls with a long gap between them mean the time went there. " +
-    "Use it when a person says an app is slow or failing, before guessing from a pasted console.",
+    "What the person's open app did: the calls its page made, oldest first, each with its step type, status, `ms` in the step, `doorMs` in strut before it, and any error; the page's own errors show as app/report-error calls. Kept in memory for an hour. " +
+    "Time outside strut (the host, the page's load and render) shows only as gaps between calls. " +
+    "Use it when a person says an app is slow or failing.",
   input: z.object({
-    name: z.string().describe("The app's name (app/list)."),
-    since: z.string().optional().describe("An ISO time: only the calls that started at or after it."),
+    name: z.string().describe("The app's name."),
+    since: z.string().optional().describe("An ISO time: only calls that started at or after it."),
     limit: z.number().int().positive().max(APP_CALL_LOG.perViewer).optional().describe(`How many of the newest calls (default ${APP_CALL_LOG.limit}).`),
   }),
   output: z.any(),

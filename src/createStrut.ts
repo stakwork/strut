@@ -110,7 +110,7 @@ import { runStep, runSingleStep, cassettePath, RUN_STEP_FLOW } from "./run-step.
 import { applyScreenshots, screenshotsProblem, type ScreenshotEntry } from "./apps/screenshots.js";
 import { shotProblem } from "./steps/lib/app/look.js";
 import { buildProvenance } from "./provenance.js";
-import { RUN_GET_MAX_WAIT_MS, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, launchedAt, listEntryOf, matchesRunFilter, ofSample, runSeen, runsAsOf, runsPage, sinceMs, type RunCaller, type RunLaunchBy, type RunListEntry, type RunTranscript, type RunsCapability } from "./runs.js";
+import { RUN_GET_MAX_WAIT_MS, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, launchedAt, leftOutTrial, listEntryOf, matchesRunFilter, ofSample, runSeen, runsAsOf, runsPage, runsPageWhere, sinceMs, type RunCaller, type RunLaunchBy, type RunListEntry, type RunTranscript, type RunsCapability } from "./runs.js";
 import { blankSecrets, launchedBy, runSecrets, secretsReader } from "./run-secrets.js";
 import type { AppManifest } from "./apps/manifest.js";
 import type { GraphReader } from "./graph/search.js";
@@ -2392,7 +2392,7 @@ export async function createStrut<TServices = unknown>(
   // A worker's withdrawal (plans/human-steps.md §8.2, src/payments/payouts.ts):
   // the payer's THIRD door — a keysend to the Sphinx address the worker's
   // sign-in gave, with nobody's yes per payment, inside the payout settings
-  // (off until an admin turns them on), the solvency check and the ledger's
+  // (off until an admin turns them on), the wallet's balance and the ledger's
   // reserve. Held for the staff's `/tasks/payouts` routes and `POST
   // /visitors/withdraw`; a bag carries only one person's own door to it
   // (`payouts.of`, `workerServicesOf`).
@@ -4437,25 +4437,34 @@ export async function createStrut<TServices = unknown>(
   // A page of the workflow's runs, newest first: `?limit=` (50, at most 500)
   // after `?before=<runId>`, the last row of the page before (`runsPage`).
   // A workflow on a swarm has thousands of runs, and each row is a summary
-  // read from its own file, so only the page's are read.
+  // read from its own file, so only the page's are read — and those passed
+  // over: a trial's runs are left out but for `?trials=1` (`leftOutTrial`),
+  // read past until the page is full, so a short page still means no more.
   app.get("/workflows/:name/runs", async (c) => {
     const name = c.req.param("name");
     const q = { limit: c.req.query("limit"), before: c.req.query("before") };
     const all = await store.listRuns(name);
-    let page = runsPage(all, q);
+    const trials = c.req.query("trials") === "1";
+    const summaries = new Map<string, RunSummary | null>();
+    const summaryOf = async (runId: string) => {
+      if (!summaries.has(runId)) summaries.set(runId, await store.getRunSummary(name, runId));
+      return summaries.get(runId)!;
+    };
+    const isWork = async (runId: string) => {
+      const live = controllers.get(`${name}/${runId}`);
+      const summary = live ? null : await summaryOf(runId);
+      return !leftOutTrial(live ? { trial: live.trial } : (summary ?? (await store.getRunStart(name, runId).catch(() => null))), undefined, trials);
+    };
     // A link's token lists its person's own, of the newest `RUN_LIST_MAX_LIMIT` runs.
     const linked = personOf(c);
-    if (linked?.account) {
-      const own: string[] = [];
-      for (const runId of runsPage(all, { ...q, limit: RUN_LIST_MAX_LIMIT })) {
-        if (own.length >= page.length) break;
-        if (await linkRun(name, runId, linked.actor)) own.push(runId);
-      }
-      page = own;
-    }
+    const page = linked?.account
+      ? await runsPageWhere(all, q, async (runId) => (await isWork(runId)) && (await linkRun(name, runId, linked.actor)), RUN_LIST_MAX_LIMIT)
+      : trials
+        ? runsPage(all, q)
+        : await runsPageWhere(all, q, isWork);
     const reader = await httpReader(c);
     const runs = await Promise.all(page.map(async (runId) => {
-      const summary = await store.getRunSummary(name, runId);
+      const summary = await summaryOf(runId);
       if (!summary) return { runId, workflow: name, status: liveStatus(name, runId), ...liveJob(controllers.get(`${name}/${runId}`)) };
       return reader ? asReadBy(name, runId, reader, summary) : summary;
     }));
@@ -9332,7 +9341,8 @@ export async function createStrut<TServices = unknown>(
   // `?mine=1` keeps the jobs the request's actor launched a run of. The
   // response names that actor when the request carries one, so a UI knows
   // whether the filter means anything here; `mine` with no actor lists
-  // nothing — none of them are yours.
+  // nothing — none of them are yours. A trial's own jobs (its samples,
+  // src/trials.ts) are left out but for `?trials=1`.
   app.get("/jobs", async (c) => {
     if (!jobsCap?.list) return c.json({ error: NO_JOB_INDEX }, 501);
     const limit = Number(c.req.query("limit"));
@@ -9340,7 +9350,7 @@ export async function createStrut<TServices = unknown>(
     const mine = c.req.query("mine") === "1";
     const { jobs, searchedSince } = mine && !actor
       ? { jobs: [], searchedSince: undefined }
-      : await jobsCap.list({ q: c.req.query("q"), workflow: c.req.query("workflow"), ...(c.req.query("about") ? { about: c.req.query("about") } : {}), ...(mine ? { actor } : {}), ...(limit > 0 ? { limit } : {}) });
+      : await jobsCap.list({ q: c.req.query("q"), workflow: c.req.query("workflow"), ...(c.req.query("about") ? { about: c.req.query("about") } : {}), ...(mine ? { actor } : {}), ...(limit > 0 ? { limit } : {}), ...(c.req.query("trials") === "1" ? { trials: true } : {}) });
     return c.json({ jobs, ...(searchedSince ? { searchedSince } : {}), ...(actor ? { actor } : {}) });
   });
 
@@ -12318,6 +12328,9 @@ export async function createStrut<TServices = unknown>(
               ...(q.workflow ? {} : { job: q.job }),
             } as RunListEntry);
         if (!matchesRunFilter(row, q)) continue;
+        // A trial's run is no work done here: left out but for `trials` and the asking sample's own.
+        const live = summary ? undefined : controllers.get(`${workflow}/${runId}`);
+        if (leftOutTrial(summary ?? (live ? { trial: live.trial, job: live.job?.id } : null), by, q.trials)) continue;
         if (scoped && !(await ownRun(workflow, runId, by, summary))) continue;
         const artifacts = summary ? await artifactRefs(runId, summary.output, summary.job).catch(() => undefined) : undefined;
         out.push({ ...row, ...(artifacts ? { artifacts } : {}) });
@@ -12433,8 +12446,8 @@ export async function createStrut<TServices = unknown>(
           ...(by.mcp?.length ? { mcp: by.mcp } : {}),
           ...(attachments.length ? { attachments } : {}),
           ...(cont.continues ? { continues: cont.continues } : {}),
-          // Launched from a trial: one too (src/trials.ts).
-          ...(by.trial ? { trial: by.trial } : {}),
+          // Launched from a trial: one too (src/trials.ts), answering no turn of its own (`after`).
+          ...(by.trial ? { trial: (({ after: _after, ...inherited }) => inherited)(by.trial) } : {}),
           // Linked as the chat's record is written, a moment after this
           // returns: until then there is no chat for about/link to find.
           ...(q.about ? { opens: { about: q.about } } : {}),

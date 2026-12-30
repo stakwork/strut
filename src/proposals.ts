@@ -578,10 +578,9 @@ export function proposalsOf(services: unknown): ProposalsCapability | undefined 
 
 /** The sentence a gated tool's description gains. */
 export const GATE_NOTE =
-  " [PROPOSED, not run: calling this records a proposal the person accepts or rejects later, and returns { proposal, status: \"pending\" }. " +
-  "Nothing changes until they accept. Say in your reply what you proposed and why; do not call it again for the same change, and do not wait for the decision — it reaches you on a later turn.]";
+  " [PROPOSED, not run: it records a proposal the person accepts or rejects. Say what you proposed and why; don't call it again for the same change or wait for the decision, which comes on a later turn.]";
 
-const RATIONALE = z.string().optional().describe("One or two sentences for the person: why this change, in their terms.");
+const RATIONALE = z.string().optional().describe("Why this change, in the person's terms.");
 
 /** The step's schema with `rationale` beside its fields, when it is an object. */
 export function gatedSchema(input: z.ZodTypeAny): z.ZodTypeAny {

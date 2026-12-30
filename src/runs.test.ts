@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { RunEvent, StepRegistry } from "./core.js";
 import { RUN_EVENTS_MAX as KIT_RUN_EVENTS_MAX } from "../kit/src/hooks.js";
-import { RUN_EVENTS_MAX, RUN_FILE_MAX_BYTES, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, launchedAt, listEntryOf, matchesRunFilter, mediaTypeOf, runsPage, sinceMs, type RunsCapability } from "./runs.js";
+import { RUN_EVENTS_MAX, RUN_FILE_MAX_BYTES, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, launchedAt, leftOutTrial, listEntryOf, matchesRunFilter, mediaTypeOf, runsPage, runsPageWhere, sinceMs, workRuns, type RunsCapability } from "./runs.js";
+import type { AuthoringCapability } from "./authoring.js";
 import { MemoryRunStore } from "./store.js";
 import { FileWorkspaceStore } from "./workspace.js";
 import { createStrut } from "./createStrut.js";
@@ -62,6 +63,34 @@ describe("runs — the pure parts", () => {
     // The cursor run was deleted: the page still starts at the next older one.
     const gone = ids[5];
     assert.deepEqual(runsPage(ids.filter((id) => id !== gone), { limit: 2, before: gone }), ids.slice(6, 8));
+  });
+
+  it("a trial's run is left out of a listing, but for `trials` and the asking sample's own; a filtered page reads on until it is full", async () => {
+    const trial = { case: "case-1", claims: ["c-1"] };
+    assert.equal(leftOutTrial({ trial }), true);
+    assert.equal(leftOutTrial({ trial }, undefined, true), false, "asked for on purpose");
+    assert.equal(leftOutTrial({ trial, job: "trial-a" }, { trial, trialJob: "trial-a" }), false, "the asking sample's own turn");
+    assert.equal(leftOutTrial({ trial, job: "trial-b" }, { trial, trialJob: "trial-a" }), true, "another sample of the same case");
+    assert.equal(leftOutTrial({ trial: { ...trial, case: "case-2" } }, { trial }), true);
+    for (const work of [{}, { job: "j" }, null, undefined]) assert.equal(leftOutTrial(work), false);
+
+    // Newest first: every other run a trial's.
+    const ids = Array.from({ length: 10 }, (_, i) => String(1761000000000 + i)).reverse();
+    const isTrial = (id: string) => Number(id) % 2 === 0;
+    const work = ids.filter((id) => !isTrial(id));
+    const keep = async (id: string) => !isTrial(id);
+    assert.deepEqual(await runsPageWhere(ids, { limit: 3 }, keep), work.slice(0, 3));
+    assert.deepEqual(await runsPageWhere(ids, { limit: 3, before: work[2] }, keep), work.slice(3, 5), "short: no older run passes");
+    assert.deepEqual(await runsPageWhere(ids, { limit: 3 }, keep, 4), work.slice(0, 2), "at most `scan` ids are tried");
+
+    const store = new MemoryRunStore();
+    for (const runId of ids) {
+      await store.append("wf", runId, ev("run.start", "wf", { runId, ...(isTrial(runId) ? { trial } : {}) }));
+      if (runId !== ids[0]) await store.finalize("wf", runId, { runId, workflow: "wf", startedAt: "2026-10-21T00:00:00.000Z", status: "success", input: {}, ...(isTrial(runId) ? { trial } : {}) });
+    }
+    assert.equal(isTrial(ids[0]!), false, "the newest, still going, is no trial's: read off its run.start");
+    assert.deepEqual(await workRuns(store, "wf", ids, 3), work.slice(0, 3));
+    assert.deepEqual(await workRuns(store, "wf", ids, 3, undefined, true), ids.slice(0, 3));
   });
 
   it("a list row is the summary without its payloads", () => {
@@ -186,6 +215,73 @@ describe("run/list — what one call reads of a big workflow", () => {
       reads = 0;
       assert.equal((await runs.list({ workflow: "wf", limit: RUN_LIST_MAX_LIMIT })).length, RUN_LIST_MAX_LIMIT);
       assert.equal(reads, RUN_LIST_MAX_LIMIT);
+    } finally {
+      await strut.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a trial's runs are no work done here", () => {
+  it("every list of a workflow's runs leaves them out but for `trials`: GET /workflows/:name/runs, run/list, the builder's meta/list-runs and its search", async () => {
+    const dir = join(tmpdir(), `strut-runs-${randomUUID()}`);
+    await mkdir(dir, { recursive: true });
+    const workspace = new FileWorkspaceStore(dir);
+    await workspace.publishWorkflowByContent("wf", ["name: wf", "steps:", "  - id: a", "    type: log", "    config:", "      message: hi"].join("\n"));
+    const store = new MemoryRunStore();
+    const strut = await createStrut({ workspace, store, dataDir: dir, registry: {} as StepRegistry, serveUi: false, enableChat: false, autoResume: false, scheduler: false });
+    try {
+      const trial = { case: "case-1", claims: ["c-1"] };
+      // Newest first: two runs of work, then a trial's samples, then the oldest work.
+      const base = 1_761_000_000_000;
+      const ids = Array.from({ length: 8 }, (_, i) => String(base + (8 - i) * 1000));
+      const trialIds = new Set(ids.slice(2, 7));
+      for (const runId of ids) {
+        const at = new Date(Number(runId)).toISOString();
+        const marked = trialIds.has(runId) ? { trial, job: `trial-t0123456789-0000000${runId.slice(-4, -3)}` } : {};
+        await store.append("wf", runId, { ts: at, runId, path: "wf", type: "run.start", input: {}, ...marked });
+        await store.append("wf", runId, { ts: at, runId, path: "wf/a", type: "step.end", stepType: "log", output: "hi" });
+        await store.finalize("wf", runId, { runId, workflow: "wf", startedAt: at, finishedAt: at, durationMs: 1, status: "success", input: {}, ...marked });
+      }
+      const work = ids.filter((id) => !trialIds.has(id));
+
+      const page = async (q: string) => ((await (await strut.app.request(`/workflows/wf/runs?${q}`)).json()) as Array<{ runId: string; trial?: unknown }>).map((r) => r.runId);
+      assert.deepEqual(await page("limit=2"), work.slice(0, 2));
+      // The next page reads past the trial's five to fill itself.
+      assert.deepEqual(await page(`limit=2&before=${work[1]}`), work.slice(2));
+      assert.deepEqual(await page("limit=50"), work, "fewer than `limit`: there is no older run of work");
+      assert.deepEqual(await page("limit=50&trials=1"), ids, "an admin asks for them");
+
+      const runs = (strut.services as { runs: RunsCapability }).runs;
+      assert.deepEqual((await runs.list({ workflow: "wf" })).map((r) => r.runId), work);
+      assert.deepEqual((await runs.list({ workflow: "wf", trials: true })).map((r) => r.runId), ids);
+      // The asking sample's own turn is its to read back; another's is not.
+      const sample = [...trialIds][0]!;
+      const job = (await store.getRunSummary("wf", sample))!.job!;
+      assert.deepEqual((await runs.list({ workflow: "wf" }, { trial, trialJob: job })).map((r) => r.runId).sort(), [...work, sample].sort());
+
+      const authoring = (strut.services as { authoring: AuthoringCapability }).authoring;
+      const listed = (await authoring.listRuns("wf", 50)) as { runs: Array<{ runId: string }> };
+      assert.deepEqual(listed.runs.map((r) => r.runId), work);
+      assert.equal(((await authoring.listRuns("wf", 50, undefined, true)) as { runs: unknown[] }).runs.length, ids.length);
+      const found = (await authoring.searchRuns("wf", "hi", { runLimit: 50 })) as { runsWithMatches: Array<{ runId: string }> };
+      assert.deepEqual(found.runsWithMatches.map((r) => r.runId), work);
+      const named = (await authoring.searchRuns("wf", "hi", { runIds: [sample] })) as { runsWithMatches: Array<{ runId: string }> };
+      assert.deepEqual(named.runsWithMatches.map((r) => r.runId), [sample], "a run named is searched whatever it is");
+
+      // A run a trial's turn launches is a trial's too, answering no turn of its own.
+      const { runId: launched } = await runs.launch({ workflow: "wf", input: {} }, { trial: { ...trial, after: sample }, trialJob: job });
+      for (let i = 0; i < 100 && !(await store.getRunSummary("wf", launched)); i++) await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual((await store.getRunSummary("wf", launched))?.trial, trial);
+      assert.equal((await page("limit=50")).includes(launched), false);
+
+      // GET /jobs: a trial's own job is listed with `?trials=1` alone.
+      const jobs = (strut.services as { jobs: { recordRun(job: string, run: { workflow: string; runId: string }): Promise<void> } }).jobs;
+      await jobs.recordRun("j-real", { workflow: "wf", runId: work[0]! });
+      await jobs.recordRun(job, { workflow: "wf", runId: sample });
+      const listed2 = async (q: string) => ((await (await strut.app.request(`/jobs${q}`)).json()) as { jobs: Array<{ job: string }> }).jobs.map((j) => j.job);
+      assert.deepEqual(await listed2(""), ["j-real"]);
+      assert.deepEqual((await listed2("?trials=1")).sort(), ["j-real", job].sort());
     } finally {
       await strut.close();
       await rm(dir, { recursive: true, force: true });

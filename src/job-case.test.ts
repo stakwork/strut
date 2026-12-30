@@ -110,6 +110,31 @@ describe("a run with a cut sees the jobs of then", () => {
     assert.deepEqual(plain.output, { listed: JOBS.map((j) => j.job), original: true });
   });
 
+  it("a trial with no cut is told which sample asks for runs: a listing leaves a trial's out but for its own sample's", async () => {
+    const look = defineStep({
+      type: "look",
+      input: z.object({}),
+      output: z.any(),
+      async run(_cfg, ctx: StepContext) {
+        const s = ctx.services as { runs: { list(q: unknown, by?: unknown): Promise<unknown> }; authoring: { listRuns(...a: unknown[]): Promise<unknown>; searchRuns(...a: unknown[]): Promise<unknown> } };
+        return { list: await s.runs.list({ workflow: "w" }, { actor: "ann" }), listRuns: await s.authoring.listRuns("w", 5, undefined, true), searchRuns: await s.authoring.searchRuns("w", "x", {}) };
+      },
+    });
+    const f = flow("look", { input: z.any(), steps: [step("look", "look", {})] });
+    const services = {
+      runs: { list: async (_q: unknown, by?: unknown) => by },
+      authoring: { listRuns: async (_n: unknown, _l: unknown, by?: unknown, trials?: unknown) => ({ by, trials }), searchRuns: async (_n: unknown, _p: unknown, _o: unknown, by?: unknown) => by },
+    };
+    const trial = { case: "c1", claims: [] };
+    const asks = { trial, trialJob: "trial-b1-own" };
+    const ran = await runWorkflow(f, {}, { look } as StepRegistry, { services, job: "trial-b1-own", trial });
+    assert.equal(ran.status, "success", JSON.stringify(ran.error));
+    assert.deepEqual(ran.output, { list: { actor: "ann", ...asks }, listRuns: { by: asks, trials: true }, searchRuns: asks });
+    // Any other run asks as itself.
+    const plain = await runWorkflow(f, {}, { look } as StepRegistry, { services });
+    assert.deepEqual(plain.output, { list: { actor: "ann" }, listRuns: { by: undefined, trials: true }, searchRuns: undefined });
+  });
+
   it("hands the run a graph, a Knowledge door and conversations held to it, and refuses what reads past them", async () => {
     const asked: unknown[] = [];
     const services = {
@@ -233,7 +258,7 @@ describe("a run with a cut reads the runs of then and its own, and no other stru
     const f = flow("look", { input: z.any(), steps: [step("look", "look", {})] });
     const run = async (t?: object) => (await runWorkflow(f, {}, { look } as StepRegistry, { services: services as never, ...(t ? { trial: t as never, job: "trial-b1-aa" } : {}) })).output as Record<string, string>;
     const out = await run(trial);
-    assert.deepEqual(asked, [["listRuns", "job", 5, by], ["getRun", "job", "r1", {}, by], ["searchRuns", "job", "cake", {}, by], ["get", { workflow: "job", runId: "r1" }, { actor: "ann", ...by }]]);
+    assert.deepEqual(asked, [["listRuns", "job", 5, by, undefined], ["getRun", "job", "r1", {}, by], ["searchRuns", "job", "cake", {}, by], ["get", { workflow: "job", runId: "r1" }, { actor: "ann", ...by }]]);
     for (const said of [out["node"], out["run"]]) assert.match(said!, /reading another strut \(`peer`\) is off in a test on a past job: .*without `peer`/);
     assert.deepEqual(out["peers"], [{ id: "acme" }]);
     asked.length = 0;

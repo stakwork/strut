@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { INSTALL_IS_A_PERSONS_ACT } from "../../../packages/indexes.js";
 
 /**
  * The store's CONCEPT TREE (plans/marketplace.md §7, the store front): the
@@ -14,15 +13,13 @@ export default defineStep({
   type: "package/concepts",
   effect: "read",
   description:
-    "Browse the CONCEPT TREE of the package store — the Concepts packages carry (`concepts/*.md`: a name, a description, the parents, docs), folded across every package the followed indexes list into one tree. " +
-    "With no `name`: the entries, each { name, description?, parents?, packages: [{ package, version }], index } — every word of `query` must match a name or description; empty lists the whole tree. " +
-    "With `name`: that Concept — the entry plus `docs` (the first package's text), `children` (the Concepts naming it among their parents) and `parents` (its ancestors, nearest first, through each one's first parent) — or { error } when no listed package carries it. " +
-    "Use it to find which package teaches a subject, and to read a Concept before using the package that carries it (package/get reads the package). " +
-    INSTALL_IS_A_PERSONS_ACT,
+    "Browse the Concept tree of the package store: the Concepts packages carry, across every followed index. " +
+    "With no `name`, search entries by `query`; with `name`, read that Concept's docs, children and parents. Use it to find which package teaches a subject. " +
+    "Installing is a person's decision, never yours: propose it with package/install if you have that tool, else give the person its name (publisher/name) to install.",
   input: z.object({
-    query: z.string().optional().describe("Words to match in a Concept's name or description; omit (or empty) for the whole tree."),
-    name: z.string().optional().describe("A Concept's exact name, for its docs, children and parents."),
-    index: z.string().optional().describe("One followed index alone (its id)."),
+    query: z.string().optional().describe("words to match in a name or description; empty for the whole tree"),
+    name: z.string().optional().describe("a Concept's exact name"),
+    index: z.string().optional().describe("only this followed index (its id)"),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {

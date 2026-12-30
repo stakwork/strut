@@ -16,7 +16,7 @@ import { join, sep } from "node:path";
 import { shellCapability } from "./capabilities.js";
 import { MemoryRunStore } from "./store.js";
 import { createJobIndex } from "./job-index.js";
-import { deleteJob, jobRoot, jobsCapability, jobsIndexed, readJobRecord, sweepJobs, touchJob, type JobRecord } from "./jobs.js";
+import { deleteJob, jobRoot, jobsCapability, jobsIndexed, readJobRecord, sweepJobs, touchJob, trialJobId, type JobRecord } from "./jobs.js";
 
 const DAY = 86_400_000;
 const shell = shellCapability();
@@ -141,6 +141,32 @@ describe("jobs — the indexes beside the records", () => {
     assert.equal(all.length, 81);
     const used = all.map((j) => Date.parse(j.usedAt));
     assert.deepEqual(used, [...used].sort((a, b) => b - a));
+  });
+
+  it("a trial's own jobs are no work done here: every listing leaves them out, unread, but for `trials` and the past job a case replays as", async () => {
+    const jobs = jobsCapability(dataDir);
+    const samples = [trialJobId("t0123456789"), trialJobId("t0123456789")];
+    for (const [i, name] of ["mine-1", samples[0]!, "mine-2", samples[1]!].entries()) {
+      await jobs.recordRun(name, { workflow: "job", runId: `run-${i}`, actor: "ann" });
+      await new Promise((r) => setTimeout(r, 2));
+    }
+    const index = createJobIndex({ dataDir, store: new MemoryRunStore() });
+    await jobsIndexed(dataDir);
+
+    const listed = await recordReads(dataDir, async () => (await index.list()).jobs.map((j) => j.job));
+    assert.deepEqual(listed.result, ["mine-2", "mine-1"]);
+    assert.equal(listed.reads, 2, "decided on the id, before a record is read");
+    // A person's Recent Jobs (job/recent) and its count.
+    const recent = await index.list({ actor: "ann", limit: 8, count: true });
+    assert.deepEqual([recent.jobs.map((j) => j.job), recent.total], [["mine-2", "mine-1"], 2]);
+    assert.deepEqual((await index.list({ q: "trial" })).jobs, [], "nor does a search find one");
+
+    assert.deepEqual((await index.list({ trials: true })).jobs.map((j) => j.job), [samples[1], "mine-2", samples[0], "mine-1"]);
+    // A past job's case sees its own sample's job, and no other.
+    const cut = new Date(Date.now() + DAY).toISOString();
+    assert.deepEqual((await index.list({ asOf: { cut, own: samples[0] } })).jobs.map((j) => j.job), ["mine-2", samples[0], "mine-1"]);
+    // One read by its id is there: a trial's own job is opened on purpose.
+    assert.equal((await index.get(samples[0]!))?.job, samples[0]);
   });
 
   it("a search stops at its time limit and says how far back it read; a listing has no time limit", async () => {

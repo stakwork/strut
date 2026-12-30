@@ -7,12 +7,11 @@ import { requireApps, resolveAppPath } from "./_shared.js";
 export default defineStep({
   type: "app/init",
   description:
-    "Scaffold a starter app directory to edit (plans/apps.md §8): app.yaml, src/App.tsx (a shadcn sidebar layout with react-router), src/styles.css and an empty db/. " +
-    "`template` is a built-in one — `default`, or `game` (a 3D game that works: React Three Fiber, Rapier physics, keys and touch; the `Game` Concept page) — or the name of an installed app (app/list), copied under the new path with no upstream — a copy, not a fork. " +
-    "The path is relative to the job's directory (or the run's), and must be new or empty. Then edit the files, app/build, app/publish.",
+    "Scaffold a starter app in a new or empty directory: app.yaml, src/App.tsx (a shadcn sidebar layout with react-router), src/styles.css and db/. " +
+    "`template`: `default`, `game` (a working 3D game; see the Game page), or an installed app's name to copy, with no upstream. Then edit, app/build, app/publish.",
   input: z.object({
-    path: z.string().describe("Where to write the directory, relative to the job's (or run's) directory — `apps/<name>`."),
-    template: z.string().optional().describe("A built-in template (`default`, `game`), or an installed app's name. Default: `default`."),
+    path: z.string().describe("A new or empty directory, relative to the job's directory: `apps/<name>`."),
+    template: z.string().optional().describe("`default`, `game`, or an installed app's name; `default` when omitted."),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {

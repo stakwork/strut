@@ -170,22 +170,22 @@ steps:
           text: { type: string, description: "Your reply to the person, markdown. Short: the artifacts carry the substance." }
           artifacts:
             type: array
-            description: "What you produced or revised THIS turn, for the person to look at, and any earlier job's deliverable you point them to. Files are paths relative to your working directory."
+            description: "What you produced or revised this turn, and any earlier job's deliverable you point to. Paths are relative to your working directory."
             items:
               type: object
               additionalProperties: false
               required: [title]
               properties:
-                id: { type: string, description: "Leave it out for a file or a link: its path or url is its id. The same id next turn is a newer version of the same thing, so give one when a newer version has another path (\"plan\", not \"plan-v3\")." }
-                kind: { type: string, description: "As given when a workflow handed you the artifact (captcha, walkthrough, …; `app` with `app: <name>` for an app published here; `test` with `test` and `concept` for a test of a page change). Otherwise only when the file extension would mislead: markdown | html | image | video | audio | pdf | url | diff | pull_request | code | log | json | sheet | table | timeline | docx | redline" }
+                id: { type: string, description: "Leave out for a file or link (its path or url is its id). Give one when a newer version has another path (\"plan\", not \"plan-v3\")." }
+                kind: { type: string, description: "As a workflow gave it (`app` with `app`; `test` with `test` and `concept`), else only when the extension would mislead: markdown | html | image | video | audio | pdf | url | diff | pull_request | code | log | json | sheet | table | timeline | docx | redline" }
                 title: { type: string }
                 label: { type: string, description: "What it is to the reader: Plan, Page, Screenshot" }
                 summary: { type: string, description: "One sentence about what is in it" }
                 path: { type: string, description: "A file you wrote, relative to the working directory" }
-                url: { type: string, description: "Instead of a file you wrote: an absolute link, or the url job/get gave an earlier job's deliverable" }
+                url: { type: string, description: "An absolute link instead of a file, or the url job/get gave an earlier job's deliverable" }
                 content: { type: string, description: "Small inline content instead of a file (a diff, short JSON)" }
-                render: { type: string, description: "A file a page can draw in its place, relative to the working directory: a .docx's HTML, a sheet's CSV" }
-                from: { type: array, items: { type: string }, description: "The ref_ids of the graph nodes it was made from — the Concepts it follows, the excerpts it quotes — as the graph tools gave them" }
+                render: { type: string, description: "A file a page can draw in its place (a .docx's HTML, a sheet's CSV)" }
+                from: { type: array, items: { type: string }, description: "ref_ids of the graph nodes it was made from (Concepts it follows, excerpts it quotes)" }
                 app: { type: string, description: "An app on this server, by name (with kind: app); its active version unless `version` names one" }
                 version: { type: string, description: "With `app`: a version to pin (v3)" }
                 input: { type: object, additionalProperties: { type: string }, description: "With `app`: what it opens on, in keys the app reads" }
@@ -193,12 +193,12 @@ steps:
                 concept: { type: string, description: "With `test`: the page it tests, by name" }
           ask:
             type: object
-            description: "Only when you need a decision from the person before going on: the question, in prose. The answer comes as the next turn's prompt."
+            description: "Only when you need the person's decision before going on. The answer is the next turn's prompt."
             additionalProperties: false
             required: [message]
             properties:
               message: { type: string }
-              secret: { type: string, description: "A secret this server lacks and the work needs, by NAME (letters, digits, _): the person pastes its value, or chooses its file, in a masked box under your question — never into a message — and your next message begins `[secret] NAME stored` (or `[secret] NAME is already set here`). One per turn; `message` says what it is for. Never ask for a value in `text` or `message`, and never say where to add one by hand." }
+              secret: { type: string, description: "A secret the work needs and this server lacks, by NAME (letters, digits, _): the person enters it in a masked box under your question, and your next message begins `[secret] NAME stored` (or `… is already set here`). One per turn; `message` says what it is for. Never ask for a value in `text` or `message`, or say where to add one by hand." }
   # What the turn answered. A coding agent over ACP that never called
   # final_answer leaves its text, the files it edited and its mode's ask.
   - id: result
@@ -360,6 +360,10 @@ params:
     - remote/run-workflow
     - remote/call
     - remote/buy-credit
+    # A model provider added to the host's gateway from a key saved here
+    # (plans/add-model-provider.md): an admin's yes — the call is a
+    # proposal, the card says where the key goes.
+    - llm/add-provider
     # A server someone lets the job into over SSH: the public half of the
     # person's key, made the first time — the private half stays in strut
     # and signs through the agent's `sshKeys`, so bash's ssh just works.
@@ -369,7 +373,8 @@ params:
   # step, and strut runs it when they accept. Strut's own: package/install
   # (someone's code into this strut), package/commit (this server's edits pushed
   # to a repo with a person's credential), remote/buy-credit (this server's
-  # sats to another strut), app/make-public (an app in the public view: what
+  # sats to another strut), llm/add-provider (a key saved here sent to a
+  # model provider), app/make-public (an app in the public view: what
   # anyone sees), app/grant (what an app's manifest may name past a model's
   # publish: a sealed workflow, schedules it manages), a Concept page, a
   # check on one (what every later run of the page is judged by) and
@@ -381,6 +386,7 @@ params:
     - package/move-to-repo
     - package/create-repo
     - remote/buy-credit
+    - llm/add-provider
     - app/make-public
     - app/grant
     - knowledge/edit-page
