@@ -23,8 +23,9 @@ import { requireRuns, runInput, inFrame, callerOf } from "./_shared.js";
 const ANSWER_CHARS = 600;
 const DEFAULT_TIMEOUT_MS = 120_000;
 
+const END = z.enum(["success", "error"]);
 const EXPECT = z.object({
-  status: z.enum(["success", "error"]).optional().describe("How the run ends (default success)."),
+  status: z.union([END, z.array(END).min(1)]).optional().describe("How the run ends, or any of several (default success)."),
   output: z.record(z.string(), z.unknown()).optional().describe('Dot path into the output → its value, e.g. { "totals.count": 2 }. A number also matches the same number as text.'),
   contains: z.array(z.string()).optional().describe("Text the answer holds: the output as JSON, or the error's message when it ends in error."),
   not_contains: z.array(z.string()).optional().describe("Text the answer never holds."),
@@ -82,8 +83,8 @@ export default defineStep({
     const error = "error" in got ? (got.error as { message?: string } | undefined)?.message : undefined;
     const want = cfg.expect ?? {};
     const failed: string[] = [];
-    const wantStatus = want.status ?? "success";
-    if (status !== wantStatus) failed.push(`ended ${status}${error ? ` (${error.slice(0, 300)})` : ""}, expected ${wantStatus}`);
+    const wantStatus = [want.status ?? "success"].flat();
+    if (!(wantStatus as string[]).includes(status)) failed.push(`ended ${status}${error ? ` (${error.slice(0, 300)})` : ""}, expected ${wantStatus.join(" or ")}`);
     for (const [path, value] of Object.entries(want.output ?? {})) {
       const at = atPath(output, path);
       if (!sameValue(at, value)) failed.push(`${path} = ${clip(JSON.stringify(at) ?? "nothing")}, expected ${clip(JSON.stringify(value))}`);

@@ -77,6 +77,12 @@ describe("run/verify", () => {
     assert.match(unexpected["content"], /ended error \(Quote not found in transcript\), expected success/);
     const wrong = await verify({ workflow: "count", input: { items: [] }, expect: { status: "error" } });
     assert.equal(wrong["supports"], false);
+    assert.match(wrong["content"], /ended success, expected error/);
+    // Either end, when what matters is what it never says.
+    for (const workflow of ["boom", "count"]) {
+      const either = await verify({ workflow, input: { items: [] }, expect: { status: ["success", "error"], not_contains: ["secret"] } });
+      assert.equal(either["supports"], true, either["content"]);
+    }
   });
 
   it("refutes a workflow that is not there, or a launch it refuses: the work's failure, not the instrument's", async () => {
