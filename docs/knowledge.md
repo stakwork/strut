@@ -888,7 +888,14 @@ index. A change in this area updates this file, not AGENTS.md.
   again adding nothing, and with `rule` a new check on that page with the
   job as its first case; it runs nothing, so `requireKeeper` lets the job's
   own person keep it from strut's own page (Jamie: the opened job's "Keep as
-  a test"), and a rule stays an admin's): its first turn's workflow and
+  a test"), and a rule stays an admin's; or GENERATED AUTOMATICALLY from open
+  refuted `Evidence` via `src/refuted-cases.ts` (`generateRefutedTestCases`,
+  `trials.generateCases`, `knowledge/generate-cases`), which reads exclusively
+  through typed `ClaimsReader` with `includeSealed: false` (never raw Cypher),
+  deduplicates by canonical `(workflow, input, params, cut)` `testCaseId`,
+  prioritizes newest + diverse failures under a per-claim cap while preserving
+  hand-authored static cases, and skips jobs lacking deterministic replay
+  context): its first turn's workflow and
   the input it was launched with, without `session` (the job's own thread)
   and `cwd`, and `cut`, when it was asked (the earliest of the job's
   `createdAt`, its first run's `at` and that run's `run.start`). The cut is

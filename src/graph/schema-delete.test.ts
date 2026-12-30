@@ -13,6 +13,7 @@ import {
   schemaProtection,
   softDeleteNodeSchema,
 } from "./schema-crud.js";
+import { seedStrutDomain } from "./schema-seed.js";
 import { testBackends } from "./test-util.js";
 
 describe("schemaProtection (pure)", () => {
@@ -38,6 +39,9 @@ for (const tb of testBackends()) {
 
     before(async () => {
       b = await tb.open({ embeddings: false });
+      await tb.wipe(b);
+      if (b.kind === "neo4j") await seedStrutDomain(b);
+      b.schemas.invalidate();
     });
 
     after(async () => {
