@@ -825,10 +825,11 @@ index. A change in this area updates this file, not AGENTS.md.
   `services`): a journey check (`app/journey` with no `app`) plays the app
   the work made, which exists only there. A case's START may also give
   the WEB its runs see and test SECRETS (2026-12-30, src/case-web.ts):
-  `web: [{ url, method?, headers?, status?, body? }]` answers a request to a
-  site a fixture names from the first fixture it matches (path, every query
-  parameter its URL gives, method when it names one; without its `headers`
-  401), any other page there 404, and every other site is the real web, so
+  `web: [{ url, method?, headers?, json?, status?, body? }]` answers a
+  request to a site a fixture names from the first fixture it matches (path,
+  every query parameter its URL gives, method when it names one, each value
+  its `json` gives at that key of the request's JSON body, an RPC's
+  parameters; without its `headers` 401), any other page there 404, and every other site is the real web, so
   the work calls the person's API while it builds and a check runs what it
   built on other inputs. `secrets: { NAME: value }` are what its runs read
   by name; the model keys stay the server's. Both are the throwaway's

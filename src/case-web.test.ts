@@ -11,6 +11,8 @@ const web = fixtureWeb(
     { url: "https://api.example.test/items", body: { items: ["all"] } },
     { url: "https://api.example.test/deploy", method: "POST", status: 503, body: { message: "maintenance" } },
     { url: "https://api.example.test/me", headers: { authorization: "Bearer k-1" }, body: "you" },
+    { url: "https://api.example.test/v1/listpays", json: { payment_hash: "aa", filter: { status: true } }, body: { pays: ["aa"] } },
+    { url: "https://api.example.test/v1/listpays", body: { pays: ["aa", "bb"] } },
   ],
   real,
 );
@@ -47,6 +49,14 @@ describe("a case's web", () => {
     assert.equal(me.headers["content-type"], "text/plain");
     assert.deepEqual((await web("https://other.example.test/items")).body, { real: "https://other.example.test/items" });
     assert.deepEqual((await web("http://api.example.test/items")).body, { real: "http://api.example.test/items" }, "a site is its scheme, host and port");
+  });
+
+  it("matches the values a fixture's json gives at those keys of the request's JSON body, as an RPC's parameters", async () => {
+    const one = await web("https://api.example.test/v1/listpays", { method: "POST", body: { filter: { status: true }, payment_hash: "aa", limit: 5 } });
+    assert.deepEqual(one.body, { pays: ["aa"] }, "keys in any order, and more of them");
+    assert.deepEqual((await web("https://api.example.test/v1/listpays", { method: "POST", body: JSON.stringify({ payment_hash: "aa", filter: { status: true } }) })).body, { pays: ["aa"] }, "a body sent as JSON text");
+    assert.deepEqual((await web("https://api.example.test/v1/listpays", { method: "POST", body: { payment_hash: "bb" } })).body, { pays: ["aa", "bb"] }, "another value matches the next fixture");
+    assert.deepEqual((await web("https://api.example.test/v1/listpays", { method: "POST" })).body, { pays: ["aa", "bb"] });
   });
 
   it("reads a fixture strictly: a URL, and no field it does not know", () => {
