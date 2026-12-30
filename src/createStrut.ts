@@ -32,14 +32,15 @@ import {
 } from "./chat-store.js";
 import { CHAT_RETAIN, cachedSystem, compactAtFromEnv, compactionMessage, overMark, resultCapChars, summarize } from "./compaction.js";
 import { createDrain, DrainingError, parseDrainBody } from "./drain.js";
-import { assertWorkflowEnabled, workflowDisabled, FileWorkspaceStore, claimsBlockOf, provenance, publishedBy, readClaimsBlock, versionLabelOrder, type PublishedBy, type PublishOptions, type WorkspaceStore } from "./workspace.js";
+import { assertWorkflowEnabled, workflowDisabled, FileWorkspaceStore, claimsBlockOf, provenance, publishedBy, readClaimsBlock, versionLabelOrder, workflowProvenance, type PublishedBy, type PublishOptions, type WorkspaceStore } from "./workspace.js";
 import type { InputBlock } from "./input-block.js";
 import { buildRegistry, resolveStep } from "./steps/registry.js";
 import { GraphWorkspaceStore } from "./graph/workspace-store.js";
 import { resolveTemplate } from "./expr.js";
 import { parseStepRef } from "./step-ref.js";
 import { zodToFields } from "./ai/schemaHelpers.js";
-import { resolveModel, resolveCanonicalModel, listModelOptions, defaultModel, workflowBuilderModel, createWebTools, type LlmAuth } from "./llm.js";
+import { loadAieo, resolveModel, resolveCanonicalModel, listModelOptions, defaultModel, workflowBuilderModel, createWebTools, type LlmAuth } from "./llm.js";
+import { addUsage, emptyUsage, reportedCost, usageForCost, usageFromResult, type TokenUsage } from "./pricing.js";
 import type { StepSources } from "./steps/registry.js";
 import { bindPrincipal, runWorkflow, settleUnfinishedRun, summaryFromLog } from "./runner.js";
 import { RunController, runLineage } from "./run-control.js";
@@ -2955,6 +2956,18 @@ export async function createStrut<TServices = unknown>(
       .seedBuiltinSteps(registry, stepSources)
       .catch((err) => console.warn(`[steps] could not seed built-in step types:`, err instanceof Error ? err.message : err));
   }
+  // Once per workspace, before boot seeders publish anything new: mark every
+  // workflow and version created before builder-model tracking as `"unknown"`.
+  if (baseWorkspace.backfillWorkflowBuilderModels) {
+    await baseWorkspace
+      .backfillWorkflowBuilderModels()
+      .then((r) => {
+        if (r.status === "done" && (r.workflows || r.versions)) {
+          console.log(`[workspace] workflow builder models backfilled as unknown: ${r.workflows} workflow(s), ${r.versions} version(s)`);
+        }
+      })
+      .catch((err) => console.warn(`[workspace] could not backfill workflow builder models:`, err instanceof Error ? err.message : err));
+  }
 
   // The workflows strut ships: `job` (plans/jobs.md §5; src/job-seed.ts),
   // `orchestrator` (src/orchestrator-seed.ts) and `builder`
@@ -5416,7 +5429,7 @@ export async function createStrut<TServices = unknown>(
         version,
         createdAt: info.createdAt,
         description: info.description,
-        ...provenance(info),
+        ...workflowProvenance(info),
       }))
       // Newest first; two published in one millisecond, the later label first.
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || versionLabelOrder(b.version, a.version));
@@ -13512,8 +13525,19 @@ export async function createStrut<TServices = unknown>(
             routed: llm.routed,
           });
 
+          const { computeSessionCost } = await loadAieo();
+          const chatReasoning = llm.provider === "tinker" ? "high" : "provider-default";
+          const publishedInStep: Array<{ name: string; version: string }> = [];
+          let sincePublishUsage: TokenUsage = emptyUsage();
+          let sincePublishCost = 0;
+
           const deps = {
             ...builderDeps(actor),
+            model: llm.name,
+            reasoning: chatReasoning,
+            onWorkflowPublished: (published: { name: string; version: string }) => {
+              publishedInStep.push(published);
+            },
             ...(turnSandbox ? { shell: { cwd: dataDir, sandbox: <T>(use: (box: RunSandbox) => Promise<T>) => use(turnSandbox!) } } : {}),
             // A chat started over the assistant MCP door: its tool results
             // carry absolute links (an artifact's with its read token), so
@@ -13725,6 +13749,26 @@ export async function createStrut<TServices = unknown>(
                 stepsUsed++;
                 lastStep = step;
                 const u = step.usage;
+                const stepUsage = usageFromResult(u, step.providerMetadata);
+                const stepCostVal =
+                  reportedCost(u, step.providerMetadata) ?? computeSessionCost(llm.provider, usageForCost(stepUsage), llm.modelId);
+                sincePublishUsage = addUsage(sincePublishUsage, stepUsage);
+                sincePublishCost += stepCostVal;
+                if (publishedInStep.length > 0 && workspace.setWorkflowVersionBuildMetrics) {
+                  const targets = publishedInStep.splice(0, publishedInStep.length);
+                  const metrics = { costUsd: sincePublishCost, usage: sincePublishUsage };
+                  sincePublishUsage = emptyUsage();
+                  sincePublishCost = 0;
+                  persisted = persisted.then(() =>
+                    Promise.all(
+                      targets.map((t) =>
+                        workspace.setWorkflowVersionBuildMetrics!(t.name, t.version, metrics).catch((err) =>
+                          console.warn(`[chat ${chatId}] could not record workflow build metrics for ${t.name}@${t.version}:`, err),
+                        ),
+                      ),
+                    ).then(() => {}),
+                  );
+                }
                 const context = chatEventOf({ type: "finish-step", usage: u }, llm.contextLimit)?.context;
                 if (context) lastContext = context;
                 console.log(

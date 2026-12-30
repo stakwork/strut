@@ -77,7 +77,7 @@ export interface Proposal {
    *  that started it (`startedBy`). Records from before it have none.
    *  `test`: a test's run did (`StepContext.test`), so what its accept
    *  publishes names no job, as if the run had published it. */
-  by: { workflow: string; runId: string; path: string; job?: string; test?: true; session?: string; conversation?: string; actor?: string; principal?: string; branch?: string };
+  by: { workflow: string; runId: string; path: string; job?: string; test?: true; session?: string; conversation?: string; actor?: string; principal?: string; branch?: string; model?: string; reasoning?: string };
   /** `admin`: an accept by an ADMIN of this strut server (plans/member-rights.md),
    *  as the decision said: what a door that treats a member's yes otherwise
    *  reads (package/commit's release here, package-homes Decided 16). */
@@ -679,6 +679,8 @@ export async function proposeCall(
       ...(opts.session ? { session: opts.session } : {}),
       ...(ctx.actor ? { actor: ctx.actor } : {}),
       ...(ctx.principal ? { principal: ctx.principal } : {}),
+      ...(ctx.turnModel || ctx.acpModel ? { model: ctx.turnModel || ctx.acpModel } : {}),
+      ...(ctx.turnReasoning ? { reasoning: ctx.turnReasoning } : {}),
     },
   });
   if (key && ctx.emit) {
@@ -1006,6 +1008,8 @@ async function proposalContext(p: Proposal, input: unknown, by: string | undefin
     ...(p.by.branch ? { branch: p.by.branch } : {}),
     ...(by ? { actor: by } : {}),
     ...(p.by.principal ? { principal: p.by.principal } : {}),
+    ...(p.by.model ? { turnModel: p.by.model } : {}),
+    ...(p.by.reasoning ? { turnReasoning: p.by.reasoning } : {}),
     ...(mcp?.length ? { mcp } : {}),
     // The proposing workflow's reach holds for the apply too (src/reach.ts).
     ...((await reachPolicyOf(bound)?.aiWorkflow(p.by.workflow).catch(() => true)) ? { aiAuthored: true } : {}),

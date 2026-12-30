@@ -1,6 +1,8 @@
 import { useEffect, useState } from "preact/hooks";
 import * as api from "../api";
 import { ago } from "./ClaimsPanel";
+import { fmtCost } from "./JobTimeline";
+import { formatTokens } from "../context-meter";
 import { errorMessage } from "../helpers";
 import { ConfirmButton } from "./ConfirmButton";
 import { Who } from "./Who";
@@ -136,6 +138,32 @@ export function VersionsPanel(props: {
               <span class="auto-meta" title={new Date(v.createdAt).toLocaleString()}>{published(v.createdAt)}</span>
             </div>
             {v.description && <div class="auto-hint">{v.description}</div>}
+            {(v.builderModel || v.builderReasoning) && (
+              <div class="auto-meta" title={v.builderModel}>
+                <span class="version-builder-model">
+                  {v.builderModel && <>model <strong>{v.builderModel}</strong></>}
+                  {v.builderModel && v.builderReasoning && " · "}
+                  {v.builderReasoning && <>reasoning <strong>{v.builderReasoning}</strong></>}
+                </span>
+              </div>
+            )}
+            {(v.builderCostUsd !== undefined || v.builderUsage) && (
+              <div
+                class="auto-meta"
+                title={
+                  v.builderUsage
+                    ? `Input: ${v.builderUsage.inputTokens.toLocaleString()} · Cache read: ${v.builderUsage.cacheReadTokens.toLocaleString()} · Cache write: ${v.builderUsage.cacheWriteTokens.toLocaleString()} · Output: ${v.builderUsage.outputTokens.toLocaleString()} · Total: ${v.builderUsage.totalTokens.toLocaleString()}`
+                    : undefined
+                }
+              >
+                {v.builderCostUsd !== undefined && <span>build <strong>{fmtCost(v.builderCostUsd)}</strong></span>}
+                {v.builderUsage && (
+                  <span>
+                    {formatTokens(v.builderUsage.inputTokens)} in · {formatTokens(v.builderUsage.cacheReadTokens)} cache read · {formatTokens(v.builderUsage.cacheWriteTokens)} cache write · {formatTokens(v.builderUsage.outputTokens)} out
+                  </span>
+                )}
+              </div>
+            )}
             {v.job && (
               <div class="auto-meta">
                 <span>made by job <button class="link-button" onClick={() => props.onOpenJob(v.job!)}>{v.job}</button></span>

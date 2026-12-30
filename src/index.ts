@@ -145,6 +145,8 @@ export {
   type WorkspaceStore,
   FileWorkspaceStore,
   WorkspaceManager,
+  UNKNOWN_BUILDER_MODEL,
+  type WorkflowBuildMetrics,
   type WorkflowMetadata,
   type WorkflowVersionInfo,
   type WorkflowListEntry,

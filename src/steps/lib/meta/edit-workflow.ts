@@ -2,7 +2,7 @@ import { z } from "zod";
 import { defineStep } from "../../../core.js";
 import { editsSchema, requireAuthoring } from "./_shared.js";
 import { claimsArgSchema } from "../../../claims-schemas.js";
-import { publishedFrom } from "../../../workspace.js";
+import { workflowPublishedFrom } from "../../../workspace.js";
 
 export default defineStep({
   type: "meta/edit-workflow",
@@ -17,6 +17,11 @@ export default defineStep({
   }),
   output: z.any(),
   async run(cfg, ctx) {
-    return requireAuthoring(ctx.services).editWorkflow(cfg.name, cfg.edits, cfg.description, cfg.category, cfg.claims, publishedFrom(ctx));
+    const res = await requireAuthoring(ctx.services).editWorkflow(cfg.name, cfg.edits, cfg.description, cfg.category, cfg.claims, workflowPublishedFrom(ctx));
+    const out = res as { ok?: boolean; name?: string; version?: string; changed?: boolean } | null;
+    if (out?.ok && out.changed && out.name && out.version) {
+      ctx.onWorkflowPublished?.({ name: out.name, version: out.version });
+    }
+    return res;
   },
 });

@@ -514,6 +514,7 @@ export default defineStep({
     let answer: { object: unknown } | undefined;
     let door: TurnDoor | undefined;
     let closeMcp: (() => Promise<void>) | undefined;
+    let grantedToolCtx: StepContext | undefined;
     const serveTools = async (http: boolean): Promise<unknown[]> => {
       if (!cfg.agentTools.length && !(cfg.mcp && ctx.mcp?.length) && cfg.schema == null) return [];
       const doors = (ctx.services as { turnDoors?: TurnDoorsCapability } | undefined)?.turnDoors;
@@ -539,6 +540,7 @@ export default defineStep({
       // A job this turn starts runs on this agent too, on the model picked
       // for the turn (job/start).
       if (granted.toolCtx) {
+        grantedToolCtx = granted.toolCtx;
         granted.toolCtx.acpAgent = cfg.agent;
         if (cfg.model) granted.toolCtx.acpModel = cfg.model;
       }
@@ -651,6 +653,8 @@ export default defineStep({
       const modeId = MODE_IDS[mode].find((id) => offered.has(id));
       if (modeId) await client.request("session/set_mode", { sessionId, modeId }).catch(() => {});
       if (cfg.model && models) models = await pickModel(client, sessionId, models, cfg.model);
+      const activeModel = currentModel(models);
+      if (grantedToolCtx && activeModel?.id) grantedToolCtx.acpModel = activeModel.id;
 
       // The opening: the thread's first turn, and the turn its key changes.
       // An agent that takes no system prompt has the system head it.

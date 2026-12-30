@@ -519,6 +519,8 @@ export async function grantTools(
     delete toolCtx.acpAgent;
     delete toolCtx.acpModel;
     delete toolCtx.turnModel;
+    delete toolCtx.turnReasoning;
+    delete toolCtx.onWorkflowPublished;
   }
   // The gate (plans/proposals.md §1): `approve` names the types the person
   // decides first. One among the grants is built as a tool that proposes;
