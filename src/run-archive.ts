@@ -119,6 +119,19 @@ export async function downloadLog(objects: ObjectStore, log: ArchivedPart, file:
   }
 }
 
+/** The first line of an archived log, read from the bucket up to its
+ *  newline and no further. Nothing is written to this disk. */
+export async function firstLineOf(objects: ObjectStore, log: ArchivedPart): Promise<string> {
+  const chunks: Buffer[] = [];
+  // Leaving the loop at the newline destroys the chain, the download with it.
+  for await (const chunk of pipe(await objects.get(log.key), createGunzip(), () => {}) as AsyncIterable<Buffer>) {
+    const nl = chunk.indexOf(0x0a);
+    chunks.push(nl === -1 ? chunk : chunk.subarray(0, nl));
+    if (nl !== -1) break;
+  }
+  return Buffer.concat(chunks).toString("utf-8");
+}
+
 /** Settle once the bucket answers for this prefix, reject with why not. A
  *  small object under the prefix is the probe: written the first time,
  *  read every time after. A read that fails is not yet a failure: without

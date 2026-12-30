@@ -389,7 +389,7 @@ already kept, so writing one twice changes nothing:
 | On the line | From |
 | --- | --- |
 | calls, failures, minutes in use, people, opens, crashes | the monitor's day (`AppMonitor.day`) |
-| runs and their cost, by who launched them (`person`, `schedule`, `app`, `peer`, `public`, `other`); different visits | the run summaries: `app`, `totals.cost`, `visitor`, and `via.app`, the app whose page a visitor launched a public run from; who launched it off its `run.start` (`launcherOf`) |
+| runs and their cost, by who launched them (`person`, `schedule`, `app`, `peer`, `public`, `other`); different visits | the run summaries: `app`, `totals.cost`, `visitor`, and `via.app`, the app whose page a visitor launched a public run from; who launched it: a schedule or the public off the summary, any other off its `run.start` (`launcherOf`), read only for a run that counts, since its log may be in the archive |
 
 WHO uses an app is nowhere to be read, by a member, an admin, their assistant, a
 page or another strut: only how many (the owner's ruling: a member may not see

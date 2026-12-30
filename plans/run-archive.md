@@ -143,8 +143,9 @@ scheduler); `strut.retention.sweep()` runs a pass by hand.
   summary, the one pointer to it: the sweep can evict a run between a
   resume's read of its log and its clear.
 - **Restore on read.** The readers of a log's content (`getRunEvents`,
-  `tailEvents`, `getRunStart`, `readLogTail`, `repairLog`) first bring
-  back a log that is in the bucket and not on this disk, one restore at a
+  `tailEvents`, `readLogTail`, `repairLog`; not `getRunStart`, which reads
+  the first line in the bucket) first bring back a log that is in the
+  bucket and not on this disk, one restore at a
   time per run. Every reader works unchanged: the run view, the SSE tail,
   a durable resume, the verify pass (which now verifies such a run where
   it skipped it). A restored log stays a day, then is evicted again with

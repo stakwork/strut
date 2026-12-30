@@ -457,9 +457,9 @@ edited and run again in real sandboxes, as uid 1000).
     sweep can evict a run between a resume's read of the log and its clear,
     and the run would otherwise go on from an empty log and its next upload
     replace the whole one.
-  - **Restore on read.** `getRunEvents`, `tailEvents`, `getRunStart`,
-    `readLogTail` and `repairLog` (a resume's first call) first bring back a
-    log that is in the bucket and not on this disk
+  - **Restore on read.** `getRunEvents`, `tailEvents`, `readLogTail` and
+    `repairLog` (a resume's first call) first bring back a log that is in
+    the bucket and not on this disk
     (`FileRunStore.ensureLog` → `downloadLog`: written beside the log,
     renamed into place), one restore at a time per run, so every reader
     works unchanged: the run view, the SSE tail, a resume, the verify pass.
@@ -467,7 +467,10 @@ edited and run again in real sandboxes, as uid 1000).
     restored log a day (`RESTORED_KEEP_MS`), then evicts it again without
     another upload. `logSize` answers from the record and `logWrittenAt` is
     null: neither restores (boot's resume scan asks `logWrittenAt` of every
-    run, and a resume's size cap asks `logSize` before the log is read). A
+    run, and a resume's size cap asks `logSize` before the log is read).
+    `getRunStart` reads the log's first line in the bucket (`firstLineOf`)
+    and the log stays there: the usage pass asks it of a day's runs every
+    hour, and once brought each of their logs back for a day (2026-12-30). A
     restore the bucket fails throws `RunArchiveError` and leaves the summary
     as it was; `GET …/events` answers it 503 `{ error }`, as it does for an
     archived run on a strut with no archive configured (a bucket unset

@@ -6,12 +6,13 @@
  */
 import { after, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunEvent, RunSummary } from "./core.js";
 import { emptyUsage } from "./pricing.js";
-import { MemoryRunStore } from "./store.js";
+import { MemoryObjectStore } from "./object-store.js";
+import { FileRunStore, MemoryRunStore, type RunStore } from "./store.js";
 import { manifestSchema } from "./apps/manifest.js";
 import { createAppMonitor, type AppCall, type AppDay, type AppMonitor } from "./apps/monitor.js";
 import type { GraphBackend } from "./graph/backend.js";
@@ -90,7 +91,7 @@ describe("the usage lines, pure", () => {
 for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { skip: tb.skip }, () => {
   let backend: GraphBackend;
   let ws: GraphWorkspaceStore;
-  let store: MemoryRunStore;
+  let store: RunStore;
   let monitor: AppMonitor;
   let pass: UsagePass;
   let root: string;
@@ -283,6 +284,30 @@ for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { ski
     await pass.run();
     const last = (await lines()).at(-1)!;
     assert.deepEqual([last["usage_day"], last["run_count"], last["cost_usd"], last["runs_by_json"]], ["2026-12-26", 3, 2, '{"other":2,"person":1}']);
+    await done();
+  });
+
+  it("a run whose log is in the archive is counted, and its log stays there", async () => {
+    const objects = new MemoryObjectStore();
+    const read: string[] = [];
+    const get = objects.get.bind(objects);
+    objects.get = (key) => (read.push(key.split("/").at(-2)!), get(key));
+    const files = new FileRunStore(root);
+    files.useArchive({ objects, prefix: "box", label: "s3://test/box" });
+    store = files;
+    pass = createUsagePass({ backend, workspace: ws, store, monitor, now: () => at, isTestPerson: () => false });
+    const mine = await ran({ actor: "ann" });
+    const runs = [mine, await ran({ origin: "schedule", actor: "ann" }), await ran({ origin: "public" }), await ran({ parentRunId: mine })];
+    for (const id of runs) {
+      assert.ok(await files.archiveRun("order", id, new Date(at).toISOString()));
+      assert.equal(await files.evictRun("order", id, new Date(at).toISOString()), true);
+    }
+    await pass.run();
+    const [line] = await lines();
+    assert.deepEqual([line!["run_count"], line!["runs_by_json"]], [3, '{"person":1,"public":1,"schedule":1}']);
+    for (const id of runs) assert.equal(await stat(join(root, "workflows", "order", "runs", id, "events.jsonl")).then(() => true, () => false), false, `run ${id}'s log came back`);
+    // A child is nobody's use, and a summary names a schedule and the public.
+    assert.deepEqual(read, [mine]);
     await done();
   });
 

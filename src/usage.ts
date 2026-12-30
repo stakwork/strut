@@ -283,8 +283,11 @@ export function createUsagePass(deps: UsageDeps): UsagePass {
       const s = await store.getRunSummary(workflow, runId).catch(() => null);
       const on = s ? out.get(s.finishedAt.slice(0, 10)) : undefined;
       if (!s || !on) continue;
-      const run = countedRun(s, launcherOf(await store.getRunStart(workflow, runId).catch(() => null)), deps.isTestPerson);
-      if (run) on.push(run);
+      // Off the summary first: a run's log may be in the archive.
+      const run = countedRun(s, "other", deps.isTestPerson);
+      if (!run) continue;
+      run.by = s.origin === "schedule" || s.origin === "public" ? s.origin : launcherOf(await store.getRunStart(workflow, runId).catch(() => null));
+      on.push(run);
     }
     return out;
   }
