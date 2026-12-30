@@ -70,6 +70,7 @@
     "@noble/curves": "^1.6.0",
     "@octokit/rest": "^22.0.1",
     "@openrouter/ai-sdk-provider": "3.0.0",
+    "acorn": "^8.19.2",
     "esbuild": "0.28.2",
     "gatekey": "^1.1.0",
     "gatekey-v1": "npm:gatekey@0.1.1",

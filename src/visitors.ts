@@ -29,7 +29,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { bech32Encode } from "./payments/bolt11.js";
-import { GRAPH_WRITES } from "./apps/tools.js";
+import { GRAPH_WRITES, SQLITE_WRITES } from "./apps/tools.js";
 import { visitorRefusal, VISITOR_METHOD_NAMES, VISITOR_RUN_READS, runnableWorkflow, type PublicSurface } from "./public-surface.js";
 import type { VisitorKeyMode } from "./auth.js";
 import { budgetRefusal, type BudgetRefusal } from "./pulse.js";
@@ -363,7 +363,7 @@ export function createVisitorBudget(now: () => number = Date.now, exempt?: (acto
  *  its package keeps its own rules for how often a worker may ask. */
 export function visitorWrite(type: string, config: Record<string, unknown>): boolean {
   if (type === "app/state") return !!config["set"] && typeof config["set"] === "object" && Object.keys(config["set"] as object).length > 0;
-  return type === "app/report-error" || GRAPH_WRITES.has(type);
+  return type === "app/report-error" || GRAPH_WRITES.has(type) || SQLITE_WRITES.has(type);
 }
 
 // ── The rules (§5.1) ─────────────────────────────────────────────────────
@@ -371,6 +371,8 @@ export function visitorWrite(type: string, config: Record<string, unknown>): boo
 export interface SignedInRules {
   /** The node types the app declares (`data.graph.types`). */
   declared: readonly string[];
+  /** The app opens its own tables to visitors (`data.visitors`). */
+  tables?: boolean;
   /** Can the granted workflow's closure spend (an `agent`, an `llm`, …)?
    *  Unknown or unreadable counts as yes. */
   spends: (workflow: string) => Promise<boolean>;
@@ -386,6 +388,8 @@ export interface SignedInRules {
  * - `app/state` (its own);
  * - a graph write (the declared-type check is the door's, `graphWriteRefusal`)
  *   and `graph/find` on a type the app declares;
+ * - `sqlite/exec` and `sqlite/batch` where the app opens its tables
+ *   (`rules.tables`; which statements is the door's, src/apps/page-sql.ts);
  * - `run/launch` of a granted workflow whose closure spends nothing (as the
  *   visitor), and the reads of its own runs of one; a spending workflow only
  *   as one anyone may run (`runnable`), through the public run door;
@@ -404,12 +408,13 @@ export async function signedInRefusal(
   config: Record<string, unknown>,
   rules: SignedInRules,
 ): Promise<string | null> {
-  const anonymous = visitorRefusal(surface, live, app, type, config);
+  const anonymous = visitorRefusal(surface, live, app, type, config, rules.tables);
   if (anonymous === null) return null;
   if (!surface.apps.some((a) => a.name === app.name) || live !== app.version) return anonymous;
   if (type.startsWith("graph/") && config["namespace"] !== undefined) return `${type}: a visitor reads and writes this server's own namespace — leave out \`namespace\``;
   if (type === "app/state" || type === "app/upload" || GRAPH_WRITES.has(type)) return null;
   if (rules.worker?.(type) || type === "people/names") return null;
+  if (SQLITE_WRITES.has(type) && rules.tables) return null;
   if (type === "graph/find") {
     const t = config["node_type"];
     if (typeof t === "string" && rules.declared.some((d) => d.toLowerCase() === t.toLowerCase())) return null;

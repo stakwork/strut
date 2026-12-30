@@ -163,6 +163,7 @@ import { boxWorkerPage, TASKS_APP } from "./apps/tasks-link.js";
 import { createKnowledge, type KnowledgeCapability } from "./knowledge.js";
 import type { KitLocation } from "./apps/kit.js";
 import { appsRoot, isPreviewLabel, listAppFiles, readAppFile, reservedAppName, validateAppName, writeAppFiles } from "./apps/files.js";
+import { oneLine, unowned } from "./apps/page-sql.js";
 import { createSharedData, databasesBeside, sharedDataMode } from "./apps/shared-data.js";
 import { createPeerPages, type PeerPagesDoor } from "./apps/peer-pages.js";
 import { DOCUMENT_FILE, readBuildInfo, withFileLinks, withPublicIdentity, withToken, withoutTokenMeta } from "./apps/build.js";
@@ -6047,7 +6048,7 @@ export async function createStrut<TServices = unknown>(
     stepSources: () => stepSources,
     app: async (name, version) => {
       const view = await apps.get(name, version).catch(() => null);
-      return view ? { version: view.version, title: view.manifest.title, ...(view.versions[view.version]?.summary ? { summary: view.versions[view.version]!.summary! } : {}), ...(view.manifest.account?.style === "none" ? { noAccount: true as const } : {}), grants: { workflows: view.manifest.grants.workflows, steps: view.manifest.grants.steps } } : null;
+      return view ? { version: view.version, title: view.manifest.title, ...(view.versions[view.version]?.summary ? { summary: view.versions[view.version]!.summary! } : {}), ...(view.manifest.account?.style === "none" ? { noAccount: true as const } : {}), ...(view.manifest.data?.visitors ? { tables: { unowned: unowned(view.build?.sql?.statements ?? []).map(oneLine) } } : {}), grants: { workflows: view.manifest.grants.workflows, steps: view.manifest.grants.steps } } : null;
     },
     walk: (roots) => publicSurface.walk(roots),
   };
@@ -14725,10 +14726,11 @@ export async function createStrut<TServices = unknown>(
               // Never an anonymous visitor's, whatever the public view's reads list.
               const publicHere = surface.apps.some((a) => a.name === at.name) && live === at.version;
               if (worker && publicHere) return `${type} is a worker's: sign in first — a worker is the page's signed-in visitor`;
-              return visitorRefusal(surface, live, at, type, cfg) ?? (worker ? `${type} is a worker's: sign in first` : null);
+              return visitorRefusal(surface, live, at, type, cfg, !!manifest.data?.visitors) ?? (worker ? `${type} is a worker's: sign in first` : null);
             }
             const no = await signedInRefusal(surface, live, at, type, cfg, {
               declared: Object.keys(manifest.data?.graph?.types ?? {}),
+              tables: !!manifest.data?.visitors,
               spends: async (wf) => (await runnableCan({ kind: "workflow", name: wf }, runnableDeps).catch(() => null))?.spends ?? true,
               worker: (t) => registry[t]?.worker === true,
             });
@@ -14741,7 +14743,12 @@ export async function createStrut<TServices = unknown>(
             return over;
           },
           viewer: signedIn ?? `visitor ${who}`,
-          ...(signedIn ? { keep: true, services: (_at: AppRef, manifest: AppManifest, type: string) => signedInBag(manifest, type) } : {}),
+          ...(signedIn ? { keep: true } : {}),
+          // The app's own tables, where it opens them, on a call of them alone.
+          services: (_at: AppRef, manifest: AppManifest, type: string) => ({
+            ...(signedIn ? signedInBag(manifest, type) : visitorBag),
+            ...(manifest.data?.visitors && type.startsWith("sqlite/") && bag["appDb"] ? { appDb: bag["appDb"] } : {}),
+          }),
         },
       });
       // An AGENT with no account (plans/paid-runs.md §10, work item 8): the

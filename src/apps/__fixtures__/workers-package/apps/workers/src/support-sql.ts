@@ -3,8 +3,9 @@
  * the app's own tables (`db/001-support.sql`, in
  * src/apps/__fixtures__/workers-package/). Copied from strut/workers' page
  * (src/apps/workers/src/lib/support.ts) when it left strut in 2026-12, so
- * the tests of the `support/*` steps read what a page reads. `:actor` is
- * strut's: the admin viewing the page.
+ * the tests of the `support/*` steps read what a page reads — and this page
+ * holds them, which is what lets it send them (src/apps/page-sql.ts).
+ * `:actor` is strut's: the admin viewing the page.
  */
 
 /** A worker's messages no admin marked seen. */
@@ -35,7 +36,9 @@ export const CONVERSATION_SQL = `SELECT ${CONVERSATION} WHERE c.actor = :worker`
 export const THREAD_SQL = `SELECT key, id, from_me, kind, text, reply_to, sats, deleted, by, status, error, media_type, file_name, file_size, file_state, at
 FROM messages WHERE pubkey = :pubkey ORDER BY key DESC LIMIT :limit`;
 
+export const STATUS_SQL = "UPDATE conversations SET status = :status WHERE pubkey = :pubkey";
 export const TAKE_SQL = "UPDATE conversations SET assignee = :actor WHERE pubkey = :pubkey";
 /** The schema's trigger keeps when it was turned on (ruling 8). */
+export const SETTINGS_SQL = "SELECT welcome, welcome_since, welcome_saved_at, payout_lines, photo, photo_type, photo_url FROM settings WHERE id = 1";
 export const WELCOME_SQL = "UPDATE settings SET welcome = :welcome WHERE id = 1";
 export const PAYOUT_LINES_SQL = "UPDATE settings SET payout_lines = :on WHERE id = 1";

@@ -279,9 +279,18 @@ describe("an app's SQLite through a strut server", () => {
     return r.isError ? { error: (body?.error as string | undefined) ?? r.content[0]!.text } : { result: body };
   };
 
+  const PAGE_SQL = [
+    "INSERT INTO entries (what, cents) VALUES (?, ?)",
+    "UPDATE entries SET cents = cents + 1",
+    "SELECT what, cents FROM entries ORDER BY id",
+    "SELECT count(*) AS n FROM entries WHERE tag IS NULL",
+    "SELECT 1",
+    "SELECT * FROM b",
+  ];
   const publish = async (name: string, files: Record<string, string>) => {
     const dir = join(root, "src", name, String(Date.now()));
-    await write(dir, { "src/App.tsx": 'export default function App() { return <p className="p-2">hi</p>; }\n', ...files });
+    // The page holds the SQL these tests send as it (./page-sql.ts).
+    await write(dir, { "src/App.tsx": `const SQL = ${JSON.stringify(PAGE_SQL)};\nexport default function App() { return <p className="p-2">{SQL.length}</p>; }\n`, ...files });
     return strut.apps.publish(dir, name, { surface: "person" });
   };
 

@@ -92,6 +92,18 @@ function Cascade(props: { needs: api.PublicViewNeeds; onAdd: (checked: Set<strin
           The page, held at {needs.app.version}{needs.app.summary ? ` (${needs.app.summary})` : ""}: a later publish is a draft until you move its release. Visitors can read. Those who sign in can also start its workflows that call no model.
         </div>
       )}
+      {needs.app?.tables && (
+        <>
+          <div class="flyout-section-title">Its tables</div>
+          <div class="auto-hint">Open to visitors: anyone reads, whoever signs in saves</div>
+          {needs.app.tables.unowned.length > 0 && (
+            <div class="auto-error">
+              <div>Any signed-in visitor can change:</div>
+              {needs.app.tables.unowned.map((sql) => <div key={sql}>{sql}</div>)}
+            </div>
+          )}
+        </>
+      )}
       {needs.workflows.length > 0 && <div class="flyout-section-title">Workflows</div>}
       {needs.workflows.map((w) => (
         <div key={w.name}>
