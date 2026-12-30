@@ -4,7 +4,8 @@ import { listedFileSchema, loadListedFiles, messageParts, type ListedFile } from
 import { loadAieo, resolveModel, createWebTools, modelProvider, stepAuth, type ResolvedModel } from "../../llm.js";
 import { PROMPT_CACHE_TTL_MS, promptCachePolicy, splitCanonicalModel, type PromptCacheTtl } from "../../aieo/cache.js";
 import { exchangeOf, idProblem, threadAttachments, type OpenSession, type SessionsCapability } from "../../session-store.js";
-import { defineStep, type RunAttachment, type StepContext, withMessages, withUsage, workflowOf } from "../../core.js";
+import { defineStep, type RunAttachment, type StepContext, withAccessedNodes, withMessages, withUsage, workflowOf } from "../../core.js";
+import { assembleGlimmerContext, type GlimmerAssemblyResult } from "../../glimmer-context.js";
 import { proposalResultLines, proposalsOf } from "../../proposals.js";
 import { RESTART_PREFIX } from "../../ai/notifier.js";
 import { randomUUID } from "node:crypto";
@@ -1482,6 +1483,26 @@ const agentStep = defineStep({
       .enum(["plan", "edit", "auto"])
       .optional()
       .describe("With `agent`: how much it may do, as acp/prompt's `mode`. plan: look only. edit (the default): edit files; commands only inside the agent's own sandbox. auto: anything"),
+    glimmerDynamicContext: z
+      .boolean()
+      .default(false)
+      .describe(
+        "Opt-in Glimmer dynamic prompt and toolset assembly from verified, fresh Epistemic Graph nodes (strictly excluding namespace = 'sealed'). Default `false`: existing workflows and agents are unaffected.",
+      ),
+    glimmerContext: z
+      .object({
+        concept: z.string().optional().describe("Target Concept root name whose subtree is walked for verified context."),
+        candidateConcepts: z.array(z.string()).optional().describe("Optional additional Concept names to evaluate."),
+        includeSubtree: z.boolean().optional().describe("Include descendant Concepts under `concept` via PARENT_OF (default true)."),
+        freshnessDays: z.number().min(1).max(365).optional().describe("Freshness window in days before supported evidence is treated as stale (default 7)."),
+        maxConcepts: z.number().int().min(1).max(50).optional().describe("Maximum verified Concepts to inline in the prompt section (default 6)."),
+        maxDocsChars: z.number().int().min(100).max(40_000).optional().describe("Character cap per Concept's docs (default 4000)."),
+        maxTools: z.number().int().min(1).max(200).optional().describe("Optional cap on dynamically selected verified tools."),
+        alwaysIncludeConcepts: z.array(z.string()).optional().describe("Core Concept names never dropped even when unverified or stale."),
+        alwaysIncludeTools: z.array(z.string()).optional().describe("Core tool step types never dropped even when unverified or stale."),
+      })
+      .optional()
+      .describe("Configuration for opt-in Glimmer dynamic context assembly (ignored unless `glimmerDynamicContext: true`)."),
   }),
   output: z.any(),
   async run(cfg, ctx) {
@@ -1762,12 +1783,49 @@ const agentStep = defineStep({
     // (swarm38's voice orchestrator on Haiku, 2026-11-04).
     const filesInReach = Object.keys(tools).length > 0;
 
+    // Opt-in Glimmer dynamic context & toolset assembly (default OFF: zero graph
+    // reads and zero changes to prompts or tools unless `glimmerDynamicContext: true`).
+    let glimmerAssembly: GlimmerAssemblyResult | undefined;
+    if (cfg.glimmerDynamicContext === true) {
+      glimmerAssembly = await assembleGlimmerContext({
+        task: cfg.message ?? cfg.prompt,
+        graph: (ctx?.services as { graph?: import("../../graph/backend.js").GraphBackend } | undefined)?.graph,
+        staticTools: cfg.agentTools,
+        registry: ctx?.registry,
+        pkg: ctx?.package,
+        options: {
+          ...(cfg.glimmerContext ?? {}),
+          enabled: true,
+        },
+      });
+    }
+    const effectivePrompt = glimmerAssembly?.promptSection
+      ? `${glimmerAssembly.promptSection}\n\n${cfg.prompt}`
+      : cfg.prompt;
+    const effectiveGrantCfg = glimmerAssembly ? { ...cfg, agentTools: glimmerAssembly.tools } : cfg;
+    const glimmerMeta = glimmerAssembly
+      ? {
+          glimmerContext: {
+            asOf: glimmerAssembly.asOf,
+            freshnessDays: glimmerAssembly.freshnessDays,
+            sealedExcluded: glimmerAssembly.sealedExcluded,
+            conceptsSelected: glimmerAssembly.concepts.selected.map((c) => c.name),
+            conceptsFallback: glimmerAssembly.concepts.fallbackUsed,
+            ...(glimmerAssembly.concepts.fallbackReason ? { conceptsFallbackReason: glimmerAssembly.concepts.fallbackReason } : {}),
+            toolsSelected: glimmerAssembly.tools,
+            toolsFallback: glimmerAssembly.toolset.fallbackUsed,
+            ...(glimmerAssembly.toolset.fallbackReason ? { toolsFallbackReason: glimmerAssembly.toolset.fallbackReason } : {}),
+            stats: glimmerAssembly.stats,
+          },
+        }
+      : undefined;
+
     // strut's tools (src/agent-tools.ts): the registry steps granted, on TOP
     // of the (filtered) built-ins — explicitly requested, so not subject to
     // toolFilter — those in `approve` proposals; the MCP servers join once
     // the turn is under way (`granted.connect`, below).
     let stoppedBy: string | undefined;
-    const granted = await grantTools(cfg, ctx, { maxChars: () => resultCap, onStop: (name) => void (stoppedBy ??= name) });
+    const granted = await grantTools(effectiveGrantCfg, ctx, { maxChars: () => resultCap, onStop: (name) => void (stoppedBy ??= name) });
     const toolCtx = granted.toolCtx;
     Object.assign(tools, granted.tools);
 
@@ -1880,12 +1938,12 @@ const agentStep = defineStep({
         const id = "toolu_reply";
         const turn = [
           { role: "system", content: system },
-          { role: "user", content: cfg.prompt },
+          { role: "user", content: effectivePrompt },
           { role: "assistant", content: [{ type: "tool-call", toolCallId: id, toolName: "final_answer", input: cfg.reply }] },
           { role: "tool", content: [{ type: "tool-result", toolCallId: id, toolName: "final_answer", output: { type: "json", value: cfg.reply } }] },
         ];
         const usage = emptyUsage();
-        let out: Record<string, unknown> = { result: JSON.stringify(cfg.reply), object: cfg.reply, steps: 0, usage, cost: 0 };
+        let out: Record<string, unknown> = { result: JSON.stringify(cfg.reply), object: cfg.reply, steps: 0, usage, cost: 0, ...(glimmerMeta ?? {}) };
         if (session) {
           const line = await session.commit({
             system,
@@ -1910,7 +1968,8 @@ const agentStep = defineStep({
           });
           out = { ...out, session: { id: session.id, turn: line.turn, offset: line.offset } };
         }
-        return withUsage(withMessages(out, turn), { modelCalls: 0, usage, cost: 0 });
+        const wrappedReply = withUsage(withMessages(out, turn), { modelCalls: 0, usage, cost: 0 });
+        return glimmerAssembly?.accessed.length ? withAccessedNodes(wrappedReply, glimmerAssembly.accessed) : wrappedReply;
       } finally {
         session?.release();
       }
@@ -2147,7 +2206,7 @@ const agentStep = defineStep({
       // aggregate fields, which have the same shapes generate() returned.
       // A continued turn sends the text its first request sent: the cwd and
       // the proposals told have moved on since.
-      const basePrompt = resumed ? resumed.start.prompt : preamble ? `${preamble}\n\n${cfg.prompt}` : cfg.prompt;
+      const basePrompt = resumed ? resumed.start.prompt : preamble ? `${preamble}\n\n${effectivePrompt}` : effectivePrompt;
       // The files the run was launched with, after the prompt's text — the
       // parts the builder chat makes of a message's attachments. A
       // sub-agent's prompt is its caller's words: the files stay with the
@@ -2478,7 +2537,9 @@ const agentStep = defineStep({
           if (toldIds.length) await proposalsOf(ctx?.services)?.markReported(toldIds).catch(() => {});
         }
         const spent = { modelCalls: out["steps"] as number, usage: out["usage"] as TokenUsage, cost: out["cost"] as number };
-        return withUsage(withMessages(cfg.returnMessages ? { ...out, messages: turn } : out, turn), spent);
+        const finalOut = { ...(cfg.returnMessages ? { ...out, messages: turn } : out), ...(glimmerMeta ?? {}) };
+        const wrapped = withUsage(withMessages(finalOut, turn), spent);
+        return glimmerAssembly?.accessed.length ? withAccessedNodes(wrapped, glimmerAssembly.accessed) : wrapped;
       };
 
       // Token usage + cost across the WHOLE agent loop: the per-step sum banked
