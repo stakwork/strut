@@ -291,7 +291,14 @@ index. A change in this area updates this file, not AGENTS.md.
     inside the agent's package, telling the model to call the tool, which
     proposes. Else a package's gated step (strut-gmail's `send`), which
     does not refuse for itself outside `ctx.proposal` as strut's own gated
-    steps do, would run through it with no card. Building is untouched: a
+    steps do, would run through it with no card. A type `approve` names
+    that is NOT among the agent's tools (`ctx.asks`, with its parent's) is
+    PROPOSED by `meta/run-step` instead, as a step that declares `approver`
+    is: an agent whose `tools` leave out a gated step (the job with a
+    smaller toolset, the rest reached by search) still waits for the person
+    before it runs, and `knowledge/edit-page`, which has no `approver` of
+    its own, never writes a page with no card. Under an app, where no card
+    shows, those are refused as the gated tools are. Building is untouched: a
     workflow that holds the step publishes and runs as written. Not
     covered: a one-step workflow the agent writes and runs, and step code
     that calls the same API itself — only `builder.reach` stops those.

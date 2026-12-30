@@ -389,6 +389,12 @@ export interface StepContext<TServices = unknown> {
    *  agent step on its tools' context. `meta/run-step` refuses them, so a
    *  gated tool is not run around its ask. Absent outside an agent's tools. */
   gated?: ReadonlySet<string>;
+  /** The step types the agent asks a person before running that are NOT
+   *  among its tools (its `approve`, expanded, past its grants, and its
+   *  parent agent's): `meta/run-step` proposes them, as it does a step that
+   *  declares `approver`, so a step left out of the tools still waits for
+   *  the person. Absent outside an agent's tools, and under an app. */
+  asks?: ReadonlySet<string>;
   /** This step runs inside a version of a workflow the meta surface wrote
    *  (`source: agent`) on a strut whose host set `builder.reach`: the
    *  runner sets it, a subflow keeps it, and an agent's tool calls inherit

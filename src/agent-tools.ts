@@ -520,8 +520,10 @@ export async function grantTools(
     delete toolCtx.acpModel;
     delete toolCtx.turnModel;
   }
-  // The gate (plans/proposals.md §1): `approve` names types among the
-  // grants; one that is not granted has nothing to gate (a warning).
+  // The gate (plans/proposals.md §1): `approve` names the types the person
+  // decides first. One among the grants is built as a tool that proposes;
+  // one that is not still holds `meta/run-step` (`asks`, below), so leaving
+  // a step out of the tools never lets it run around its ask.
   // `mcp/<server>/<tool>` entries name a registered MCP server's tools
   // (src/mcp-registry.ts), connected below; the rest are registry steps.
   const isMcp = (t: string) => t.startsWith(MCP_GRANT_PREFIX);
@@ -529,11 +531,14 @@ export async function grantTools(
   const mcpGrants = cfg.agentTools.filter(isMcp);
   const mcpApprove = cfg.approve.filter(isMcp);
   const approve = new Set<string>();
+  /** What `approve` names that is no tool of this agent: still the person's to decide. */
+  const asked = new Set<string>();
   if (cfg.approve.some((t) => !isMcp(t)) && ctx?.registry) {
     const granted = new Set(expandAgentTools(stepGrants, ctx.registry, ctx.package));
     for (const t of expandAgentTools(cfg.approve.filter((t) => !isMcp(t)), ctx.registry, ctx.package)) {
       if (granted.has(t)) approve.add(t);
-      else console.warn(`[${step}] approve: "${t}" is not in agentTools — nothing to gate`);
+      else if (ctx.registry[t]) asked.add(t);
+      else console.warn(`[${step}] approve: "${t}" is no step here — nothing to gate`);
     }
     if (approve.size && !proposalsOf(ctx.services) && !ctx.app) {
       throw new Error(`${step}: \`approve\` needs strut's proposals (ctx.services.proposals); the standard strut server provides them.`);
@@ -544,12 +549,16 @@ export async function grantTools(
   // page, code a model wrote, must not decide them. They are left out. A
   // FIRST-PARTY page's run keeps them (plans/jamie-app.md §3): strut's own
   // app shows the cards, and its viewer decides them (proposal/decide).
-  const appGated = !!ctx?.app && !isFirstParty(ctx.app) && approve.size > 0;
+  const underApp = !!ctx?.app && !isFirstParty(ctx.app);
+  const appGated = underApp && approve.size > 0;
   // Every tool call's context says what this agent asks before running,
   // with what its parent agent asks (a sub-agent runs on its parent's tool
-  // context): `meta/run-step` refuses those types, or a gated tool would
-  // run through it with no card. Under an app too, where they are left out.
-  if (toolCtx && approve.size) toolCtx.gated = new Set([...(toolCtx.gated ?? []), ...approve]);
+  // context): `meta/run-step` refuses its gated tools' types (`gated`: call
+  // the tool, which proposes) and PROPOSES the rest of `approve` (`asks`),
+  // or a step would run through it with no card. Under an app, where no
+  // card shows, both are refused.
+  if (toolCtx && (approve.size || (underApp && asked.size))) toolCtx.gated = new Set([...(toolCtx.gated ?? []), ...approve, ...(underApp ? asked : [])]);
+  if (toolCtx && asked.size && !underApp) toolCtx.asks = new Set([...(toolCtx.asks ?? []), ...asked]);
   const registryTools = buildRegistryTools(
     appGated ? expandAgentTools(stepGrants, ctx!.registry!, ctx!.package).filter((t) => !approve.has(t)) : stepGrants,
     ctx?.registry,

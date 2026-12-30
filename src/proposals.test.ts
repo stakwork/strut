@@ -10,6 +10,8 @@ import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
 import { defineStep, type RunEvent, type StepContext } from "./core.js";
 import { buildRegistryTools } from "./steps/core/agent.js";
+import { grantTools } from "./agent-tools.js";
+import runStep from "./steps/lib/meta/run-step.js";
 import {
   GATE_NOTE,
   PROPOSAL_RESULT_PREFIX,
@@ -153,6 +155,54 @@ describe("proposals", () => {
     assert.deepEqual(rec.by, { workflow: "wf", runId: "r1", path: "wf/turn/001-dev_write", job: "j1", session: "s1", actor: "ann", principal: "ann" });
     assert.deepEqual(events.map((e) => [e.type, e.path, e.output]), [["step.end", "wf/turn#001-dev_write", { proposal: rec.id }]]);
     assert.deepEqual(updates.map((u) => [u.job, u.update.kind, u.update.state, u.update.url]), [["j1", "proposal", "pending", `/proposals/${rec.id}`]]);
+  });
+
+  describe("a step in `approve` reached through meta/run-step", () => {
+    const withRunStep = { "dev/write": write, "meta/run-step": runStep };
+    /** The agent's meta_run_step tool, granted `tools`, asking first for dev/write. */
+    const runStepTool = async (tools: string[], extra: Partial<StepContext> = {}) => {
+      const g = await grantTools({ agentTools: tools, approve: ["dev/write"], mcp: false, session: "s1" }, ctx({ registry: withRunStep, ...extra }), { maxChars: () => 100_000 });
+      return { tool: g.tools["meta_run_step"] as Tool, toolCtx: g.toolCtx! };
+    };
+
+    it("one that is not the agent's tool is PROPOSED, never run: left out of the tools, it still waits for the person", async () => {
+      // An agent's turn names its thread on its tools' context: the card's thread.
+      const { tool, toolCtx } = await runStepTool(["meta/run-step"], { agentTurn: { session: "s1", turn: 0 } });
+      assert.deepEqual([...(toolCtx.asks ?? [])], ["dev/write"]);
+      assert.equal(toolCtx.gated, undefined, "no tool of its to call instead");
+      const out = (await tool.execute({ type: "dev/write", config: { name: "x" }, rationale: "because" }, { strutToolPath: "wf/turn/001-meta_run_step" })) as Record<string, unknown>;
+      assert.equal(out["status"], "pending");
+      assert.equal(out["step"], "dev/write");
+      assert.match(String(out["note"]), /^PROPOSED, not run/);
+      assert.deepEqual(calls, [], "the step did not run");
+      const rec = (await readProposal(root(), out["proposal"] as string))!;
+      assert.deepEqual([rec.step, rec.input, rec.rationale, rec.by.job, rec.by.session], ["dev/write", { name: "x", n: 1 }, "because", "j1", "s1"]);
+    });
+
+    it("one that IS the agent's tool is still refused there: the tool proposes it", async () => {
+      const { tool, toolCtx } = await runStepTool(["meta/run-step", "dev/write"]);
+      assert.deepEqual([[...(toolCtx.gated ?? [])], toolCtx.asks], [["dev/write"], undefined]);
+      const out = (await tool.execute({ type: "dev/write", config: { name: "x" } }, { strutToolPath: "wf/turn/001-meta_run_step" })) as Record<string, unknown>;
+      assert.match(String(out["error"]), /^Nothing was run — "dev\/write" asks the person before it runs here.*Call it as your tool dev_write/);
+      assert.deepEqual([calls, await listProposals(root())], [[], []]);
+    });
+
+    it("under an app, where no card shows, it is refused and nothing is proposed", async () => {
+      const { tool, toolCtx } = await runStepTool(["meta/run-step"], { app: { name: "acme/board", version: "v1" } });
+      assert.deepEqual([[...(toolCtx.gated ?? [])], toolCtx.asks], [["dev/write"], undefined]);
+      const out = (await tool.execute({ type: "dev/write", config: { name: "x" } }, { strutToolPath: "wf/turn/001-meta_run_step" })) as Record<string, unknown>;
+      assert.match(String(out["error"]), /^Nothing was run/);
+      assert.deepEqual([calls, await listProposals(root())], [[], []]);
+    });
+
+    it("a sub-agent holds its parent's: a tool context it inherits keeps what the parent asks", async () => {
+      const parent = await runStepTool(["meta/run-step"]);
+      const child = await grantTools({ agentTools: ["meta/run-step"], approve: [], mcp: false }, parent.toolCtx, { maxChars: () => 100_000 });
+      assert.deepEqual([...(child.toolCtx!.asks ?? [])], ["dev/write"]);
+      const out = (await (child.tools["meta_run_step"] as Tool).execute({ type: "dev/write", config: { name: "y" } }, { strutToolPath: "wf/turn/002-meta_run_step" })) as Record<string, unknown>;
+      assert.equal(out["status"], "pending");
+      assert.deepEqual(calls, []);
+    });
   });
 
   it("records the run's workflow, slashes included — not the path's first segment", async () => {
