@@ -58,6 +58,7 @@ import { BRANCH_NAMESPACE_PREFIX } from "./graph/search.js";
 import { budgetSpentMessage, jobRoot, readJobRecord, trialJobId, type JobBudget } from "./jobs.js";
 import { claimOf, conceptCheckSpec, type KnowledgeClaim } from "./knowledge.js";
 import { caseFromJob } from "./job-case.js";
+import { generateRefutedTestCases, type GenerateRefutedCasesOptions, type GenerateRefutedCasesResult } from "./refuted-cases.js";
 import { runConcepts } from "./run-concepts.js";
 import { pathInside } from "./links.js";
 import { isAdminPage, sealedCaller } from "./sealed.js";
@@ -559,6 +560,9 @@ export interface TrialsCapability {
   /** `cases` replaces the claim's cases whole (absent: it keeps its own);
    *  `fromJobs`: past jobs, each made a case and added (src/job-case.ts). */
   setCases(input: { claim: string; cases?: Case[]; fromJobs?: string[]; budgetJob?: string }): Promise<{ ok: true; cases: TestCase[] } | Fail>;
+  /** Generate deduplicated, read-only time-cut `TestCase`s automatically from
+   *  open refuted `Evidence` via typed `ClaimsReader` (`includeSealed: false`). */
+  generateCases(opts?: GenerateRefutedCasesOptions): Promise<{ ok: true; result: GenerateRefutedCasesResult } | Fail>;
   /** Run a claim's cases `n` times each, as things are. Returns at once. The
    *  claim is on a Concept, a workflow or a step (what a run does), and every
    *  claim each case tests judges every sample, whatever its check's policy.
@@ -2206,6 +2210,25 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       await notePages(jobCases);
       await link(claim, kept);
       return { ok: true, cases: await casesOf(claim) };
+    },
+
+    async generateCases(opts = {}) {
+      if (!deps.store.getRunEvents) return { error: "this server cannot read a past job's turns" };
+      const result = await generateRefutedTestCases(
+        {
+          graph: { nodes: graph.nodes, edges: graph.edges },
+          reader,
+          dataDir: deps.dataDir,
+          store: {
+            getRunEvents: deps.store.getRunEvents.bind(deps.store),
+            ...(deps.store.getRunStart ? { getRunStart: deps.store.getRunStart.bind(deps.store) } : {}),
+          },
+          hasWorkflow: deps.hasWorkflow,
+          ...(deps.validateParams ? { validateParams: deps.validateParams } : {}),
+        },
+        opts,
+      );
+      return { ok: true, result };
     },
 
     async trial({ claim, package: pkg, n, root, by, budgetJob, budgetUsd, branch, branches, record }) {
