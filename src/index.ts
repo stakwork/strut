@@ -669,6 +669,37 @@ export {
   type CandidateTrialDeps,
   type RunCandidateTrialOptions,
 } from "./candidate-trial.js";
+// StrutProposal-gated Cause apply & one-click rollback (Epistemic Graph, Milestone 4).
+export {
+  CAUSE_APPLY_STEP,
+  CAUSE_ROLLBACK_STEP,
+  CauseApplyError,
+  causeChainRungSchema,
+  gitArtifactTargetSchema,
+  causeFixProposalInputSchema,
+  parseCauseFixProposalInput,
+  isCauseProposal,
+  buildCauseProposalCard,
+  depsFromStepContext,
+  proposeCauseFix,
+  applyCauseFixFromProposal,
+  rollbackCauseFix,
+  getCauseRollback,
+  type CauseApplyErrorCode,
+  type CauseChainRung,
+  type GitArtifactTarget,
+  type CauseFixProposalInput,
+  type CauseRollbackSnapshot,
+  type CauseApplyReceipt,
+  type CauseRollbackReceipt,
+  type GitApplyContext,
+  type GitApplyResult,
+  type CauseGitHandlers,
+  type CauseApplyDeps,
+  type ProposeCauseFixOptions,
+  type ProposeCauseFixResult,
+  type RollbackCauseFixOptions,
+} from "./cause-apply.js";
 // Opt-in Glimmer dynamic prompt & toolset assembly from verified Epistemic Graph context.
 export {
   DEFAULT_GLIMMER_FRESHNESS_DAYS,
