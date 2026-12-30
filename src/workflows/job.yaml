@@ -158,6 +158,12 @@ steps:
       carry: ["{{ memory.carry }}", "{{ recent.carry }}", "{{ pages.carry }}"]
       agentTools: "{{ params.tools }}"
       approve: "{{ params.approve }}"
+      # Opt-in Glimmer dynamic prompt and toolset assembly from verified, fresh
+      # Epistemic Graph context. Strictly OFF by default so existing jobs and
+      # Claim/Eval processes are unaffected unless explicitly enabled.
+      glimmerDynamicContext: "{{ params.glimmerDynamicContext }}"
+      glimmerContext:
+        concept: "{{ input.kind || params.concept }}"
       # The person's SSH key, signed with by an agent in strut's process:
       # bash gets SSH_AUTH_SOCK, never the key (ssh/keygen makes it).
       sshKeys: [SSH_KEY]
