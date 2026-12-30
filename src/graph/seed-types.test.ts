@@ -167,7 +167,7 @@ for (const tb of testBackends()) {
       assert.equal(causeSchema.parent, "Thing");
       assert.equal(causeSchema.key_spec, "cause-identity_key");
       assert.equal(causeSchema.embed, true);
-      for (const attr of ["identity_key", "name", "description", "mechanism", "root_kind", "cause_type", "target_ref"]) {
+      for (const attr of ["identity_key", "name", "description", "mechanism", "root_kind", "cause_type", "target_ref", "diagnosis_run_id"]) {
         assert.ok(attr in causeSchema.attributes, `Cause.${attr}`);
       }
       assert.ok(typeof (await b.reader.getSchema("Cause"))?.["type_description"] === "string");
