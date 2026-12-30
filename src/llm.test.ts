@@ -686,6 +686,68 @@ describe("llm: the llmAuth seam (plans/mothership-cost-control.md §1)", () => {
     }
   });
 
+  it("tinker requests always send reasoning_effort: 'high' (even for 'medium' or omitted effort), while other providers keep requested effort", async () => {
+    const { createServer } = await import("node:http");
+    const seen: { model?: string; effort?: unknown }[] = [];
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        const json = JSON.parse(body);
+        seen.push({ model: json.model, effort: json.reasoning_effort });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          id: "x", object: "chat.completion", created: 0, model: json.model,
+          choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 10, completion_tokens: 2 },
+        }));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const root = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    try {
+      const ckpt =
+        "Qwen/Qwen4-35B-A3B:peft:262144:serving;tinker://a5f411d9-ff9c-5927-b716-cbcba443238d:train:0/sampler_weights/strut-work-cycle2-sft";
+      const store = new MemorySecretStore();
+      await store.set("TINKER_API_KEY", "tinker-tk");
+      await store.set("TINKER_BASE_URL", `${root}/prod/oai/api/v1`);
+      await store.set("TOKENFACTORY_API_KEY", "tf-tk");
+      await store.set("TOKENFACTORY_BASE_URL", `${root}/v1`);
+      const secrets = secretsCapability(store, { envFallback: {} });
+      const auth = { kind: "chat" as const, chatId: "c1", principal: "alice" };
+      const { generateText } = await import("ai");
+
+      // Tinker direct: medium and omitted both become high
+      const tinkerDirect = await resolveModel({ model: `tinker/${ckpt}`, secrets, llmAuth: async () => undefined, auth });
+      await generateText({ model: tinkerDirect.model, prompt: "hi", reasoning: "medium", maxRetries: 0 } as any);
+      await generateText({ model: tinkerDirect.model, prompt: "hi", maxRetries: 0 });
+
+      // Tinker routed through gateway: medium becomes high
+      const tinkerRouted = await resolveModel({
+        model: `tinker/${ckpt}`,
+        secrets,
+        llmAuth: async () => ({ apiKey: "vk-user", baseUrl: root }),
+        auth,
+      });
+      await generateText({ model: tinkerRouted.model, prompt: "hi", reasoning: "medium", maxRetries: 0 } as any);
+
+      // Non-tinker provider (tokenfactory): medium and omitted stay untouched
+      const tf = await resolveModel({ model: "tokenfactory/glm-5.3", secrets, llmAuth: async () => undefined, auth });
+      await generateText({ model: tf.model, prompt: "hi", reasoning: "medium", maxRetries: 0 } as any);
+      await generateText({ model: tf.model, prompt: "hi", maxRetries: 0 });
+
+      assert.deepEqual(seen, [
+        { model: ckpt, effort: "high" },
+        { model: ckpt, effort: "high" },
+        { model: `tinker/${ckpt}`, effort: "high" },
+        { model: "glm-5.3", effort: "medium" },
+        { model: "glm-5.3", effort: undefined },
+      ]);
+    } finally {
+      server.close();
+    }
+  });
+
   it("a gateway with no route to the provider: the call goes straight to it when the grant allows, else the gateway's error stands", async () => {
     // A stand-in for both: the gateway's route refuses as Bifrost does with
     // no `tokenfactory` provider; Token Factory's own route answers.

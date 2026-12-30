@@ -11408,6 +11408,22 @@ export async function createStrut<TServices = unknown>(
         const wbModel = await workflowBuilderModel(secretsCap);
         if (wbModel) params = { ...params, model: wbModel };
       }
+      // Tinker models always run at high effort (Qwen4 rejects "medium", so
+      // Workflow Builder jobs routed to Tinker and direct Tinker runs never
+      // inherit a chat's "medium" effort picker or workflow default).
+      if (flow.params && "reasoning" in flow.params) {
+        const explicitModel =
+          (typeof params?.["model"] === "string" && params["model"].trim()) ||
+          (typeof body.paramOverrides?.[flow.name]?.["model"] === "string" && (body.paramOverrides[flow.name]!["model"] as string).trim()) ||
+          (typeof flow.params["model"] === "string" && flow.params["model"].trim()) ||
+          undefined;
+        const resolvedModelName = explicitModel
+          ? (await resolveCanonicalModel(explicitModel, undefined, secretsCap).catch(() => undefined))?.name
+          : await resolveConversationLaunchModel(flow, input as Record<string, unknown>, params, body.paramOverrides?.[flow.name], secretsCap).catch(() => undefined);
+        if (resolvedModelName?.startsWith("tinker/")) {
+          params = { ...params, reasoning: "high" };
+        }
+      }
       // Container mode: a conversation's turn reads the jobs it started
       // with the agent's own tools too, from folders its sandbox mounts
       // read-only (plans/agent-containers.md §2.3).

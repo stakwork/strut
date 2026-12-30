@@ -726,13 +726,13 @@ await test("resolveModel: tinker handles base serving models, LoRA checkpoint id
   eq([customCtx.contextLimit, customCtx.maxOutputTokens], [131_072, 12_288], "unlisted checkpoint parses :peft:<ctx>:");
 });
 
-await test("getProviderOptions(tinker): fast is none, thinking is high, else the model's default", () => {
-  eq(getProviderOptions("tinker", "fast", `tinker/${TINKER_CHECKPOINT}`), { openai: { reasoningEffort: "none" } }, "fast");
+await test("getProviderOptions(tinker): always high effort regardless of thinkingSpeed", () => {
+  eq(getProviderOptions("tinker", "fast", `tinker/${TINKER_CHECKPOINT}`), { openai: { reasoningEffort: "high" } }, "fast");
   eq(getProviderOptions("tinker", "thinking", "tinker"), { openai: { reasoningEffort: "high" } }, "thinking");
-  eq(getProviderOptions("tinker", undefined, "tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving"), { openai: {} }, "default");
+  eq(getProviderOptions("tinker", undefined, "tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving"), { openai: { reasoningEffort: "high" } }, "default");
 });
 
-await test("tinker on the wire: TINKER_API_KEY + TINKER_BASE_URL via getSecret, /prod/oai/api/v1/chat/completions, checkpoint id intact", async () => {
+await test("tinker on the wire: TINKER_API_KEY + TINKER_BASE_URL via getSecret, /prod/oai/api/v1/chat/completions, checkpoint id intact, always high effort", async () => {
   const seen: { path?: string; auth?: string; effort?: unknown; model?: unknown }[] = [];
   const server = createServer((req, res) => {
     let body = "";
@@ -761,25 +761,25 @@ await test("tinker on the wire: TINKER_API_KEY + TINKER_BASE_URL via getSecret, 
     const r = await generateText({ model: ckpt.model, prompt: "hi", reasoning: "medium", maxRetries: 0 } as any);
     eq([r.text, r.usage.inputTokens, r.usage.outputTokens], ["pong", 17, 3], "text and usage");
     // through a gateway (a caller's baseUrl): its OpenAI-compatible route,
-    // the id naming Tinker, TINKER_BASE_URL not used
+    // the id naming Tinker, TINKER_BASE_URL not used, effort forced to high
     const routed = await resolveModel({
       model: `tinker/${TINKER_CHECKPOINT}`,
       baseUrl: root,
       apiKey: "vk",
       getSecret: store({ TINKER_BASE_URL: "http://127.0.0.1:1/prod/oai/api/v1" }),
     });
-    await generateText({ model: routed.model, prompt: "hi", providerOptions: getProviderOptions("tinker", "fast") as any, maxRetries: 0 } as any);
-    // a caller's own endpoint (getModel's `endpoint`; a bare root gets /prod/oai/api/v1)
+    await generateText({ model: routed.model, prompt: "hi", reasoning: "low", maxRetries: 0 } as any);
+    // a caller's own endpoint (getModel's `endpoint`; a bare root gets /prod/oai/api/v1) with no reasoning passed
     await generateText({ model: getModel("tinker", { modelName: "tinker/thinkingmachines/Inkling-2-Mini:peft:262144:serving", apiKey: "ek", endpoint: root }), prompt: "hi", maxRetries: 0 });
-    // the env-only path (getModel)
+    // the env-only path (getModel) with no reasoning passed
     process.env.TINKER_API_KEY = "env-tinker-key";
     process.env.TINKER_BASE_URL = `${root}/prod/oai/api/v1`;
     await generateText({ model: getModel("tinker", { modelName: TINKER_CHECKPOINT }), prompt: "hi", maxRetries: 0 });
     eq(seen, [
-      { path: "/prod/oai/api/v1/chat/completions", auth: "Bearer tinker-secret", effort: "medium", model: TINKER_CHECKPOINT },
-      { path: "/openai/v1/chat/completions", auth: "Bearer vk", effort: "none", model: `tinker/${TINKER_CHECKPOINT}` },
-      { path: "/prod/oai/api/v1/chat/completions", auth: "Bearer ek", model: "thinkingmachines/Inkling-2-Mini:peft:262144:serving" },
-      { path: "/prod/oai/api/v1/chat/completions", auth: "Bearer env-tinker-key", model: TINKER_CHECKPOINT },
+      { path: "/prod/oai/api/v1/chat/completions", auth: "Bearer tinker-secret", effort: "high", model: TINKER_CHECKPOINT },
+      { path: "/openai/v1/chat/completions", auth: "Bearer vk", effort: "high", model: `tinker/${TINKER_CHECKPOINT}` },
+      { path: "/prod/oai/api/v1/chat/completions", auth: "Bearer ek", effort: "high", model: "thinkingmachines/Inkling-2-Mini:peft:262144:serving" },
+      { path: "/prod/oai/api/v1/chat/completions", auth: "Bearer env-tinker-key", effort: "high", model: TINKER_CHECKPOINT },
     ], "requests");
   } finally {
     server.close();

@@ -619,11 +619,37 @@ export interface TinkerModel {
  * `https://serving.thinkingmachines.dev/prod/oai/api/v1` (Chat Completions).
  * Serves base models (`<org>/<model>:peft:<ctx>:serving`) and trained LoRA
  * checkpoints whose ids append `;tinker://<run-id>/sampler_weights/<name>`.
+ * Requests always send `reasoning_effort: "high"` (`tinkerFetch`), because
+ * Qwen4 serving rejects `"medium"` with a 400 and callers should not need a
+ * separate effort setting for Tinker.
  */
 export const TINKER_MODELS: Record<string, TinkerModel> = {
   "Qwen/Qwen4-35B-A3B:peft:262144:serving": { context: 262_144, maxOutput: 24_576 },
   "thinkingmachines/Inkling-2-Mini:peft:262144:serving": { context: 262_144, maxOutput: 24_576 },
 };
+
+/**
+ * Tinker's fetch: always send `reasoning_effort: "high"`. Tinker Serving's
+ * Qwen4 models reject `"medium"` with a 400 (accepting only low / high /
+ * xhigh / none), so every Tinker chat-completions request is sent at high
+ * effort regardless of what the caller passed (including `"medium"` or none).
+ */
+function tinkerFetch(inner: typeof fetch): typeof fetch {
+  return async (input, init) => {
+    const body = init?.body;
+    if (typeof body === "string") {
+      try {
+        const json = JSON.parse(body);
+        if (typeof json?.model === "string" && json.reasoning_effort !== "high") {
+          init = { ...init, body: JSON.stringify({ ...json, reasoning_effort: "high" }) };
+        }
+      } catch {
+        // Not JSON: sent as it is.
+      }
+    }
+    return inner(input, init);
+  };
+}
 
 /** True for a Tinker LoRA checkpoint model id (`<base>;tinker://...` or `tinker://...`). */
 export function isTinkerCheckpointId(modelName: string): boolean {
@@ -1359,11 +1385,17 @@ export function getModel(
       // xai: Bifrost picks its custom provider of that name. A cost the
       // response reports is put back on the call's usage (withReportedCost).
       const costs = new Map<string, number>();
+      const providerFetch =
+        provider === "maple"
+          ? mapleFetch(timeoutFetch)
+          : provider === "tinker"
+            ? tinkerFetch(timeoutFetch)
+            : timeoutFetch;
       const client = createOpenAI({
         apiKey,
         baseURL,
         ...(extraHeaders && { headers: extraHeaders }),
-        fetch: reportedCostFetch(provider === "maple" ? mapleFetch(timeoutFetch) : timeoutFetch, costs),
+        fetch: reportedCostFetch(providerFetch, costs),
       });
       return withReportedCost(client.chat(routed ? `${provider}/${modelId}` : modelId), costs);
     }
@@ -2203,9 +2235,9 @@ export function getProviderOptions(
       if (!thinkingSpeed) return { openai: {} satisfies OpenAIResponsesProviderOptions };
       return { openai: { reasoningEffort: fast ? "none" : "high" } };
     case "tinker":
-      // Under `openai`, as for Numes and Token Factory.
-      if (!thinkingSpeed) return { openai: {} satisfies OpenAIResponsesProviderOptions };
-      return { openai: { reasoningEffort: fast ? "none" : "high" } };
+      // Tinker models always run at high effort (Qwen4 rejects "medium", and
+      // callers should not need a separate effort option for Tinker).
+      return { openai: { reasoningEffort: "high" } };
     default:
       throw new Error(`Unsupported provider: ${provider}`);
   }
