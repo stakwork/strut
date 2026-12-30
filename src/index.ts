@@ -593,6 +593,25 @@ export {
 } from "./claims-authoring.js";
 export { subjectSchema, personSubjectSchema, checkSpecSchema, claimSpecSchema, claimsArgSchema } from "./claims-schemas.js";
 export { claimsRoutes, type ClaimsRoutesDeps } from "./claims-routes.js";
+export {
+  generateRefutedTestCases,
+  prioritizeCases,
+  isOpenRefutedEvidence,
+  evidenceTimeMs,
+  canonicalCaseId,
+  diversityBucket,
+  TESTABLE_SUBJECT_KINDS,
+  DEFAULT_MAX_CASES_PER_CLAIM,
+  type TestableSubjectKind,
+  type TestableSubjectRef,
+  type RefutedCasesDeps,
+  type GenerateRefutedCasesOptions,
+  type GenerateRefutedCasesResult,
+  type ClaimCaseGenerationResult,
+  type SkippedFailure,
+  type CandidateCase,
+  type PrioritizedSelection,
+} from "./refuted-cases.js";
 // Automations — run a workflow on a schedule (plans/automations.md).
 export {
   triggerSchema,
