@@ -105,6 +105,7 @@ describe("lostOf: a run that says nothing of the work", () => {
     assert.equal(lostOf({ status: "error", error: { message: "agent failed after 1 step(s): Overloaded (HTTP 529: …)" } })?.state, "lost");
     assert.equal(lostOf({ status: "error", error: { message: "x (HTTP 503: upstream)" } })?.state, "lost");
     assert.equal(lostOf({ status: "error", error: { message: "TypeError: fetch failed" } })?.state, "lost");
+    assert.equal(lostOf({ status: "error", error: { message: "agent failed after 0 step(s) on anthropic/m: Failed after 3 attempts. Last error: AI_APICallError: Cannot connect to API: getaddrinfo ENOTFOUND api.example.com" } })?.state, "lost", "a network that is down");
     assert.equal(lostOf({ status: "cancelled" })?.state, "lost");
     assert.equal(lostOf({ status: "error", error: { message: "job_budget_spent: …", budget: "job" } })?.state, "unrun");
     assert.equal(lostOf({ status: "error", error: { message: "draining: an update" } })?.state, "queued", "a drain holds it for the restart");

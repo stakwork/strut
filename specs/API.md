@@ -888,7 +888,7 @@ leftUsd, job }, arms, claims, cases, left }`. Each of `arms` is `{ branch, sampl
 unrun, left, ms, cost, compare? }`: `judged` the samples a check judged,
 `passed` those every check held on, `lost` the samples what they run on
 failed (the model's provider answered 429 or 5xx or was overloaded, a
-connection broke, the run was cancelled, nothing ran), `unrun` those not run
+connection broke or could not be made, the run was cancelled, nothing ran), `unrun` those not run
 (the budget), `left` those still to come, `ms` the done ones' time and `cost`
 every one's; `compare`, on each arm but the first, is `{ outcome: "better" |
 "worse" | "same" | "unmeasured", p, shareDelta }` over samples, two-sided
