@@ -378,7 +378,10 @@ describe("artifact-edit-queue end-to-end (createStrut + graph)", () => {
         "edit runId should point to the applying child job run, not the orchestrator turn",
       );
       for (const e of settled) {
-        const runs = (await graph.reader.neighbors(e.refId, { edge_types: ["APPLIED_BY"], direction: "forward", limit: 10 })).edges;
+        const runs = await waitFor(async () => {
+          const edges = (await graph.reader.neighbors(e.refId, { edge_types: ["APPLIED_BY"], direction: "forward", limit: 10 })).edges;
+          return edges.length > 0 ? edges : null;
+        });
         assert.equal(runs.length, 1, `edit #${e.seq} linked via APPLIED_BY to child StrutRun`);
       }
     } finally {
