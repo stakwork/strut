@@ -421,6 +421,39 @@ export function recordingJobSessions(store: SessionStore, dataDir: string): Sess
   };
 }
 
+/**
+ * Jobs under a new id (an app that got a new name, src/apps/moves.ts):
+ * `moves` answers a job's, or undefined to leave it. Its folder and its
+ * record move, and it keeps its place in the listing. A job that holds
+ * something or has a repository checked out stays: both name its folder.
+ */
+export async function moveJobs(dataDir: string, moves: (id: string) => string | undefined): Promise<void> {
+  const base = join(dataDir, "jobs");
+  const names = new Set((await readdir(base).catch(() => [] as string[])).filter((e) => !e.startsWith(".")).map((e) => e.replace(/\.json$/, "")));
+  for (const entry of names) {
+    let to: string | undefined;
+    try {
+      to = moves(decodeURIComponent(entry));
+    } catch {
+      continue; // not a name strut wrote
+    }
+    if (!to) continue;
+    const [src, dst] = [join(base, entry), jobRoot(dataDir, to)];
+    await withLock(`${src}.json`, async () => {
+      const rec = await readJobRecord(src);
+      if (rec?.holds?.length || Object.keys(rec?.repos ?? {}).length || (await readJobRecord(dst))) return;
+      await rename(src, dst).catch((err: any) => {
+        if (err?.code !== "ENOENT") throw err; // a record with no folder
+      });
+      if (!rec) return;
+      const moved = { ...rec, name: to };
+      await writeJobRecord(dst, moved);
+      await indexJob(dst, moved, undefined);
+      await rm(`${src}.json`, { force: true });
+    });
+  }
+}
+
 /** Every write to a record: under its lock, the record (created now when
  *  there is none), `edit` applied, `usedAt` stamped — a write is a use. */
 async function updateJobRecord(root: string, name: string, edit: (rec: JobRecord) => void): Promise<JobRecord> {

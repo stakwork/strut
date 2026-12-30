@@ -1,0 +1,247 @@
+/**
+ * AN APP PUBLISHED TO A LINKED SERVER (./publish-app.ts), over real HTTP: a
+ * STADEUM as one is set up ("Others can send changes" off), ANN's Mac linked
+ * as an admin's, and BO's as a member's. Ann's app goes up in one act and
+ * opens there; her copy is the team's from then on, with all it had; a later
+ * change replaces it there and on the other Macs.
+ */
+import { after, before, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { secp256k1 } from "@noble/curves/secp256k1";
+import { linkChallenge } from "../auth.js";
+import { createStrut, type Strut } from "../createStrut.js";
+import { jobRoot } from "../jobs.js";
+import { FileRunStore } from "../store.js";
+import { kitForTests } from "../test-util/app-kit.js";
+import { lnSign } from "../test-util/public-door.js";
+import { WorkspaceManager } from "../workspace.js";
+import type { PushRecord } from "./pushes.js";
+
+const KEY = "publish-api-key";
+const auth = { authorization: `Bearer ${KEY}` };
+const json = (body: unknown, method = "POST", extra: Record<string, string> = {}) => ({ method, headers: { ...auth, "content-type": "application/json", ...extra }, body: JSON.stringify(body) });
+const page = (text: string) => `export default function App() { return <p>${text}</p>; }\n`;
+const FILES: Record<string, string> = {
+  "app.yaml": "title: My Game\ngrants:\n  sqlite: true\n  workflows: [score-report]\n  steps: [run/list, run/launch, run/get, job/upload, job/list, job/file]\n",
+  "db/001_scores.sql": "create table scores (name text primary key, by text);",
+  "src/App.tsx": page("One"),
+};
+const STEP = `import { z, defineStep } from "strut";\nexport default defineStep({ type: "score/shout", input: z.object({}), output: z.any(), async run() { return "Ann wins"; } });\n`;
+const REPORT = (says: string) => `name: score-report\ndescription: ${says}\nsteps:\n  - { id: s, type: score/shout }\n`;
+const TEAM = "acme/my-game/my-game";
+
+describe("an app published to a linked server", () => {
+  const saved: Record<string, string | undefined> = {};
+  let root: string;
+  let stadeum: Strut;
+  let ann: Strut;
+  let bo: Strut;
+  type Page = (type: string, config: object) => Promise<any>;
+  let before1: Page;
+
+  const boot = async (dir: string) =>
+    createStrut({ workspace: new WorkspaceManager(join(root, dir)), store: new FileRunStore(join(root, dir, "data")), dataDir: join(root, dir, "data"), kit: await kitForTests(), serveUi: false, scheduler: false, enableChat: false, enableMcp: true, systemWorkflows: false, browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false, job: false, orchestrator: false, builder: false, views: false, concepts: false, stt: false, subscriptionPoll: false });
+  /** The app's page open on `strut`, as `who`: its one tool. */
+  const open = async (strut: Strut, who: string, name: string): Promise<Page> => {
+    const as = { headers: { ...auth, "x-strut-actor": who } };
+    const at = `/apps/${encodeURIComponent(name)}/${(await strut.apps.manifestOf(name))!.version}/files`;
+    const { token } = (await (await strut.app.request(at, as)).json()) as { token: string };
+    const id = /name="strut-app-token" content="([^"]*)"/.exec(await (await strut.app.request(`${at}/dist/index.html?t=${encodeURIComponent(token)}`, as)).text())![1];
+    return async (type, config) => {
+      const text = await (await strut.app.request("/mcp", json({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "step_run", arguments: { app: id, type, config } } }, "POST", { "x-strut-actor": who, accept: "application/json, text/event-stream" }))).text();
+      const { result } = JSON.parse(text.split("\n").find((l) => l.startsWith("data: "))?.slice(6) ?? text);
+      const out = JSON.parse(result.content[0].text);
+      if (result.isError) throw new Error(out.error);
+      return out;
+    };
+  };
+  const names = async (strut: Strut) => ((await (await strut.app.request("/apps", { headers: auth })).json()) as { apps: Array<{ name: string }> }).apps.map((a) => a.name).filter((n) => !n.startsWith("strut/")).sort();
+  const source = async (strut: Strut, name: string) => readFile(join((await strut.apps.versionDir(name))!.path, "src/App.tsx"), "utf8");
+  const publish = async (strut: Strut, who: string, app: string) => {
+    const res = await strut.app.request(`/apps/${encodeURIComponent(app)}/publish`, json({ to: "acme" }, "POST", { "x-strut-actor": who }));
+    return { status: res.status, body: (await res.json()) as any };
+  };
+  const plan = async (strut: Strut, who: string, app: string) => (await (await strut.app.request(`/apps/${encodeURIComponent(app)}/publish?to=acme`, { headers: { ...auth, "x-strut-actor": who } })).json()) as any;
+  const edit = async (strut: Strut, name: string, text: string, files = FILES) => {
+    const res = await strut.app.request("/apps", json({ name, files: { ...files, "src/App.tsx": page(text) } }));
+    assert.equal(res.status, 201, await res.text());
+  };
+  const until = async (what: string, check: () => Promise<boolean>) => {
+    for (let i = 0; i < 200; i++) {
+      if (await check()) return;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.fail(what);
+  };
+
+  before(async () => {
+    for (const k of ["STRUT_API_KEY", "STRUT_PEER_KEY", "STRUT_SECRET_KEY"]) saved[k] = process.env[k];
+    Object.assign(process.env, { STRUT_API_KEY: KEY, STRUT_PEER_KEY: "publish-peer-key", STRUT_SECRET_KEY: "publish-secret" });
+    root = await mkdtemp(join(tmpdir(), "strut-publish-"));
+    [stadeum, ann, bo] = await Promise.all([boot("stadeum"), boot("ann"), boot("bo")]);
+    const url = `http://127.0.0.1:${await stadeum.listen(0, "127.0.0.1")}`;
+    await stadeum.app.request("/publisher", json({ name: "acme" }, "PUT"));
+    // As Peel links a Mac: an admin's link says so.
+    const link = async (strut: Strut, who: string, role?: "admin") => {
+      const key = secp256k1.utils.randomPrivateKey();
+      const { challenge } = linkChallenge({ host: new URL(url).hostname, actor: who, ...(role ? { role } : {}) })!;
+      const linked = await fetch(`${url}/people/link`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ challenge, key: Buffer.from(secp256k1.getPublicKey(key, true)).toString("hex"), sig: Buffer.from(lnSign(key, challenge)).toString("hex") }) });
+      assert.equal(linked.status, 200, await linked.clone().text());
+      const { token } = (await linked.json()) as { token: string };
+      assert.equal((await strut.app.request("/peers/acme", json({ baseUrl: url, token, label: "Acme" }, "PUT"))).status, 200);
+    };
+    await Promise.all([link(ann, "ann", "admin"), link(bo, "bo")]);
+
+    // Ann's app, with a workflow and a step of its own, three versions, a
+    // saved score, a file, a past run and a schedule.
+    const ws = ann.workspace;
+    await ws.publishStep("score/shout", STEP);
+    await ann.rebuildRegistry();
+    await ws.publishWorkflowByContent("score-report", REPORT("Who won"));
+    for (const text of ["One", "Two", "Three"]) await edit(ann, "my-game", text);
+    before1 = await open(ann, "ann", "my-game");
+    await before1("sqlite/exec", { sql: "insert into scores values ('Ann', :actor)" });
+    await before1("job/upload", { job: "photos", name: "win.txt", data: Buffer.from("won").toString("base64") });
+    await before1("run/launch", { workflow: "score-report", input: {} });
+    await until("the first run ends", async () => (await before1("run/list", { workflow: "score-report" }))[0]?.status === "success");
+  });
+  after(async () => {
+    await Promise.all([ann?.close(), bo?.close(), stadeum?.close()]);
+    await rm(root, { recursive: true, force: true });
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  it("an admin's goes up at once and opens there, whatever members may send", async () => {
+    const asked = await plan(ann, "ann", "my-game");
+    assert.deepEqual([asked.state, asked.lands, asked.to.label, asked.refused, asked.another], ["new", "live", "Acme", undefined, undefined]);
+    const sent = await publish(ann, "ann", "my-game");
+    assert.equal(sent.status, 201, JSON.stringify(sent.body));
+    assert.deepEqual([sent.body.app, sent.body.state, sent.body.there, sent.body.sync.status], [TEAM, "main", { status: "running" }, "applied"]);
+    assert.deepEqual(await names(stadeum), [TEAM]);
+    assert.match(await source(stadeum, TEAM), /Three/);
+    const there = await open(stadeum, "cy", TEAM);
+    assert.deepEqual((await there("sqlite/query", { sql: "select * from scores" })).rows, [], "saved data is each one's own");
+    await there("run/launch", { workflow: "score-report", input: {} });
+    await until("it runs there", async () => (await there("run/list", { workflow: "score-report" }))[0]?.status === "success");
+  });
+
+  it("her copy is the team's from then on: one app, with its versions, data, files and runs", async () => {
+    assert.deepEqual(await names(ann), [TEAM]);
+    const rec = (await ann.workspace.getApp(TEAM))!;
+    assert.deepEqual([Object.keys(rec.versions), rec.active, rec.upstream?.package], [["v1", "v2", "v3"], "v3", "acme/my-game"]);
+    assert.match(await readFile(join((await ann.apps.versionDir(TEAM, "v1"))!.path, "src/App.tsx"), "utf8"), /One/);
+    assert.equal((await plan(ann, "ann", TEAM)).state, "same");
+
+    const now = await open(ann, "ann", TEAM);
+    // The page she had open, from before, is the same app.
+    for (const ask of [now, before1]) {
+      assert.deepEqual((await ask("sqlite/query", { sql: "select * from scores" })).rows, [{ name: "Ann", by: "ann" }]);
+      const jobs = (await ask("job/list", {})).jobs.map((j: { job: string }) => j.job);
+      assert.deepEqual(jobs, [`app/${TEAM}/photos`]);
+      // As her saved data names it, and as a page does.
+      for (const job of ["photos", "app/my-game/photos"]) assert.equal(Buffer.from((await ask("job/file", { job, path: "uploads/win.txt", at: 0 })).data, "base64").toString(), "won");
+      const runs = await ask("run/list", { workflow: "score-report" });
+      assert.deepEqual(runs.map((r: { status: string }) => r.status), ["success"]);
+    }
+    assert.ok(!existsSync(jobRoot(join(root, "ann", "data"), "app/my-game/photos")));
+    // What it brought is the team's too, and nothing is left under the old names.
+    assert.equal(await ann.workspace.getWorkflowMetadata("score-report"), null);
+    assert.equal(await ann.workspace.getStepMetadata("score/shout"), null);
+    const report = (await ann.workspace.getWorkflowMetadata("acme/my-game/score-report"))!;
+    assert.equal(report.versions[report.active]!.upstream?.package, "acme/my-game");
+  });
+
+  it("its old name finds it, and nobody starts a second one under it", async () => {
+    const got = await ann.app.request("/apps/my-game", { headers: auth });
+    assert.equal(((await got.json()) as { name: string }).name, TEAM);
+    const again = await ann.app.request("/apps", json({ name: "my-game", files: FILES }));
+    assert.equal(again.status, 400);
+    assert.match(await again.text(), /my-game is acme\/my-game\/my-game now/);
+  });
+
+  it("a second version replaces the first, there and on a teammate's Mac", async () => {
+    assert.equal((await bo.app.request("/packages/subscriptions/game", json({ peer: "acme", channel: "main", package: "acme/my-game" }, "PUT", { "x-strut-actor": "bo" }))).status, 200);
+    await until("bo's Mac has it", async () => (await names(bo)).includes(TEAM));
+    await edit(ann, TEAM, "Four");
+    const asked = await plan(ann, "ann", TEAM);
+    assert.deepEqual([asked.state, asked.changes], ["changed", [{ kind: "app", name: TEAM, change: "edited" }]]);
+    const sent = await publish(ann, "ann", "my-game");
+    assert.equal(sent.status, 201, JSON.stringify(sent.body));
+    assert.deepEqual([sent.body.version, sent.body.there], ["1.0.1", { status: "running" }]);
+    assert.match(await source(stadeum, TEAM), /Four/);
+    assert.deepEqual(await names(stadeum), [TEAM]);
+    await bo.subscriptions.sync("game");
+    assert.match(await source(bo, TEAM), /Four/);
+    assert.equal((await publish(ann, "ann", TEAM)).status, 409, "nothing changed since");
+  });
+
+  it("a member's is refused while members send nothing, and nothing changes on their Mac", async () => {
+    await edit(bo, "notes", "Notes", { "app.yaml": "title: My game\n" });
+    await edit(bo, TEAM, "Five");
+    const asked = await plan(bo, "bo", "notes");
+    assert.deepEqual([asked.state, asked.another, asked.refused.code], ["new", undefined, "release_push_off"]);
+    const sent = await publish(bo, "bo", "notes");
+    assert.equal(sent.status, 409);
+    assert.match(sent.body.error, /^release_push_off: Acme takes no apps from its members/);
+    assert.deepEqual(await names(bo), [TEAM, "notes"].sort());
+  });
+
+  it("on review, a member's waits for an admin, whose one yes opens it", async () => {
+    await stadeum.app.request("/publisher", json({ membersPush: "review" }, "PUT"));
+    const asked = await plan(bo, "bo", "notes");
+    // Its title is My Game as well: the person is told it adds another.
+    assert.deepEqual([asked.lands, asked.another], ["review", true]);
+    const sent = await publish(bo, "bo", "notes");
+    assert.deepEqual([sent.status, sent.body.state, sent.body.app, sent.body.there], [202, "waiting", "acme/notes/notes", undefined]);
+    assert.deepEqual(await names(stadeum), [TEAM]);
+    assert.deepEqual(await names(bo), [TEAM, "acme/notes/notes"]);
+    assert.equal((await plan(bo, "bo", "notes")).state, "waiting");
+    const { releases } = (await (await stadeum.app.request("/packages/releases", { headers: auth })).json()) as { releases: PushRecord[] };
+    assert.deepEqual([releases[0]!.actor, releases[0]!.run, releases[0]!.state], ["bo", true, "waiting"]);
+    // Changed again before anyone looked: it goes for review as well.
+    await edit(bo, "acme/notes/notes", "Notes two", { "app.yaml": "title: My game\n" });
+    assert.deepEqual([(await publish(bo, "bo", "notes")).body.state, (await names(bo)).length], ["waiting", 2]);
+    assert.equal((await stadeum.app.request(`/packages/releases/${releases[0]!.digest}/merge`, json({}))).status, 200);
+    await until("the merge opens it", async () => (await names(stadeum)).includes("acme/notes/notes"));
+    // bo's Mac takes the yes with the next read; his copy is the release's.
+    await bo.subscriptions.syncAll();
+    assert.equal((await plan(bo, "bo", "notes")).state, "changed", "his later change is still his");
+    assert.match(await source(bo, "acme/notes/notes"), /Notes two/);
+    assert.equal((await publish(bo, "bo", "notes")).body.version, "1.0.1");
+    assert.deepEqual(await names(bo), [TEAM, "acme/notes/notes"]);
+  });
+
+  it("what something else here uses stays under its own name", async () => {
+    const ws = ann.workspace;
+    await ws.publishStep("score/shout", STEP);
+    await ann.rebuildRegistry();
+    await ws.publishWorkflowByContent("score-report", REPORT("Who won"));
+    await ws.publishWorkflowByContent("weekly", "name: weekly\nsteps:\n  - { id: r, type: subflow, config: { workflow: score-report } }\n");
+    const name = "Second_Game";
+    await edit(ann, name, "Again");
+    const sent = await publish(ann, "ann", name);
+    assert.equal(sent.status, 201, JSON.stringify(sent.body));
+    assert.equal(sent.body.app, `acme/second-game/${name}`);
+    assert.ok(await ws.getWorkflowMetadata("score-report"));
+    assert.ok(await ws.getStepMetadata("score/shout"));
+    assert.ok(await ws.getWorkflowMetadata("acme/second-game/score-report"));
+  });
+
+  it("a move a restart cut short is finished at the next boot", async () => {
+    await edit(bo, "tally", "Tally", { "app.yaml": "title: Tally\n" });
+    const url = join(root, "bo", "data", "app-moves.json");
+    const moves = JSON.parse(await readFile(url, "utf8")) as Record<string, string>;
+    await bo.close();
+    await writeFile(url, JSON.stringify({ ...moves, tally: "acme/tally/tally" }));
+    bo = await boot("bo");
+    assert.ok((await names(bo)).includes("acme/tally/tally"));
+    assert.ok(!(await names(bo)).includes("tally"));
+  });
+});

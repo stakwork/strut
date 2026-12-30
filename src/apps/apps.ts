@@ -71,6 +71,8 @@ import { removeAppState } from "./state.js";
 import { checkAppGraph, registerAppGraph, type RegisteredGraph } from "./graph-types.js";
 import type { AppDatabases } from "./data.js";
 import type { Kit, KitLocation } from "./kit.js";
+import { appMoves, moveAppFiles, moveAppIds, type AppMoves } from "./moves.js";
+import { moveAppState } from "./workers-app.js";
 import { MANIFEST_FILE, readManifest, type AppHosts, type AppManifest } from "./manifest.js";
 import { evictVersionDir, keptVersions, readTree, readTreeText, recordTree, restoreSources, type AppTree } from "./objects.js";
 import { appDiff, SUMMARY_TIMEOUT_MS, type AppSummarizer } from "./summary.js";
@@ -416,6 +418,17 @@ export interface AppsCapability {
    *  what is live alone. An app strut seeds is pinned without a hold. */
   pin(name: string, pinned: boolean, opts?: { by?: string }): Promise<{ release?: AppRelease }>;
   delete(name: string): Promise<boolean>;
+  /** The name `name` goes by here now: another once its person published it to
+   *  a team's server (./moves.ts). Every read above takes either. */
+  nameOf(name: string): string;
+  /** The names `name` had before: ids its saved data holds are under them. */
+  namesBefore(name: string): string[];
+  /** Give an app made here a new name, with all it has: its versions under
+   *  the labels they had, its database, its viewers' state, the grants a
+   *  person made it, and its jobs and chats. It follows latest again. The old
+   *  name keeps finding it. Safe to run again: what a crash left undone is
+   *  done, and what is done is left. */
+  move(from: string, to: string): Promise<void>;
   /** The sealed workflows a person granted the app (./grants.ts), by name:
    *  the app need not exist yet. */
   grantsOf(name: string): Promise<AppGrant[]>;
@@ -459,6 +472,8 @@ export interface AppsDeps {
   grants?: AppGrantStore;
   /** Where the viewers' state lives (./state.ts), dropped with the app. */
   dataDir?: string;
+  /** Where apps went when they got a new name. Default: in memory. */
+  moves?: AppMoves;
   /** The apps' own databases (./data.ts): a publish and a preview apply the
    *  directory's migrations to the app's, a build tries them in memory.
    *  Absent: migrations are neither applied nor tried. */
@@ -519,6 +534,9 @@ export function createApps(deps: AppsDeps): AppsCapability {
   // Every write this capability makes of an app's record forgets the app.
   const workspace = watchAppWrites(deps.workspace, manifests.forget);
   const grants = deps.grants ?? memoryAppGrants();
+  const moves = deps.moves ?? appMoves();
+  /** Why nothing is published under a name whose app has another now. */
+  const movedAway = (name: string) => (moves.now(name) === name ? undefined : `${name} is ${moves.now(name)} now, since it was published: change it there (app/checkout ${moves.now(name)}) and publish it under that name`);
 
   /** The new version's one-line summary, in the background: the diff of its
    *  files against the version before it goes to the summarizer, and what
@@ -615,7 +633,8 @@ export function createApps(deps: AppsDeps): AppsCapability {
     }
   };
 
-  const resolveApp = async (name: string, version?: string): Promise<InstalledApp | null> => {
+  const resolveApp = async (named: string, version?: string): Promise<InstalledApp | null> => {
+    const name = moves.now(named);
     const rec = await workspace.getApp(name, version);
     if (!rec) {
       if (version && (await workspace.getApp(name))) throw new Error(`the installed app ${name} has no version ${version}`);
@@ -847,7 +866,7 @@ export function createApps(deps: AppsDeps): AppsCapability {
       };
     });
 
-  return {
+  const capability: AppsCapability = {
     async list() {
       const listed = await workspace.listApps();
       const monitor = deps.monitor;
@@ -936,7 +955,7 @@ export function createApps(deps: AppsDeps): AppsCapability {
 
     async publish(dir, name, opts) {
       validateAppName(name);
-      const reserved = reservedAppName(name, opts.source);
+      const reserved = reservedAppName(name, opts.source) ?? movedAway(name);
       if (reserved) return { ok: false, errors: [reserved], warnings: [] };
       const read = await readManifest(dir);
       if (!read.ok) return { ok: false, errors: read.errors, warnings: [] };
@@ -1034,7 +1053,7 @@ export function createApps(deps: AppsDeps): AppsCapability {
 
     async preview(dir, name, opts) {
       validateAppName(name);
-      const reserved = reservedAppName(name);
+      const reserved = reservedAppName(name) ?? movedAway(name);
       if (reserved) return { ok: false, errors: [reserved], warnings: [] };
       const read = await readManifest(dir);
       if (!read.ok) return { ok: false, errors: read.errors, warnings: [] };
@@ -1186,7 +1205,49 @@ export function createApps(deps: AppsDeps): AppsCapability {
       if (removed) deps.monitor?.forget(name);
       await grants.removeAll(name);
       if (deps.dataDir) await removeAppState(deps.dataDir, name);
+      await moves.forget(name);
       return removed;
+    },
+
+    nameOf: moves.now,
+    namesBefore: moves.was,
+
+    async move(from, to) {
+      validateAppName(from);
+      validateAppName(to);
+      const rec = await workspace.getApp(from);
+      if (!rec) throw new Error(`App "${from}" not found`);
+      // On file first: from here on the old name finds the new, and a crash
+      // part way is taken up again at the next boot.
+      await moves.add(from, to);
+      await moveAppFiles((await workspace.materializeAppVersion(from, rec.active)).path, from, to);
+      // The versions as they were made, oldest first, so each keeps its label.
+      for (const v of Object.keys(rec.versions).sort(versionLabelOrder)) {
+        const { createdAt, hash, summary, publisher, upstream, source, ...by } = rec.versions[v]!;
+        const manifest = (await workspace.getApp(from, v))!.manifest;
+        await workspace.publishApp(to, hash, manifest, {
+          publishedAt: createdAt,
+          ...publishedBy(by),
+          ...(source ? { source } : {}),
+          ...(publisher !== undefined ? { publisher } : {}),
+          upstream: upstream ?? null,
+          ...(rec.owner ? { owner: rec.owner } : {}),
+        });
+        if (summary) await workspace.setAppVersionSummary(to, v, summary);
+      }
+      const now = await workspace.getApp(to);
+      if (now && now.active !== rec.active) await workspace.setActiveAppVersion(to, rec.active);
+      if (rec.pinned) await workspace.setAppPinned(to, true);
+      await deps.appDb?.move(from, to);
+      if (deps.dataDir) {
+        await moveAppState(deps.dataDir, from, to);
+        await moveAppIds(deps.dataDir, from, to, (await workspace.listApps()).map((a) => a.name).filter((n) => n.startsWith(`${from}/`)));
+      }
+      for (const g of await grants.list(from)) await grants.add(to, g);
+      await workspace.deleteApp(from);
+      deps.monitor?.forget(from);
+      await grants.removeAll(from);
+      deps.afterPublish?.(to);
     },
 
     grantsOf: (name) => grants.list(name),
@@ -1220,6 +1281,28 @@ export function createApps(deps: AppsDeps): AppsCapability {
     },
 
     buildDeps,
+  };
+
+  // An app is read by either of its names: the one it goes by, and one it had
+  // before it was published to a team (./moves.ts).
+  const byEither = <A extends unknown[], R>(fn: (name: string, ...rest: A) => R) => (name: string, ...rest: A): R => fn(moves.now(name), ...rest);
+  return {
+    ...capability,
+    get: byEither(capability.get),
+    manifestOf: byEither(capability.manifestOf),
+    ...(capability.origin ? { origin: byEither(capability.origin) } : {}),
+    versionDir: byEither(capability.versionDir),
+    errorsOf: byEither(capability.errorsOf),
+    calls: byEither(capability.calls),
+    checkout: byEither(capability.checkout),
+    promote: byEither(capability.promote),
+    setLive: byEither(capability.setLive),
+    releases: byEither(capability.releases),
+    pin: byEither(capability.pin),
+    delete: byEither(capability.delete),
+    grantsOf: byEither(capability.grantsOf),
+    grant: byEither(capability.grant),
+    revoke: byEither(capability.revoke),
   };
 }
 
