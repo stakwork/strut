@@ -1823,3 +1823,7 @@ a Concept's VERSION, what a claim about it is versioned by: `conceptVersionOf` (
 ### `src/graph/claims-writer.ts`
 
 ClaimsWriter: the claim graph's invariants — ≥1 check per claim, edits SUPERSEDE (successor claim carries ABOUT + checks; successor check takes over TESTS), retire = timestamp, detach = deleted edge, last check / last subject refused
+
+### `src/candidate-fix.ts`
+
+Shared `CandidateFix` contract (`{ cause_id, lever: "concept" | "prompt" | "tool" | "workflow" | "model", target_ref, diff, summary }`, validated by `candidateFixSchema` / `parseCandidateFix`) and 5-lever isolated trial execution (`isolateCandidateFix`) for Epistemic Graph Cause-driven fixes. Returns a uniform `CandidateFixHandle` (`{ branch_id, lever, base_ref, candidate_ref, isolation, fix, run, step?, throwaway?, cleanup }`): `concept` diffs apply inside a Strut Concept branch (`branches.create` + `onBranch`); `prompt` and `model` diffs apply via workflow `params` branches (grant-widening refused via `grantWidenedBy`); `tool`, `workflow`, and `workflow` (`kind: "app"`) diffs run strictly inside an isolated throwaway Strut (`openThrowaway`, which supports `contents.steps` on a cloned registry) so live `main` state is never mutated before human approval in the Cause Review App. Existing Claim/Eval processes are untouched.
