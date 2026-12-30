@@ -642,6 +642,37 @@ export {
   type IsolateCandidateFixDeps,
   type IsolateCandidateFixOptions,
 } from "./candidate-fix.js";
+// StrutProposal-gated Cause apply & one-click rollback (Epistemic Graph, Milestone 4).
+export {
+  CAUSE_APPLY_STEP,
+  CAUSE_ROLLBACK_STEP,
+  CauseApplyError,
+  causeChainRungSchema,
+  gitArtifactTargetSchema,
+  causeFixProposalInputSchema,
+  parseCauseFixProposalInput,
+  isCauseProposal,
+  buildCauseProposalCard,
+  depsFromStepContext,
+  proposeCauseFix,
+  applyCauseFixFromProposal,
+  rollbackCauseFix,
+  getCauseRollback,
+  type CauseApplyErrorCode,
+  type CauseChainRung,
+  type GitArtifactTarget,
+  type CauseFixProposalInput,
+  type CauseRollbackSnapshot,
+  type CauseApplyReceipt,
+  type CauseRollbackReceipt,
+  type GitApplyContext,
+  type GitApplyResult,
+  type CauseGitHandlers,
+  type CauseApplyDeps,
+  type ProposeCauseFixOptions,
+  type ProposeCauseFixResult,
+  type RollbackCauseFixOptions,
+} from "./cause-apply.js";
 // Automations — run a workflow on a schedule (plans/automations.md).
 export {
   triggerSchema,
