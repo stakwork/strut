@@ -158,6 +158,8 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     cause_type: "?string",
     /** Controllable target artifact identifier (e.g. Concept name, workflow/step/app name). */
     target_ref: "?string",
+    /** Diagnosis run ID that first created this Cause node (supports run-level audit and revert). */
+    diagnosis_run_id: "?string",
   }, {
     type_description: "A diagnosed root cause with its mechanism and controllable fix lever (concept, prompt, tool, workflow, or model).",
   }),
