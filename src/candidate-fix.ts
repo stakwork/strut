@@ -29,7 +29,7 @@ import type { KitLocation } from "./apps/kit.js";
 import { branchNameProblem, type BranchesCapability, type BranchParams } from "./branches.js";
 import type { SecretsCapability } from "./capabilities.js";
 import { grantWidenedBy } from "./closure.js";
-import type { RunResult, StepRegistry } from "./core.js";
+import type { RunResult, RunTrial, StepRegistry } from "./core.js";
 import type { Strut, StrutRunOptions } from "./createStrut.js";
 import type { GraphBackend } from "./graph/backend.js";
 import { onBranch } from "./graph/branch.js";
@@ -258,6 +258,7 @@ export interface CandidateRunOptions {
   principal?: string;
   params?: Record<string, unknown>;
   paramOverrides?: BranchParams;
+  trial?: RunTrial;
   job?: string;
   budgetJob?: string;
 }

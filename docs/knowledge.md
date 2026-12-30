@@ -809,7 +809,11 @@ index. A change in this area updates this file, not AGENTS.md.
   `case_start`, JSON, and in its id) runs each sample in a throwaway strut of
   its own (`TrialsDeps.fresh`, createStrut's over src/throwaway.ts): the
   case's workflow and those it reaches at the versions this server runs
-  (`takeLock`), then the packages, this server's steps, its model keys alone
+  (`takeLock`), then the packages, this server's steps with the fresh
+  strut's own over them (`ownSteps`, 2026-12-30: a step a start package
+  brings, and one the work writes, run there; before, its registry was
+  this server's alone, so `meta/create-step` was refused and a start
+  package's steps never loaded), its model keys alone
   (`STRUT_PROVIDERS` included, so a branch whose params name a record's model
   runs there too) and its gateway, and the seeded features a server runs but claims, page
   history and speech (`FRESH_FEATURES`). `runKept` runs the case there and,
@@ -819,8 +823,20 @@ index. A change in this area updates this file, not AGENTS.md.
   here would. The verify pass then reads the sample as one of this server's
   runs, its checks run with the throwaway's services (`verifyRun`'s
   `services`): a journey check (`app/journey` with no `app`) plays the app
-  the work made, which exists only there. The strut is dropped once the
-  sample is judged. ON A BRANCH (a trial's `branch`): the fresh strut has no
+  the work made, which exists only there. A case's START may also give
+  the WEB its runs see and test SECRETS (2026-12-30, src/case-web.ts):
+  `web: [{ url, method?, headers?, json?, status?, body? }]` answers a
+  request to a site a fixture names from the first fixture it matches (path,
+  every query parameter its URL gives, method when it names one, each value
+  its `json` gives at that key of the request's JSON body, an RPC's
+  parameters; without its `headers` 401), any other page there 404, and every other site is the real web, so
+  the work calls the person's API while it builds and a check runs what it
+  built on other inputs. `secrets: { NAME: value }` are what its runs read
+  by name; the model keys stay the server's. Both are the throwaway's
+  (`ThrowawayOptions.web` / `secrets`), its `services.http` and `secrets`,
+  which the checks run with too. `run/verify` is that check for a workflow
+  the work built (docs/engine.md, `src/steps/lib/run/`). The strut is
+  dropped once the sample is judged. ON A BRANCH (a trial's `branch`): the fresh strut has no
   branches, so it holds the branch's wording as its pages — those whose text
   is not main's (`branches.changes`), laid over the pages strut ships
   (src/throwaway.ts `pagesOver`) — its runs take the branch's params

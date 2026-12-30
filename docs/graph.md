@@ -78,6 +78,13 @@ Epistemic Graph Cause layer over Neo4j and LadybugDB:
 - **`ref_id` bridge & sealed write guards:** `resolveEvidenceRefId` maps 32-char epistemic `Evidence.id` values to UUIDv4 graph `ref_id`s and throws `CauseError("SEALED_BOUNDARY")` if the node lives in `namespace = "sealed"`. `linkCauseCaused`, `linkCauseSource`, and `linkCauseAbout` refuse any sealed target or source, and `linkCauseAbout` enforces that only a Root Cause carrying `root_kind` links via `ABOUT` to a controllable target artifact.
 - **Chained Causes & run-level Undo:** `writeCauseChain` writes top-down `Root Cause -[:PARENT_OF]-> Intermediate Cause -[:PARENT_OF]-> Symptom Cause` chains with deterministic `identity_key` helpers (`rootCauseIdentityKey`, `stepCauseIdentityKey`), root-only `root_kind` + `ABOUT` enforcement, and leaf `CAUSED` + `HAS_SOURCE` links; `readCauseChain` and `listRootCauses` read non-sealed chains and dynamic `CAUSED` counts; `revertCauseRun(runId)` removes a diagnosis run's stamped `CAUSED` / `HAS_SOURCE` edges and iteratively cleans up orphaned `Cause` nodes while preserving shared Root Causes referenced by other runs. Tests: `causes.test.ts` (both engines).
 
+### `src/graph/cause-dedup.ts`
+
+Epistemic Graph Wave 2 Root Cause deduplication and Wave 3 read entry points over `src/graph/causes.ts`:
+- **Canonical Root Cause deduplication:** `computeRootCauseIdentityKey` normalizes `(root_kind, target_ref, statement)` (case/whitespace/trailing-punctuation insensitive, compatible with `rootCauseIdentityKey`) so distinct Why 1 symptoms sharing the same Why 5 root merge onto one Root Cause node with separate `PARENT_OF` chains, leaf `CAUSED` (UUIDv4 `ref_id`, non-sealed), and `HAS_SOURCE` provenance paths.
+- **Per-run safety cap:** `upsertDeduplicatedCauseChain` and `deduplicateCauseRun` enforce a configurable per-run cap on newly created `Cause` nodes (`DEFAULT_MAX_NEW_CAUSES_PER_RUN = 20`) before writing, counting reused Root Causes as 0 and preserving `diagnosis_run_id` stamps for `revertCauseRun`.
+- **Wave 3 routing & clustering reads + lib steps:** `listDeduplicatedRootCauses`, `readRootCauseForRouting`, and `summarizeRootCauseSubgraph` compute dynamic `PARENT_OF* -> CAUSED` frequency counts, `first_seen_at`/`last_seen_at`, symptom provenance, and `ABOUT` target artifacts; exposed to workflows via `knowledge/upsert-cause` and `knowledge/list-root-causes`. Tests: `cause-dedup.test.ts` (both engines).
+
 ### `src/graph/diagnosis-queue.ts`
 
 Passive, read-only diagnosis intake queue over Neo4j and LadybugDB (`pollDiagnosisQueue`, `listOpenHumanCorrections`, `findCauseDiagnosedTargets`, `humanCorrectionSignalId`):

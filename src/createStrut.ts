@@ -378,6 +378,12 @@ export interface StrutOptions<TServices = unknown> {
    *  it. Without it, a supplied registry refuses installs, which could not
    *  add a package's steps to it. */
   registryHoldsPackages?: boolean;
+  /** With `registry`: the workspace's own steps, its custom ones and its
+   *  packages', are layered over it, as a server's are over core and lib,
+   *  so a step publishes and an install adds its steps here as on a server.
+   *  A fresh case's strut (src/throwaway.ts), whose work may write a step
+   *  and whose start packages bring theirs. */
+  ownSteps?: boolean;
 
   /** Where to persist run events + summaries. Defaults to a `FileRunStore`
    *  rooted at the workspace path. Pass `new MemoryRunStore()` for
@@ -2676,7 +2682,7 @@ export async function createStrut<TServices = unknown>(
     opts.webDist ??
     bootEnv()["STRUT_WEB_DIST"] ??
     resolve(dirname(fileURLToPath(import.meta.url)), "../web/dist");
-  const registryWasInjected = opts.registry !== undefined;
+  const registryWasInjected = opts.registry !== undefined && !opts.ownSteps;
 
   // Mutable closure state — `app` handlers read through these.
   let registry: StepRegistry = opts.registry ?? {};
@@ -2944,7 +2950,8 @@ export async function createStrut<TServices = unknown>(
   async function rebuildRegistry(): Promise<void> {
     if (registryWasInjected) return; // consumer owns the registry
     const bundle = await workspaceRegistry();
-    registry = bundle.registry;
+    // `ownSteps`: the workspace's steps over the ones it was handed.
+    registry = opts.ownSteps && opts.registry ? { ...opts.registry, ...bundle.registry } : bundle.registry;
     stepSources = bundle.sources;
   }
 
@@ -3453,6 +3460,10 @@ export async function createStrut<TServices = unknown>(
             on: FRESH_FEATURES,
             models: { ...(secretsCap ? { secrets: secretsCap } : {}), ...(opts.llmAuth ? { llmAuth: opts.llmAuth } : {}) },
             ...(pages.length ? { pages } : {}),
+            // Its work may write a step, and its start packages bring theirs.
+            ownSteps: true,
+            ...(start.web?.length ? { web: start.web } : {}),
+            ...(start.secrets ? { secrets: start.secrets } : {}),
           },
           { workflows, packages: start.packages.map((ref) => ({ ref })) },
         );
@@ -13432,10 +13443,8 @@ export async function createStrut<TServices = unknown>(
     publishingEnabled: !registryWasInjected,
     getRegistry: async () => {
       if (registryWasInjected) return registry;
-      const bundle = await workspaceRegistry();
-      registry = bundle.registry;
-      stepSources = bundle.sources;
-      return bundle.registry;
+      await rebuildRegistry();
+      return registry;
     },
     // Controller registration for builder-launched runs — cancellable/
     // pausable like any other launch path (tracked from launch inside

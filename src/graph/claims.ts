@@ -65,6 +65,8 @@ import { isStrutType, THING_TYPE, typeValue } from "./strut-schemas.js";
 import { readConceptTreeVersion, readConceptVersion } from "./concept-version.js";
 import { claimCountOf, type ClaimCount } from "./claim-stats.js";
 import type { WorkSubject } from "../work.js";
+import { webFixtureSchema, type WebFixture } from "../case-web.js";
+import { z } from "zod";
 
 export { COMPARE_ALPHA, claimCountOf, clopperPearsonLow, compareClaimStats, fisherExactTwoSided, type ClaimCount, type CompareOutcome } from "./claim-stats.js";
 
@@ -194,7 +196,7 @@ export function canonicalParams(params?: Record<string, unknown>): string | unde
  *  the hash matches `testCaseId(workflow, input)` identically.
  *  The same case is ONE node however many claims it tests, and writing it
  *  again writes nothing. Lowercase hex, as a node key needs. */
-export function testCaseId(workflow: string, input: unknown, params?: Record<string, unknown>, cut?: string, start?: { packages: readonly string[] }, person?: { knows: string; turns?: number }): string {
+export function testCaseId(workflow: string, input: unknown, params?: Record<string, unknown>, cut?: string, start?: StartRow, person?: { knows: string; turns?: number }): string {
   const p = canonicalParams(params);
   // A past job's case (`cut`) is its own: the same message asked at another
   // time is another case. So is one run fresh (`start`), from what it holds,
@@ -504,7 +506,7 @@ export interface TestCaseRow {
   /** With a `cut`: the pages that job's own turn read (`Case.read`). */
   read?: string[];
   /** Run in a fresh strut holding these (`Case.start`). */
-  start?: { packages: string[] };
+  start?: StartRow;
   /** Who the work is for, a stand-in answering its turns (`Case.person`). */
   person?: { knows: string; turns?: number };
   created_at: number;
@@ -1679,14 +1681,29 @@ function parseTestCaseFields(t: Record<string, unknown>): Omit<TestCaseRow, "edg
   };
 }
 
+/** What a fresh case's strut holds (`Case.start`): its packages, and the
+ *  web and secrets its runs see (src/case-web.ts). */
+export interface StartRow {
+  packages: string[];
+  web?: WebFixture[];
+  secrets?: Record<string, string>;
+}
+
 /** A case's `case_start`, read: what its fresh strut holds; undefined when
- *  it has none or it does not read (that case then runs here). */
-function startIn(json: unknown): { packages: string[] } | undefined {
+ *  it has none or it does not read (that case then runs here). A web or
+ *  secrets that do not read are left out. */
+function startIn(json: unknown): StartRow | undefined {
   if (typeof json !== "string" || !json) return undefined;
   try {
-    const v = JSON.parse(json) as { packages?: unknown } | null;
+    const v = JSON.parse(json) as { packages?: unknown; web?: unknown; secrets?: unknown } | null;
     if (!v || typeof v !== "object") return undefined;
-    return { packages: Array.isArray(v.packages) ? v.packages.filter((p): p is string => typeof p === "string" && !!p) : [] };
+    const web = z.array(webFixtureSchema).safeParse(v.web);
+    const secrets = z.record(z.string(), z.string()).safeParse(v.secrets);
+    return {
+      packages: Array.isArray(v.packages) ? v.packages.filter((p): p is string => typeof p === "string" && !!p) : [],
+      ...(v.web !== undefined && web.success ? { web: web.data } : {}),
+      ...(v.secrets !== undefined && secrets.success ? { secrets: secrets.data } : {}),
+    };
   } catch {
     return undefined;
   }
