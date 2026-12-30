@@ -642,6 +642,33 @@ export {
   type IsolateCandidateFixDeps,
   type IsolateCandidateFixOptions,
 } from "./candidate-fix.js";
+// Budgeted before-and-after branch trials & statistical Compare reports (Epistemic Graph).
+export {
+  DEFAULT_CANDIDATE_TRIAL_BUDGET_USD,
+  DEFAULT_SAMPLES_PER_CASE,
+  CandidateTrialError,
+  formatCandidateFixDiff,
+  flattenCauseChain,
+  scoreCompareReport,
+  determineDisposition,
+  runCandidateTrial,
+  type ReviewCardCauseNode,
+  type CompareSide,
+  type CompareClaimRow,
+  type TrialBudgetReport,
+  type CompareSummary,
+  type TrialDisposition,
+  type CandidateReviewCard,
+  type TrialClaimRef,
+  type TrialVerdict,
+  type EvaluateRunContext,
+  type TrialTestCase,
+  type CandidateTrialRunRecord,
+  type CandidateTrialResult,
+  type CandidateTrialInput,
+  type CandidateTrialDeps,
+  type RunCandidateTrialOptions,
+} from "./candidate-trial.js";
 // Opt-in Glimmer dynamic prompt & toolset assembly from verified Epistemic Graph context.
 export {
   DEFAULT_GLIMMER_FRESHNESS_DAYS,
