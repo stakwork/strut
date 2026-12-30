@@ -8750,7 +8750,7 @@ export async function createStrut<TServices = unknown>(
   app.post("/apps/:name/publish", async (c) => {
     if (registryWasInjected) return c.json({ error: "package_unsupported: publishing is disabled when the registry is provided at construction time" }, 409);
     // It gives the app another name here and sends it out as its person: an admin's act.
-    if ((await scopeOf(c)) !== "full") return c.json({ error: "forbidden: only an admin publishes an app from here; a member asks the assistant" }, 403);
+    if ((await scopeOf(c)) !== "full") return c.json({ error: "forbidden: only an admin publishes an app from here" }, 403);
     const at = appRoute(c);
     if (at instanceof Response) return at;
     const { to, message } = await c.req.json<{ to?: unknown; message?: unknown }>().catch(() => ({}) as { to?: unknown; message?: unknown });
@@ -8764,6 +8764,16 @@ export async function createStrut<TServices = unknown>(
       return pushError(c, err);
     }
   });
+  // The assistant's way to the same (package/commit { app, to }).
+  packagesBag["appPlan"] ??= (name: string, to: string, actor?: string) => appPublisher.plan(name, to, actor);
+  packagesBag["publishApp"] ??= async (name: string, to: string, o: { proposal: string; message: string } & PublishedBy) => {
+    const rec = await acceptedFor("package/commit", o?.proposal, (a) => a["app"] === name && a["to"] === to && a["message"] === o.message, `publishing ${name}`);
+    if (rec.approver !== "admin") throw new Error(`package_commit_needs_person: publishing ${name} runs only as the apply of a proposal an admin accepted (proposal ${rec.id} is not an admin's)`);
+    if (registryWasInjected) throw new Error("package_unsupported: publishing is disabled when the registry is provided at construction time");
+    const label = (await appPublisher.plan(name, to, o.actor)).to.label;
+    const out = await appPublisher.publish(name, to, { message: o.message, ...(o.actor ? { actor: o.actor } : {}) });
+    return { app: out.app, state: out.state, version: out.version, published: { title: out.title, to: label, ...(out.there ? { there: out.there } : {}) } };
+  };
   packagesBag["publisherName"] ??= async () => (await publisher.get())?.name;
   // Commit…'s card for a package kept here (package-homes §2.2).
   packagesBag["homePlan"] ??= async (pkg: string) => {

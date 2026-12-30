@@ -28,6 +28,7 @@ import { dirname } from "node:path";
 import { randomBytes } from "node:crypto";
 import { searchSteps } from "../search.js";
 import type { PeersCapability } from "../peers.js";
+import type { AppPublishPlan } from "./publish-app.js";
 import type { PublishedBy } from "../workspace.js";
 import type { PackageCache } from "./cache.js";
 import { Z32_KEY, type IndexCatalog, type IndexRow } from "./card.js";
@@ -302,6 +303,12 @@ export type PackagesCapability = Pick<PackageIndexes, "search" | "get" | "concep
    *  package and message, checked against the record on disk. For a
    *  package kept here (`homePlan`), a release onto this box's latest. */
   commit?(pkg: string, opts: { proposal: string; message: string; branch?: string; pr?: boolean } & PublishedBy): Promise<unknown>;
+  /** What publishing an app made here to a linked server would do, as this
+   *  person reaches it (src/packages/publish-app.ts). */
+  appPlan?(app: string, to: string, actor?: string): Promise<AppPublishPlan>;
+  /** `package/commit { app, to }`'s door: publishes ONLY as the apply of an
+   *  ACCEPTED proposal of that step for this very app, server and message. */
+  publishApp?(app: string, to: string, opts: { proposal: string; message: string } & PublishedBy): Promise<unknown>;
   /** A package in this box's catalog as its channels hold it
    *  (plans/private-registry.md §2): the latest (`main`), the released
    *  (`stable`), the store's (`public`, which a Release moves for a package

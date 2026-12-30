@@ -18,7 +18,12 @@ import { jobRoot } from "../jobs.js";
 import { FileRunStore } from "../store.js";
 import { kitForTests } from "../test-util/app-kit.js";
 import { lnSign } from "../test-util/public-door.js";
-import { WorkspaceManager } from "../workspace.js";
+import type { LadybugBackend } from "../graph/ladybug/backend.js";
+import { ladybugWorkspaceFromEnv } from "../graph/wiring.js";
+import { WorkspaceManager, type WorkspaceStore } from "../workspace.js";
+import { buildRegistryTools } from "../agent-tools.js";
+import type { StepContext } from "../core.js";
+import type { Proposal } from "../proposals.js";
 import type { PushRecord } from "./pushes.js";
 
 const KEY = "publish-api-key";
@@ -43,8 +48,11 @@ describe("an app published to a linked server", () => {
   type Page = (type: string, config: object) => Promise<any>;
   let before1: Page;
 
-  const boot = async (dir: string) =>
-    createStrut({ workspace: new WorkspaceManager(join(root, dir)), store: new FileRunStore(join(root, dir, "data")), dataDir: join(root, dir, "data"), kit: await kitForTests(), serveUi: false, scheduler: false, enableChat: false, enableMcp: true, systemWorkflows: false, browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false, job: false, orchestrator: false, builder: false, views: false, concepts: false, stt: false, subscriptionPoll: false });
+  // Ann's Mac keeps its workspace as Peel does, in a LadybugDB file; the
+  // others in plain files, so both stores move an app.
+  let annGraph: LadybugBackend;
+  const boot = async (dir: string, own?: { workspace: WorkspaceStore; graph: LadybugBackend }) =>
+    createStrut({ ...(own ?? { workspace: new WorkspaceManager(join(root, dir)) }), store: new FileRunStore(join(root, dir, "data")), dataDir: join(root, dir, "data"), kit: await kitForTests(), serveUi: false, scheduler: false, enableChat: false, enableMcp: true, systemWorkflows: false, browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false, job: false, orchestrator: false, builder: false, views: false, concepts: false, stt: false, subscriptionPoll: false });
   /** The app's page open on `strut`, as `who`: its one tool. */
   const open = async (strut: Strut, who: string, name: string): Promise<Page> => {
     const as = { headers: { ...auth, "x-strut-actor": who } };
@@ -82,7 +90,9 @@ describe("an app published to a linked server", () => {
     for (const k of ["STRUT_API_KEY", "STRUT_PEER_KEY", "STRUT_SECRET_KEY"]) saved[k] = process.env[k];
     Object.assign(process.env, { STRUT_API_KEY: KEY, STRUT_PEER_KEY: "publish-peer-key", STRUT_SECRET_KEY: "publish-secret" });
     root = await mkdtemp(join(tmpdir(), "strut-publish-"));
-    [stadeum, ann, bo] = await Promise.all([boot("stadeum"), boot("ann"), boot("bo")]);
+    const kept = await ladybugWorkspaceFromEnv({}, { dataDir: join(root, "ann", "data") });
+    annGraph = kept.backend;
+    [stadeum, ann, bo] = await Promise.all([boot("stadeum"), boot("ann", { workspace: kept.workspace, graph: kept.backend }), boot("bo")]);
     const url = `http://127.0.0.1:${await stadeum.listen(0, "127.0.0.1")}`;
     await stadeum.app.request("/publisher", json({ name: "acme" }, "PUT"));
     // As Peel links a Mac: an admin's link says so.
@@ -111,6 +121,7 @@ describe("an app published to a linked server", () => {
   });
   after(async () => {
     await Promise.all([ann?.close(), bo?.close(), stadeum?.close()]);
+    await annGraph?.close();
     await rm(root, { recursive: true, force: true });
     for (const [k, v] of Object.entries(saved)) {
       if (v === undefined) delete process.env[k];
@@ -232,6 +243,31 @@ describe("an app published to a linked server", () => {
     assert.ok(await ws.getWorkflowMetadata("score-report"));
     assert.ok(await ws.getStepMetadata("score/shout"));
     assert.ok(await ws.getWorkflowMetadata("acme/second-game/score-report"));
+  });
+
+  it("the assistant publishes one on a card the person accepts, and asks for none the server would refuse", async () => {
+    await edit(ann, "notebook", "Notes", { "app.yaml": "title: Notebook\ndata:\n  shared: true\n" });
+    const ask = async (strut: Strut, who: string, input: Record<string, unknown>) => {
+      const ctx: StepContext = { runId: "r1", path: "orchestrator/turn", scope: {}, input: undefined, emit: async () => undefined, services: strut.services, registry: strut.getRegistry(), actor: who, principal: who };
+      const tool = buildRegistryTools(["package/commit"], strut.getRegistry(), ctx, (d: unknown) => d, { approve: new Set(["package/commit"]), session: "s1" })["package_commit"] as unknown as { execute(input: unknown, o: unknown): Promise<any> };
+      return tool.execute(input, { strutToolPath: `orchestrator/turn/${JSON.stringify(input).length}-package_commit` });
+    };
+    const input = { app: "notebook", to: "acme", message: "A notebook for the team" };
+    const asked = await ask(ann, "ann", input);
+    assert.ok(asked.proposal, JSON.stringify(asked));
+    const rec = (await (ann.services as { proposals: { get(id: string): Promise<Proposal | null> } }).proposals.get(asked.proposal))!;
+    assert.deepEqual([rec.title, rec.approver, rec.card?.actions?.accept], ["Publish Notebook to Acme", "admin", "Publish"]);
+    assert.deepEqual(rec.card?.fields.map((f) => f.label), ["On Acme", "Here", "Saved data"]);
+    await assert.rejects(ann.getRegistry()["package/commit"]!.run(input, { runId: "r1", services: ann.services, proposal: { id: rec.id } } as unknown as StepContext), /needs_person/);
+    const done = (await (await ann.app.request(`/proposals/${rec.id}/decide`, json({ action: "accept" }, "POST", { "x-strut-actor": "ann" }))).json()) as Proposal;
+    assert.deepEqual([done.status, done.result?.outcome], ["applied", "Notebook is on Acme."], JSON.stringify(done.result));
+    assert.ok((await names(stadeum)).includes("acme/notebook/notebook"));
+    // Nothing for a person to decide: no card.
+    assert.deepEqual(await ask(ann, "ann", { ...input, message: "Again" }), { published: false, reason: "Notebook is on Acme as it is here" });
+    assert.equal((await stadeum.app.request("/publisher", json({ name: "acme", membersPush: "off" }, "PUT"))).status, 200);
+    await edit(bo, "list", "List", { "app.yaml": "title: List\n" });
+    assert.match((await ask(bo, "bo", { app: "list", to: "acme", message: "A list" })).reason, /takes no apps from its members/);
+    await assert.rejects(ask(bo, "bo", { app: "list", message: "A list" }), /go together/);
   });
 
   it("a move a restart cut short is finished at the next boot", async () => {

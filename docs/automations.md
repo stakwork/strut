@@ -176,7 +176,7 @@ automations, the PURE half (plans/automations.md): the record, the closed trigge
 
 ### `src/scheduler.ts`
 
-automations, the STATEFUL half: createAutomations(deps) — the policy layer behind BOTH doors (list / create / update / remove / preview / fire, and `syncPackageSchedules`, the packages' schedules made exactly) + the in-process tick loop; whom a fire runs as is `runsAs` (src/workspace.ts), through `personFor`, and the list shows it (`runsAs`, `nobodyToRunAs`); a schedule for each person (`each`) fires once for each holder of its secret (`deps.holders`, `fireEach`), each with their own `last`, and the list shows how many (`people`). `nextRunAt` is memory-only (computed from now → missed runs are skipped, never replayed); the `last` cursor and "previous run still in flight" are read from the run store. `strut.automations`
+automations, the STATEFUL half: createAutomations(deps) — the policy layer behind BOTH doors (list / create / update / remove / preview / fire, `move` when a workflow gets another name here, and `syncPackageSchedules`, the packages' schedules made exactly) + the in-process tick loop; whom a fire runs as is `runsAs` (src/workspace.ts), through `personFor`, and the list shows it (`runsAs`, `nobodyToRunAs`); a schedule for each person (`each`) fires once for each holder of its secret (`deps.holders`, `fireEach`), each with their own `last`, and the list shows how many (`people`). `nextRunAt` is memory-only (computed from now → missed runs are skipped, never replayed); the `last` cursor and "previous run still in flight" are read from the run store. `strut.automations`
 
 ### `src/apps/automations.ts`
 

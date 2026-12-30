@@ -11,8 +11,7 @@
  * review" so no reader of "newest release" takes it, until an admin
  * merges it (`main` moved to it, the yank cleared) or declines it (the
  * yank says "declined"). The route decides who is a member: a person
- * token always is, since it never says its role here; full scope is the
- * admin, as `on`.
+ * token is, unless its link is an admin's; full scope is the admin, as `on`.
  *
  * A push is fast-forward only: it names the release it was built on
  * (`base`), and `main` must still hold it (or hold none of the package
@@ -20,8 +19,10 @@
  * `main` moved past is never merged over the other change: its pusher
  * pulls and pushes again.
  *
- * The box never installs what is pushed: it holds the tree in its cache by
- * digest and serves it from the archive route, as any release it publishes.
+ * The box holds what is pushed in its cache by digest and serves it from the
+ * archive route, as any release it publishes. It runs it only when the push
+ * asks (`run`: an app published to it, ./publish-app.ts), once it is on
+ * `main`: at once, or at the merge.
  *
  * The RECORD (`<dataDir>/packages/pushes.json`) is the box's own file,
  * never the signed catalog: a catalog's seal says the box released it, and
