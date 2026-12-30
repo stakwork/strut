@@ -274,14 +274,36 @@ index. A change in this area updates this file, not AGENTS.md.
   else `app` names an app that exists; `app` beside `ctx.app` is refused.
   The app door grants them on `grants.sqlite` alone and KEEPS `exec` and
   `batch`; a host's call needs them in its `hosts:` entry too; the public
-  view refuses them. `GET /apps/:name/data` exports a `VACUUM INTO` copy,
+  view's visitors have them where the app says `data: { visitors: true }`
+  (a read for anyone, a change signed in and against their daily writes).
+  `GET /apps/:name/data` exports a `VACUUM INTO` copy,
   full scope only. The kit's `useSql` / `useSqlMutation` are over them.
   `:actor` (`@actor`, `$actor`) in a statement is strut's: the caller's own
-  actor, bound by the steps (`withActor`, src/steps/lib/sqlite/_shared.ts;
+  actor, bound by the steps (`withCaller`, src/steps/lib/sqlite/_shared.ts;
   NULL with none), so a page reads and writes "mine" without being told
-  who its viewer is (plans/people-and-hosts.md item 5); a value the caller
-  names `actor` is replaced, and a statement naming it takes its other
-  values by name. Support (the Workers app's, docs/tasks.md "Support") keeps
+  who its viewer is (plans/people-and-hosts.md item 5). `:admin` is 1 for an
+  admin at the app's page or in a run it launched (`ctx.app.admin`, the
+  door's word), else 0. A value the caller names `actor` or `admin` is
+  replaced, and a statement naming one takes its other values by name.
+  WHOSE ROW IT IS is therefore the app's own SQL (`owner = :actor OR
+  :admin`), which holds because A PAGE RUNS ONLY THE SQL IN ITS PUBLISHED
+  CODE (`src/apps/page-sql.ts`). The build parses the document's script
+  (acorn, on the final bundle: every module's constants in one place) and
+  keeps in `dist/build.json`'s `sql.statements` each text the code uses
+  whole and whose value the code alone decides: a string, or strings joined
+  from constants, conditionals and tables of them. A part of a joined text
+  is never one itself: listing `NOTES` of `NOTES + " WHERE owner = :actor"`
+  would read everyone's. The app door (`pageSqlRefusal`, `apps.sqlOf`)
+  refuses any other, to a visitor always, and to a member or an admin
+  EXCEPT where it would stop an app that works: a version whose build says
+  nothing of its SQL (built before 2026-12-30), one that makes SQL while it
+  runs (`sql.made`, which the build warns of), and one with `data.shared`,
+  which the runs and agents on other people's computers send their own SQL
+  to. A host's call and a workflow's step are not held to it. With
+  `data.visitors` the build also warns of each change that checks nobody
+  (`unowned`: an UPDATE or DELETE with neither name in its WHERE, an INSERT
+  that writes neither, an upsert that may land on another's row), and the
+  admin sees them when it goes public (docs/public.md). Support (the Workers app's, docs/tasks.md "Support") keeps
   its tables here: its steps open the file with
   `ctx.services.appDb.open(ctx.app.name)` and run their own SQL in a
   transaction that never spans an `await`. Not bounded: how long one

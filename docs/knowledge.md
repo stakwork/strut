@@ -904,7 +904,14 @@ index. A change in this area updates this file, not AGENTS.md.
   again adding nothing, and with `rule` a new check on that page with the
   job as its first case; it runs nothing, so `requireKeeper` lets the job's
   own person keep it from strut's own page (Jamie: the opened job's "Keep as
-  a test"), and a rule stays an admin's): its first turn's workflow and
+  a test"), and a rule stays an admin's; or GENERATED AUTOMATICALLY from open
+  refuted `Evidence` via `src/refuted-cases.ts` (`generateRefutedTestCases`,
+  `trials.generateCases`, `knowledge/generate-cases`), which reads exclusively
+  through typed `ClaimsReader` with `includeSealed: false` (never raw Cypher),
+  deduplicates by canonical `(workflow, input, params, cut)` `testCaseId`,
+  prioritizes newest + diverse failures under a per-claim cap while preserving
+  hand-authored static cases, and skips jobs lacking deterministic replay
+  context): its first turn's workflow and
   the input it was launched with, without `session` (the job's own thread)
   and `cwd`, and `cut`, when it was asked (the earliest of the job's
   `createdAt`, its first run's `at` and that run's `run.start`). The cut is
@@ -1230,10 +1237,42 @@ index. A change in this area updates this file, not AGENTS.md.
   `knowledge/trials` (job.yaml). Not built: a job told when its trial ends
   (it reads `knowledge/trials` on its next turn), stopping a trial, and a
   test's samples kept the same way.
-  THE DOORS are nine steps, thin over the capability, none sealed:
+  A TRIAL'S MODEL CALLS AND A DATASET (2026-12-30, plans/datasets-and-
+  training.md items 4 and 5; specs/EVAL_SPEC.md §9): `trial({ record: true })`
+  keeps every model call of its samples' runs, off unless asked. The trial's
+  record and batch carry `record`, every sample's `RunTrial` does (so every
+  run it starts, here or in a fresh strut, and a restart's run again), the
+  runner hands each step `ctx.calls` over the run store
+  (`putModelCalls`), and `resolveModel` records through it (docs/models.md
+  "Recorded calls"): one record per agent loop, `<run>/calls/<name>.json`,
+  in the OpenAI chat format. A fresh sample's come home with its log
+  (`runKept`). `dataset(id, { arms?, cases?, holdOut? })` builds the DATASET
+  (src/datasets.ts) from them: each sample of those arms and cases that
+  ended `done` with every verdict holding (none failed, at least one
+  judged); every loop of its work (`membersOf`) a conversation; in each, the
+  assistant messages the loop made itself trained (those from its `from`
+  on), never those it was handed (a session's earlier turns); where the
+  case's person answered (`answeredTurns`), only the loops that began after
+  the start of the turn their last message began (`answeredAt`), so the
+  approach they turned down is never a good example; a loop with nothing to
+  train left out; `holdOut` whole samples `split: "test"`, the first by a
+  hash of the sample's run so a rebuild holds out the same; and in the
+  system prompt, every message and every call's arguments, the deployment's
+  secret values (`TrialsDeps.secretValues`: the secret store's, and the boot
+  environment's whose names say they are credentials) and the shapes of
+  common tokens (`TOKEN_SHAPES`) masked as `[MASKED_SECRET]`. Written whole to
+  `<dataDir>/trials/datasets/<id>.jsonl` (`datasetFile`), one `DatasetLine` a
+  line (`{ sample, case, arm, split, run, step, model, system, tools,
+  messages }`, what a trainer's renderer reads: the task repo's `sft.py`
+  renders it as it is), and noted on the record (`dataset`: what it holds,
+  and the samples left out by why). It names no kind of task. `POST` and
+  `GET /trials/:id/dataset` are an admin's doors, `knowledge/dataset` the
+  step. Not built: the archive holds a run's log alone, so retention's
+  eviction drops its calls; build the dataset first.
+  THE DOORS are ten steps, thin over the capability, none sealed:
   `knowledge/checks` (the read, for whoever may read the tree, sealed claims
   only for `sealedCaller`; refused inside `ctx.trial`), `knowledge/cases`,
-  `knowledge/trial`, `knowledge/test`, `knowledge/sample` (and the reads
+  `knowledge/trial`, `knowledge/test`, `knowledge/sample`, `knowledge/dataset` (and the reads
   `knowledge/test-result` and `knowledge/trials`, for whoever may read the
   tree; refused inside a trial) (`requireAdminOrBudget`:
   strut's own admin page, a run whose job has a budget that was READ —
@@ -1730,9 +1769,13 @@ each check's SPEND TALLY: what its kept (paid) runs cost, by the subject each ve
 
 a WORK (plans/concept-evals.md, rulings 5 and 9): a root run and every run it caused — a child it waited on (`parentRunId`), a job a turn started (`startedBy.runId`), a turn reporting on a job (`wake.runId` + `also`, not another strut's), a trial turn answering the one before it with what a case's person said (`trial.after`, the same workflow; a run it starts does not inherit it); `run/launch`, an automation's fire and a host's launch start works of their own. `recordCaused`: at each `run.start` (createStrut's `onRunEvent`, only where the claims layer is), and for a job a turn starts already by its launcher before `job/start` answers (its run starts detached, after the turn may have ended and found a work of one run, done — the line a second time reads as one), one line naming the run appended to `<dataDir>/works/<cause runId>.jsonl`; `membersOf` walks down those files, `rootsOf` up the causes (null for a child: its parent's end decides; a wake on two works' jobs is in both). `workDone`: read from the stores each time, so a restart loses nothing — every run that is no child ended (a summary not `waiting`), none still in flight here (`isLive`), and no wake on its way for a job in it (its session's wake file holds it queued, or in a wake turn not ended). `foldWork` → `Work` (each run in start order: how it came about, status, input, result, pages opened, its files' folder — a job's directory, else its artifacts — and what it delivered), `renderWork` (a judge's text, cut in code; a work of one run reads as `context/run` always rendered a run), `workCapability` (what the verify pass puts on a check's bag: the work and a READ of its folders, realpath-contained, text in pieces of 30k, a Word file as text, an image as bytes). Pure parts tested in work.test.ts, the whole in graph/work.test.ts
 
+### `src/datasets.ts`
+
+dataset builds, the pure part ("A TRIAL'S MODEL CALLS AND A DATASET" above): `conversationsOf(sample, split, scrub)` (a passing sample's loops as `DatasetLine`s: those after `answeredAt`, assistant messages from `from` on `trainable`, a loop with none left out), `heldOutOf(runs, n)` (the first `n` by sha256 of the run id), `scrubber(values)` (values of 8 characters or more, `TOKEN_SHAPES`, `Bearer <token>`; `MASKED`), `isLoop`, `SECRET_NAME` (an environment variable's name that says it is a credential), `DatasetInfo`. `trials.dataset` reads the record, the calls and the turns and writes the file. Tested in src/datasets.test.ts and src/graph/trial-runs.test.ts
+
 ### `src/trials.ts`
 
-trials and tests (plans/claim-trials.md; "Trials and tests" above): `createTrials({ dataDir, graph, claims, verifier, store, branches?, sources?, history?, hasWorkflow, run })` → `ctx.services.trials`, set by createStrut wherever the claims layer is on, a host's own winning. `checks(concept)` (the one read; a trial's sample carries its run's `ms` and `cost` from the run's own summary, read once a run), `addCheck` (a person's claim with the standard check), `setCases`, `trial({ claim, n })` and `test({ concept, docs, n } | { test, n })` (both return at once with the batch; the samples run `STRUT_TRIAL_CONCURRENCY` at a time, 4 by default, and each is `run` then `verifier.verifyRun`), `use({ test, proposer })`, `sample({ workflow, run })` (null unless the run's summary carries `trial`), `seed(pages, speaker)` (the claims and cases a seeded page's file carries) and `sweep()` (the test branches a restart left). Pure and exported for the tests: `sampleOf` (an evidence row as a verdict, or null when it is none of a check's) and `orient` (a test as the page reads it now). Cases are `TestCase` nodes (above); on disk under `<dataDir>/trials/`: `tests/<id>.json` (a `cases/` folder an earlier strut wrote is read by nothing). Tested end to end on a graph in src/graph/trials.test.ts (a stand-in model: the seeded page's two checks sharing one case node and both judging its runs, a held job, a test whose branch is dropped, a page from git refused, an ordinary page taking the other wording, a job's case run as a job of its own whose hold is released once judged, a reworded claim keeping its cases).
+trials and tests (plans/claim-trials.md; "Trials and tests" above): `createTrials({ dataDir, graph, claims, verifier, store, branches?, sources?, history?, hasWorkflow, run })` → `ctx.services.trials`, set by createStrut wherever the claims layer is on, a host's own winning. `checks(concept)` (the one read; a trial's sample carries its run's `ms` and `cost` from the run's own summary, read once a run), `addCheck` (a person's claim with the standard check), `setCases`, `trial({ claim, n })` and `test({ concept, docs, n } | { test, n })` (both return at once with the batch; the samples run `STRUT_TRIAL_CONCURRENCY` at a time, 4 by default, and each is `run` then `verifier.verifyRun`), `use({ test, proposer })`, `sample({ workflow, run })` (null unless the run's summary carries `trial`), `seed(pages, speaker)` (the claims and cases a seeded page's file carries) and `sweep()` (the test branches a restart left). Pure and exported for the tests: `sampleOf` (an evidence row as a verdict, or null when it is none of a check's) and `orient` (a test as the page reads it now). Cases are `TestCase` nodes (above); on disk under `<dataDir>/trials/`: `tests/<id>.json` (a `cases/` folder an earlier strut wrote is read by nothing), `runs/<id>.json` (a kept trial) and `datasets/<id>.jsonl` (its dataset: `dataset(id, …)`, `datasetFile(id)`; the masked values from `TrialsDeps.secretValues`). Tested end to end on a graph in src/graph/trials.test.ts (a stand-in model: the seeded page's two checks sharing one case node and both judging its runs, a held job, a test whose branch is dropped, a page from git refused, an ordinary page taking the other wording, a job's case run as a job of its own whose hold is released once judged, a reworded claim keeping its cases).
 
 ### `src/knowledge.ts`
 
@@ -1803,3 +1846,7 @@ a Concept's VERSION, what a claim about it is versioned by: `conceptVersionOf` (
 ### `src/graph/claims-writer.ts`
 
 ClaimsWriter: the claim graph's invariants — ≥1 check per claim, edits SUPERSEDE (successor claim carries ABOUT + checks; successor check takes over TESTS), retire = timestamp, detach = deleted edge, last check / last subject refused
+
+### `src/candidate-fix.ts`
+
+Shared `CandidateFix` contract (`{ cause_id, lever: "concept" | "prompt" | "tool" | "workflow" | "model", target_ref, diff, summary }`, validated by `candidateFixSchema` / `parseCandidateFix`) and 5-lever isolated trial execution (`isolateCandidateFix`) for Epistemic Graph Cause-driven fixes. Returns a uniform `CandidateFixHandle` (`{ branch_id, lever, base_ref, candidate_ref, isolation, fix, run, step?, throwaway?, cleanup }`): `concept` diffs apply inside a Strut Concept branch (`branches.create` + `onBranch`); `prompt` and `model` diffs apply via workflow `params` branches (grant-widening refused via `grantWidenedBy`); `tool`, `workflow`, and `workflow` (`kind: "app"`) diffs run strictly inside an isolated throwaway Strut (`openThrowaway`, which supports `contents.steps` on a cloned registry) so live `main` state is never mutated before human approval in the Cause Review App. Existing Claim/Eval processes are untouched.

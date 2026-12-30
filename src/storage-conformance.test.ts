@@ -193,6 +193,22 @@ for (const impl of runImpls) {
       assert.deepEqual(await records.stepRecords(WF, "1002", "wf/a"), []);
     });
 
+    it("a run's model calls: one record per name, written over whole, kept with the run and gone with it", async () => {
+      const calls = store as Required<Pick<RunStore, "putModelCalls" | "modelCalls">>;
+      assert.deepEqual(await calls.modelCalls(WF, "1000"), []);
+      await store.append(WF, "1000", ev("1000", "run.start"));
+      await calls.putModelCalls(WF, "1000", "wf/work@2", { calls: 1 });
+      await calls.putModelCalls(WF, "1000", "wf/work@1", { calls: 1 });
+      await calls.putModelCalls(WF, "1000", "wf/work@1", { calls: 2 });
+      assert.deepEqual(await calls.modelCalls(WF, "1000"), [{ name: "wf/work@1", record: { calls: 2 } }, { name: "wf/work@2", record: { calls: 1 } }]);
+      assert.deepEqual((await store.getRunEvents(WF, "1000")).map((e) => e.type), ["run.start"], "never in the log");
+      await calls.putModelCalls(WF, "1001", "wf/work@1", { calls: 1 });
+      await store.deleteRun(WF, "1001");
+      assert.deepEqual(await calls.modelCalls(WF, "1001"), []);
+      await store.evictRun(WF, "1000", "2026-12-04T00:00:00Z", summaryFor("1000"));
+      assert.deepEqual(await calls.modelCalls(WF, "1000"), [], "an eviction drops them with the log");
+    });
+
     it("a finalize-less log yields a partial summary (crash / in-flight)", async () => {
       await store.append(WF, "1", ev("1", "run.start", { input: { q: 1 } }));
       await store.append(WF, "1", ev("1", "step.end", { path: `${WF}/a`, output: "A" }));

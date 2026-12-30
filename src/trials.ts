@@ -36,7 +36,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, open, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { branchNamespace, type BranchesCapability } from "./branches.js";
 import { fileArtifactsCapability, type ArtifactsCapability } from "./capabilities.js";
@@ -48,6 +48,7 @@ import type { ConceptSources, ProposedCheckout } from "./concept-sources.js";
 import type { RunResult, RunTrial, StepContext } from "./core.js";
 import { bootEnv } from "./env.js";
 import { DRAINING } from "./drain.js";
+import { conversationsOf, heldOutOf, isLoop, scrubber, type DatasetInfo, type DatasetSample } from "./datasets.js";
 import type { GraphBackend } from "./graph/backend.js";
 import { cutSql, graphCutOf } from "./graph/cut.js";
 import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, canonicalParams, subjectName, testCaseId, type ConceptVersionScope, type EvidenceRow, type SubjectRef, type TestCaseRow } from "./graph/claims.js";
@@ -57,6 +58,7 @@ import { BRANCH_NAMESPACE_PREFIX } from "./graph/search.js";
 import { budgetSpentMessage, jobRoot, readJobRecord, trialJobId, type JobBudget } from "./jobs.js";
 import { claimOf, conceptCheckSpec, type KnowledgeClaim } from "./knowledge.js";
 import { caseFromJob } from "./job-case.js";
+import { generateRefutedTestCases, type GenerateRefutedCasesOptions, type GenerateRefutedCasesResult } from "./refuted-cases.js";
 import { runConcepts } from "./run-concepts.js";
 import { pathInside } from "./links.js";
 import { isAdminPage, sealedCaller } from "./sealed.js";
@@ -142,6 +144,10 @@ export interface TrialRecord {
   cases: Record<string, { request: string; workflow: string }>;
   samples: TrialSampleRecord[];
   status: "running" | "done";
+  /** Its samples keep their model calls (`RunTrial.record`, src/model-calls.ts). */
+  record?: true;
+  /** The dataset last built from it (src/datasets.ts), what it holds. */
+  dataset?: DatasetInfo;
 }
 
 /** How one arm, a claim on it or a case on it did: samples judged (by at
@@ -192,6 +198,9 @@ export interface TrialView {
   cases: Array<{ id: string; request: string; arms: Array<TrialTally & { lost: number }> }>;
   /** Samples left out, a line each: lost to what they run on, or not run. */
   left: Array<{ arm: string; case: string; state: "lost" | "unrun"; run?: string; why?: string }>;
+  /** Its samples keep their model calls, and the dataset last built from them. */
+  record?: true;
+  dataset?: DatasetInfo;
 }
 
 /** A kept trial in a line, for a list. */
@@ -298,6 +307,8 @@ export function trialView(rec: TrialRecord, texts: ReadonlyMap<string, { text?: 
     ...(rec.claim ? { claim: rec.claim } : {}),
     ...(rec.package ? { package: rec.package } : {}),
     n: rec.n,
+    ...(rec.record ? { record: true as const } : {}),
+    ...(rec.dataset ? { dataset: rec.dataset } : {}),
     ...(budget ? { budget } : {}),
     arms,
     claims,
@@ -442,6 +453,8 @@ export interface Batch {
   package?: string;
   /** The branch its samples run on (`trial`'s); absent: main. */
   branch?: string;
+  /** Its samples keep their model calls (`RunTrial.record`). */
+  record?: true;
   total: number;
   done: number;
   /** Samples that could not be run or judged, in a line each. */
@@ -547,6 +560,9 @@ export interface TrialsCapability {
   /** `cases` replaces the claim's cases whole (absent: it keeps its own);
    *  `fromJobs`: past jobs, each made a case and added (src/job-case.ts). */
   setCases(input: { claim: string; cases?: Case[]; fromJobs?: string[]; budgetJob?: string }): Promise<{ ok: true; cases: TestCase[] } | Fail>;
+  /** Generate deduplicated, read-only time-cut `TestCase`s automatically from
+   *  open refuted `Evidence` via typed `ClaimsReader` (`includeSealed: false`). */
+  generateCases(opts?: GenerateRefutedCasesOptions): Promise<{ ok: true; result: GenerateRefutedCasesResult } | Fail>;
   /** Run a claim's cases `n` times each, as things are. Returns at once. The
    *  claim is on a Concept, a workflow or a step (what a run does), and every
    *  claim each case tests judges every sample, whatever its check's policy.
@@ -566,11 +582,22 @@ export interface TrialsCapability {
     branch?: string;
     /** Its arms: a branch each (`main` for main), every case run `n` times on each, the first the one each other is compared with. */
     branches?: string[];
+    /** Keep every model call of its samples (`RunTrial.record`), for a dataset (`dataset`). */
+    record?: boolean;
   }): Promise<{ ok: true; batch: Batch } | Fail>;
   /** A kept trial (`TrialRecord`, the batch's id), read: verdicts by arm, time, cost, each arm against the first. Null: no such trial. */
   record(id: string, opts?: { includeSealed?: boolean }): Promise<TrialView | null>;
   /** The kept trials, newest first, a line each (at most `limit`, default 50). */
   records(opts?: { limit?: number }): Promise<TrialSummary[]>;
+  /** A DATASET from a kept trial that recorded its calls (`record`;
+   *  src/datasets.ts): its samples whose checks all passed, each loop of
+   *  their work a conversation, what came before a person's last message
+   *  never trained, `holdOut` whole samples marked `test`, secrets masked.
+   *  `arms` and `cases` pick which samples (absent: all). Written whole to
+   *  `datasetFile(id)`, one conversation a line, and noted on the record. */
+  dataset(id: string, opts?: { arms?: string[]; cases?: string[]; holdOut?: number; by?: string }): Promise<{ ok: true; dataset: DatasetInfo } | Fail>;
+  /** Where the trial's dataset is, once one was built; null: none. */
+  datasetFile(id: string): Promise<string | null>;
   /** The task sets here: each package whose claim sets hold claims, with how many claims and cases. */
   taskSets(): Promise<Array<{ package: string; claims: number; cases: number; workflows: string[] }>>;
   /** Test a change: every check on the Concept (or tree), `n` samples a case on the
@@ -640,7 +667,9 @@ export interface TrialsDeps {
   verifier: { verifyRun(key: string, runId: string, opts?: { root?: string; services?: unknown }): Promise<{ skipped?: string; subjects?: readonly SubjectRef[] }> };
   /** `getRunEvents`: what a past job's first turn was launched with, to make a case of it,
    *  and the pages each trial run read, which its case learns. */
-  store: Pick<RunStore, "getRunSummary"> & Partial<Pick<RunStore, "getRunEvents" | "getRunStart">>;
+  store: Pick<RunStore, "getRunSummary"> & Partial<Pick<RunStore, "getRunEvents" | "getRunStart" | "modelCalls">>;
+  /** The deployment's secret values, masked in every dataset built here (src/datasets.ts). */
+  secretValues?: () => Promise<string[]>;
   branches?: BranchesCapability;
   sources?: ConceptSources;
   /** The pages strut ships, from their files: what a run reads where no graph
@@ -1039,6 +1068,9 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     const file = fileOf(id);
     return file ? readJson<TrialRecord>(join(runsDir, file)) : null;
   };
+  /** A trial's dataset, beside its record: `<dataDir>/trials/datasets/<id>.jsonl`. */
+  const datasetsDir = join(deps.dataDir, "trials", "datasets");
+  const datasetPath = (id: string) => (fileOf(id) ? join(datasetsDir, `${id}.jsonl`) : null);
   /** A sample's end, into its trial's record: its run, its verdicts (each
    *  claim that judged that run), what it took and cost. */
   const noteSample = async (rec: TrialRecord, s: Sampled, o: SampleOutcome): Promise<void> => {
@@ -1762,7 +1794,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       if (s.c.start) fresh = await deps.fresh!({ workflow: s.c.workflow, start: s.c.start, ...(s.branch ? { branch: s.branch } : {}) }, actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {});
       const runner = fresh ?? deps;
       const actor = actors.get(batch.id);
-      const trial: RunTrial = { case: s.c.id, claims: open, ...(logsRoot ? { root: s.root! } : {}), ...(s.c.cut ? { cut: s.c.cut, pages: pages! } : {}) };
+      const trial: RunTrial = { case: s.c.id, claims: open, ...(logsRoot ? { root: s.root! } : {}), ...(s.c.cut ? { cut: s.c.cut, pages: pages! } : {}), ...(batch.record ? { record: true as const } : {}) };
       const turn = (input: unknown, after?: string) =>
         runner.run(s.c.workflow, input, {
           ...(actor ? { actor } : {}),
@@ -1960,7 +1992,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       samples.push({ c: caseOfRow(row!), claims: judges.get(x.case)!, slot, ...(rec.root ? { root: rec.root } : {}), ...(branch ? { branch } : {}) });
     }
     const concept = rec.claim ? ((await conceptOf(rec.claim)) ?? undefined) : undefined;
-    const batch: Batch = { id: rec.id, ...(concept ? { concept } : {}), ...(rec.claim ? { claim: rec.claim } : {}), ...(rec.package ? { package: rec.package } : {}), total: 0, done: 0, errors: [] };
+    const batch: Batch = { id: rec.id, ...(concept ? { concept } : {}), ...(rec.claim ? { claim: rec.claim } : {}), ...(rec.package ? { package: rec.package } : {}), ...(rec.record ? { record: true as const } : {}), total: 0, done: 0, errors: [] };
     if (!concept) touches.set(batch.id, [...new Set(Object.values(rec.cases).map((c) => c.workflow))].map((name) => ({ kind: "workflow" as const, name })));
     kept.set(rec.id, rec);
     await saveRecord(rec);
@@ -2180,7 +2212,26 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       return { ok: true, cases: await casesOf(claim) };
     },
 
-    async trial({ claim, package: pkg, n, root, by, budgetJob, budgetUsd, branch, branches }) {
+    async generateCases(opts = {}) {
+      if (!deps.store.getRunEvents) return { error: "this server cannot read a past job's turns" };
+      const result = await generateRefutedTestCases(
+        {
+          graph: { nodes: graph.nodes, edges: graph.edges },
+          reader,
+          dataDir: deps.dataDir,
+          store: {
+            getRunEvents: deps.store.getRunEvents.bind(deps.store),
+            ...(deps.store.getRunStart ? { getRunStart: deps.store.getRunStart.bind(deps.store) } : {}),
+          },
+          hasWorkflow: deps.hasWorkflow,
+          ...(deps.validateParams ? { validateParams: deps.validateParams } : {}),
+        },
+        opts,
+      );
+      return { ok: true, result };
+    },
+
+    async trial({ claim, package: pkg, n, root, by, budgetJob, budgetUsd, branch, branches, record }) {
       if (!claim === !pkg) return { error: "a trial runs a claim's cases (`claim`) or a task set's (`package`): name one" };
       if (budgetUsd !== undefined) {
         if (budgetJob) return { error: "this run's job has a budget already: its trial spends that" };
@@ -2225,7 +2276,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         if (!cases.length) return { error: `the task set "${pkg}" has no case` };
         if (cases.length > SET_CASES_MAX) return { error: `a trial runs at most ${SET_CASES_MAX} cases of a task set, and "${pkg}" has ${cases.length}` };
       }
-      const batch: Batch = { id: newId(), ...(concept ? { concept } : {}), ...(claim ? { claim } : { package: pkg! }), ...(arms.length === 1 && branchOfArm(0) ? { branch: branchOfArm(0)! } : {}), total: 0, done: 0, errors: [] };
+      const batch: Batch = { id: newId(), ...(concept ? { concept } : {}), ...(claim ? { claim } : { package: pkg! }), ...(arms.length === 1 && branchOfArm(0) ? { branch: branchOfArm(0)! } : {}), ...(record ? { record: true as const } : {}), total: 0, done: 0, errors: [] };
       // A budget of its own: a job made for the trial, holding the person's amount.
       if (budgetUsd !== undefined) {
         budgetJob = `experiment-${batch.id}`;
@@ -2244,6 +2295,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         cases: Object.fromEntries(cases.map((c) => [c.id, { request: labelOf(c), workflow: c.workflow }])),
         samples: [],
         status: "running",
+        ...(record ? { record: true as const } : {}),
       };
       // A case's samples on every arm side by side, so a budget that runs out leaves the arms alike.
       const samples: Sampled[] = [];
@@ -2945,6 +2997,96 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       }
       const b = rec.budgetJob ? await deps.budget?.(rec.budgetJob).catch(() => undefined) : undefined;
       return trialView(rec, texts, b && rec.budgetJob ? { ...b, job: rec.budgetJob } : undefined);
+    },
+
+    async dataset(id, opts = {}) {
+      const rec = await readRecord(id);
+      const path = datasetPath(id);
+      if (!rec || !path) return { error: `no trial "${id}" here` };
+      if (!rec.record) return { error: "this trial kept no model calls: run it again with `record`" };
+      const holdOut = opts.holdOut ?? 0;
+      if (!Number.isInteger(holdOut) || holdOut < 0) return { error: "holdOut is a whole number of samples, 0 or more" };
+      const arms = opts.arms?.length ? opts.arms : rec.arms;
+      const unknownArm = arms.find((a) => !rec.arms.includes(a));
+      if (unknownArm) return { error: `the trial has no arm "${unknownArm}": its arms are ${rec.arms.join(", ")}` };
+      const unknownCase = opts.cases?.find((c) => !(c in rec.cases));
+      if (unknownCase) return { error: `the trial has no case "${unknownCase}" (knowledge/trials lists its cases)` };
+      const armsIn = new Set(arms.map((a) => rec.arms.indexOf(a)));
+      const casesIn = opts.cases?.length ? new Set(opts.cases) : undefined;
+      const left = { failed: 0, unjudged: 0, unended: 0, unrecorded: 0 };
+      const samples: DatasetSample[] = [];
+      for (const x of rec.samples) {
+        if (!armsIn.has(x.arm) || (casesIn && !casesIn.has(x.case))) continue;
+        if (x.state !== "done" || !x.run) {
+          left.unended++;
+          continue;
+        }
+        const verdicts = Object.values(x.verdicts ?? {});
+        if (!verdicts.length) {
+          left.unjudged++;
+          continue;
+        }
+        if (!verdicts.every(Boolean)) {
+          left.failed++;
+          continue;
+        }
+        const workflow = rec.cases[x.case]?.workflow ?? "";
+        const loops: DatasetSample["loops"] = [];
+        for (const m of await membersOf(deps.dataDir, { workflow, runId: x.run }).catch(() => [{ workflow, runId: x.run! }])) {
+          for (const c of (await deps.store.modelCalls?.(m.workflow, m.runId).catch(() => [])) ?? []) if (isLoop(c.record)) loops.push(c.record);
+        }
+        if (!loops.length) {
+          left.unrecorded++;
+          continue;
+        }
+        // A person who answered: the turn their last message began starts what is trained.
+        const last = (await answeredTurns(workflow, x.run)).at(-1);
+        const ts = last ? (await deps.store.getRunStart?.(last.workflow, last.runId).catch(() => null))?.ts : undefined;
+        const answeredAt = ts ? Date.parse(ts) : undefined;
+        samples.push({ run: x.run, case: x.case, arm: rec.arms[x.arm]!, ...(answeredAt !== undefined && Number.isFinite(answeredAt) ? { answeredAt } : {}), loops });
+      }
+      const held = heldOutOf(samples.map((x) => x.run), holdOut);
+      const scrub = scrubber((await deps.secretValues?.().catch(() => [] as string[])) ?? []);
+      await mkdir(datasetsDir, { recursive: true });
+      let conversations = 0;
+      let trained = 0;
+      let bytes = 0;
+      const file = await open(`${path}.tmp`, "w");
+      try {
+        for (const x of samples) {
+          for (const line of conversationsOf(x, held.has(x.run) ? "test" : "train", scrub)) {
+            const text = JSON.stringify(line) + "\n";
+            await file.write(text);
+            conversations++;
+            trained += line.messages.filter((m) => m.trainable).length;
+            bytes += Buffer.byteLength(text);
+          }
+        }
+      } finally {
+        await file.close();
+      }
+      await rename(`${path}.tmp`, path);
+      const info: DatasetInfo = {
+        at: (deps.now?.() ?? new Date()).toISOString(),
+        ...(opts.by ? { by: opts.by } : {}),
+        arms,
+        ...(opts.cases?.length ? { cases: opts.cases } : {}),
+        holdOut,
+        samples: samples.length,
+        heldOut: held.size,
+        conversations,
+        trained,
+        bytes,
+        left,
+      };
+      rec.dataset = info;
+      await saveRecord(rec);
+      return { ok: true, dataset: info };
+    },
+
+    async datasetFile(id) {
+      const path = datasetPath(id);
+      return path && existsSync(path) ? path : null;
     },
 
     async records(opts = {}) {

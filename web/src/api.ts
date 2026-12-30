@@ -3643,7 +3643,8 @@ export interface PublicViewNeedLine {
   note: string;
 }
 export interface PublicViewNeeds {
-  app?: { name: string; version: string; title: string; summary?: string };
+  /** `tables`: its own tables open to visitors, and the changes that check nobody. */
+  app?: { name: string; version: string; title: string; summary?: string; tables?: { unowned: string[] } };
   workflow?: string;
   workflows: Array<PublicViewNeedLine & { runs: boolean }>;
   steps: PublicViewNeedLine[];

@@ -307,6 +307,10 @@ export const manifestSchema = z
          *  a copy running on a person's own strut reads and saves its tables
          *  and its jobs' files on the server it was downloaded from. */
         shared: z.boolean().optional(),
+        /** The public view's visitors use the app's own tables too: reads for
+         *  anyone, changes signed in, and only the SQL its published code
+         *  holds (./page-sql.ts). Needs `grants.sqlite`. */
+        visitors: z.boolean().optional(),
         graph: z
           .object({
             types: z.record(z.string().regex(/^[A-Z][A-Za-z0-9_]*$/, "a node type is CapitalizedLikeThis"), graphTypeSchema).default({}),
@@ -347,7 +351,10 @@ export const manifestSchema = z
      *  `input: node=<ref_id>`. A type no app opens opens in Knowledge. */
     opens: z.array(z.string().regex(/^[A-Z][A-Za-z0-9_]*$/, "a node type is CapitalizedLikeThis")).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((m, ctx) => {
+    if (m.data?.visitors && !m.grants.sqlite) ctx.addIssue({ code: "custom", path: ["data", "visitors"], message: "opens the app's own tables, which it does not have: grants: { sqlite: true }" });
+  });
 
 export type AppManifest = z.infer<typeof manifestSchema>;
 export type AppGrants = AppManifest["grants"];

@@ -27,6 +27,7 @@ export default defineStep({
     branch: z.string().optional().describe("Run every sample on this branch, its pages and its params; main when absent."),
     branches: z.array(z.string()).optional().describe('The arms, each a branch or "main"; each is compared with the first.'),
     budgetUsd: z.number().positive().optional().describe("Admin page only: its own budget, in dollars."),
+    record: z.boolean().optional().describe("Keep every model call of its samples, for knowledge/dataset."),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext) {
@@ -41,6 +42,7 @@ export default defineStep({
       ...(cfg.branch ? { branch: cfg.branch } : {}),
       ...(cfg.branches?.length ? { branches: cfg.branches } : {}),
       ...(cfg.budgetUsd !== undefined ? { budgetUsd: cfg.budgetUsd } : {}),
+      ...(cfg.record ? { record: true } : {}),
       ...(ctx.actor ? { by: ctx.actor } : {}),
       // The samples spend the asking job's budget (src/jobs.ts `budgetUsd`).
       ...(ctx.budgetJob ? { budgetJob: ctx.budgetJob } : {}),

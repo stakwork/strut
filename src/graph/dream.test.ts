@@ -274,7 +274,7 @@ for (const tb of testBackends().filter((b) => !readers || b.kind === "ladybug"))
     // Its rules come from pages, not from the workflow: the mechanics, then the `Dream` page (what holds for any
     // source, with the sources under it), then the page of the source it reads.
     const at = (s: string) => tendSystem.indexOf(s);
-    for (const s of ["You are the dream.", 'the \\"Dream\\" Concept', "## Where a lesson goes", "- Assistant Conversations — ", 'the \\"Assistant Conversations\\" Concept', "Look for the moments a person corrected the assistant"]) assert.ok(at(s) >= 0, s);
+    for (const s of ["You are the dream.", 'the \\"Dream\\" Concept', "## Find the root cause (5 Whys)", "## Where a lesson goes", "- Assistant Conversations — ", 'the \\"Assistant Conversations\\" Concept', "Look for the moments a person corrected the assistant"]) assert.ok(at(s) >= 0, s);
     assert.ok(at("You are the dream.") < at('the \\"Dream\\" Concept') && at("## Where a lesson goes") < at('the \\"Assistant Conversations\\" Concept'), "mechanics, the root, then the source");
     // Not reviewed: the tools that change the tree run, and none says it waits for a person.
     for (const t of ["knowledge_add_page", "knowledge_edit_page", "knowledge_delete_page"]) assert.ok(tendTools.includes(t), t);

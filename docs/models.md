@@ -355,6 +355,30 @@ or a job asks; an admin says yes. It is on the orchestrator's and the job's
   /workflows/:name/samples`). Off by default, and never on a built-in
   provider, so calls through the Mothership and the gateway are unchanged.
 
+- **Recorded calls** (`src/model-calls.ts`, plans/datasets-and-training.md
+  item 4). A run whose trial asked (`trial({ record })` → `RunTrial.record`)
+  gets `ctx.calls` from the runner, and `resolveModel` then wraps the model
+  it builds in `recording`, a language-model middleware, OUTERMOST: it reads
+  the call's params (the AI SDK's standardized prompt and tools, before any
+  provider's own rewrite such as `imagesBesideToolResults`) and watches the
+  answer go by, and changes no request: the agent step's bytes on the wire
+  are the same with it on (model-calls.test.ts). A call is written in the
+  OpenAI chat format strut sends an OpenAI-compatible model (`chatOf`,
+  `answerOf`: `@ai-sdk/openai`'s chat converter's tool outputs, every
+  `content` text, a file or an image a line naming it, reasoning and a call
+  the provider ran left out), so a dataset is the same whatever provider
+  answered. One `RecordedLoop` per agent loop (`{ run, step, model, at,
+  last, calls, system, tools, messages, from }`, `from` where the loop's own
+  messages begin), named `<step path>@<first call ms>` and written whole at
+  each call through `RunStore.putModelCalls`; a call whose request does not
+  carry on from the loop's last (a compaction, a new system prompt) starts a
+  new one, and the summarizer's call, which carries on, closes the loop
+  before it. A failed or cut-off call is not recorded; a write that fails is
+  logged and fails no call. A tool the PROVIDER defines has no schema to
+  record: `resolveModel({ recordAs })` names the function tool it is
+  recorded as, which the agent step passes for Anthropic's own text editor
+  (the generic editor every other provider is offered). Off unless asked.
+
 - **`image` core step** (`src/steps/core/image.ts`, specs/SPEC.md §4.1.6a).
   ONE image from a prompt with any image model, through the AI SDK's
   `generateImage`: `{ prompt, model, size?, aspectRatio?, seed?,
@@ -535,6 +559,10 @@ aieo, the model layer (moved from stakwork/stakgraph's mcp/src/aieo, history kep
 ### `src/llm.ts`
 
 resolveModel()/resolveCanonicalModel()/listModelOptions()/loadAieo(): strut's glue over aieo's resolve.ts (src/aieo/) — the chat, agent + llm steps resolve model NAME → provider/id/LanguageModel/output cap here; keys via ctx.services.secrets (store → env); backs GET /llm/models (each `ModelOption` carries `cache` from `promptCachePolicy`). `resolveCanonicalModel` is the keyless canonical resolver (built-in providers/aliases, `STRUT_PROVIDERS`, gateway-only `STRUT_MODELS`) used for conversation launch effort-lock checks. Also the `llmAuth` seam (plans/mothership-cost-control.md §1): a host hook that returns {apiKey, baseUrl, headers} per call, consulted before the client is built; `stepAuth(ctx)` builds a step's call context. `resolveMediaModel(kind, opts)`: the same for a media model (the `image` step, a decision model) — the grant's gateway when it routes that kind for the provider (for an `edit`, edits it), else direct only where the grant allows (`direct`), else refused before anything is sent
+
+### `src/model-calls.ts`
+
+a trial's recorded model calls ("Recorded calls" above): `recording(model, { calls, run, step, model, recordAs? })` (the middleware `resolveModel` puts outermost when `ctx.calls` is set), `chatOf(prompt)` and `answerOf(content)` (an AI SDK prompt and answer in the OpenAI chat format, pure), the types `RecordedLoop`, `ChatMessage`, `ToolSpec`. Read back by `trials.dataset` (src/datasets.ts, docs/knowledge.md). Tested in src/model-calls.test.ts (a mock model, and the agent step against an Anthropic stand-in: the same request bytes with it on)
 
 ### `src/media.ts`
 

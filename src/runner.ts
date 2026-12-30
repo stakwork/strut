@@ -7,6 +7,7 @@ import type {
   Step,
   StepContext,
   StepRecords,
+  ModelCalls,
   StepRegistry,
   RunEndInfo,
   RunEvent,
@@ -521,6 +522,8 @@ interface Exec {
   journal?: Record<string, unknown>;
   /** A step's own records at `path` (`StepContext.records`), when the store keeps them. */
   records?: (path: string) => StepRecords;
+  /** Where the run keeps its model calls (`StepContext.calls`): its trial asked, and the store keeps them. */
+  calls?: ModelCalls;
   actor?: string;
   principal?: string;
   /** How the run starts a program (`StepContext.startProgram`). */
@@ -1039,6 +1042,8 @@ async function executeRun<TServices = unknown>(
           }),
         }
       : {}),
+    // A trial that asked keeps every model call of its runs (src/model-calls.ts).
+    ...(opts?.trial?.record && store.putModelCalls ? { calls: { put: (name: string, record: unknown) => store.putModelCalls!(wfName, runId, name, record) } } : {}),
     actor: opts?.actor,
     principal: opts?.principal,
     ...(box ? { startProgram: box.start, sandbox: { folders: box.folders, sockets: box.sockets } } : {}),
@@ -1667,6 +1672,7 @@ function stepContext(step: Step, validConfig: unknown, scope: Record<string, unk
     ...(exec.controller ? { control: exec.controller.forUnit() } : {}),
     ...(stepJournal ? { journal: stepJournal } : {}),
     ...(exec.records ? { records: exec.records(path) } : {}),
+    ...(exec.calls ? { calls: exec.calls } : {}),
     // Same run, same principal — a subflow's steps inherit these unchanged.
     ...(exec.actor ? { actor: exec.actor } : {}),
     ...(exec.principal ? { principal: exec.principal } : {}),

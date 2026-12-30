@@ -46,6 +46,9 @@ import { conceptFiles, hostConcepts, type ConceptFiles } from "./concept-seed.js
 import { jobRoot } from "./jobs.js";
 import { MODEL_SECRET } from "./journeys/recorded.js";
 import type { LlmAuth } from "./llm.js";
+import { holdStep } from "./packages/fence.js";
+import { importStepDef } from "./steps/registry.js";
+import { registerStrutResolver } from "./strut-resolver.js";
 import type { RunStore } from "./store.js";
 import { membersOf, recordCaused, workDone, type RunRef } from "./work.js";
 import type { Upstream, WorkspaceStore } from "./workspace.js";
@@ -102,6 +105,10 @@ export interface ThrowawayOptions {
 }
 
 export interface ThrowawayContents {
+  /** Custom steps published into the throwaway workspace before workflows/apps.
+   *  Loaded into a fresh shallow copy of `o.registry` so the caller's live
+   *  registry and workspace are never mutated. */
+  steps?: ReadonlyArray<{ name: string; code: string; description?: string }>;
   /** Published first, in order, at these sources. */
   workflows?: ReadonlyArray<{ name: string; yaml: string }>;
   /** Installed before the apps, each from a ref `package/install` takes
@@ -146,8 +153,20 @@ export async function openThrowaway(o: ThrowawayOptions, contents: ThrowawayCont
   };
   try {
     const packages = contents.packages ?? [];
+    const ws = await workspaceOf(root, o.graph, (g) => (graph = g));
+    let registry = o.registry;
+    if (contents.steps?.length) {
+      registerStrutResolver();
+      const isolated: StepRegistry = { ...o.registry };
+      for (const s of contents.steps) {
+        const pub = await ws.publishStep(s.name, s.code, s.description, "candidate-fix");
+        const mat = await ws.materializeStepVersion(s.name, pub.version);
+        isolated[s.name] = holdStep(await importStepDef(mat.path));
+      }
+      registry = isolated;
+    }
     const made = await createStrut<unknown>({
-      workspace: await workspaceOf(root, o.graph, (g) => (graph = g)),
+      workspace: ws,
       dataDir: join(root, "data"),
       store: new MemoryRunStore(),
       services: {
@@ -159,7 +178,7 @@ export async function openThrowaway(o: ThrowawayOptions, contents: ThrowawayCont
         ...(o.pages?.length ? { conceptFiles: pagesOver(conceptFiles(hostConcepts(undefined).sets), o.pages) } : {}),
       },
       ...(o.models?.llmAuth ? { llmAuth: o.models.llmAuth } : {}),
-      registry: o.registry,
+      registry,
       // The caller's registry holds the steps of the packages it installs,
       // unless its own are layered over it.
       ...(o.ownSteps ? { ownSteps: true } : packages.length ? { registryHoldsPackages: true } : {}),
@@ -298,6 +317,8 @@ export async function runKept(t: Throwaway, home: Home, workflow: string, input:
     const was = await there.store.getRunSummary(m.workflow, m.runId);
     const summary = was && kept.branch ? { ...was, branch: kept.branch } : was;
     if (summary) await home.store.finalize(m.workflow, m.runId, summary);
+    // Its recorded model calls (`RunTrial.record`) come home with it.
+    for (const c of (await there.store.modelCalls?.(m.workflow, m.runId)) ?? []) await home.store.putModelCalls?.(m.workflow, m.runId, c.name, c.record);
     const start = events.find((e) => e.type === "run.start");
     if (start) await recordCaused(home.dataDir, m.workflow, start);
     const cost = summary?.totals?.cost;

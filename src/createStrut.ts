@@ -163,6 +163,7 @@ import { boxWorkerPage, TASKS_APP } from "./apps/tasks-link.js";
 import { createKnowledge, type KnowledgeCapability } from "./knowledge.js";
 import type { KitLocation } from "./apps/kit.js";
 import { appsRoot, isPreviewLabel, listAppFiles, readAppFile, reservedAppName, validateAppName, writeAppFiles } from "./apps/files.js";
+import { oneLine, unowned } from "./apps/page-sql.js";
 import { createSharedData, databasesBeside, sharedDataMode } from "./apps/shared-data.js";
 import { createPeerPages, type PeerPagesDoor } from "./apps/peer-pages.js";
 import { DOCUMENT_FILE, readBuildInfo, withFileLinks, withPublicIdentity, withToken, withoutTokenMeta } from "./apps/build.js";
@@ -251,6 +252,7 @@ import { WebSocketServer, type WebSocket as WsSocket } from "ws";
 import { STATUS_CODES, type IncomingMessage } from "node:http";
 import { Readable, type Duplex } from "node:stream";
 import { bootEnv, hiddenFromSteps } from "./env.js";
+import { SECRET_NAME } from "./datasets.js";
 import { fmtBytes, positiveBytes } from "./output-cap.js";
 import { installEscapeGuard } from "./escaped-errors.js";
 import { lintStepSource } from "./step-lint.js";
@@ -3410,6 +3412,17 @@ export async function createStrut<TServices = unknown>(
         return grantWidenedBy(flow, params, registry);
       },
       budget: async (job) => (services as { jobs?: Pick<JobsCapability, "budget"> }).jobs?.budget?.(job),
+      // What every dataset built here masks (src/datasets.ts): the store's
+      // secrets, and the credentials the server booted with.
+      secretValues: async () => {
+        const values: string[] = [];
+        for (const { name } of await secretStore.list().catch(() => [])) {
+          const value = await secretStore.get(name).catch(() => undefined);
+          if (value) values.push(value);
+        }
+        for (const [name, value] of Object.entries(bootEnv())) if (value && SECRET_NAME.test(name)) values.push(value);
+        return values;
+      },
       // A trial's own budget (a person's amount, `trial({ budgetUsd })`): on a job made for it.
       setBudget: async (job, usd) => void (await setJobBudget(jobRoot(dataDir, job), job, parseBudgetUsd(usd))),
       run: async (workflow, input, o) => {
@@ -6046,7 +6059,7 @@ export async function createStrut<TServices = unknown>(
     stepSources: () => stepSources,
     app: async (name, version) => {
       const view = await apps.get(name, version).catch(() => null);
-      return view ? { version: view.version, title: view.manifest.title, ...(view.versions[view.version]?.summary ? { summary: view.versions[view.version]!.summary! } : {}), ...(view.manifest.account?.style === "none" ? { noAccount: true as const } : {}), grants: { workflows: view.manifest.grants.workflows, steps: view.manifest.grants.steps } } : null;
+      return view ? { version: view.version, title: view.manifest.title, ...(view.versions[view.version]?.summary ? { summary: view.versions[view.version]!.summary! } : {}), ...(view.manifest.account?.style === "none" ? { noAccount: true as const } : {}), ...(view.manifest.data?.visitors ? { tables: { unowned: unowned(view.build?.sql?.statements ?? []).map(oneLine) } } : {}), grants: { workflows: view.manifest.grants.workflows, steps: view.manifest.grants.steps } } : null;
     },
     walk: (roots) => publicSurface.walk(roots),
   };
@@ -13096,7 +13109,7 @@ export async function createStrut<TServices = unknown>(
     if (draining) return draining;
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     const str = (v: unknown) => v === undefined || (typeof v === "string" && v.length > 0);
-    const known = ["claim", "package", "branches", "n", "budgetUsd", "root"];
+    const known = ["claim", "package", "branches", "n", "budgetUsd", "root", "record"];
     const fine =
       !!body &&
       Object.keys(body).every((k) => known.includes(k)) &&
@@ -13105,9 +13118,10 @@ export async function createStrut<TServices = unknown>(
       str(body["root"]) &&
       Number.isInteger(body["n"]) &&
       (body["budgetUsd"] === undefined || (typeof body["budgetUsd"] === "number" && body["budgetUsd"] > 0)) &&
+      (body["record"] === undefined || typeof body["record"] === "boolean") &&
       (body["branches"] === undefined || (Array.isArray(body["branches"]) && body["branches"].length > 0 && body["branches"].every((b) => typeof b === "string" && b.length > 0)));
-    if (!fine) return c.json({ error: "body is { claim | package, n, branches?: [<branch> | \"main\"], budgetUsd?, root? }" }, 400);
-    const parsed = { data: body as { claim?: string; package?: string; branches?: string[]; n: number; budgetUsd?: number; root?: string } };
+    if (!fine) return c.json({ error: "body is { claim | package, n, branches?: [<branch> | \"main\"], budgetUsd?, root?, record? }" }, 400);
+    const parsed = { data: body as { claim?: string; package?: string; branches?: string[]; n: number; budgetUsd?: number; root?: string; record?: boolean } };
     const by = await resolveActor(c);
     const r = await at.trials.trial({ ...parsed.data, ...(by ? { by } : {}) });
     if ("error" in r) return c.json(r, 400);
@@ -13124,6 +13138,44 @@ export async function createStrut<TServices = unknown>(
     if (at instanceof Response) return at;
     const view = await at.trials.record(c.req.param("id"), { includeSealed: true });
     return view ? c.json(view) : c.json({ error: `no trial "${c.req.param("id")}" here` }, 404);
+  });
+  // A DATASET from a trial that recorded its calls (src/datasets.ts; the
+  // knowledge/dataset step is the same for the Knowledge app and a budgeted
+  // job): built whole, then read back one conversation a line, `?split=train|test`
+  // for one side. Everything the model saw, secrets masked: an admin's, as
+  // the trial is.
+  app.post("/trials/:id/dataset", async (c) => {
+    const at = await trialsRoute(c);
+    if (at instanceof Response) return at;
+    const body = ((await c.req.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
+    const names = (v: unknown) => v === undefined || (Array.isArray(v) && v.every((x) => typeof x === "string" && x.length > 0));
+    const fine = typeof body === "object" && Object.keys(body).every((k) => ["arms", "cases", "holdOut"].includes(k)) && names(body["arms"]) && names(body["cases"]) && (body["holdOut"] === undefined || Number.isInteger(body["holdOut"]));
+    if (!fine) return c.json({ error: "body is { arms?: [<branch> | \"main\"], cases?: [<case id>], holdOut?: <samples> }" }, 400);
+    const by = await resolveActor(c);
+    const r = await at.trials.dataset(c.req.param("id"), { ...(body as { arms?: string[]; cases?: string[]; holdOut?: number }), ...(by ? { by } : {}) });
+    if ("error" in r) return c.json(r, /^no trial /.test(r.error) ? 404 : 400);
+    return c.json(r.dataset, 201);
+  });
+  app.get("/trials/:id/dataset", async (c) => {
+    const at = await trialsRoute(c);
+    if (at instanceof Response) return at;
+    const split = c.req.query("split");
+    if (split !== undefined && split !== "train" && split !== "test") return c.json({ error: "split is train or test" }, 400);
+    const path = await at.trials.datasetFile(c.req.param("id"));
+    if (!path) return c.json({ error: `no dataset built from the trial "${c.req.param("id")}": knowledge/dataset builds one` }, 404);
+    const { createReadStream } = await import("node:fs");
+    const { createInterface } = await import("node:readline");
+    const { Readable } = await import("node:stream");
+    const lines = async function* () {
+      for await (const line of createInterface({ input: createReadStream(path), crlfDelay: Infinity })) {
+        if (!line.trim()) continue;
+        if (split && (JSON.parse(line) as { split?: string }).split !== split) continue;
+        yield line + "\n";
+      }
+    };
+    return new Response(Readable.toWeb(Readable.from(lines())) as unknown as ReadableStream, {
+      headers: { "content-type": "application/x-ndjson", "content-disposition": `attachment; filename="trial-${c.req.param("id")}${split ? `-${split}` : ""}.jsonl"` },
+    });
   });
 
   // Main against the branch over the same claims (item d): one page
@@ -14683,10 +14735,11 @@ export async function createStrut<TServices = unknown>(
               // Never an anonymous visitor's, whatever the public view's reads list.
               const publicHere = surface.apps.some((a) => a.name === at.name) && live === at.version;
               if (worker && publicHere) return `${type} is a worker's: sign in first — a worker is the page's signed-in visitor`;
-              return visitorRefusal(surface, live, at, type, cfg) ?? (worker ? `${type} is a worker's: sign in first` : null);
+              return visitorRefusal(surface, live, at, type, cfg, !!manifest.data?.visitors) ?? (worker ? `${type} is a worker's: sign in first` : null);
             }
             const no = await signedInRefusal(surface, live, at, type, cfg, {
               declared: Object.keys(manifest.data?.graph?.types ?? {}),
+              tables: !!manifest.data?.visitors,
               spends: async (wf) => (await runnableCan({ kind: "workflow", name: wf }, runnableDeps).catch(() => null))?.spends ?? true,
               worker: (t) => registry[t]?.worker === true,
             });
@@ -14699,7 +14752,12 @@ export async function createStrut<TServices = unknown>(
             return over;
           },
           viewer: signedIn ?? `visitor ${who}`,
-          ...(signedIn ? { keep: true, services: (_at: AppRef, manifest: AppManifest, type: string) => signedInBag(manifest, type) } : {}),
+          ...(signedIn ? { keep: true } : {}),
+          // The app's own tables, where it opens them, on a call of them alone.
+          services: (_at: AppRef, manifest: AppManifest, type: string) => ({
+            ...(signedIn ? signedInBag(manifest, type) : visitorBag),
+            ...(manifest.data?.visitors && type.startsWith("sqlite/") && bag["appDb"] ? { appDb: bag["appDb"] } : {}),
+          }),
         },
       });
       // An AGENT with no account (plans/paid-runs.md §10, work item 8): the
