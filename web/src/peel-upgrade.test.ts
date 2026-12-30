@@ -216,6 +216,9 @@ describe("UI & i18n contracts", () => {
     assert.match(sheet, /data-testid="peel-upgrade-warning"/);
     assert.match(sheet, /peelSheetCarryoverNote/);
     assert.match(sheet, /peelSheetPrivateWarning/);
+    assert.match(sheet, /invite\?\.status === "ready"/);
+    assert.match(sheet, /key="confirm-actions"/);
+    assert.match(sheet, /key="handoff-actions"/);
 
     // AppHost only opens PeelUpgradeSheet via AccountWidget's onMoveToPeel callback.
     assert.match(host, /onMoveToPeel=\{\(status, rate\) => setPeelUpgrade/);

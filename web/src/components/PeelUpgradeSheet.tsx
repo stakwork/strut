@@ -41,7 +41,7 @@ export function PeelUpgradeSheet(props: {
 
   useEffect(() => () => clearTimeout(copyTimer.current), []);
 
-  const handoffUrl = invite?.link ?? invite?.shortLink;
+  const handoffUrl = invite?.status === "ready" ? (invite.link ?? invite.shortLink) : undefined;
 
   // Poll while the daemon is still finalizing the invite link (`status: "sending"`).
   useEffect(() => {
@@ -159,13 +159,14 @@ export function PeelUpgradeSheet(props: {
               </div>
             )}
 
-            <div class="pay-sheet-actions">
-              <button type="button" class="btn" disabled={busy !== null} onClick={onClose}>
+            <div class="pay-sheet-actions" key="confirm-actions">
+              <button type="button" class="btn" key="confirm-cancel" disabled={busy !== null} onClick={onClose}>
                 {words.cancel}
               </button>
               <button
                 type="button"
                 class="btn btn-primary"
+                key="confirm-submit"
                 disabled={busy !== null}
                 data-testid="peel-upgrade-confirm"
                 onClick={() => void onConfirm()}
@@ -176,10 +177,6 @@ export function PeelUpgradeSheet(props: {
           </>
         ) : (
           <>
-            <p class="pay-sheet-what" data-testid="peel-upgrade-ready">
-              {words.peelSheetHandoffReady(fmt.sats(invite.msat))}
-            </p>
-
             {!handoffUrl ? (
               <div class="pay-sheet-status" data-testid="peel-upgrade-preparing">
                 <span class="pay-sheet-spinner" aria-hidden="true" />
@@ -187,6 +184,10 @@ export function PeelUpgradeSheet(props: {
               </div>
             ) : (
               <>
+                <p class="pay-sheet-what" data-testid="peel-upgrade-ready">
+                  {words.peelSheetHandoffReady(fmt.sats(invite.msat))}
+                </p>
+
                 {platform !== "desktop" && (
                   <a
                     class="btn btn-primary peel-upgrade-open"
@@ -254,17 +255,18 @@ export function PeelUpgradeSheet(props: {
               </div>
             )}
 
-            <div class="pay-sheet-actions peel-upgrade-footer">
+            <div class="pay-sheet-actions peel-upgrade-footer" key="handoff-actions">
               <button
                 type="button"
                 class="btn peel-upgrade-cancel-btn"
+                key="handoff-cancel-return"
                 disabled={busy !== null}
                 data-testid="peel-upgrade-cancel-return"
                 onClick={() => void onCancelInvite()}
               >
                 {busy === "cancel" ? words.peelSheetCancelling : words.peelSheetCancelReturn}
               </button>
-              <button type="button" class="btn" disabled={busy !== null} onClick={onClose}>
+              <button type="button" class="btn" key="handoff-close" disabled={busy !== null} onClick={onClose}>
                 {words.close}
               </button>
             </div>

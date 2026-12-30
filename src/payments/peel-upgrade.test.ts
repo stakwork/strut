@@ -17,8 +17,10 @@ import { FakePayer, FakeWallet } from "./fake-wallet.js";
 import { lightningCapability, LightningError } from "./lightning.js";
 import { INVITE_SATS_MAX } from "./ledger.js";
 import { NO_INVITES, type InviteStatus, type WalletInvite } from "./payer.js";
-import { ORPHAN_AFTER_MS, PEEL_INVITE_ADDRESS_PREFIX, PEEL_INVITE_STALE_MS, createPayouts, peelInviteCodeOf } from "./payouts.js";
+import { ORPHAN_AFTER_MS, PEEL_INVITE_ADDRESS_PREFIX, PEEL_INVITE_PENDING, PEEL_INVITE_STALE_MS, createPayouts, peelInviteCodeOf } from "./payouts.js";
 import { MemoryLedgerStore } from "./ledger-memory.js";
+import { SqliteLedgerStore } from "./ledger-sqlite.js";
+import { DatabaseSync } from "node:sqlite";
 import { KEYSEND_STALE_MS, createWithdrawals } from "./withdrawals.js";
 import {
   computeUpgradeSats,
@@ -677,5 +679,102 @@ describe("web-to-Peel upgrade & account linking integration", () => {
     // Link still points to w1
     const check = await sphinxSignInWith(peelPriv);
     assert.equal(check.body.actor, w1.actor);
+  });
+
+  it("sending invite omits handoff link until daemon marks it ready", async () => {
+    const w = await browserSignIn(5_000_000);
+    const origInvite = payer.invite;
+    payer.invite = async ({ sats }) => {
+      const inv = await origInvite({ sats });
+      inv.status = "sending";
+      const stored = payer.made.find((m) => m.code === inv.code);
+      if (stored) stored.status = "sending";
+      return inv;
+    };
+
+    const created = await postUpgrade(w, { msat: 4_990_000 });
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    assert.equal(created.body.status, "sending");
+    assert.equal(created.body.link, undefined, "sending invite must omit link even if daemon returned one early");
+    assert.equal(created.body.shortLink, undefined);
+
+    // Once daemon transitions to ready, GET /visitors/upgrade-to-peel returns the handoff link
+    payer.setInviteStatus(created.body.code, "ready");
+    const status = (await (await req("/visitors/upgrade-to-peel", { headers: { authorization: `Bearer ${w.token}` } })).json()) as Record<string, any>;
+    assert.equal(status.active?.status, "ready");
+    assert.ok(typeof status.active?.link === "string" && status.active.link.includes("/public/join#"));
+  });
+});
+
+describe("SqliteLedgerStore payouts_end_once trigger & migration for Peel upgrade", () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = join(tmpdir(), `strut-peel-sqlite-${randomUUID()}`);
+    await mkdir(dir, { recursive: true });
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("allows setPayoutAddress from peel-invite:pending to peel-invite:<code> on fresh and migrated DBs, and rejects other mutations", async () => {
+    const dbPath = join(dir, "ledger.sqlite");
+    const worker = "p256:02" + "aa".repeat(32);
+    const key1 = "a".repeat(64);
+    const key2 = "b".repeat(64);
+
+    // 1. Fresh SqliteLedgerStore: reserve peel-invite:pending -> setPayoutAddress -> settle
+    const store1 = SqliteLedgerStore.open(dbPath);
+    await store1.setPayoutSettings({ ...ON, at: T0 });
+    await store1.pay({ lease: "l1", task: "t1", worker, type: "scan", msat: 5_000_000, at: T0 - HOUR, releases: T0 });
+    const r1 = await store1.reservePayout({
+      key: key1,
+      worker,
+      address: `${PEEL_INVITE_ADDRESS_PREFIX}${PEEL_INVITE_PENDING}`,
+      msat: 4_990_000,
+      maxFeeMsat: PEEL_INVITE_FEE_MSAT,
+      flatFee: true,
+      at: T0,
+    });
+    assert.equal(r1.ok, true);
+    await store1.setPayoutAddress(key1, `${PEEL_INVITE_ADDRESS_PREFIX}invcode123`);
+    assert.equal((await store1.payoutOf(key1))?.address, `${PEEL_INVITE_ADDRESS_PREFIX}invcode123`);
+
+    // Second address change (not from pending) must be rejected by trigger
+    await assert.rejects(
+      store1.setPayoutAddress(key1, `${PEEL_INVITE_ADDRESS_PREFIX}othercode`),
+      /a payout changes only from out to paid or failed, once/,
+    );
+    await store1.payoutFailed({ key: key1, why: "cancelled", at: T0 + 1000 });
+    store1.close();
+
+    // 2. Simulate an existing DB with the legacy strict payouts_end_once trigger, then re-open
+    const raw = new DatabaseSync(dbPath);
+    raw.exec(`
+      drop trigger if exists payouts_end_once;
+      create trigger payouts_end_once before update on payouts
+        when old.state is not 'out' or new.state not in ('paid', 'failed')
+          or new.key is not old.key or new.worker is not old.worker or new.address is not old.address
+          or new.msat is not old.msat or new.max_fee_msat is not old.max_fee_msat
+          or new.at is not old.at or new.day is not old.day
+        begin select raise(abort, 'a payout changes only from out to paid or failed, once'); end;
+    `);
+    raw.close();
+
+    const store2 = SqliteLedgerStore.open(dbPath);
+    const r2 = await store2.reservePayout({
+      key: key2,
+      worker,
+      address: `${PEEL_INVITE_ADDRESS_PREFIX}${PEEL_INVITE_PENDING}`,
+      msat: 4_990_000,
+      maxFeeMsat: PEEL_INVITE_FEE_MSAT,
+      flatFee: true,
+      at: T0 + 2000,
+    });
+    assert.equal(r2.ok, true);
+    await store2.setPayoutAddress(key2, `${PEEL_INVITE_ADDRESS_PREFIX}migratedcode456`);
+    assert.equal((await store2.payoutOf(key2))?.address, `${PEEL_INVITE_ADDRESS_PREFIX}migratedcode456`);
+    await store2.payoutSettled({ key: key2, feeMsat: PEEL_INVITE_FEE_MSAT, at: T0 + 3000 });
+    assert.equal((await store2.payoutOf(key2))?.state, "paid");
+    store2.close();
   });
 });

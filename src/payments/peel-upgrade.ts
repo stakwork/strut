@@ -210,7 +210,7 @@ function buildActiveView(
   const made = inv.createdAt ? Date.parse(inv.createdAt) : NaN;
   const exp = (Number.isFinite(made) ? made : Date.now()) + INVITE_TOKEN_DAYS * 86_400_000;
   const token = note.upgradeFrom ? upgradeToken(note.upgradeFrom, inv.code, exp) : undefined;
-  const link = inv.link && token && app && apps.includes(app) ? joinLink(base, inv.link, upgradeAppUrl(base, app, token)) : undefined;
+  const link = inv.status === "ready" && inv.link && token && app && apps.includes(app) ? joinLink(base, inv.link, upgradeAppUrl(base, app, token)) : undefined;
   const shortLink = link && note.short ? `${base.replace(/\/+$/, "")}/public/i/${note.short}` : undefined;
   const msat = inv.sats * 1000;
   const chargedMsat = note.chargedMsat ?? msat + PEEL_INVITE_FEE_MSAT;
