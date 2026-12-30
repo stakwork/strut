@@ -53,7 +53,7 @@ export default defineStep({
   output: z.any(),
   async run(cfg, ctx?: StepContext<StrutCapabilities>) {
     // Dynamic import to avoid hard dependency if not using LLM steps
-    const { generateText, Output } = await import("ai");
+    const { generateText } = await import("ai");
 
     // Provider/model/key via the shared resolver (src/llm.ts → aieo): the key
     // comes through the secrets boundary (secret store → env). The output
@@ -67,15 +67,16 @@ export default defineStep({
       ...stepAuth(ctx),
     });
 
-    const result = await generateText({
-      model,
-      prompt: cfg.prompt,
-      ...(cfg.schema ? { output: Output.object({ schema: (await toSdkSchema(cfg.schema)) as any }) } : {}),
-      maxOutputTokens,
-    });
+    // A structured answer goes through aieo, which knows the providers whose
+    // server ignores a JSON output mode and asks those through a tool call.
+    const aieo = await loadAieo();
+    const asked = { model, prompt: cfg.prompt, maxOutputTokens };
+    const { result, object } = cfg.schema
+      ? await aieo.generateObjectText({ ...asked, provider, schema: await toSdkSchema(cfg.schema) })
+      : { result: await generateText(asked), object: undefined };
     // Token usage + dollar cost, like the agent step's output: per model call,
     // what the provider reported, else the tokens at the model's price.
-    const { computeSessionCost } = await loadAieo();
+    const { computeSessionCost } = aieo;
     const usage = usageFromSteps(result.steps);
     const cost = (result.steps ?? []).reduce(
       (sum: number, s: any) =>
@@ -83,7 +84,7 @@ export default defineStep({
       0,
     );
     // Structured: the object's own fields win a name clash with usage/cost.
-    const out = cfg.schema ? { usage, cost, ...(result.output as object) } : { text: result.text, usage, cost };
+    const out = cfg.schema ? { usage, cost, ...(object as object) } : { text: result.text, usage, cost };
     return withUsage(out, { modelCalls: result.steps.length || 1, usage, cost });
   },
 });

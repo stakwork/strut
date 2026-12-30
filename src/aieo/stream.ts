@@ -2,7 +2,6 @@ import {
   ModelMessage,
   streamText,
   ToolSet,
-  Output,
   generateText,
 } from "ai";
 import {
@@ -13,6 +12,7 @@ import {
   ModelName,
 } from "./provider.js";
 import { AiUsageWithLegacy, normalizeUsage } from "./usage.js";
+import { generateObjectText } from "./structured.js";
 
 interface CallModelOptions {
   provider: Provider;
@@ -96,15 +96,16 @@ export async function callGenerateObject(args: GenerateObjectArgs): Promise<{
 }> {
   const model = await getModel(args.provider, args.apiKey);
   const providerOptions = getProviderOptions(args.provider, "fast", (model as any)?.modelId);
-  const { output: object, usage } = await generateText({
+  const { object, result } = await generateObjectText({
     model,
-    output: Output.object({ schema: args.schema }),
+    provider: args.provider,
+    schema: args.schema,
     prompt: args.prompt,
     providerOptions: providerOptions as any,
   });
   return {
     object,
-    usage: normalizeUsage(usage),
+    usage: normalizeUsage(result.usage),
   };
 }
 
