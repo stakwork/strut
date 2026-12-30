@@ -696,6 +696,24 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.deepEqual(list.trials.map((t) => [t.id, t.claim, t.done]), [[trial.id, added.id, 4]]);
     assert.deepEqual(list.sets, []);
     assert.equal((await strut.app.request("/trials/tnope")).status, 404);
+
+    // The dataset doors: only a trial that kept its calls builds one.
+    assert.equal((await post(`/trials/${trial.id}/dataset`, {})).status, 400, "it kept no model calls");
+    assert.equal((await post("/trials/tnope/dataset", {})).status, 404);
+    const recorded = (await (await post("/trials", { claim: added.id, n: 1, branches: ["loud"], record: true })).json()) as { trial: { id: string; record?: true } };
+    assert.equal(recorded.trial.record, true);
+    for (let i = 0; i < 200 && (await trialsOf(strut).record(recorded.trial.id))?.status !== "done"; i++) await new Promise((r) => setTimeout(r, 50));
+    assert.equal((await post(`/trials/${recorded.trial.id}/dataset`, { holdOut: "one" })).status, 400);
+    const built = await post(`/trials/${recorded.trial.id}/dataset`, { holdOut: 0 });
+    assert.equal(built.status, 201);
+    // Its work called no model: the sample passed and kept nothing to train on.
+    assert.deepEqual(((await built.json()) as { samples: number; left: { unrecorded: number } }).left.unrecorded, 1);
+    const file = await strut.app.request(`/trials/${recorded.trial.id}/dataset?split=train`);
+    assert.equal(file.status, 200);
+    assert.equal(file.headers.get("content-type"), "application/x-ndjson");
+    assert.equal(await file.text(), "");
+    assert.equal((await strut.app.request(`/trials/${recorded.trial.id}/dataset?split=all`)).status, 400);
+    assert.equal((await strut.app.request(`/trials/${trial.id}/dataset`)).status, 404, "none was built");
   });
 
   it("a branch's params reach every run on it, here and fresh; trials run on a branch, its verdicts count there alone, and a compare reads any two branches over a workflow's claims", async () => {

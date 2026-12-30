@@ -1,9 +1,11 @@
 /**
  * Kept trials (src/trials.ts `TrialRecord`, plans/datasets-and-training.md
- * item 2): a task set's cases on two arms, each a branch, `n` samples of
- * every case on each; each sample's end heard and kept; a sample lost to its
- * provider left out of every count; the compare of each arm with the first;
- * and a restart that runs again what it cut short.
+ * items 2, 4 and 5): a task set's cases on two arms, each a branch, `n`
+ * samples of every case on each; each sample's end heard and kept; a sample
+ * lost to its provider left out of every count; the compare of each arm
+ * with the first; a restart that runs again what it cut short; and, asked
+ * to, every model call of its samples kept and a dataset built from the
+ * ones that passed.
  */
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -11,7 +13,10 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { generateText } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
 import { defineStep, type StepRegistry } from "../core.js";
+import { recording } from "../model-calls.js";
 import { coreRegistry } from "../steps/registry.js";
 import { runWorkflow } from "../runner.js";
 import { MemoryRunStore } from "../store.js";
@@ -24,13 +29,27 @@ import type { GraphBackend } from "./backend.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
 import { seedConceptSchema, testBackends } from "./test-util.js";
 
-/** The work: says its mood, or fails as a provider that did not answer would. */
+/** The work: says its mood, or fails as a provider that did not answer
+ *  would. In a run that keeps its model calls (`ctx.calls`) it asks a model
+ *  first, which answers the mood and a key it should not have. */
 const sayStep = defineStep({
   type: "test/say",
   input: z.object({ mood: z.string(), prompt: z.string() }),
   output: z.any(),
-  async run(cfg) {
+  async run(cfg, ctx) {
     if (cfg.prompt.includes("outage")) throw new Error("agent failed after 3 step(s) on anthropic/claude-haiku-5-5: Overloaded (HTTP 529: overloaded_error)");
+    if (ctx?.calls) {
+      const mock = new MockLanguageModelV4({
+        doGenerate: async () =>
+          ({
+            content: [{ type: "text", text: `${cfg.mood}, with s3cr3t-value-123` }],
+            finishReason: { unified: "stop", raw: "stop" },
+            usage: { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 1, text: 1, reasoning: 0 } },
+            warnings: [],
+          }) as any,
+      });
+      await generateText({ model: await recording(mock, { calls: ctx.calls, run: ctx.runId, step: ctx.path, model: "test/mock" }), system: "Say how you feel.", prompt: cfg.prompt });
+    }
     return { text: cfg.mood };
   },
 });
@@ -170,6 +189,7 @@ for (const tb of testBackends()) describe(`kept trials of a task set, on ${tb.na
       branches,
       hasWorkflow: async (name) => !!(await ws.getWorkflow(name).catch(() => null)),
       setBudget: async (job, usd) => void budgets.set(job, usd),
+      secretValues: async () => ["s3cr3t-value-123"],
       budget: async (job) => (budgets.has(job) ? { usd: budgets.get(job)!, spentUsd: 0, leftUsd: budgets.get(job)! } : undefined),
       run: async (name, input, opts) => {
         const flow = await ws.getWorkflow(name);
@@ -244,6 +264,47 @@ for (const tb of testBackends()) describe(`kept trials of a task set, on ${tb.na
     const after = JSON.parse(await readFile(file, "utf8")) as TrialRecord;
     assert.ok(after.samples[1]!.run && after.samples[1]!.run !== was, "a new run of the sample");
     assert.equal(after.samples[0]!.run, rec.samples[0]!.run, "what had ended is kept as it was");
+  });
+
+  it("keeps its samples' model calls when asked, and builds a dataset of the samples whose checks all passed", async () => {
+    const trials = trialsOf();
+    await trials.claimSets(SETS, "acme/tasks");
+    await branches.create({ name: "better", params: { solve: { mood: "good" } } });
+    const plain = await trials.trial({ package: "acme/tasks", n: 1 });
+    assert.ok("ok" in plain);
+    await settled(trials, plain.batch.id);
+    assert.match((await trials.dataset(plain.batch.id) as { error: string }).error, /kept no model calls/);
+
+    const started = await trials.trial({ package: "acme/tasks", branches: ["main", "better"], n: 2, record: true });
+    assert.ok("ok" in started);
+    const id = started.batch.id;
+    assert.equal((await settled(trials, id)).record, true);
+    const built = await trials.dataset(id, { holdOut: 1, by: "ann" });
+    assert.ok("ok" in built, JSON.stringify(built));
+    // main said "bad" (its check failed), the outage case was lost on both arms, better passed.
+    assert.deepEqual(built.dataset.left, { failed: 2, unjudged: 0, unended: 4, unrecorded: 0 });
+    assert.deepEqual([built.dataset.samples, built.dataset.heldOut, built.dataset.conversations, built.dataset.trained, built.dataset.by], [2, 1, 2, 2, "ann"]);
+    const file = await trials.datasetFile(id);
+    assert.ok(file);
+    const lines = (await readFile(file!, "utf8")).trim().split("\n").map((l) => JSON.parse(l));
+    assert.deepEqual(lines.map((l) => l.arm), ["better", "better"]);
+    assert.deepEqual(lines.map((l) => l.split).sort(), ["test", "train"], "one whole sample held out");
+    assert.equal(new Set(lines.map((l) => l.sample)).size, 2);
+    assert.deepEqual(lines[0].messages, [
+      { role: "user", content: "Say how you feel" },
+      { role: "assistant", content: "good, with [MASKED_SECRET]", trainable: true },
+    ]);
+    assert.equal(lines[0].system, "Say how you feel.");
+    assert.equal(lines[0].step, "solve/say");
+    assert.deepEqual((await trials.record(id))!.dataset!.conversations, 2, "the trial says what it holds");
+
+    // Which arms and cases are in are the caller's.
+    const onMain = await trials.dataset(id, { arms: ["main"] });
+    assert.ok("ok" in onMain);
+    assert.deepEqual([onMain.dataset.samples, onMain.dataset.conversations, onMain.dataset.left.failed], [0, 0, 2]);
+    assert.match((await trials.dataset(id, { arms: ["nope"] }) as { error: string }).error, /no arm "nope"/);
+    assert.match((await trials.dataset(id, { cases: ["nope"] }) as { error: string }).error, /no case "nope"/);
+    assert.match((await trials.dataset(id, { holdOut: -1 }) as { error: string }).error, /holdOut/);
   });
 
   it("refuses what it cannot run: neither a claim nor a task set, an arm twice, a branch that is not there", async () => {
