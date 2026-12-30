@@ -612,6 +612,36 @@ export {
   type CandidateCase,
   type PrioritizedSelection,
 } from "./refuted-cases.js";
+// Candidate fixes & 5-lever isolated trial execution (Epistemic Graph).
+export {
+  FIX_LEVERS,
+  fixLeverSchema,
+  conceptFixDiffSchema,
+  promptFixDiffSchema,
+  modelFixDiffSchema,
+  toolFixDiffSchema,
+  workflowFixDiffSchema,
+  candidateFixSchema,
+  parseCandidateFix,
+  applySourceEdits,
+  isolateCandidateFix,
+  CandidateFixError,
+  type FixLever,
+  type IsolationMode,
+  type SourceEdit,
+  type ConceptFixDiff,
+  type PromptFixDiff,
+  type ModelFixDiff,
+  type ToolFixDiff,
+  type WorkflowFixDiff,
+  type CandidateFixDiff,
+  type DiffForLever,
+  type CandidateFix,
+  type CandidateRunOptions,
+  type CandidateFixHandle,
+  type IsolateCandidateFixDeps,
+  type IsolateCandidateFixOptions,
+} from "./candidate-fix.js";
 // Automations — run a workflow on a schedule (plans/automations.md).
 export {
   triggerSchema,
