@@ -97,7 +97,10 @@ export function cutSql(kind: "neo4j" | "ladybug", cut: GraphCut | undefined): Cu
     `${lady ? `(${a}.created_at IS NULL OR ${a}.created_at < ${CUT_PARAM})` : `coalesce(${a}.date_added_to_graph < ${CUT_PARAM}, true)`} AND (${a}.deleted_until IS NULL OR ${a}.deleted_until < ${CUT_PARAM} OR coalesce(${a}.deleted_from, 0) >= ${CUT_PARAM})`;
   // A page read as it is now, and the link that puts it under its parent: not what was put under it since.
   const page = (a: string) => `${lady ? `${a}.node_type = 'Concept'` : `${a}:Concept`} AND ${a}.name IN $cut_pages`;
-  const place = (r: string) => `${lady ? "label" : "type"}(${r}) = 'PARENT_OF' AND ${lady ? "end_node" : "endNode"}(${r}).name IN $cut_pages`;
+  const place = (r: string) =>
+    `${lady ? "label" : "type"}(${r}) = 'PARENT_OF' AND ${
+      lady ? `end_node(${r}).node_type = 'Concept'` : `'Concept' IN labels(endNode(${r}))`
+    } AND ${lady ? "end_node" : "endNode"}(${r}).name IN $cut_pages`;
   const pages = cut.pages?.length ? cut.pages : undefined;
   return {
     node: (a) => ` AND ((${made(a)})${pages ? ` OR (${page(a)})` : ""})`,
