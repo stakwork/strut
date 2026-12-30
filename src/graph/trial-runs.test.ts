@@ -1,0 +1,257 @@
+/**
+ * Kept trials (src/trials.ts `TrialRecord`, plans/datasets-and-training.md
+ * item 2): a task set's cases on two arms, each a branch, `n` samples of
+ * every case on each; each sample's end heard and kept; a sample lost to its
+ * provider left out of every count; the compare of each arm with the first;
+ * and a restart that runs again what it cut short.
+ */
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import { defineStep, type StepRegistry } from "../core.js";
+import { coreRegistry } from "../steps/registry.js";
+import { runWorkflow } from "../runner.js";
+import { MemoryRunStore } from "../store.js";
+import { buildClaimsAuthoring, type ClaimsAuthoring } from "../claims-authoring.js";
+import { createVerifier } from "../verify.js";
+import { createBranches } from "../branches.js";
+import { createTrials, lostOf, trialView, type TrialRecord, type TrialsCapability } from "../trials.js";
+import type { ClaimSet } from "../claims-schemas.js";
+import type { GraphBackend } from "./backend.js";
+import { GraphWorkspaceStore } from "./workspace-store.js";
+import { seedConceptSchema, testBackends } from "./test-util.js";
+
+/** The work: says its mood, or fails as a provider that did not answer would. */
+const sayStep = defineStep({
+  type: "test/say",
+  input: z.object({ mood: z.string(), prompt: z.string() }),
+  output: z.any(),
+  async run(cfg) {
+    if (cfg.prompt.includes("outage")) throw new Error("agent failed after 3 step(s) on anthropic/claude-haiku-5-5: Overloaded (HTTP 529: overloaded_error)");
+    return { text: cfg.mood };
+  },
+});
+/** The check: the reply is good. */
+const goodCheck = defineStep({
+  type: "test/good",
+  input: z.object({ text: z.any() }),
+  output: z.any(),
+  async run(cfg) {
+    return { supports: cfg.text === "good", content: `it said ${String(cfg.text)}` };
+  },
+});
+
+const SOLVE = `name: solve
+params:
+  mood: bad
+input:
+  prompt: { type: string }
+steps:
+  - id: say
+    type: test/say
+    config: { mood: "{{ params.mood }}", prompt: "{{ input.prompt }}" }
+`;
+
+const SETS: ClaimSet[] = [
+  {
+    path: "claims/one.yaml",
+    workflow: "solve",
+    sealed: true,
+    cases: [{ input: { prompt: "Say how you feel" } }],
+    claims: [{ text: "One: the reply is good", checks: [{ type: "test/good", config: { text: "{{ input.output.text }}" } }] }],
+  },
+  {
+    path: "claims/two.yaml",
+    workflow: "solve",
+    cases: [{ input: { prompt: "Say it through an outage" } }],
+    claims: [{ text: "Two: the reply is good", checks: [{ type: "test/good", config: { text: "{{ input.output.text }}" } }] }],
+  },
+];
+
+const settled = async (trials: TrialsCapability, id: string) => {
+  for (let i = 0; i < 300; i++) {
+    const v = await trials.record(id, { includeSealed: true });
+    if (v?.status === "done") return v;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`the trial ${id} never ended`);
+};
+
+describe("lostOf: a run that says nothing of the work", () => {
+  it("is a provider that did not answer, a broken connection, a cancel, the budget or a drain; a failure of the work's own counts", () => {
+    assert.equal(lostOf({ status: "success" }), undefined);
+    assert.equal(lostOf({ status: "error", error: { message: "agent failed after 1 step(s): Overloaded (HTTP 529: …)" } })?.state, "lost");
+    assert.equal(lostOf({ status: "error", error: { message: "x (HTTP 503: upstream)" } })?.state, "lost");
+    assert.equal(lostOf({ status: "error", error: { message: "TypeError: fetch failed" } })?.state, "lost");
+    assert.equal(lostOf({ status: "cancelled" })?.state, "lost");
+    assert.equal(lostOf({ status: "error", error: { message: "job_budget_spent: …", budget: "job" } })?.state, "unrun");
+    assert.equal(lostOf({ status: "error", error: { message: "draining: an update" } })?.state, "queued", "a drain holds it for the restart");
+    assert.equal(lostOf({ status: "error", error: { message: "agent failed after 2 step(s): bad request (HTTP 400: tools.0)" } }), undefined, "a 400 is the work's");
+    assert.equal(lostOf({ status: "error", error: { message: "the agent stopped at its 60 steps" } }), undefined);
+  });
+});
+
+describe("trialView: a kept trial read", () => {
+  it("tallies each arm over the samples judged, compares each arm with the first, and leaves lost ones out", () => {
+    const s = (arm: number, c: string, state: TrialRecord["samples"][number]["state"], verdicts?: Record<string, boolean>, cost = 0.1) => ({ arm, case: c, state, ...(verdicts ? { verdicts } : {}), ms: 1000, cost });
+    const rec: TrialRecord = {
+      id: "t1",
+      at: "2026-12-29T00:00:00.000Z",
+      n: 10,
+      arms: ["main", "b"],
+      cases: { c1: { request: "one", workflow: "solve" } },
+      samples: [
+        ...Array.from({ length: 10 }, () => s(0, "c1", "done", { k: false })),
+        ...Array.from({ length: 9 }, () => s(1, "c1", "done", { k: true })),
+        s(1, "c1", "lost"),
+      ],
+      status: "done",
+    };
+    const v = trialView(rec, new Map([["k", { text: "It is good" }]]));
+    assert.deepEqual([v.arms[0]!.passed, v.arms[0]!.judged, v.arms[1]!.passed, v.arms[1]!.judged, v.arms[1]!.lost], [0, 10, 9, 9, 1]);
+    assert.equal(v.arms[1]!.compare!.outcome, "better");
+    assert.ok(v.arms[1]!.compare!.p! < 0.001);
+    assert.equal(v.arms[0]!.compare, undefined);
+    assert.equal(v.arms[1]!.cost, 1);
+    assert.equal(v.arms[0]!.ms, 10_000);
+    assert.deepEqual(v.claims.map((c) => [c.text, c.arms.map((a) => `${a.passed}/${a.judged}`)]), [["It is good", ["0/10", "9/9"]]]);
+    assert.deepEqual(v.left.map((l) => [l.arm, l.state]), [["b", "lost"]]);
+  });
+});
+
+for (const tb of testBackends()) describe(`kept trials of a task set, on ${tb.name}`, { skip: tb.skip }, () => {
+  let backend: GraphBackend;
+  let dir: string;
+  let ws: GraphWorkspaceStore;
+  let store: MemoryRunStore;
+  let claims: ClaimsAuthoring;
+  let branches: ReturnType<typeof createBranches>;
+  let registry: StepRegistry;
+  const budgets = new Map<string, number>();
+
+  before(async () => {
+    backend = await tb.open();
+    await tb.wipe(backend);
+    const { seedStrutDomain } = await import("./schema-seed.js");
+    await seedStrutDomain(backend);
+    await seedConceptSchema(backend);
+    backend.schemas.invalidate();
+  });
+  after(async () => {
+    await tb.close(backend);
+  });
+  beforeEach(async () => {
+    await tb.clear(backend);
+    dir = await mkdtemp(join(tmpdir(), "strut-trial-runs-"));
+    ws = new GraphWorkspaceStore(backend, { materializeDir: join(dir, "steps") });
+    store = new MemoryRunStore();
+    registry = { ...coreRegistry(), [sayStep.type]: sayStep, [goodCheck.type]: goodCheck } as StepRegistry;
+    branches = createBranches({ dataDir: dir, graph: backend });
+    claims = buildClaimsAuthoring({ graph: backend, workspace: ws, branches, getRegistry: async () => registry });
+    await ws.publishWorkflow("solve", "v1", SOLVE, "solve", undefined, "person", { source: "api" });
+    budgets.clear();
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  /** A trials capability over this graph and store: a run on a branch takes its params, as createStrut's does. */
+  const trialsOf = (): TrialsCapability => {
+    const verifier = createVerifier({ graph: backend, store, workspace: ws, branches, services: () => ({ dataDir: dir, graph: backend }), getRegistry: async () => registry });
+    return createTrials({
+      dataDir: dir,
+      graph: backend,
+      claims,
+      verifier,
+      store,
+      branches,
+      hasWorkflow: async (name) => !!(await ws.getWorkflow(name).catch(() => null)),
+      setBudget: async (job, usd) => void budgets.set(job, usd),
+      budget: async (job) => (budgets.has(job) ? { usd: budgets.get(job)!, spentUsd: 0, leftUsd: budgets.get(job)! } : undefined),
+      run: async (name, input, opts) => {
+        const flow = await ws.getWorkflow(name);
+        const on = opts.branch ? (await branches.get(opts.branch))?.params : undefined;
+        return runWorkflow(flow, input, registry, {
+          store,
+          workspace: ws,
+          services: { dataDir: dir, graph: backend, branches },
+          workflowHash: (await ws.getWorkflowHash(name)) ?? undefined,
+          ...(opts.branch ? { branch: opts.branch } : {}),
+          ...(on ? { paramOverrides: on } : {}),
+          trial: opts.trial,
+        });
+      },
+    });
+  };
+
+  it("runs a task set's cases on every arm, keeps one record of how each sample ended, and leaves out the samples its provider lost", async () => {
+    const trials = trialsOf();
+    assert.deepEqual(await trials.claimSets(SETS, "acme/tasks"), []);
+    await branches.create({ name: "better", params: { solve: { mood: "good" } } });
+    assert.deepEqual(await trials.taskSets(), [{ package: "acme/tasks", claims: 2, cases: 2, workflows: ["solve"] }]);
+
+    const started = await trials.trial({ package: "acme/tasks", branches: ["main", "better"], n: 2, by: "ann", budgetUsd: 5 });
+    assert.ok("ok" in started, JSON.stringify(started));
+    const id = started.batch.id;
+    assert.equal(started.batch.total, 8, "2 cases × 2 arms × 2 samples");
+    assert.deepEqual([...budgets], [[`experiment-${id}`, 5]], "a budget of its own, on a job made for it");
+
+    const v = await settled(trials, id);
+    assert.deepEqual(
+      v.arms.map((a) => [a.branch, a.samples, a.done, a.lost, a.passed, a.judged]),
+      [
+        ["main", 4, 2, 2, 0, 2],
+        ["better", 4, 2, 2, 2, 2],
+      ],
+    );
+    assert.equal(v.arms[1]!.compare!.outcome, "same", "2 of 2 against 0 of 2 is not yet a difference");
+    assert.ok(Math.abs(v.arms[1]!.compare!.p! - 1 / 3) < 1e-9);
+    assert.deepEqual(v.budget, { usd: 5, spentUsd: 0, leftUsd: 5, job: `experiment-${id}` });
+    assert.equal(v.left.length, 4);
+    assert.ok(v.left.every((l) => l.state === "lost" && /provider did not answer/.test(l.why ?? "")), JSON.stringify(v.left));
+    // Only the claim its samples were judged on: the lost case's never was.
+    assert.deepEqual(v.claims.map((c) => [c.text, c.sealed, c.arms.map((a) => `${a.passed}/${a.judged}`)]), [["One: the reply is good", true, ["0/2", "2/2"]]]);
+    assert.equal((await trials.record(id))!.claims[0]!.text, undefined, "a sealed claim's sentence only for a caller who may read it");
+    // A lost sample left no verdict anywhere.
+    const two = (await claims.reader.workflowClaimsBySpeaker({ speaker: "acme/tasks", includeSealed: true })).find((r) => r.claim.claim_text.startsWith("Two"))!;
+    assert.deepEqual(await claims.reader.evidenceFor(two.claim.id, undefined, { includeSealed: true }), []);
+    assert.deepEqual((await trials.records()).map((r) => [r.id, r.package, r.arms, r.samples, r.done, r.lost, r.left]), [[id, "acme/tasks", ["main", "better"], 8, 4, 4, 0]]);
+  });
+
+  it("after a restart, runs again each sample it cut short", async () => {
+    const first = trialsOf();
+    await first.claimSets([SETS[0]!], "acme/tasks");
+    const started = await first.trial({ package: "acme/tasks", n: 2 });
+    assert.ok("ok" in started);
+    const id = started.batch.id;
+    await settled(first, id);
+    // As a restart leaves it: still running, one sample in flight and nothing of it kept.
+    const file = join(dir, "trials", "runs", `${id}.json`);
+    const rec = JSON.parse(await readFile(file, "utf8")) as TrialRecord;
+    const was = rec.samples[1]!.run;
+    rec.status = "running";
+    delete rec.ended;
+    rec.samples[1] = { arm: 0, case: rec.samples[1]!.case, state: "running" };
+    await writeFile(file, JSON.stringify(rec));
+
+    const again = trialsOf();
+    await again.sweep();
+    const v = await settled(again, id);
+    assert.deepEqual([v.arms[0]!.done, v.arms[0]!.judged, v.arms[0]!.left], [2, 2, 0]);
+    const after = JSON.parse(await readFile(file, "utf8")) as TrialRecord;
+    assert.ok(after.samples[1]!.run && after.samples[1]!.run !== was, "a new run of the sample");
+    assert.equal(after.samples[0]!.run, rec.samples[0]!.run, "what had ended is kept as it was");
+  });
+
+  it("refuses what it cannot run: neither a claim nor a task set, an arm twice, a branch that is not there", async () => {
+    const trials = trialsOf();
+    await trials.claimSets([SETS[0]!], "acme/tasks");
+    assert.match((await trials.trial({ n: 1 }) as { error: string }).error, /name one/);
+    assert.match((await trials.trial({ package: "acme/none", n: 1 }) as { error: string }).error, /no task set "acme\/none"/);
+    assert.match((await trials.trial({ package: "acme/tasks", n: 1, branches: ["main", "main"] }) as { error: string }).error, /named twice/);
+    assert.match((await trials.trial({ package: "acme/tasks", n: 1, branches: ["main", "nope"] }) as { error: string }).error, /no branch "nope"/);
+  });
+});

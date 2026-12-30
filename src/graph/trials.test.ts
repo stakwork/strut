@@ -663,6 +663,41 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     }
   });
 
+  it("the trial doors: POST /trials runs a claim on two arms and answers its record; GET /trials lists it and GET /trials/:id reads each arm against the first", async () => {
+    const say = defineStep({ type: "test/say", input: z.object({ word: z.string() }), output: z.object({ word: z.string() }), run: async ({ word }) => ({ word }) });
+    const shouts = defineStep({ type: "test/shouts", input: z.object({ word: z.string().default("") }), output: z.any(), run: async ({ word }) => ({ supports: word === "LOUD", content: `said "${word}"` }) });
+    const strut = await boot([say, shouts] as AnyStepDef[]);
+    await strut.workspace.publishWorkflowByContent("knob", ["name: knob", "params:", "  word: plain", "steps:", "  - id: out", "    type: test/say", '    config: { word: "{{ params.word }}" }', ""].join("\n"));
+    const post = (path: string, body: unknown) => strut.app.request(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    assert.equal((await post("/branches", { name: "loud", params: { knob: { word: "LOUD" } } })).status, 201);
+    const { buildClaimsAuthoring } = await import("../claims-authoring.js");
+    const claims = buildClaimsAuthoring({ graph: backend, workspace: strut.workspace, getRegistry: async () => strut.getRegistry() });
+    const added = await claims.addClaim(
+      { subjects: [{ kind: "workflow", name: "knob" }], text: "It shouts", checks: [{ type: "test/shouts", config: { word: "{{ input.output.word }}" }, policy: "manual" }] },
+      { publisher: "ada", scoped: false },
+    );
+    assert.ok("ok" in added);
+    ok(await trialsOf(strut).setCases({ claim: added.id, cases: [{ workflow: "knob", input: {} }] }));
+
+    assert.equal((await post("/trials", { claim: added.id })).status, 400, "n is required");
+    const res = await post("/trials", { claim: added.id, n: 2, branches: ["main", "loud"] });
+    assert.equal(res.status, 202);
+    const { trial } = (await res.json()) as { trial: { id: string; arms: Array<{ branch: string; samples: number }> } };
+    assert.deepEqual(trial.arms.map((a) => [a.branch, a.samples]), [["main", 2], ["loud", 2]]);
+    let view: { status: string; arms: Array<{ branch: string; passed: number; judged: number; compare?: { outcome: string } }>; claims: Array<{ text?: string }> } | undefined;
+    for (let i = 0; i < 200 && view?.status !== "done"; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      view = (await (await strut.app.request(`/trials/${trial.id}`)).json()) as typeof view;
+    }
+    assert.deepEqual(view!.arms.map((a) => [a.branch, a.passed, a.judged]), [["main", 0, 2], ["loud", 2, 2]]);
+    assert.equal(view!.arms[1]!.compare!.outcome, "same", "2 of 2 against 0 of 2 is p = 1/3");
+    assert.deepEqual(view!.claims.map((c) => c.text), ["It shouts"]);
+    const list = (await (await strut.app.request("/trials")).json()) as { trials: Array<{ id: string; claim?: string; done: number }>; sets: unknown[] };
+    assert.deepEqual(list.trials.map((t) => [t.id, t.claim, t.done]), [[trial.id, added.id, 4]]);
+    assert.deepEqual(list.sets, []);
+    assert.equal((await strut.app.request("/trials/tnope")).status, 404);
+  });
+
   it("a branch's params reach every run on it, here and fresh; trials run on a branch, its verdicts count there alone, and a compare reads any two branches over a workflow's claims", async () => {
     // A word the run was given: its branch's, else the workflow's own.
     const say = defineStep({

@@ -36,6 +36,7 @@ grants:
     - knowledge/add-check
     - knowledge/cases
     - knowledge/trial
+    - knowledge/trials
     - knowledge/test
     - knowledge/use
     - knowledge/sample

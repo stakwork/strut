@@ -721,7 +721,8 @@ for (const tb of testBackends().filter((b) => !readers || b.kind === "ladybug"))
     // its result, which spend only a budget the person gave; a new check is
     // a card, as a page is.
     const PAGE_TOOLS = ["knowledge/edit-page", "knowledge/add-page"];
-    const TEST_TOOLS = ["knowledge/checks", "knowledge/add-check", "knowledge/cases", "knowledge/test", "knowledge/test-result", "knowledge/sample"];
+    // And a trial of a check or a task set on several branches, and its result (2026-12-29).
+    const TEST_TOOLS = ["knowledge/checks", "knowledge/add-check", "knowledge/cases", "knowledge/test", "knowledge/test-result", "knowledge/sample", "knowledge/trial", "knowledge/trials"];
     const ASKED = [...PAGE_TOOLS, "knowledge/add-check"];
     for (const seed of ["job", "orchestrator", "builder"]) {
       const text = await readFile(new URL(`../workflows/${seed}.yaml`, import.meta.url), "utf-8");

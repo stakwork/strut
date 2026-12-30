@@ -293,12 +293,16 @@ params:
     # the test and its result. Each but the two reads works only in a job
     # with a budget the person gave (knowledge/_shared.ts), which the test's
     # runs spend; a new check on a page is a card, as a page is (below).
+    # And a trial: a check's cases or a task set's on several branches, kept,
+    # each branch against the first (knowledge/trials reads it).
     - knowledge/checks
     - knowledge/add-check
     - knowledge/cases
     - knowledge/test
     - knowledge/test-result
     - knowledge/sample
+    - knowledge/trial
+    - knowledge/trials
     # Nodes and edges by type, with the totals, on either backend: the
     # count an agent otherwise writes raw Cypher for.
     - graph/count

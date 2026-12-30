@@ -1059,8 +1059,9 @@ index. A change in this area updates this file, not AGENTS.md.
   on the evidence of each claim it tests). A sample is one run and its
   verdicts; `STRUT_TRIAL_CONCURRENCY` run at once across everything in
   flight (`trialConcurrency`, read when the server starts; 4 when unset;
-  what a box can take is in docs/environment.md), and what is in flight is
-  in memory only (a restart forgets the samples not yet started). Beside its verdicts, a sample says what its run took and cost
+  what a box can take is in docs/environment.md). A test's samples in
+  flight are in memory only (a restart forgets those not yet started); a
+  trial's are KEPT (below), and run again. Beside its verdicts, a sample says what its run took and cost
   (`ms` and `cost` on a trial's sample in `checks`, from the run's own
   summary: `durationMs`, and `totals.cost`, which counts its sub-agents
   and the runs it waited on), so a change that passes as often in half
@@ -1168,10 +1169,57 @@ index. A change in this area updates this file, not AGENTS.md.
   also says which side is the wording it `tried` (`change` until it is
   used), and the app draws a piece as added whichever side the page is
   (lib/checks.ts `drawnOf`, docs/apps.md).
-  THE DOORS are seven steps, thin over the capability, none sealed:
+  A TRIAL IS KEPT, and runs on ARMS (2026-12-29, plans/datasets-and-
+  training.md item 2; specs/EVAL_SPEC.md §5): `trial({ claim | package, n,
+  branches?, budgetUsd? })` runs a claim's cases, or a TASK SET's (`package`:
+  every case of the claims its claim sets hold, at most `SET_CASES_MAX`,
+  1,000), `n` times on each arm, a branch each (`"main"` for main; at most
+  `ARMS_MAX`, 8; `branch` is one arm), a case's samples on every arm side by
+  side, so a budget that runs out leaves the arms alike. Its record
+  (`TrialRecord`, `<dataDir>/trials/runs/<batch id>.json`) holds the arms,
+  each case's request, and one slot a sample, `{ arm, case, state, run?,
+  why?, verdicts?, ms?, cost? }`, written at each sample's end (`noteSample`,
+  heard in process as `start` runs it: no polling). The verdicts are each
+  claim the sample's claims held that judged its run. A sample's STATE:
+  `done` (ran; its checks had their say, maybe none), `lost` (what it runs on
+  failed: `lostOf` — a provider that answered 429 or 5xx or said overloaded,
+  a connection that broke, a cancelled run, or nothing ran at all, a fresh
+  strut that would not start — and it is NOT VERIFIED, so it leaves no
+  verdict anywhere; a run the work ended badly, a 400 or too many steps,
+  counts), `unrun` (the budget, a page it needs gone), or `queued` /
+  `running` (a sample a DRAIN refuses, `draining:`, goes back to `queued`
+  and the trial stays running, so an update's restart runs it). A RESTART
+  (`sweep`, at boot) runs again every sample of a
+  running record that had not ended, on its arm's branch, judged by the
+  claims its case tests now (`resume`); one whose case or branch is gone is
+  `unrun`. `record(id)` reads it as a `TrialView` (`trialView`, pure): each
+  arm's samples judged and passed (every check held), done, lost, unrun and
+  left, its time and cost, and against the first arm (`compareClaimStats`
+  over samples: Fisher exact, `better`/`worse` only at p < 0.05); each claim
+  by arm, its sentence only for a caller who may read a sealed one; each
+  case by arm; and the samples left out, a line each. `records()` lists them,
+  newest first; `taskSets()` the packages whose claim sets hold claims here.
+  `budgetUsd` (a person's, from strut's own admin page or `POST /trials`) is
+  a budget of its own on a job made for the trial, `experiment-<id>`
+  (`TrialsDeps.setBudget` → `setJobBudget`): nothing of it is kept for a
+  report turn (`REPORT_SHARE`), since none follows; only what the runs under
+  way may still spend, at its ended samples' mean cost (a kept trial's
+  estimate reads its own samples; the job's sum ran ahead of the samples
+  counted as finished, and once marked every queued sample unrun).
+  `knowledge/trials` reads one (`{ trial }`) or the list with the task sets
+  and branches; the Knowledge app's EXPERIMENTS (an admin's) lists them,
+  starts one from a task set, its arms, samples of each and a budget, and
+  opens one; `POST /trials`, `GET /trials[/:id]` are an admin's doors
+  (specs/API.md). A job with a budget holds `knowledge/trial` and
+  `knowledge/trials` (job.yaml). Not built: a job told when its trial ends
+  (it reads `knowledge/trials` on its next turn), stopping a trial, and a
+  test's samples kept the same way.
+  THE DOORS are nine steps, thin over the capability, none sealed:
   `knowledge/checks` (the read, for whoever may read the tree, sealed claims
   only for `sealedCaller`; refused inside `ctx.trial`), `knowledge/cases`,
-  `knowledge/trial`, `knowledge/test`, `knowledge/sample` (`requireAdminOrBudget`:
+  `knowledge/trial`, `knowledge/test`, `knowledge/sample` (and the reads
+  `knowledge/test-result` and `knowledge/trials`, for whoever may read the
+  tree; refused inside a trial) (`requireAdminOrBudget`:
   strut's own admin page, a run whose job has a budget that was READ —
   `ctx.budgetJob` alone names every job's run — or a proposal the person
   accepted (`ctx.proposal`, the apply of a job's card, which carries the job

@@ -838,6 +838,51 @@ into the checkout in the form its seeder or install reads and reloads it
 from there; its result is `{ checkout, dir, written, removed, reloaded,
 next }`.
 
+### Kept trials: experiment runs (`src/trials.ts`; `plans/datasets-and-training.md` item 2)
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| POST   | `/trials` | `{ claim \| package, n, branches?: string[], budgetUsd?, root? }` | 202 `{ trial: TrialView }` |
+| GET    | `/trials?limit=` | — | 200 `{ trials: TrialSummary[], sets: [{ package, claims, cases, workflows }] }` |
+| GET    | `/trials/:id` | — | 200 `TrialView`; 404 with none |
+
+An admin's (full scope, else 403; 409 with no claims layer). `POST` runs a
+claim's cases (`claim`) or a task set's (`package`: every case its claim
+sets hold) `n` times on each ARM, `branches` (a branch each, `"main"` for
+main; default `["main"]`; at most 8, none twice), the first the one each
+other is compared with. `budgetUsd` puts a budget of its own on a job made
+for it, `experiment-<id>`, which the samples spend (`GET /jobs/:id` reads
+it); nothing is kept of it for a report turn, since none follows. A task
+set runs at most 1,000 cases. It answers at once; the trial is KEPT
+(`<dataDir>/trials/runs/<id>.json`, `TrialRecord`), written at each sample's
+end, and a restart runs again every sample that had not ended (one a
+drain refused waits for it).
+
+`TrialView` is `{ id, at, ended?, by?, status: "running" | "done", claim?,
+package?, n, budget?: { usd, spentUsd, leftUsd, job }, arms, claims, cases,
+left }`. Each of `arms` is `{ branch, samples, passed, judged, done, lost,
+unrun, left, ms, cost, compare? }`: `judged` the samples a check judged,
+`passed` those every check held on, `lost` the samples what they run on
+failed (the model's provider answered 429 or 5xx or was overloaded, a
+connection broke, the run was cancelled, nothing ran), `unrun` those not run
+(the budget), `left` those still to come, `ms` the done ones' time and `cost`
+every one's; `compare`, on each arm but the first, is `{ outcome: "better" |
+"worse" | "same" | "unmeasured", p, shareDelta }` over samples, two-sided
+Fisher exact, `better` or `worse` only when p < 0.05. Lost and unrun samples
+are left out of every count, and a lost one leaves no verdict. `claims` is
+each claim that judged a sample, `{ id, text?, sealed?, arms: [{ passed,
+judged, compare? }] }` (`text` always here: an admin's), `cases` each case
+by arm, `{ id, request, arms: [{ passed, judged, lost }] }`, and `left` the
+samples left out, `{ arm, case, state, run?, why? }`. `TrialSummary` is `{
+id, at, ended?, by?, status, claim?, package?, n, arms, cases, samples,
+done, lost, left, cost, budget? }`, newest first.
+
+The same, as steps: `knowledge/trial` (`package`, `branches`, and
+`budgetUsd` from strut's own admin page) and `knowledge/trials` (`{ trial? }`:
+one, or the list with the task sets and branches), for the Knowledge app's
+Experiments and a job with a budget, which reads a sealed claim's
+sentence never.
+
 ### 5.8 An app's claims (`src/journeys/claims.ts`; `plans/journey-claims.md`)
 
 An app's claims are its JOURNEYS: one per file of its live version's

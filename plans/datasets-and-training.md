@@ -1,9 +1,13 @@
 # Datasets, training and RL environments on a box
 
-> **Status (2026-12-29): a plan, item 1 built.** A package ships claim
-> sets (`claims/<name>.yaml`): claims about strut's `job`, sealed, with
-> their cases (docs/packages.md, docs/knowledge.md "A TASK SET").
-> Items 2–8 are not built. It extends
+> **Status (2026-12-29): a plan, items 1 and 2 built.** A package ships
+> claim sets (`claims/<name>.yaml`): claims about strut's `job`, sealed,
+> with their cases (docs/packages.md, docs/knowledge.md "A TASK SET"). A
+> trial runs a task set on several branches, kept as one record that a
+> restart picks up, each branch against the first, lost samples left out
+> (docs/knowledge.md "A TRIAL IS KEPT"; `POST /trials`, the Knowledge
+> app's Experiments, `knowledge/trial` in a budgeted job). Items 3–8 are
+> not built. It extends
 > `specs/EVAL_SPEC.md` (one loop of claims, cases, branches, trials and
 > compares) and `plans/experiments.md` (a goal and a budget, and Jamie
 > does the rest) from "is this change better?" to "make a dataset from
@@ -110,7 +114,10 @@ The rules stay as they are:
    The compare leaves out samples lost to infrastructure (a provider
    that didn't answer, a sandbox that went away) instead of counting
    them as failures. How many samples run at once is a deployment
-   setting, with the budget as the limit. The caps on cases and samples
+   setting, with the budget as the limit. **Built (2026-12-29):** a trial
+   takes `package` and `branches` (its arms) and is kept
+   (`<dataDir>/trials/runs/<id>.json`); a task set runs up to 1,000 cases;
+   `n` stays at most 20, or 100 with a budget. The caps on cases and samples
    rise to a benchmark's size (`CASES_MAX`, `TRIAL_N_MAX`; the
    experiments plan's row "As many cases as a benchmark has"). The
    Knowledge app's experiments list draws it ("Where it shows" there).

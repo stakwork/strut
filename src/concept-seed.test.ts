@@ -1092,9 +1092,10 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
     const run = await strut.run("job", { prompt: "Record a kind for release notes." }, { job: "job-pages", actor: "ann" });
     assert.equal(run.status, "success", JSON.stringify(run.error));
     // The two steps a page is changed with, and the ones a change to it is
-    // tested with (they spend only a budget the person gave): never the
-    // dream's sealed writers, nor what only an admin's page may call.
-    assert.deepEqual(out["held"], ["knowledge_add_check", "knowledge_add_page", "knowledge_cases", "knowledge_checks", "knowledge_edit_page", "knowledge_sample", "knowledge_test", "knowledge_test_result"]);
+    // tested with, and a trial of a task set on branches (they spend only a
+    // budget the person gave): never the dream's sealed writers, nor what
+    // only an admin's page may call.
+    assert.deepEqual(out["held"], ["knowledge_add_check", "knowledge_add_page", "knowledge_cases", "knowledge_checks", "knowledge_edit_page", "knowledge_sample", "knowledge_test", "knowledge_test_result", "knowledge_trial", "knowledge_trials"]);
     assert.equal(await page(), false, "a proposal: nothing is written by the call");
 
     const listed = (await (await strut.app.request("/proposals?status=pending")).json()) as { proposals: Array<{ id: string; step: string; title: string; by: { job?: string; actor?: string } }> };
