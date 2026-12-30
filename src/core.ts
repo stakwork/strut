@@ -521,6 +521,14 @@ export interface StepContext<TServices = unknown> {
    *  none: the turn's own default (the deployment's connected model, or
    *  its workflow's), not the job workflow's. Absent on an ACP turn's tools. */
   turnModel?: string;
+  /** The effective thinking/reasoning effort strut's own agent turn runs at
+   *  (`"high"` for Tinker models, else `cfg.reasoning`). Set by the `agent`
+   *  step on its tools' context. */
+  turnReasoning?: string;
+  /** Hook set by an `agent` step on its tools' context so workflow-authoring
+   *  tools (`meta/publish-workflow`, `meta/edit-workflow`) register newly
+   *  published versions to be stamped with the step's cost and token usage. */
+  onWorkflowPublished?: (published: { name: string; version: string }) => void;
   /** The run's own cost cap in dollars, when it has one below its
    *  workflow's (a public run's, plans/paid-runs.md §7): `stepAuth` hands it
    *  to `llmAuth`, and the Mothership's run link carries the smaller of the

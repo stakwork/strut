@@ -618,6 +618,12 @@ export interface WorkflowEntry {
   /** The LLM model ID that built the active version, or `"unknown"` for
    *  retroactively backfilled workflows. */
   builderModel?: string;
+  /** The thinking/reasoning effort used to build the active version. */
+  builderReasoning?: string;
+  /** LLM spend (USD) for building the active version. */
+  builderCostUsd?: number;
+  /** Detailed LLM token usage for building the active version. */
+  builderUsage?: TokenUsage;
   /** The owning actor and per-run LLM spend cap, if set
    *  (plans/mothership-cost-control.md). */
   owner?: string;
@@ -644,6 +650,12 @@ export interface WorkflowMeta {
     runId?: string;
     /** The LLM model ID that built it, or `"unknown"` when backfilled. */
     builderModel?: string;
+    /** The thinking/reasoning effort used to build it. */
+    builderReasoning?: string;
+    /** LLM spend (USD) for building it. */
+    builderCostUsd?: number;
+    /** Detailed LLM token usage for building it. */
+    builderUsage?: TokenUsage;
     /** The package this version came from — or, on a fork, derives from. */
     upstream?: Upstream;
   }>;
@@ -767,6 +779,12 @@ export interface WorkflowVersionStats {
   runId?: string;
   /** The LLM model ID that built this version, or `"unknown"` when backfilled. */
   builderModel?: string;
+  /** The thinking/reasoning effort used to build this version. */
+  builderReasoning?: string;
+  /** LLM spend (USD) for building this version. */
+  builderCostUsd?: number;
+  /** Detailed LLM token usage for building this version. */
+  builderUsage?: TokenUsage;
   /** Finished runs that executed this version's content, by status. */
   runs: number;
   success: number;

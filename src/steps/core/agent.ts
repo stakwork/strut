@@ -1849,7 +1849,16 @@ const agentStep = defineStep({
     if (toolCtx && earlierFiles.length) toolCtx.attachments = [...(toolCtx.attachments ?? []), ...earlierFiles];
     if (toolCtx && session) toolCtx.agentTurn = { session: session.id, turn: session.turns.length };
     // A job this turn starts runs on the model the turn runs on (job/start).
-    if (toolCtx) toolCtx.turnModel = resolved.name;
+    // Tinker models always run at high reasoning effort (Qwen4 rejects medium).
+    const effectiveReasoning = resolved.provider === "tinker" ? "high" : cfg.reasoning;
+    const publishedInStep: Array<{ name: string; version: string }> = [];
+    let sincePublishUsage: TokenUsage = emptyUsage();
+    let sincePublishCost = 0;
+    if (toolCtx) {
+      toolCtx.turnModel = resolved.name;
+      toolCtx.turnReasoning = effectiveReasoning;
+      toolCtx.onWorkflowPublished = (published) => publishedInStep.push(published);
+    }
     const system = session?.system ?? cfg.system;
     // What the requests send: the same text, with its own cache breakpoint.
     const instructions = cachedSystem(system, providerOptions) as any;
@@ -2023,9 +2032,29 @@ const agentStep = defineStep({
         // Per-step in v7 (v6 made these cumulative, so banking them duplicated history).
         bankedMessages.push(...((sf.response?.messages ?? []) as any[]));
         const stepUsage = usageFromResult(sf.usage, sf.providerMetadata);
+        const stepCostVal = stepCost(sf);
         bankedUsage = addUsage(bankedUsage, stepUsage);
-        bankedCost += stepCost(sf);
+        bankedCost += stepCostVal;
+        sincePublishUsage = addUsage(sincePublishUsage, stepUsage);
+        sincePublishCost += stepCostVal;
         notifyUsage();
+        let metricsSaved: Promise<void> = Promise.resolve();
+        if (publishedInStep.length > 0) {
+          const targets = publishedInStep.splice(0, publishedInStep.length);
+          const metrics = { costUsd: sincePublishCost, usage: sincePublishUsage };
+          sincePublishUsage = emptyUsage();
+          sincePublishCost = 0;
+          const authoring = (ctx?.services as { authoring?: { recordWorkflowBuildMetrics?: (name: string, version: string, m: { costUsd?: number; usage?: TokenUsage }) => Promise<void> } } | undefined)?.authoring;
+          if (authoring?.recordWorkflowBuildMetrics) {
+            metricsSaved = Promise.all(
+              targets.map((t) =>
+                authoring.recordWorkflowBuildMetrics!(t.name, t.version, metrics).catch((err: unknown) =>
+                  console.warn(`[agent] could not record workflow build metrics for ${t.name}@${t.version}:`, err),
+                ),
+              ),
+            ).then(() => {});
+          }
+        }
         contextUsed = stepUsage.inputTokens + stepUsage.cacheReadTokens + stepUsage.cacheWriteTokens + stepUsage.outputTokens;
         const saved = bank({
           step: bankedSteps.length,
@@ -2054,7 +2083,7 @@ const agentStep = defineStep({
             console.log("[agent] TOOL CALL:", c.toolName, ":", JSON.stringify(c.input));
           }
         }
-        return saved;
+        return Promise.all([saved, metricsSaved]).then(() => {});
       };
       // Cooperative boundary BETWEEN tool calls (RUN_CONTROL_SPEC §4) — the
       // single highest-value checkpoint in long agent sessions: a pause parks

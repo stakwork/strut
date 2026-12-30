@@ -25,6 +25,12 @@ export interface AiDeps {
   /** The resolved LLM model ID driving this builder turn (canonical
    *  `provider/id`), recorded on workflow versions the builder publishes. */
   model?: string;
+  /** The effective thinking/reasoning effort driving this builder turn
+   *  (`"high"` for Tinker models, else `"provider-default"`). */
+  reasoning?: string;
+  /** Called when `create_workflow` or `edit_workflow` writes a new version,
+   *  so the chat loop can stamp the turn's accumulated cost and token usage. */
+  onWorkflowPublished?: (published: { name: string; version: string }) => void;
   /** Local directory for cassettes (`run_step` record/replay). Optional:
    *  without it, cassette modes report an error instead of recording. */
   dataDir?: string;

@@ -39,7 +39,8 @@ import { GraphWorkspaceStore } from "./graph/workspace-store.js";
 import { resolveTemplate } from "./expr.js";
 import { parseStepRef } from "./step-ref.js";
 import { zodToFields } from "./ai/schemaHelpers.js";
-import { resolveModel, resolveCanonicalModel, listModelOptions, defaultModel, workflowBuilderModel, createWebTools, type LlmAuth } from "./llm.js";
+import { loadAieo, resolveModel, resolveCanonicalModel, listModelOptions, defaultModel, workflowBuilderModel, createWebTools, type LlmAuth } from "./llm.js";
+import { addUsage, emptyUsage, reportedCost, usageForCost, usageFromResult, type TokenUsage } from "./pricing.js";
 import type { StepSources } from "./steps/registry.js";
 import { bindPrincipal, runWorkflow, settleUnfinishedRun, summaryFromLog } from "./runner.js";
 import { RunController, runLineage } from "./run-control.js";
@@ -13452,9 +13453,19 @@ export async function createStrut<TServices = unknown>(
             routed: llm.routed,
           });
 
+          const { computeSessionCost } = await loadAieo();
+          const chatReasoning = llm.provider === "tinker" ? "high" : "provider-default";
+          const publishedInStep: Array<{ name: string; version: string }> = [];
+          let sincePublishUsage: TokenUsage = emptyUsage();
+          let sincePublishCost = 0;
+
           const deps = {
             ...builderDeps(actor),
             model: llm.name,
+            reasoning: chatReasoning,
+            onWorkflowPublished: (published: { name: string; version: string }) => {
+              publishedInStep.push(published);
+            },
             ...(turnSandbox ? { shell: { cwd: dataDir, sandbox: <T>(use: (box: RunSandbox) => Promise<T>) => use(turnSandbox!) } } : {}),
             // A chat started over the assistant MCP door: its tool results
             // carry absolute links (an artifact's with its read token), so
@@ -13666,6 +13677,26 @@ export async function createStrut<TServices = unknown>(
                 stepsUsed++;
                 lastStep = step;
                 const u = step.usage;
+                const stepUsage = usageFromResult(u, step.providerMetadata);
+                const stepCostVal =
+                  reportedCost(u, step.providerMetadata) ?? computeSessionCost(llm.provider, usageForCost(stepUsage), llm.modelId);
+                sincePublishUsage = addUsage(sincePublishUsage, stepUsage);
+                sincePublishCost += stepCostVal;
+                if (publishedInStep.length > 0 && workspace.setWorkflowVersionBuildMetrics) {
+                  const targets = publishedInStep.splice(0, publishedInStep.length);
+                  const metrics = { costUsd: sincePublishCost, usage: sincePublishUsage };
+                  sincePublishUsage = emptyUsage();
+                  sincePublishCost = 0;
+                  persisted = persisted.then(() =>
+                    Promise.all(
+                      targets.map((t) =>
+                        workspace.setWorkflowVersionBuildMetrics!(t.name, t.version, metrics).catch((err) =>
+                          console.warn(`[chat ${chatId}] could not record workflow build metrics for ${t.name}@${t.version}:`, err),
+                        ),
+                      ),
+                    ).then(() => {}),
+                  );
+                }
                 const context = chatEventOf({ type: "finish-step", usage: u }, llm.contextLimit)?.context;
                 if (context) lastContext = context;
                 console.log(

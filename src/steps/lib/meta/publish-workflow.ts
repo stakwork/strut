@@ -20,7 +20,7 @@ export default defineStep({
   }),
   output: z.any(),
   async run(cfg, ctx) {
-    return requireAuthoring(ctx.services).publishWorkflow(
+    const res = await requireAuthoring(ctx.services).publishWorkflow(
       cfg.name,
       cfg.yaml,
       cfg.description,
@@ -28,5 +28,10 @@ export default defineStep({
       cfg.claims,
       workflowPublishedFrom(ctx),
     );
+    const out = res as { ok?: boolean; name?: string; version?: string; changed?: boolean } | null;
+    if (out?.ok && out.changed && out.name && out.version) {
+      ctx.onWorkflowPublished?.({ name: out.name, version: out.version });
+    }
+    return res;
   },
 });

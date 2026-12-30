@@ -283,6 +283,15 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       /** The LLM model ID that built the active version (mirrors the active
        *  `StrutWorkflowVersion.builder_model`), or `"unknown"` when backfilled. */
       builder_model: "?string",
+      /** Thinking/reasoning effort used to build the active version. */
+      builder_reasoning: "?string",
+      /** LLM spend (USD) and detailed token usage for building the active version. */
+      builder_cost_usd: "?float",
+      builder_input_tokens: "?int",
+      builder_cache_read_tokens: "?int",
+      builder_cache_write_tokens: "?int",
+      builder_output_tokens: "?int",
+      builder_total_tokens: "?int",
       /** JSON-encoded `Automation[]` — the workflow's schedules
        *  (plans/automations.md §2). Workflow-level, like `category`. */
       automations: "?string",
@@ -344,6 +353,15 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       /** The LLM model ID that built this version (canonical `provider/id`),
        *  or `"unknown"` for versions created before builder-model tracking. */
       builder_model: "?string",
+      /** Thinking/reasoning effort used to build this version. */
+      builder_reasoning: "?string",
+      /** LLM spend (USD) and detailed token usage for building this version. */
+      builder_cost_usd: "?float",
+      builder_input_tokens: "?int",
+      builder_cache_read_tokens: "?int",
+      builder_cache_write_tokens: "?int",
+      builder_output_tokens: "?int",
+      builder_total_tokens: "?int",
       /** `Upstream`, JSON-encoded (marketplace.md §3). */
       upstream: "?string",
     },

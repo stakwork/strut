@@ -519,6 +519,8 @@ export async function grantTools(
     delete toolCtx.acpAgent;
     delete toolCtx.acpModel;
     delete toolCtx.turnModel;
+    delete toolCtx.turnReasoning;
+    delete toolCtx.onWorkflowPublished;
   }
   // The gate (plans/proposals.md §1): `approve` names types among the
   // grants; one that is not granted has nothing to gate (a warning).

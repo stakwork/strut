@@ -315,26 +315,47 @@ export function workspaceConformance(impl: WorkspaceImpl): void {
       assert.equal((await ws.getWorkflowMetadata("already-tagged"))!.versions["v1"]?.builderModel, "anthropic/claude-sonnet-5-5");
 
       // Second backfill is a no-op and never touches post-migration publishes.
+      const tinkerUsage = { inputTokens: 1200, cacheReadTokens: 4500, cacheWriteTokens: 800, outputTokens: 350, totalTokens: 6850 };
       await ws.publishWorkflowByContent("legacy", legacyV1.replace("v1", "v3"), undefined, undefined, undefined, {
         source: "agent",
         builderModel: "tinker/Qwen/Qwen4-35B-A3B",
+        builderReasoning: "high",
       });
+      await ws.setWorkflowVersionBuildMetrics?.("legacy", "v3", { costUsd: 0.0125, usage: tinkerUsage });
       await ws.createWorkflow("manual-after", { steps, params: { greeting: "hand" } }, undefined, undefined, undefined, { source: "ui" });
       const second = await ws.backfillWorkflowBuilderModels?.();
       assert.deepEqual(second, { status: "already_done", workflows: 0, versions: 0 });
       assert.equal((await ws.getWorkflowMetadata("manual-after"))!.versions["v1"]?.builderModel, undefined);
 
-      // Active version switches update the listed builderModel (including rollback).
-      assert.equal((await ws.listWorkflows()).find((w) => w.name === "legacy")?.builderModel, "tinker/Qwen/Qwen4-35B-A3B");
-      await ws.setActiveVersion("legacy", "v1");
-      assert.equal((await ws.listWorkflows()).find((w) => w.name === "legacy")?.builderModel, "unknown");
+      // Active version switches update the listed builder metadata (including rollback).
+      const activeV3 = (await ws.listWorkflows()).find((w) => w.name === "legacy");
+      assert.equal(activeV3?.builderModel, "tinker/Qwen/Qwen4-35B-A3B");
+      assert.equal(activeV3?.builderReasoning, "high");
+      assert.equal(activeV3?.builderCostUsd, 0.0125);
+      assert.deepEqual(activeV3?.builderUsage, tinkerUsage);
+      const v3Meta = (await ws.getWorkflowMetadata("legacy"))!.versions["v3"]!;
+      assert.equal(v3Meta.builderReasoning, "high");
+      assert.equal(v3Meta.builderCostUsd, 0.0125);
+      assert.deepEqual(v3Meta.builderUsage, tinkerUsage);
 
-      // Re-publishing identical content under a different model keeps the original version's builderModel.
+      await ws.setActiveVersion("legacy", "v1");
+      const rolledBack = (await ws.listWorkflows()).find((w) => w.name === "legacy");
+      assert.equal(rolledBack?.builderModel, "unknown");
+      assert.equal(rolledBack?.builderReasoning, undefined);
+      assert.equal(rolledBack?.builderCostUsd, undefined);
+      assert.equal(rolledBack?.builderUsage, undefined);
+
+      // Re-publishing identical content under a different model keeps the original version's builder metadata.
       await ws.publishWorkflowByContent("legacy", legacyV1.replace("v1", "v3"), undefined, undefined, undefined, {
         source: "agent",
         builderModel: "google/gemini-4-neon",
+        builderReasoning: "low",
       });
-      assert.equal((await ws.getWorkflowMetadata("legacy"))!.versions["v3"]?.builderModel, "tinker/Qwen/Qwen4-35B-A3B");
+      const v3Kept = (await ws.getWorkflowMetadata("legacy"))!.versions["v3"]!;
+      assert.equal(v3Kept.builderModel, "tinker/Qwen/Qwen4-35B-A3B");
+      assert.equal(v3Kept.builderReasoning, "high");
+      assert.equal(v3Kept.builderCostUsd, 0.0125);
+      assert.deepEqual(v3Kept.builderUsage, tinkerUsage);
     });
 
     it("a seed's publish of known content fills in a door its version never recorded; no publish of it changes one, or says who made it", async () => {

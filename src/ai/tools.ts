@@ -364,11 +364,12 @@ export function buildTools(deps: AiDeps): ToolSet {
 
   /** A workflow with no owner is adopted by the chat's actor when it publishes
    *  it (plans/mothership-cost-control.md §2). */
-  // Every version the builder publishes records who asked for it and the model that built it.
+  // Every version the builder publishes records who asked for it and the model/reasoning that built it.
   const publishOpts: PublishOptions = {
     source: "builder",
     ...(deps.actor ? { actor: deps.actor } : {}),
     ...(deps.model ? { builderModel: deps.model } : {}),
+    ...(deps.reasoning ? { builderReasoning: deps.reasoning } : {}),
   };
   const adopt = async (name: string) => {
     if (!deps.actor) return;
@@ -606,6 +607,7 @@ export function buildTools(deps: AiDeps): ToolSet {
           undefined,
           publishOpts,
         );
+        deps.onWorkflowPublished?.({ name: finalName, version });
         await adopt(finalName);
         // Rebuild registry in case the workflow references new patterns
         deps.registry = await deps.getRegistry();
@@ -687,6 +689,7 @@ export function buildTools(deps: AiDeps): ToolSet {
         } catch (err) {
           return { error: err instanceof Error ? err.message : String(err) };
         }
+        if (result.changed) deps.onWorkflowPublished?.({ name, version: result.version });
         await adopt(name);
         deps.registry = await deps.getRegistry();
         return withWarnings(

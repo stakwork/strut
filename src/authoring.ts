@@ -3,7 +3,7 @@ import { withoutSealed } from "./ledger.js";
 import { runsAsOf, workRuns, type TrialCaller } from "./runs.js";
 import { coerceJsonArg, foldAccessedNodes, withAccessedNodes, withUsage, type AccessedNode, type ModelUsage, type AnyStepDef, type Flow, type McpServer, type RunEvent, type RunResult, type RunSummary, type RunTrial, type StepRegistry } from "./core.js";
 import { buildRunView, type RunViewOptions } from "./run-view.js";
-import { claimsBlockOf, flowFromYaml, provenance, publishedBy, workflowDisabled, workflowProvenance, type PublishedBy, type PublishOptions, type WorkflowMetadata, type WorkflowPublishedBy, type WorkspaceStore } from "./workspace.js";
+import { claimsBlockOf, flowFromYaml, provenance, publishedBy, workflowDisabled, workflowProvenance, type PublishedBy, type PublishOptions, type WorkflowBuildMetrics, type WorkflowMetadata, type WorkflowPublishedBy, type WorkspaceStore } from "./workspace.js";
 import type { RunStore } from "./store.js";
 import { countUsage, generateRunId, localRuns, stepRunKey, stepTypeOfRunKey } from "./store.js";
 import { runWorkflow, type RunCaller } from "./runner.js";
@@ -127,6 +127,9 @@ export async function listWorkflowEntries(
       ...(w.category ? { category: w.category } : {}),
       ...(w.publisher ? { publisher: w.publisher } : {}),
       ...(w.builderModel ? { builderModel: w.builderModel } : {}),
+      ...(w.builderReasoning ? { builderReasoning: w.builderReasoning } : {}),
+      ...(w.builderCostUsd !== undefined ? { builderCostUsd: w.builderCostUsd } : {}),
+      ...(w.builderUsage ? { builderUsage: w.builderUsage } : {}),
       ...(from ? { origin: from } : {}),
     };
   });
@@ -616,6 +619,9 @@ export interface AuthoringCapability {
     claims?: ClaimSpecInput[],
     by?: WorkflowPublishedBy,
   ): Promise<unknown>;
+  /** Record build cost and token usage on a workflow version after the LLM
+   *  step that published it finishes. */
+  recordWorkflowBuildMetrics?(name: string, version: string, metrics: WorkflowBuildMetrics): Promise<void>;
   /** ROLLBACK: make an existing version the active one; nothing is
    *  published. A workflow's target version is held to what a publish of it
    *  would be (sealed, peers, reach); a step's is code, refused under a
@@ -1210,6 +1216,10 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
       const r = applyEdits(await workspace.getWorkflowSource(name, meta.active), edits, "workflow YAML");
       if ("error" in r) return r;
       return cap.publishWorkflow(name, r.text, description, category, contract, by);
+    },
+
+    async recordWorkflowBuildMetrics(name, version, metrics) {
+      await workspace.setWorkflowVersionBuildMetrics?.(name, version, metrics);
     },
 
     async setActiveVersion(kind, name, version) {

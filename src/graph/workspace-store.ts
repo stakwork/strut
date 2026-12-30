@@ -70,6 +70,7 @@ import {
   type PublishedBy,
   type PublishOptions,
   type VersionSource,
+  type WorkflowBuildMetrics,
   type WorkflowVersionInfo,
   type WorkflowContent,
   type StepInfo,
@@ -80,6 +81,7 @@ import {
   type WorkflowMetadata,
   type WorkspaceStore,
 } from "../workspace.js";
+import type { TokenUsage } from "../pricing.js";
 import type { AppManifest } from "../apps/manifest.js";
 import { appVersionDir, validateAppName } from "../apps/files.js";
 import { readStepSourceFromDisk, type StepSource, type StepSources } from "../steps/registry.js";
@@ -102,14 +104,35 @@ export interface GraphWorkspaceStoreOptions {
   appsDir?: string;
 }
 
-interface WorkflowRow {
+interface BuilderMetricCols {
+  builder_model?: string;
+  builder_reasoning?: string;
+  builder_cost_usd?: number;
+  builder_input_tokens?: number;
+  builder_cache_read_tokens?: number;
+  builder_cache_write_tokens?: number;
+  builder_output_tokens?: number;
+  builder_total_tokens?: number;
+}
+
+const BUILDER_METRIC_FIELDS = [
+  "builder_model",
+  "builder_reasoning",
+  "builder_cost_usd",
+  "builder_input_tokens",
+  "builder_cache_read_tokens",
+  "builder_cache_write_tokens",
+  "builder_output_tokens",
+  "builder_total_tokens",
+] as const;
+
+interface WorkflowRow extends BuilderMetricCols {
   ref_id: string;
   name: string;
   description?: string;
   category?: string;
   publisher?: string;
   active_version?: string;
-  builder_model?: string;
   /** JSON-encoded `Automation[]` (plans/automations.md §2). */
   automations?: string;
   /** The owning actor and per-run cap (plans/mothership-cost-control.md). */
@@ -136,7 +159,7 @@ function automationsOf(w: WorkflowRow): Automation[] {
   }
 }
 
-interface VersionRow {
+interface VersionRow extends BuilderMetricCols {
   ref_id: string;
   name: string;
   content_hash: string;
@@ -152,7 +175,6 @@ interface VersionRow {
   actor?: string;
   job?: string;
   run_id?: string;
-  builder_model?: string;
   /** JSON `Upstream`. */
   upstream?: string;
 }
@@ -233,8 +255,8 @@ function parseJson<T>(text: string | undefined): T | undefined {
   }
 }
 
-const WORKFLOW_FIELDS = ["ref_id", "name", "description", "category", "publisher", "active_version", "builder_model", "automations", "owner", "max_run_cost_usd", "disabled", ...WORKFLOW_USAGE_FIELDS] as const;
-const VERSION_FIELDS = ["ref_id", "name", "content_hash", "version_label", "description", "published_at", "source", "publisher", "version_source", "actor", "job", "run_id", "builder_model", "upstream", "created_at"] as const;
+const WORKFLOW_FIELDS = ["ref_id", "name", "description", "category", "publisher", "active_version", ...BUILDER_METRIC_FIELDS, "automations", "owner", "max_run_cost_usd", "disabled", ...WORKFLOW_USAGE_FIELDS] as const;
+const VERSION_FIELDS = ["ref_id", "name", "content_hash", "version_label", "description", "published_at", "source", "publisher", "version_source", "actor", "job", "run_id", ...BUILDER_METRIC_FIELDS, "upstream", "created_at"] as const;
 const STEP_FIELDS = ["ref_id", "step_type", "tier", "description", "publisher", "active_version"] as const;
 /** Predicate selecting custom-tier `StrutStep` nodes (including legacy nodes
  *  written before `tier` existed, whose `tier` is NULL). */
@@ -289,6 +311,76 @@ function publisherInfo(v: PublisherRow): Pick<WorkflowVersionInfo, "source" | "a
   };
 }
 
+/** Build-cost and token-usage columns from a `WorkflowBuildMetrics` or `PublishOptions`. */
+function builderUsageColsOf(costUsd?: number, usage?: TokenUsage): Omit<BuilderMetricCols, "builder_model" | "builder_reasoning"> {
+  return {
+    ...(costUsd !== undefined && Number.isFinite(costUsd) ? { builder_cost_usd: costUsd } : {}),
+    ...(usage
+      ? {
+          builder_input_tokens: usage.inputTokens,
+          builder_cache_read_tokens: usage.cacheReadTokens,
+          builder_cache_write_tokens: usage.cacheWriteTokens,
+          builder_output_tokens: usage.outputTokens,
+          builder_total_tokens: usage.totalTokens,
+        }
+      : {}),
+  };
+}
+
+function builderMetricColsOf(opts?: PublishOptions): BuilderMetricCols {
+  return {
+    ...(opts?.builderModel ? { builder_model: opts.builderModel } : {}),
+    ...(opts?.builderReasoning ? { builder_reasoning: opts.builderReasoning } : {}),
+    ...builderUsageColsOf(opts?.builderCostUsd, opts?.builderUsage),
+  };
+}
+
+/** Pick all `BuilderMetricCols` (defined or undefined) so `activate` mirrors or clears them cleanly. */
+function pickBuilderCols(r: BuilderMetricCols | undefined): BuilderMetricCols {
+  return {
+    builder_model: r?.builder_model,
+    builder_reasoning: r?.builder_reasoning,
+    builder_cost_usd: r?.builder_cost_usd != null ? Number(r.builder_cost_usd) : undefined,
+    builder_input_tokens: r?.builder_input_tokens != null ? Number(r.builder_input_tokens) : undefined,
+    builder_cache_read_tokens: r?.builder_cache_read_tokens != null ? Number(r.builder_cache_read_tokens) : undefined,
+    builder_cache_write_tokens: r?.builder_cache_write_tokens != null ? Number(r.builder_cache_write_tokens) : undefined,
+    builder_output_tokens: r?.builder_output_tokens != null ? Number(r.builder_output_tokens) : undefined,
+    builder_total_tokens: r?.builder_total_tokens != null ? Number(r.builder_total_tokens) : undefined,
+  };
+}
+
+function builderUsageOf(r: BuilderMetricCols): TokenUsage | undefined {
+  if (
+    r.builder_input_tokens == null &&
+    r.builder_cache_read_tokens == null &&
+    r.builder_cache_write_tokens == null &&
+    r.builder_output_tokens == null &&
+    r.builder_total_tokens == null
+  ) {
+    return undefined;
+  }
+  const inputTokens = Number(r.builder_input_tokens ?? 0);
+  const cacheReadTokens = Number(r.builder_cache_read_tokens ?? 0);
+  const cacheWriteTokens = Number(r.builder_cache_write_tokens ?? 0);
+  const outputTokens = Number(r.builder_output_tokens ?? 0);
+  const totalTokens = r.builder_total_tokens != null ? Number(r.builder_total_tokens) : inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens;
+  return { inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens, totalTokens };
+}
+
+/** A workflow/version row's builder fields, as `WorkflowVersionInfo` / `WorkflowListEntry` name them. */
+function builderMetricsInfo(
+  r: BuilderMetricCols | undefined,
+): Pick<WorkflowVersionInfo, "builderModel" | "builderReasoning" | "builderCostUsd" | "builderUsage"> {
+  if (!r) return {};
+  const usage = builderUsageOf(r);
+  return {
+    ...(r.builder_model ? { builderModel: r.builder_model } : {}),
+    ...(r.builder_reasoning ? { builderReasoning: r.builder_reasoning } : {}),
+    ...(r.builder_cost_usd != null ? { builderCostUsd: Number(r.builder_cost_usd) } : {}),
+    ...(usage ? { builderUsage: usage } : {}),
+  };
+}
+
 /** A version's entry in its metadata record (workflow or step). */
 function versionInfo(v: VersionRow | StepVersionRow) {
   const upstream = parseJson<Upstream>(v.upstream);
@@ -297,7 +389,7 @@ function versionInfo(v: VersionRow | StepVersionRow) {
     ...(v.description !== undefined ? { description: v.description } : {}),
     hash: v.content_hash,
     ...publisherInfo(v),
-    ...("builder_model" in v && v.builder_model ? { builderModel: v.builder_model } : {}),
+    ...("step_type" in v ? {} : builderMetricsInfo(v)),
     ...(upstream ? { upstream } : {}),
   };
 }
@@ -495,7 +587,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
         ...(w.category ? { category: w.category } : {}),
         ...(w.publisher ? { publisher: w.publisher } : {}),
         ...(active?.version_source ? { activeSource: active.version_source } : {}),
-        ...(active?.builder_model ? { builderModel: active.builder_model } : {}),
+        ...builderMetricsInfo(active),
         ...(w.owner ? { owner: w.owner } : {}),
         ...(w.max_run_cost_usd != null ? { maxRunCostUsd: Number(w.max_run_cost_usd) } : {}),
         ...(packageCap != null ? { packageMaxRunCostUsd: packageCap } : {}),
@@ -649,12 +741,12 @@ export class GraphWorkspaceStore implements WorkspaceStore {
         source: yamlStr,
         params_json: parsed["params"] != null ? JSON.stringify(parsed["params"]) : undefined,
         publisher,
-        builder_model: opts?.builderModel,
+        ...builderMetricColsOf(opts),
         upstream: upstream ? JSON.stringify(upstream) : undefined,
       });
     }
-    const builderModel = existing ? existing.builder_model : opts?.builderModel;
-    await this.activate(name, { ref_id: versionRef, hash, description, builder_model: builderModel }, category, publisher, !w || opts?.activate !== false);
+    const builderCols = existing ? pickBuilderCols(existing) : pickBuilderCols(builderMetricColsOf(opts));
+    await this.activate(name, { ref_id: versionRef, hash, description, ...builderCols }, category, publisher, !w || opts?.activate !== false);
     await this.linkVersionDeps(versionRef, yamlStr);
     await this.writeVersionSteps(versionRef, name, hash, yamlStr);
     if (!existing) await this.linkPublishers(versionRef, opts);
@@ -662,29 +754,30 @@ export class GraphWorkspaceStore implements WorkspaceStore {
   }
 
   /** Point the workflow node (creating it if needed) at a version: mirror the
-   *  version's description and builder_model onto the workflow, swap the ACTIVE_VERSION edge.
+   *  version's description and builder metrics onto the workflow, swap the ACTIVE_VERSION edge.
    *  With `move` false the version only joins the workflow (VERSION_OF), and
    *  the pointer and description stay. */
   private async activate(
     name: string,
-    version: { ref_id: string; hash: string; description: string | undefined; builder_model?: string },
+    version: { ref_id: string; hash: string; description: string | undefined } & BuilderMetricCols,
     category?: string,
     publisher?: string,
     move = true,
   ): Promise<void> {
     const { nodes, edges } = this.backend;
     const w = await this.workflowRow(name);
+    const builderCols = pickBuilderCols(version);
     let wfRef: string;
     if (!w) {
       const r = await nodes.write({
         type: "StrutWorkflow",
-        data: compact({ name, description: version.description, category, publisher, active_version: version.hash, builder_model: version.builder_model }),
+        data: compact({ name, description: version.description, category, publisher, active_version: version.hash, ...builderCols }),
       });
       wfRef = r.ref_id;
     } else {
       wfRef = w.ref_id;
       const desired: Record<string, unknown> = move
-        ? { active_version: version.hash, description: version.description, builder_model: version.builder_model }
+        ? { active_version: version.hash, description: version.description, ...builderCols }
         : {};
       if (category !== undefined) desired["category"] = category;
       if (publisher !== undefined) desired["publisher"] = publisher;
@@ -957,7 +1050,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
         `Version "${version}" not found for workflow "${name}". Available: ${versions.map((x) => x.version_label).join(", ")}`,
       );
     }
-    await this.activate(name, { ref_id: v.ref_id, hash: v.content_hash, description: v.description, builder_model: v.builder_model });
+    await this.activate(name, { ref_id: v.ref_id, hash: v.content_hash, description: v.description, ...pickBuilderCols(v) });
   }
 
   async setParam(
@@ -1668,6 +1761,21 @@ export class GraphWorkspaceStore implements WorkspaceStore {
     }
     await this.backend.schemaSource?.stampMigration(id);
     return { status: "done", workflows: missingWorkflows.length, versions: missingVersions.length };
+  }
+
+  /** Record build cost (USD) and detailed token usage on a workflow version
+   *  after the LLM step that published it finishes. Mirrors onto the
+   *  `StrutWorkflow` node when that version is the active version. */
+  async setWorkflowVersionBuildMetrics(name: string, version: string, metrics: WorkflowBuildMetrics): Promise<void> {
+    const v = await this.versionByLabel(name, version);
+    if (!v) return;
+    const cols = builderUsageColsOf(metrics.costUsd, metrics.usage);
+    if (Object.keys(cols).length === 0) return;
+    await this.backend.nodes.update(v.ref_id, { set: cols });
+    const w = await this.workflowRow(name);
+    if (w && w.active_version === v.content_hash) {
+      await this.backend.nodes.update(w.ref_id, { set: cols });
+    }
   }
 }
 

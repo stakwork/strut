@@ -20,6 +20,7 @@ import { claimsBlockSchema, type ClaimsBlock } from "./claims-schemas.js";
 import { bootEnv } from "./env.js";
 import { packagePrefixOf } from "./package-lookup.js";
 import { checkRetain } from "./retention.js";
+import type { TokenUsage } from "./pricing.js";
 
 // Match a `{{ params.<path> }}` reference (and ONLY a params reference) so we can
 // resolve param-to-param references at load time without touching `{{ input.* }}`
@@ -216,6 +217,12 @@ export function renderWorkflowYaml(name: string, content: WorkflowContent | stri
 /** Sentinel recorded on workflows/versions created before builder-model tracking existed. */
 export const UNKNOWN_BUILDER_MODEL = "unknown";
 
+/** Cost and detailed token usage for building a workflow version. */
+export interface WorkflowBuildMetrics {
+  costUsd?: number;
+  usage?: TokenUsage;
+}
+
 export interface WorkflowVersionInfo {
   createdAt: string;
   description?: string;
@@ -236,6 +243,14 @@ export interface WorkflowVersionInfo {
    *  `"unknown"` for versions created before builder-model tracking existed.
    *  Absent on new versions not built by an LLM (e.g. `seed`, `ui`, `api`). */
   builderModel?: string;
+  /** The thinking/reasoning effort used to build this version (e.g. `low`,
+   *  `medium`, `high`, `xhigh`, `none`, `minimal`, `provider-default`). */
+  builderReasoning?: string;
+  /** LLM spend (USD) for building this version. */
+  builderCostUsd?: number;
+  /** Detailed LLM token usage for building this version (input, cacheRead,
+   *  cacheWrite, output, total). */
+  builderUsage?: TokenUsage;
   /** The package this version came from, or derives from (see `Upstream`). */
   upstream?: Upstream;
 }
@@ -337,6 +352,12 @@ export interface PublishOptions {
   /** The LLM model ID that built this workflow version (when built by an
    *  agent or the AI builder), or `"unknown"` when backfilled. */
   builderModel?: string;
+  /** The thinking/reasoning effort used to build this workflow version. */
+  builderReasoning?: string;
+  /** LLM spend (USD) for building this workflow version. */
+  builderCostUsd?: number;
+  /** Detailed LLM token usage for building this workflow version. */
+  builderUsage?: TokenUsage;
   /** `actor` is no known person of this strut's (`StepContext.unknownActor`):
    *  recorded as it was given, with no `Person` made or linked for it. */
   unknownActor?: true;
@@ -383,19 +404,27 @@ export function provenance(opts?: PublishOptions): Pick<WorkflowVersionInfo, "so
   return { ...(opts?.source ? { source: opts.source } : {}), ...by };
 }
 
-/** Workflow-version provenance: `provenance` plus `builderModel` when set. */
+/** Workflow-version provenance: `provenance` plus builder model, reasoning,
+ *  cost, and detailed token usage when set. */
 export function workflowProvenance(
-  opts?: Pick<WorkflowVersionInfo, "source" | "actor" | "job" | "runId" | "builderModel"> & Pick<PublishOptions, "unknownActor">,
-): Pick<WorkflowVersionInfo, "source" | "actor" | "job" | "runId" | "builderModel"> {
-  return { ...provenance(opts), ...(opts?.builderModel ? { builderModel: opts.builderModel } : {}) };
+  opts?: Pick<WorkflowVersionInfo, "source" | "actor" | "job" | "runId" | "builderModel" | "builderReasoning" | "builderCostUsd" | "builderUsage"> &
+    Pick<PublishOptions, "unknownActor">,
+): Pick<WorkflowVersionInfo, "source" | "actor" | "job" | "runId" | "builderModel" | "builderReasoning" | "builderCostUsd" | "builderUsage"> {
+  return {
+    ...provenance(opts),
+    ...(opts?.builderModel ? { builderModel: opts.builderModel } : {}),
+    ...(opts?.builderReasoning ? { builderReasoning: opts.builderReasoning } : {}),
+    ...(opts?.builderCostUsd !== undefined ? { builderCostUsd: opts.builderCostUsd } : {}),
+    ...(opts?.builderUsage ? { builderUsage: opts.builderUsage } : {}),
+  };
 }
 
 /** Who publishes, and the run and job they publish from. */
 export type PublishedBy = Pick<PublishOptions, "actor" | "job" | "runId" | "unknownActor">;
 
-/** Who publishes a workflow version, plus the LLM model that built it when
- *  authored by an agent. */
-export type WorkflowPublishedBy = PublishedBy & Pick<PublishOptions, "builderModel">;
+/** Who publishes a workflow version, plus the LLM model/reasoning/cost/usage
+ *  when authored by an agent. */
+export type WorkflowPublishedBy = PublishedBy & Pick<PublishOptions, "builderModel" | "builderReasoning" | "builderCostUsd" | "builderUsage">;
 
 /** The set fields of a `PublishedBy`, picked out of anything that carries them. */
 export function publishedBy(o: PublishedBy): PublishedBy {
@@ -418,12 +447,16 @@ export function publishedFrom(ctx: Pick<StepContext, "actor" | "job" | "runId" |
   return publishedBy({ ...ctx, job: ctx.test ? undefined : ctx.job, runId: ctx.proposal?.by.runId ?? ctx.runId });
 }
 
-/** `publishedFrom` plus `builderModel` for workflow-authoring steps. */
+/** `publishedFrom` plus `builderModel` and `builderReasoning` for workflow-authoring steps. */
 export function workflowPublishedFrom(
-  ctx: Pick<StepContext, "actor" | "job" | "runId" | "proposal" | "unknownActor" | "test" | "turnModel" | "acpModel">,
+  ctx: Pick<StepContext, "actor" | "job" | "runId" | "proposal" | "unknownActor" | "test" | "turnModel" | "acpModel" | "turnReasoning">,
 ): WorkflowPublishedBy {
   const builderModel = builderModelFrom(ctx);
-  return { ...publishedFrom(ctx), ...(builderModel ? { builderModel } : {}) };
+  return {
+    ...publishedFrom(ctx),
+    ...(builderModel ? { builderModel } : {}),
+    ...(ctx.turnReasoning ? { builderReasoning: ctx.turnReasoning } : {}),
+  };
 }
 
 export interface WorkflowMetadata {
@@ -674,6 +707,12 @@ export interface WorkflowListEntry {
   /** The LLM model ID that built the active version, or `"unknown"` for
    *  retroactively backfilled workflows. Absent when not built by a model. */
   builderModel?: string;
+  /** The thinking/reasoning effort used to build the active version. */
+  builderReasoning?: string;
+  /** LLM spend (USD) for building the active version. */
+  builderCostUsd?: number;
+  /** Detailed LLM token usage for building the active version. */
+  builderUsage?: TokenUsage;
   /** The owning actor and run cap, if set (see WorkflowMetadata). */
   owner?: string;
   maxRunCostUsd?: number;
@@ -922,6 +961,10 @@ export interface WorkspaceStore extends SubflowResolver {
    *  workflow version without a recorded `builderModel` as `"unknown"`.
    *  Idempotent (stamped once per workspace/namespace). */
   backfillWorkflowBuilderModels?(): Promise<{ status: "done" | "already_done"; workflows: number; versions: number }>;
+  /** Record build cost (USD) and detailed token usage on a workflow version
+   *  after the LLM step that published it finishes. Mirrors onto the workflow
+   *  record when that version is active. */
+  setWorkflowVersionBuildMetrics?(name: string, version: string, metrics: WorkflowBuildMetrics): Promise<void>;
 }
 
 // ── Filesystem implementation ──────────────────────────────────────────────
@@ -963,6 +1006,9 @@ export class FileWorkspaceStore implements WorkspaceStore {
           ...(meta.publisher ? { publisher: meta.publisher } : {}),
           ...(meta.versions[meta.active]?.source ? { activeSource: meta.versions[meta.active]!.source } : {}),
           ...(meta.versions[meta.active]?.builderModel ? { builderModel: meta.versions[meta.active]!.builderModel } : {}),
+          ...(meta.versions[meta.active]?.builderReasoning ? { builderReasoning: meta.versions[meta.active]!.builderReasoning } : {}),
+          ...(meta.versions[meta.active]?.builderCostUsd !== undefined ? { builderCostUsd: meta.versions[meta.active]!.builderCostUsd } : {}),
+          ...(meta.versions[meta.active]?.builderUsage ? { builderUsage: meta.versions[meta.active]!.builderUsage } : {}),
           ...(meta.owner ? { owner: meta.owner } : {}),
           ...(meta.maxRunCostUsd != null ? { maxRunCostUsd: meta.maxRunCostUsd } : {}),
           ...(meta.versions[meta.active]?.upstream?.maxRunCostUsd != null ? { packageMaxRunCostUsd: meta.versions[meta.active]!.upstream!.maxRunCostUsd } : {}),
@@ -2009,6 +2055,17 @@ export class FileWorkspaceStore implements WorkspaceStore {
     await mkdir(workflowsDir, { recursive: true });
     await writeFile(marker, `${new Date().toISOString()}\n`, "utf-8");
     return { status: "done", workflows, versions };
+  }
+
+  /** Record build cost (USD) and detailed token usage on an existing workflow
+   *  version after the LLM step that published it finishes. */
+  async setWorkflowVersionBuildMetrics(name: string, version: string, metrics: WorkflowBuildMetrics): Promise<void> {
+    const meta = await this.readWorkflowMetadata(name);
+    const info = meta?.versions[version];
+    if (!meta || !info) return;
+    if (metrics.costUsd !== undefined && Number.isFinite(metrics.costUsd)) info.builderCostUsd = metrics.costUsd;
+    if (metrics.usage) info.builderUsage = { ...metrics.usage };
+    await writeFile(join(this.workflowDir(name), "_metadata.json"), JSON.stringify(meta, null, 2), "utf-8");
   }
 
   // ── Private helpers ────────────────────────────────────────────────────
