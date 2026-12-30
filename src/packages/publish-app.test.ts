@@ -258,7 +258,7 @@ describe("an app published to a linked server", () => {
     const rec = (await (ann.services as { proposals: { get(id: string): Promise<Proposal | null> } }).proposals.get(asked.proposal))!;
     assert.deepEqual([rec.title, rec.approver, rec.card?.actions?.accept], ["Publish Notebook to Acme", "admin", "Publish"]);
     assert.deepEqual(rec.card?.fields.map((f) => f.label), ["On Acme", "Here", "Saved data"]);
-    await assert.rejects(ann.getRegistry()["package/commit"]!.run(input, { runId: "r1", services: ann.services, proposal: { id: rec.id } } as unknown as StepContext), /needs_person/);
+    await assert.rejects(ann.getRegistry()["package/commit"]!.run(input, { runId: "r1", services: ann.services, proposal: rec } as unknown as StepContext), /needs_person/);
     const done = (await (await ann.app.request(`/proposals/${rec.id}/decide`, json({ action: "accept" }, "POST", { "x-strut-actor": "ann" }))).json()) as Proposal;
     assert.deepEqual([done.status, done.result?.outcome], ["applied", "Notebook is on Acme."], JSON.stringify(done.result));
     assert.ok((await names(stadeum)).includes("acme/notebook/notebook"));
@@ -267,7 +267,7 @@ describe("an app published to a linked server", () => {
     assert.equal((await stadeum.app.request("/publisher", json({ name: "acme", membersPush: "off" }, "PUT"))).status, 200);
     await edit(bo, "list", "List", { "app.yaml": "title: List\n" });
     assert.match((await ask(bo, "bo", { app: "list", to: "acme", message: "A list" })).reason, /takes no apps from its members/);
-    await assert.rejects(ask(bo, "bo", { app: "list", message: "A list" }), /go together/);
+    assert.match(await ask(bo, "bo", { app: "list", message: "A list" }), /^Error: invalid input.*go together/s);
   });
 
   it("a move a restart cut short is finished at the next boot", async () => {
