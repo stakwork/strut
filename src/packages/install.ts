@@ -1259,6 +1259,15 @@ async function itemHash(info: CachedPackage | undefined, item: Pick<PackageItem,
   return item.kind === "app" ? treeHash(path) : contentHash(await readFile(path, "utf-8"));
 }
 
+/** Is every workflow, step and app of a release here as the release has it? */
+export async function isAsReleased(deps: PackageDeps, info: CachedPackage): Promise<boolean> {
+  for (const i of info.items) {
+    if (i.kind !== "workflow" && i.kind !== "step" && i.kind !== "app") continue;
+    if ((await activeVersion(deps, i.kind, i.name))?.hash !== (await itemHash(info, i))) return false;
+  }
+  return true;
+}
+
 /** An item's active version: its label and content hash. */
 async function activeVersion(
   deps: PackageDeps,

@@ -28,9 +28,9 @@ import type { Automations } from "../scheduler.js";
 import type { RunStore } from "../store.js";
 import { publishedBy, versionLabelOrder, workflowProvenance, type WorkspaceStore } from "../workspace.js";
 import { stampStepType, stampWorkflowName, type BuildResult } from "./build.js";
-import type { PackageCache } from "./cache.js";
+import type { CachedPackage, PackageCache } from "./cache.js";
 import type { InstalledPackage } from "./installed.js";
-import { PushRefusal, type PackageChange, type PushSender, type SendOutcome } from "./pushes.js";
+import { PushRefusal, type PackageChange, type PushRecord, type PushSender, type SendOutcome } from "./pushes.js";
 import type { Subscriptions } from "./subscriptions.js";
 
 export interface AppPublisherDeps {
@@ -40,6 +40,8 @@ export interface AppPublisherDeps {
   subscriptions: Pick<Subscriptions, "list" | "team">;
   installed(): Promise<InstalledPackage[]>;
   cache: Pick<PackageCache, "get">;
+  /** Is what a release holds here as the release has it (`isAsReleased`)? */
+  asReleased(release: CachedPackage): Promise<boolean>;
   /** The peers as a person reaches them (their own link, else the server's). */
   peers(actor?: string): PeersCapability;
   automations: Pick<Automations, "move">;
@@ -136,7 +138,20 @@ export function createAppPublisher(deps: AppPublisherDeps): AppPublisher {
     const home = pkg ? (installed ? (await deps.subscriptions.team(pkg))?.peer : (await deps.subscriptions.list()).find((s) => s.package === pkg && s.peer)?.peer) : undefined;
     if (home && home !== to) throw new PushRefusal("app_elsewhere", `${rec.manifest.title} comes from ${home}: its changes go there`, undefined, 409);
     if (installed && !home) throw new PushRefusal("app_elsewhere", `${rec.manifest.title} was not made here: a change to it stays here`, undefined, 409);
-    return { name, title: rec.manifest.title, shared: rec.manifest.data?.shared === true, ...(home ? { package: pkg! } : {}), installed: !!installed };
+    return { name, title: rec.manifest.title, shared: rec.manifest.data?.shared === true, ...(home ? { package: pkg! } : {}), ...(installed ? { installed } : {}) };
+  };
+
+  /** Where the app as it is here stands there, once this person sent it: it
+   *  waits for an admin's yes, or it is in and not taken here yet. Only one
+   *  built on the release here counts: one waiting on an older release can't
+   *  get a yes any more. */
+  const sentAs = async (app: Awaited<ReturnType<typeof appOf>>, server: Awaited<ReturnType<typeof serverOf>>) => {
+    for (const r of (await server.json<{ releases?: PushRecord[] }>("/packages/releases"))?.releases ?? []) {
+      if (r.package !== app.package || r.state === "declined" || r.base !== app.installed?.digest) continue;
+      const release = await deps.cache.get(r.digest);
+      if (release && (await deps.asReleased(release))) return r.state === "waiting" ? "waiting" : "same";
+    }
+    return undefined;
   };
 
   const titleKey = (t: string) => t.trim().toLowerCase();
@@ -146,9 +161,9 @@ export function createAppPublisher(deps: AppPublisherDeps): AppPublisher {
     const server = await serverOf(to, actor);
     const base = { app: app.name, title: app.title, to: { id: to, label: server.label }, lands: server.lands, ...(server.refused ? { refused: server.refused } : {}) };
     if (app.package) {
-      if (!app.installed) return { ...base, state: "waiting" };
       const changes = (await deps.sender.changes(app.package)).items.filter((i) => i.change !== "set-aside");
-      return changes.length ? { ...base, state: "changed", changes } : { ...base, state: "same" };
+      const state = changes.length ? await sentAs(app, server) : "same";
+      return state ? { ...base, state } : { ...base, state: "changed", changes };
     }
     const there = server.refused ? undefined : await server.json<{ apps?: Array<{ title?: string }> }>("/apps");
     return {

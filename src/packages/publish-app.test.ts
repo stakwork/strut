@@ -23,13 +23,17 @@ import { ladybugWorkspaceFromEnv } from "../graph/wiring.js";
 import { WorkspaceManager, type WorkspaceStore } from "../workspace.js";
 import { buildRegistryTools } from "../agent-tools.js";
 import type { StepContext } from "../core.js";
+import type { PeersCapability } from "../peers.js";
 import type { Proposal } from "../proposals.js";
 import type { PushRecord } from "./pushes.js";
 
 const KEY = "publish-api-key";
 const auth = { authorization: `Bearer ${KEY}` };
 const json = (body: unknown, method = "POST", extra: Record<string, string> = {}) => ({ method, headers: { ...auth, "content-type": "application/json", ...extra }, body: JSON.stringify(body) });
-const page = (text: string) => `export default function App() { return <p>${text}</p>; }\n`;
+// What the page runs on its own tables: a page's SQL is in its code (../apps/page-sql.ts).
+const SAVE = "insert into scores values ('Ann', :actor)";
+const SCORES = "select * from scores";
+const page = (text: string) => `const run = (sql: string) => parent.postMessage(sql, "*");\nexport default function App() { return <p onClick={() => { run(${JSON.stringify(SAVE)}); run(${JSON.stringify(SCORES)}); }}>${text}</p>; }\n`;
 const FILES: Record<string, string> = {
   "app.yaml": "title: My Game\ngrants:\n  sqlite: true\n  workflows: [score-report]\n  steps: [run/list, run/launch, run/get, job/upload, job/list, job/file]\n",
   "db/001_scores.sql": "create table scores (name text primary key, by text);",
@@ -114,7 +118,7 @@ describe("an app published to a linked server", () => {
     await ws.publishWorkflowByContent("score-report", REPORT("Who won"));
     for (const text of ["One", "Two", "Three"]) await edit(ann, "my-game", text);
     before1 = await open(ann, "ann", "my-game");
-    await before1("sqlite/exec", { sql: "insert into scores values ('Ann', :actor)" });
+    await before1("sqlite/exec", { sql: SAVE });
     await before1("job/upload", { job: "photos", name: "win.txt", data: Buffer.from("won").toString("base64") });
     await before1("run/launch", { workflow: "score-report", input: {} });
     await until("the first run ends", async () => (await before1("run/list", { workflow: "score-report" }))[0]?.status === "success");
@@ -138,7 +142,7 @@ describe("an app published to a linked server", () => {
     assert.deepEqual(await names(stadeum), [TEAM]);
     assert.match(await source(stadeum, TEAM), /Three/);
     const there = await open(stadeum, "cy", TEAM);
-    assert.deepEqual((await there("sqlite/query", { sql: "select * from scores" })).rows, [], "saved data is each one's own");
+    assert.deepEqual((await there("sqlite/query", { sql: SCORES })).rows, [], "saved data is each one's own");
     await there("run/launch", { workflow: "score-report", input: {} });
     await until("it runs there", async () => (await there("run/list", { workflow: "score-report" }))[0]?.status === "success");
   });
@@ -153,7 +157,7 @@ describe("an app published to a linked server", () => {
     const now = await open(ann, "ann", TEAM);
     // The page she had open, from before, is the same app.
     for (const ask of [now, before1]) {
-      assert.deepEqual((await ask("sqlite/query", { sql: "select * from scores" })).rows, [{ name: "Ann", by: "ann" }]);
+      assert.deepEqual((await ask("sqlite/query", { sql: SCORES })).rows, [{ name: "Ann", by: "ann" }]);
       const jobs = (await ask("job/list", {})).jobs.map((j: { job: string }) => j.job);
       assert.deepEqual(jobs, [`app/${TEAM}/photos`]);
       // As her saved data names it, and as a page does.
@@ -216,9 +220,17 @@ describe("an app published to a linked server", () => {
     assert.equal((await plan(bo, "bo", "notes")).state, "waiting");
     const { releases } = (await (await stadeum.app.request("/packages/releases", { headers: auth })).json()) as { releases: PushRecord[] };
     assert.deepEqual([releases[0]!.actor, releases[0]!.run, releases[0]!.state], ["bo", true, "waiting"]);
+    // On their own link, each reads what they sent and nobody else's, an admin too.
+    for (const [strut, who, packages] of [[ann, "ann", ["acme/my-game"]], [bo, "bo", ["acme/notes"]]] as const) {
+      const peers = (strut.services as unknown as { peers: PeersCapability }).peers;
+      const own = ((await (await peers.fetch("acme", "/packages/releases")).json()) as { releases: PushRecord[] }).releases;
+      assert.deepEqual([[...new Set(own.map((r) => r.package))].sort(), own.every((r) => r.actor === who)], [packages, true], JSON.stringify(own));
+    }
     // Changed again before anyone looked: it goes for review as well.
     await edit(bo, "acme/notes/notes", "Notes two", { "app.yaml": "title: My game\n" });
+    assert.equal((await plan(bo, "bo", "notes")).state, "changed");
     assert.deepEqual([(await publish(bo, "bo", "notes")).body.state, (await names(bo)).length], ["waiting", 2]);
+    assert.equal((await plan(bo, "bo", "notes")).state, "waiting");
     assert.equal((await stadeum.app.request(`/packages/releases/${releases[0]!.digest}/merge`, json({}))).status, 200);
     await until("the merge opens it", async () => (await names(stadeum)).includes("acme/notes/notes"));
     // bo's Mac takes the yes with the next read; his copy is the release's.
@@ -226,6 +238,10 @@ describe("an app published to a linked server", () => {
     assert.equal((await plan(bo, "bo", "notes")).state, "changed", "his later change is still his");
     assert.match(await source(bo, "acme/notes/notes"), /Notes two/);
     assert.equal((await publish(bo, "bo", "notes")).body.version, "1.0.1");
+    assert.equal((await plan(bo, "bo", "notes")).state, "waiting", "a change to an app already there waits as well");
+    const next = ((await (await stadeum.app.request("/packages/releases", { headers: auth })).json()) as { releases: PushRecord[] }).releases.find((r) => r.version === "1.0.1")!;
+    assert.equal((await stadeum.app.request(`/packages/releases/${next.digest}/merge`, json({}))).status, 200);
+    assert.equal((await plan(bo, "bo", "notes")).state, "same", "accepted, before his Mac's next read");
     assert.deepEqual(await names(bo), [TEAM, "acme/notes/notes"]);
   });
 

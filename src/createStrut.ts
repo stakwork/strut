@@ -196,6 +196,7 @@ import { latestFirst, type BeforeEdit, type ItemKind } from "./packages/latest-f
 import {
   installPackage,
   installPackages,
+  isAsReleased,
   repoOwned,
   uninstallPackage,
   type InstallOptions,
@@ -3774,7 +3775,7 @@ export async function createStrut<TServices = unknown>(
     /^\/(?:people\/places|proposals(?:\/[^/]+)?|conversations(?:\/item)?|inbox(?:\/changes)?|rooms|channels|voice\/calls|tests)$/,
     /^\/workflows(?:\/[^/]+(?:\/(?!(?:versions|keys|export)$)[^/]+)?)?$/,
     /^\/steps(?:\/.+\/(?:schema|source))?$/,
-    /^\/(?:apps\/[^/]+\/usage|graph\/get|publisher|packages\/catalog|packages\/[^/]+\/[^/]+\/archive)$/,
+    /^\/(?:apps\/[^/]+\/usage|graph\/get|publisher|packages\/(?:catalog|releases)|packages\/[^/]+\/[^/]+\/archive)$/,
     // Its route keeps this to the apps and files of a peer (`READ_THROUGH`).
     /^\/peers\/[^/]+\/.+$/,
   ];
@@ -8359,7 +8360,13 @@ export async function createStrut<TServices = unknown>(
     if (err instanceof Error && err.message.startsWith("peer_unknown:")) return c.json({ error: err.message }, 404);
     return catalogError(c, err);
   };
-  app.get("/packages/releases", async (c) => c.json({ releases: await pushes.list() }));
+  // A person's own link reads the pushes that person made.
+  app.get("/packages/releases", async (c) => {
+    const releases = await pushes.list();
+    if ((await scopeOf(c)) !== "peer:person") return c.json({ releases });
+    const actor = await resolveActor(c);
+    return c.json({ releases: releases.filter((r) => actor !== undefined && r.actor === actor) });
+  });
   app.post("/packages/releases", async (c) => {
     // An admin's goes straight in: full scope, or their own link made as an
     // admin's. Any other person token is a member's. The gate keeps every
@@ -8736,6 +8743,7 @@ export async function createStrut<TServices = unknown>(
     subscriptions,
     installed: () => listInstalledPackages(packageDeps),
     cache: packageStore,
+    asReleased: (release) => isAsReleased(packageDeps, release),
     peers: (actor) => (actor && peersCap.forPrincipal ? peersCap.forPrincipal(actor) : peersCap),
     automations: { move: (from, to) => automations.move(from, to) },
     runs: store,
