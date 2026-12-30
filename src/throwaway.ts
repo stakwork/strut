@@ -20,6 +20,8 @@
  * - Its STEPS are the caller's `registry`, which is the server's own steps
  *   run in this process: whoever opens one first refuses a step that keeps
  *   data at a fixed path (src/journeys/guard.ts), since that path is live.
+ *   With `ownSteps` (a fresh case's), its workspace's own are layered over
+ *   them: a step its work writes, and its packages' steps.
  * - Nothing runs in the background: no scheduler, resume, polls or package
  *   indexes, and every seeded feature (the orchestrator, the builder, jobs,
  *   Jamie, claims, voice) is off unless `on` names it.
@@ -94,6 +96,9 @@ export interface ThrowawayOptions {
   web?: readonly WebFixture[];
   /** Secrets its runs read, by name: a fresh case's test values. Never a model key, which `models` answers. */
   secrets?: Readonly<Record<string, string>>;
+  /** Its workspace's own steps over `registry` (createStrut's `ownSteps`):
+   *  its work may write a step, and a package it installs brings its own. */
+  ownSteps?: boolean;
 }
 
 export interface ThrowawayContents {
@@ -155,8 +160,9 @@ export async function openThrowaway(o: ThrowawayOptions, contents: ThrowawayCont
       },
       ...(o.models?.llmAuth ? { llmAuth: o.models.llmAuth } : {}),
       registry: o.registry,
-      // The caller's registry holds the steps of the packages it installs.
-      ...(packages.length ? { registryHoldsPackages: true } : {}),
+      // The caller's registry holds the steps of the packages it installs,
+      // unless its own are layered over it.
+      ...(o.ownSteps ? { ownSteps: true } : packages.length ? { registryHoldsPackages: true } : {}),
       ...(o.kit ? { kit: o.kit } : {}),
       ...(o.webDist ? { webDist: o.webDist } : {}),
       serveUi: true,

@@ -549,7 +549,7 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.equal((await trials.sample({ workflow: "mark", run: runs[0]! }))?.status, "success", "a sample reads as one of this server's runs");
   });
 
-  it("a fresh case's web and secrets: its runs' requests to a site it names are answered from its fixtures, with its secrets, and run/verify checks a workflow there on other inputs", async () => {
+  it("a fresh case's web, secrets and steps: its runs' requests to a site it names are answered from its fixtures, with its secrets; a step its packages bring or its work writes runs there; and run/verify checks a workflow there on other inputs", async () => {
     // An adapter: a secret, and a request through the services bag.
     const get = defineStep({
       type: "test/get",
@@ -597,6 +597,34 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     const verdict = async (claim: string) => (await strut.claims!.evidenceFor(claim, undefined, { includeSealed: true })).map(sampleOf).filter((x) => x !== null).map((x) => x.supports);
     assert.deepEqual(await verdict(holds.id), [true], "the check ran the workflow on another input, on the same web");
     assert.deepEqual(await verdict(wrong.id), [false]);
+
+    // A fresh strut's steps are its own too: a start package brings its step,
+    // and the work writes one (meta/create-step) and a workflow over both.
+    const pkg = join(dir, "pkg");
+    await mkdir(join(pkg, "steps"), { recursive: true });
+    await writeFile(join(pkg, "strut.yaml"), "package: test/tools\nversion: 0.1.0\n");
+    await writeFile(join(pkg, "steps", "double.ts"), 'import { z, defineStep } from "strut";\nexport default defineStep({ type: "test/tools/double", input: z.object({ n: z.number() }), output: z.any(), async run(cfg) { return { n: cfg.n * 2 }; } });\n');
+    await strut.workspace.publishWorkflowByContent(
+      "author",
+      ["name: author", "input:", "  code: { type: string }", "  yaml: { type: string }", "steps:", "  - id: step", "    type: meta/create-step", '    config: { name: test/plus-one, code: "{{ input.code }}" }', "  - id: flow", "    type: meta/publish-workflow", '    config: { name: doubled, yaml: "{{ input.yaml }}" }', ""].join("\n"),
+    );
+    const built = await claims.addClaim(
+      { subjects: [{ kind: "workflow", name: "author" }], text: "What it builds runs", checks: [{ type: "run/verify", config: { workflow: "doubled", input: { n: 20 }, expect: { output: { n: 41 } } }, policy: "manual" }] },
+      { publisher: "ada", scoped: false },
+    );
+    assert.ok("ok" in built, JSON.stringify(built));
+    const code = 'import { z, defineStep } from "strut";\nexport default defineStep({ type: "test/plus-one", input: z.object({ n: z.number() }), output: z.any(), async run(cfg) { return { n: cfg.n + 1 }; } });\n';
+    const yaml = ["name: doubled", "input:", "  n: { type: number }", "steps:", "  - id: twice", "    type: test/tools/double", '    config: { n: "{{ input.n }}" }', "  - id: more", "    type: test/plus-one", '    config: { n: "{{ twice.n }}" }', ""].join("\n");
+    ok(await trials.setCases({ claim: built.id, cases: [{ workflow: "author", input: { code, yaml }, start: { packages: [`file:${pkg}`] } }] }));
+    const authored = ok(await trials.trial({ claim: built.id, n: 1, by: "ada" }));
+    for (const end = Date.now() + 60_000; authored.batch.done < authored.batch.total; ) {
+      if (Date.now() > end) throw new Error(`the sample never finished: ${JSON.stringify(authored.batch)}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    await projectionsSettled(backend);
+    assert.deepEqual(authored.batch.errors, []);
+    assert.deepEqual(await verdict(built.id), [true], "the package's step and the work's own ran where the work built them");
+    assert.equal(strut.getRegistry()["test/plus-one"], undefined, "nothing it wrote is here");
 
     // Here, with no web of its own, the same site is the real one: the check never reaches the fixtures.
     const { runSingleStep } = await import("../run-step.js");

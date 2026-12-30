@@ -809,7 +809,11 @@ index. A change in this area updates this file, not AGENTS.md.
   `case_start`, JSON, and in its id) runs each sample in a throwaway strut of
   its own (`TrialsDeps.fresh`, createStrut's over src/throwaway.ts): the
   case's workflow and those it reaches at the versions this server runs
-  (`takeLock`), then the packages, this server's steps, its model keys alone
+  (`takeLock`), then the packages, this server's steps with the fresh
+  strut's own over them (`ownSteps`, 2026-12-30: a step a start package
+  brings, and one the work writes, run there; before, its registry was
+  this server's alone, so `meta/create-step` was refused and a start
+  package's steps never loaded), its model keys alone
   (`STRUT_PROVIDERS` included, so a branch whose params name a record's model
   runs there too) and its gateway, and the seeded features a server runs but claims, page
   history and speech (`FRESH_FEATURES`). `runKept` runs the case there and,
