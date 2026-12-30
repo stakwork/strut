@@ -24,6 +24,7 @@ import { seedStrutDomain } from "./graph/schema-seed.js";
 import { GraphWorkspaceStore } from "./graph/workspace-store.js";
 import { createRegistry } from "./steps/registry.js";
 import { MemoryRunStore } from "./store.js";
+import { kitForTests } from "./test-util/app-kit.js";
 
 // ── Unit tests: contract & source edits ───────────────────────────────────
 
