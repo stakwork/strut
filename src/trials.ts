@@ -47,10 +47,12 @@ import { applyTextEdits, type TextEdit } from "./graph/text-edits.js";
 import type { ConceptSources, ProposedCheckout } from "./concept-sources.js";
 import type { RunResult, RunTrial, StepContext } from "./core.js";
 import { bootEnv } from "./env.js";
+import { DRAINING } from "./drain.js";
 import type { GraphBackend } from "./graph/backend.js";
 import { cutSql, graphCutOf } from "./graph/cut.js";
 import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, canonicalParams, subjectName, testCaseId, type ConceptVersionScope, type EvidenceRow, type SubjectRef, type TestCaseRow } from "./graph/claims.js";
 import { conceptVersionOf, readConceptTreeVersion, readConceptVersion } from "./graph/concept-version.js";
+import { compareClaimStats, type CompareOutcome } from "./graph/claim-stats.js";
 import { BRANCH_NAMESPACE_PREFIX } from "./graph/search.js";
 import { budgetSpentMessage, jobRoot, readJobRecord, trialJobId, type JobBudget } from "./jobs.js";
 import { claimOf, conceptCheckSpec, type KnowledgeClaim } from "./knowledge.js";
@@ -81,6 +83,228 @@ export const DEFAULT_TRIAL_CONCURRENCY = 4;
 export const SEED_SPEAKER = "strut";
 /** A test's branch: `test-<id>`. */
 const TEST_BRANCH = "test-";
+/** The most arms (branches) one trial runs and compares. */
+export const ARMS_MAX = 8;
+/** The most cases a trial of a task set runs: a benchmark's size. The budget is the limit below it. */
+export const SET_CASES_MAX = 1000;
+
+/** How one sample ended, as its trial's record keeps it. `done`: it ran
+ *  and its checks had their say (`verdicts`, maybe none). `lost`: what it
+ *  runs on failed — a provider that did not answer, a connection that
+ *  broke, nothing to run it in — so it says nothing of the work and is left
+ *  out of every count (`why`). `unrun`: it was not run (the budget was
+ *  spent, a page it needs is gone). `queued` and `running`: not ended;
+ *  either one a restart finds is run again. */
+export type TrialSampleState = "queued" | "running" | "done" | "lost" | "unrun";
+
+/** A sample's end, as `sampleRun` answers it; `queued`: it did not start
+ *  because the server is draining, and a restart runs it. */
+interface SampleOutcome {
+  state: "done" | "lost" | "unrun" | "queued";
+  run?: string;
+  why?: string;
+}
+
+/** One sample of a kept trial: its arm and case, and how it ended. */
+export interface TrialSampleRecord {
+  arm: number;
+  case: string;
+  state: TrialSampleState;
+  run?: string;
+  why?: string;
+  /** Each claim that judged it: supports or not. */
+  verdicts?: Record<string, boolean>;
+  ms?: number;
+  cost?: number;
+}
+
+/**
+ * A TRIAL, kept (`<dataDir>/trials/runs/<id>.json`, the batch's id): what it
+ * runs — a claim's cases or a task set's (`package`) — on each of its ARMS,
+ * each a branch (main: none), `n` samples of every case on every arm, and
+ * how each sample ended. An EXPERIMENT RUN is one: a task set across arms
+ * (plans/datasets-and-training.md item 2). Written at each sample's end, so
+ * a restart runs again what it cut short (`sweep`).
+ */
+export interface TrialRecord {
+  id: string;
+  at: string;
+  ended?: string;
+  by?: string;
+  budgetJob?: string;
+  claim?: string;
+  package?: string;
+  root?: string;
+  n: number;
+  /** Each arm's branch, `main` for main; the first is the one each other is compared with. */
+  arms: string[];
+  /** Each case it runs, by id: its request in a line and its workflow. */
+  cases: Record<string, { request: string; workflow: string }>;
+  samples: TrialSampleRecord[];
+  status: "running" | "done";
+}
+
+/** How one arm, a claim on it or a case on it did: samples judged (by at
+ *  least one check) and of those, how many passed every check. */
+export interface TrialTally {
+  passed: number;
+  judged: number;
+}
+
+/** An arm against the first: two-sided Fisher exact `p`, `better` or `worse` only when p < 0.05. */
+export interface TrialCompare {
+  outcome: CompareOutcome;
+  p: number | null;
+  shareDelta: number | null;
+}
+
+/** A kept trial, read: each arm's tally, time and cost, the compare of each
+ *  arm with the first (over samples, and claim by claim), each case by arm,
+ *  and the samples left out. A sealed claim's text only for a caller who
+ *  may read it. */
+export interface TrialView {
+  id: string;
+  at: string;
+  ended?: string;
+  by?: string;
+  status: "running" | "done";
+  claim?: string;
+  package?: string;
+  n: number;
+  budget?: JobBudget & { job: string };
+  arms: Array<
+    TrialTally & {
+      branch: string;
+      samples: number;
+      /** Ended and judged, ended with no verdict, lost, not run, still to come. */
+      done: number;
+      lost: number;
+      unrun: number;
+      left: number;
+      /** What its samples took (milliseconds, the done ones') and cost (dollars, every one's). */
+      ms: number;
+      cost: number;
+      /** Against the first arm, over samples (each passed when every check did); absent on the first. */
+      compare?: TrialCompare;
+    }
+  >;
+  claims: Array<{ id: string; text?: string; sealed?: true; arms: Array<TrialTally & { compare?: TrialCompare }> }>;
+  cases: Array<{ id: string; request: string; arms: Array<TrialTally & { lost: number }> }>;
+  /** Samples left out, a line each: lost to what they run on, or not run. */
+  left: Array<{ arm: string; case: string; state: "lost" | "unrun"; run?: string; why?: string }>;
+}
+
+/** A kept trial in a line, for a list. */
+export interface TrialSummary {
+  id: string;
+  at: string;
+  ended?: string;
+  by?: string;
+  status: "running" | "done";
+  claim?: string;
+  package?: string;
+  n: number;
+  arms: string[];
+  cases: number;
+  samples: number;
+  done: number;
+  lost: number;
+  left: number;
+  cost: number;
+  budget?: JobBudget & { job: string };
+}
+
+/** Why a sample's run says nothing of the work, or undefined: the budget
+ *  refused it (`unrun`), or what it runs on failed (`lost`) — the model's
+ *  provider answered 429 or 5xx (or was overloaded), a connection broke, or
+ *  it was cancelled. A run the work ended badly (a 400, a step that threw,
+ *  too many steps) is the work's, and counts. */
+export function lostOf(res: Pick<RunResult, "status" | "error">): SampleOutcome | undefined {
+  if (res.status === "success" || res.status === "waiting") return undefined;
+  // The server is draining for a restart: the sample waits for it.
+  if (res.error?.message?.includes(DRAINING)) return { state: "queued", why: res.error.message };
+  if (res.error?.budget) return { state: "unrun", why: `the budget was spent: ${res.error.message}` };
+  if (res.status === "cancelled") return { state: "lost", why: "the run was cancelled" };
+  const m = res.error?.message ?? "";
+  if (/\(HTTP (?:429|5\d\d)\b/.test(m) || /\b(?:overloaded|rate.?limit(?:ed)?|service unavailable|bad gateway|gateway time-?out)\b/i.test(m)) return { state: "lost", why: `the model's provider did not answer: ${m.slice(0, 300)}` };
+  if (/\b(?:fetch failed|socket hang up|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|UND_ERR_SOCKET|other side closed)\b/.test(m)) return { state: "lost", why: `a connection broke: ${m.slice(0, 300)}` };
+  return undefined;
+}
+
+/** Pure: a kept trial read (`TrialView`). `texts`: each claim's sentence
+ *  and whether it is sealed, as the caller may read it. */
+export function trialView(rec: TrialRecord, texts: ReadonlyMap<string, { text?: string; sealed?: boolean }>, budget?: JobBudget & { job: string }): TrialView {
+  const tally = (list: readonly TrialSampleRecord[], claim?: string): TrialTally => {
+    let passed = 0;
+    let judged = 0;
+    for (const x of list) {
+      if (x.state !== "done" || !x.verdicts) continue;
+      const vs = claim ? (claim in x.verdicts ? [x.verdicts[claim]!] : []) : Object.values(x.verdicts);
+      if (!vs.length) continue;
+      judged++;
+      if (vs.every(Boolean)) passed++;
+    }
+    return { passed, judged };
+  };
+  const versus = (first: TrialTally, other: TrialTally): TrialCompare => compareClaimStats(first, other);
+  const byArm = rec.arms.map((_, i) => rec.samples.filter((x) => x.arm === i));
+  const arms = rec.arms.map((branch, i) => {
+    const list = byArm[i]!;
+    const t = tally(list);
+    return {
+      branch,
+      samples: list.length,
+      ...t,
+      done: list.filter((x) => x.state === "done").length,
+      lost: list.filter((x) => x.state === "lost").length,
+      unrun: list.filter((x) => x.state === "unrun").length,
+      left: list.filter((x) => x.state === "queued" || x.state === "running").length,
+      ms: list.reduce((n, x) => n + (x.state === "done" ? (x.ms ?? 0) : 0), 0),
+      cost: Math.round(list.reduce((n, x) => n + (x.cost ?? 0), 0) * 1e4) / 1e4,
+      ...(i > 0 ? { compare: versus(tally(byArm[0]!), t) } : {}),
+    };
+  });
+  const claimIds = [...new Set(rec.samples.flatMap((x) => Object.keys(x.verdicts ?? {})))].sort();
+  const claims = claimIds.map((id) => {
+    const t = texts.get(id);
+    const first = tally(byArm[0]!, id);
+    return {
+      id,
+      ...(t?.text !== undefined ? { text: t.text } : {}),
+      ...(t?.sealed ? { sealed: true as const } : {}),
+      arms: byArm.map((list, i) => {
+        const tt = tally(list, id);
+        return i > 0 ? { ...tt, compare: versus(first, tt) } : tt;
+      }),
+    };
+  });
+  const cases = Object.entries(rec.cases).map(([id, c]) => ({
+    id,
+    request: c.request,
+    arms: byArm.map((list) => {
+      const mine = list.filter((x) => x.case === id);
+      return { ...tally(mine), lost: mine.filter((x) => x.state === "lost").length };
+    }),
+  }));
+  const left = rec.samples.flatMap((x) =>
+    x.state === "lost" || x.state === "unrun" ? [{ arm: rec.arms[x.arm]!, case: x.case, state: x.state, ...(x.run ? { run: x.run } : {}), ...(x.why ? { why: x.why } : {}) }] : [],
+  );
+  return {
+    id: rec.id,
+    at: rec.at,
+    ...(rec.ended ? { ended: rec.ended } : {}),
+    ...(rec.by ? { by: rec.by } : {}),
+    status: rec.status,
+    ...(rec.claim ? { claim: rec.claim } : {}),
+    ...(rec.package ? { package: rec.package } : {}),
+    n: rec.n,
+    ...(budget ? { budget } : {}),
+    arms,
+    claims,
+    cases,
+    left,
+  };
+}
 
 /** One verdict: a run a claim's check judged. */
 export interface Sample {
@@ -212,9 +436,10 @@ export interface Batch {
   id: string;
   /** The Concept its claim is on; absent for a claim on a workflow or a step. */
   concept?: string;
-  /** The test it runs, or the claim alone. */
+  /** The test it runs, or the claim alone, or a task set's claims (the package). */
   test?: string;
   claim?: string;
+  package?: string;
   /** The branch its samples run on (`trial`'s); absent: main. */
   branch?: string;
   total: number;
@@ -294,6 +519,8 @@ interface Sampled {
   root?: string;
   /** A test's sample: the side of its record it runs for. */
   side?: 0 | 1;
+  /** A trial's sample: its place in the trial's record (`TrialRecord.samples`). */
+  slot?: number;
 }
 
 export interface TrialsCapability {
@@ -326,7 +553,26 @@ export interface TrialsCapability {
    *  `budgetJob`: the job whose budget the samples spend — the job of the run
    *  that asked (`ctx.budgetJob`), so an experiment's trials are held to its
    *  budget (src/jobs.ts `budgetUsd`). */
-  trial(input: { claim: string; n: number; root?: string; by?: string; budgetJob?: string; branch?: string }): Promise<{ ok: true; batch: Batch } | Fail>;
+  trial(input: {
+    claim?: string;
+    /** A task set's cases instead of a claim's: every case of the claims the package's claim sets hold. */
+    package?: string;
+    n: number;
+    root?: string;
+    by?: string;
+    budgetJob?: string;
+    /** A budget of its own, in dollars, on a job made for the trial (`experiment-<id>`): a person's, with no `budgetJob`. */
+    budgetUsd?: number;
+    branch?: string;
+    /** Its arms: a branch each (`main` for main), every case run `n` times on each, the first the one each other is compared with. */
+    branches?: string[];
+  }): Promise<{ ok: true; batch: Batch } | Fail>;
+  /** A kept trial (`TrialRecord`, the batch's id), read: verdicts by arm, time, cost, each arm against the first. Null: no such trial. */
+  record(id: string, opts?: { includeSealed?: boolean }): Promise<TrialView | null>;
+  /** The kept trials, newest first, a line each (at most `limit`, default 50). */
+  records(opts?: { limit?: number }): Promise<TrialSummary[]>;
+  /** The task sets here: each package whose claim sets hold claims, with how many claims and cases. */
+  taskSets(): Promise<Array<{ package: string; claims: number; cases: number; workflows: string[] }>>;
   /** Test a change: every check on the Concept (or tree), `n` samples a case on the
    *  changed side and the base topped up to as many. Supports single-Concept
    *  `{ concept, docs }`, multi-Concept `{ root?, changes, from? }`, or re-running
@@ -430,6 +676,8 @@ export interface TrialsDeps {
    *  on its branch, so every candidate answers to the same person. Without
    *  it a case with a person is not run. */
   person?(p: { knows: string; thread: string }, o: { actor?: string; budgetJob?: string }): Promise<string | null>;
+  /** Put a budget on a job made for a trial (`trial({ budgetUsd })`): a person's yes to its spending (src/jobs.ts `setJobBudget`). Without it a trial takes no budget of its own. */
+  setBudget?(job: string, usd: number): Promise<void>;
   /** A case whose workflow is one of `workflows` IS a job: each sample runs as a job of its own, and
    *  `close` lets the job go once the sample is judged (what it held, its directory, its record). */
   jobs?: { workflows: readonly string[]; close(id: string): Promise<void> };
@@ -772,6 +1020,52 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   };
   /** A test id is a file name here: only what `newId` makes. */
   const fileOf = (id: string) => (/^[A-Za-z0-9_-]{1,80}$/.test(id) ? `${id}.json` : null);
+
+  // ── Kept trials (`TrialRecord`) ──────────────────────────────────────────
+  const runsDir = join(deps.dataDir, "trials", "runs");
+  /** The trials running here, by id: what each sample's end writes into. */
+  const kept = new Map<string, TrialRecord>();
+  const recordWrites = new Map<string, Promise<void>>();
+  /** Write a trial's record, one write at a time a trial, each the record as it is then. */
+  const saveRecord = (rec: TrialRecord): Promise<void> => {
+    const next = (recordWrites.get(rec.id) ?? Promise.resolve()).then(() => writeJson(runsDir, `${rec.id}.json`, rec));
+    const done = next.catch((err) => console.warn(`[trials] the record of ${rec.id} was not written: ${errorText(err)}`));
+    recordWrites.set(rec.id, done);
+    return done;
+  };
+  const readRecord = async (id: string): Promise<TrialRecord | null> => {
+    const live = kept.get(id);
+    if (live) return live;
+    const file = fileOf(id);
+    return file ? readJson<TrialRecord>(join(runsDir, file)) : null;
+  };
+  /** A sample's end, into its trial's record: its run, its verdicts (each
+   *  claim that judged that run), what it took and cost. */
+  const noteSample = async (rec: TrialRecord, s: Sampled, o: SampleOutcome): Promise<void> => {
+    const slot = rec.samples[s.slot!]!;
+    slot.state = o.state;
+    if (o.state === "queued") {
+      await saveRecord(rec);
+      return;
+    }
+    if (o.run) slot.run = o.run;
+    if (o.why) slot.why = o.why;
+    if (o.run) {
+      if (o.state === "done") {
+        const verdicts: Record<string, boolean> = {};
+        for (const claim of s.claims) {
+          const mine = (await reader.evidenceFor(claim, undefined, { includeSealed: true })).filter((e) => e.source?.run_id === o.run && typeof e.strength === "number" && e.strength !== 0);
+          const newest = mine.sort((a, b) => (b.observed_at ?? b.created_at ?? 0) - (a.observed_at ?? a.created_at ?? 0))[0];
+          if (newest) verdicts[claim] = newest.strength! > 0;
+        }
+        slot.verdicts = verdicts;
+      }
+      const spend = await spendOf(s.c.workflow, o.run);
+      if (spend.ms !== undefined) slot.ms = spend.ms;
+      if (spend.cost !== undefined) slot.cost = spend.cost;
+    }
+    await saveRecord(rec);
+  };
 
   /** The cases a claim is tested by, first written first, with their `TESTS` edges. */
   const linkedTo = (claim: string) => reader.testCasesFor(claim, { includeSealed: true });
@@ -1151,11 +1445,20 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     if (!b) return undefined;
     if (b.leftUsd <= 0) return budgetSpentMessage(job, b);
     // Runs already under way finish whatever is left (up to `concurrency` of
-    // them), so what is kept covers them too, at what a sample has cost so far.
+    // them), so what is kept covers them too, at what a sample has cost so
+    // far: a kept trial's, the mean of its ended samples' own costs (the
+    // job's sum runs ahead of the samples counted as finished, so it reads
+    // high while many end at once).
+    const rec = batch ? kept.get(batch) : undefined;
     const spend = batch ? batchSpend.get(batch) : undefined;
-    const each = spend?.finished ? Math.max(0, b.spentUsd - spend.start) / spend.finished : 0;
-    if (b.leftUsd < Math.max(b.usd * REPORT_SHARE, concurrency * each)) {
-      return `job_budget_kept: job "${job}" has $${b.leftUsd.toFixed(2)} of its $${b.usd} budget left, kept for the job to say what its runs showed (the runs under way finish in it) — a person raises the budget to run more`;
+    const ended = rec?.samples.filter((x) => x.cost !== undefined && x.state !== "queued" && x.state !== "running") ?? [];
+    const each = rec ? (ended.length ? ended.reduce((n, x) => n + x.cost!, 0) / ended.length : 0) : spend?.finished ? Math.max(0, b.spentUsd - spend.start) / spend.finished : 0;
+    // A trial with a budget of its own (`experiment-<id>`) has no turn to say what it showed: nothing is kept for one.
+    const own = !!rec && rec.budgetJob === `experiment-${rec.id}`;
+    if (b.leftUsd < Math.max(own ? 0 : b.usd * REPORT_SHARE, concurrency * each)) {
+      return own
+        ? `job_budget_kept: job "${job}" has $${b.leftUsd.toFixed(2)} of its $${b.usd} budget left, which the runs under way may spend — a person raises the budget to run more`
+        : `job_budget_kept: job "${job}" has $${b.leftUsd.toFixed(2)} of its $${b.usd} budget left, kept for the job to say what its runs showed (the runs under way finish in it) — a person raises the budget to run more`;
     }
     return undefined;
   };
@@ -1408,13 +1711,14 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
 
   /** One sample: the case run as a trial (a job's case as a job of its own), judged,
    *  deliverables retained into `artifacts/<runId>/`, then its job closed. */
-  const sampleRun = async (batch: Batch, s: Sampled) => {
+  const sampleRun = async (batch: Batch, s: Sampled): Promise<SampleOutcome> => {
     // A batch on a job's budget starts nothing once that budget is spent:
     // the runner would refuse each sample, and still leave a run of it.
     const budgetJob = budgets.get(batch.id);
-    const notRun = (why: string) => {
+    const notRun = (why: string): SampleOutcome => {
       if (!batch.errors.includes(why)) batch.errors.push(why);
       batch.done++;
+      return { state: "unrun", why };
     };
     const spent = budgetJob ? await spentOut(budgetJob, batch.id) : undefined;
     if (spent) return notRun(spent);
@@ -1449,6 +1753,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     let runId: string | undefined;
     let output: unknown;
     let fresh: Awaited<ReturnType<NonNullable<TrialsDeps["fresh"]>>> | undefined;
+    let outcome: SampleOutcome = { state: "done" };
     try {
       // Nor does a sealed claim's trial log its root, that claim's page or one
       // above it: the verifier is handed it, below.
@@ -1471,12 +1776,15 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       runId = res.runId;
       output = res.output;
       if (res.status !== "success") batch.errors.push(res.error?.message ?? `the run ended ${res.status}`);
+      // A run the provider or the budget cut off says nothing of the work:
+      // it is left out, never judged as a failure.
+      let cut = lostOf(res);
       // A case with a person: after each turn its stand-in reads the
       // conversation and answers, and the answer is the next turn's message
       // (the job's own session goes on), until they say nothing or have
       // answered `turns` times. Each turn belongs to the first one's work
       // (`trial.after`), which the checks then judge whole.
-      if (s.c.person) {
+      if (s.c.person && !cut) {
         const turns: PersonTurn[] = [{ reply: res.output, ...(res.status !== "success" ? { error: res.error?.message ?? res.status } : {}) }];
         let last = res;
         for (let n = 0; n < (s.c.person.turns ?? PERSON_TURNS) && last.status === "success"; n++) {
@@ -1486,8 +1794,13 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           last = await turn({ ...s.c.input, prompt: said }, last.runId);
           turns.push({ reply: last.output, ...(last.status !== "success" ? { error: last.error?.message ?? last.status } : {}) });
           if (last.status !== "success") batch.errors.push(last.error?.message ?? `the run ended ${last.status}`);
+          cut = lostOf(last);
         }
         output = last.output;
+      }
+      if (cut) {
+        outcome = cut;
+        return { ...cut, run: res.runId };
       }
       const sample: { claims: string[]; run: string; case: string; opened?: boolean } = { claims: s.claims, run: res.runId, case: s.c.id };
       ran.get(batch.id)?.push(sample);
@@ -1500,6 +1813,9 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       if (res.status === "success" && !pass.skipped && pass.subjects) sample.opened = pass.subjects.some((x) => wanted.some((w) => w.kind === x.kind && subjectName(w) === subjectName(x)));
     } catch (err) {
       batch.errors.push(errorText(err));
+      // Nothing ran: the server is draining (a restart runs it), or what it
+      // runs on failed (a fresh strut that would not start), not the work.
+      if (!runId) outcome = errorText(err).includes(DRAINING) ? { state: "queued", why: errorText(err) } : { state: "lost", why: `it never ran: ${errorText(err)}` };
     } finally {
       // Retain deliverables into artifacts/<runId>/ BEFORE closing the temporary job
       // so pods/holds release immediately while regrading and inspection still read them.
@@ -1523,6 +1839,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       if (spend && runId) spend.finished++;
       batch.done++;
     }
+    return runId ? { ...outcome, run: runId } : outcome;
   };
   /** Start a batch's samples; `after` runs when the last one is judged. */
   /** The jobs that work on evals: one that read a Concept's checks, gave a
@@ -1560,8 +1877,25 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       if (b) batchSpend.set(batch.id, { start: b.spentUsd, finished: 0 });
     }
     if (from.budgetJob) budgets.set(batch.id, from.budgetJob);
-    void Promise.all(samples.map((s) => limit(() => sampleRun(batch, s))))
+    // A trial's record hears each sample's end, as it comes.
+    const rec = kept.get(batch.id);
+    const each = async (s: Sampled) => {
+      if (rec && s.slot !== undefined) rec.samples[s.slot]!.state = "running";
+      const o = await sampleRun(batch, s);
+      if (rec && s.slot !== undefined) await noteSample(rec, s, o).catch((err) => console.warn(`[trials] ${batch.id}: sample ${s.slot} was not recorded: ${errorText(err)}`));
+    };
+    void Promise.all(samples.map((s) => limit(() => each(s))))
       .then(() => after?.())
+      .then(async () => {
+        if (!rec) return;
+        // A sample a drain held stays queued, and the trial running, for the restart to pick up.
+        if (!rec.samples.some((x) => x.state === "queued" || x.state === "running")) {
+          rec.status = "done";
+          rec.ended = (deps.now?.() ?? new Date()).toISOString();
+        }
+        await saveRecord(rec);
+        kept.delete(rec.id);
+      })
       .then(() => unjudged(batch))
       .catch((err) => console.error(`[trials] ${batch.id}:`, err))
       .finally(() => {
@@ -1604,6 +1938,34 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   const dropBranch = async (name: string) => {
     if (!deps.branches || !(await deps.branches.get(name))) return;
     await deps.branches.drop(name).catch((err) => console.warn(`[trials] the branch ${name} was not dropped: ${errorText(err)}`));
+  };
+
+  /** Run again what a restart cut short of a kept trial: each sample not
+   *  ended, on its arm's branch, judged by the claims its case tests now. */
+  const resume = async (rec: TrialRecord) => {
+    const open = rec.samples.map((x, slot) => ({ x, slot })).filter(({ x }) => x.state === "queued" || x.state === "running");
+    const byId = await reader.testCasesByIds([...new Set(open.map(({ x }) => x.case))]);
+    const samples: Sampled[] = [];
+    const judges = new Map<string, string[]>();
+    for (const { x, slot } of open) {
+      const row = byId.get(x.case);
+      const branch = rec.arms[x.arm] === "main" ? undefined : rec.arms[x.arm];
+      const gone = !row ? "its case is no longer kept" : branch && !(await deps.branches?.get(branch)) ? `its branch "${branch}" is gone` : undefined;
+      if (gone) {
+        Object.assign(x, { state: "unrun", why: gone });
+        continue;
+      }
+      x.state = "queued";
+      if (!judges.has(x.case)) judges.set(x.case, await claimsOfCase(x.case, rec.claim));
+      samples.push({ c: caseOfRow(row!), claims: judges.get(x.case)!, slot, ...(rec.root ? { root: rec.root } : {}), ...(branch ? { branch } : {}) });
+    }
+    const concept = rec.claim ? ((await conceptOf(rec.claim)) ?? undefined) : undefined;
+    const batch: Batch = { id: rec.id, ...(concept ? { concept } : {}), ...(rec.claim ? { claim: rec.claim } : {}), ...(rec.package ? { package: rec.package } : {}), total: 0, done: 0, errors: [] };
+    if (!concept) touches.set(batch.id, [...new Set(Object.values(rec.cases).map((c) => c.workflow))].map((name) => ({ kind: "workflow" as const, name })));
+    kept.set(rec.id, rec);
+    await saveRecord(rec);
+    console.log(`[trials] the trial ${rec.id}: ${samples.length} sample(s) a restart cut short run again`);
+    await start(batch, { ...(rec.by ? { by: rec.by } : {}), ...(rec.budgetJob ? { budgetJob: rec.budgetJob } : {}) }, samples);
   };
 
   const cap: TrialsCapability = {
@@ -1818,30 +2180,85 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       return { ok: true, cases: await casesOf(claim) };
     },
 
-    async trial({ claim, n, root, by, budgetJob, branch }) {
-      const each = await nOf(n, budgetJob);
-      if (!each) return { error: `n is a whole number from 1 to ${TRIAL_N_MAX} (to ${BUDGETED_MAX} on a job with budget left): the samples of each case` };
-      // On a branch, every sample runs on it: its pages and its params (src/branches.ts).
-      if (branch && !(await deps.branches?.get(branch))) return { error: `no branch "${branch}" — GET /branches lists them` };
-      const testable = await caseSubjectsOf(claim);
-      if ("error" in testable) return testable;
-      const concept = testable.subjects.find((s): s is { kind: "concept"; name: string } => s.kind === "concept")?.name;
-      // A trial's root is observed on every sample, so its claims judge the runs:
-      // only the claim's own Concept or one above it, never an unrelated tree.
-      if (root && !concept) return { error: `root observes a tree of Concepts, and claim "${claim}" is not on a Concept` };
-      if (root && concept && root !== concept && !(await ancestorsOf(concept)).has(root)) {
-        return { error: `root "${root}" is not "${concept}" or a Concept above it: a trial observes the tree its claim's Concept is in` };
+    async trial({ claim, package: pkg, n, root, by, budgetJob, budgetUsd, branch, branches }) {
+      if (!claim === !pkg) return { error: "a trial runs a claim's cases (`claim`) or a task set's (`package`): name one" };
+      if (budgetUsd !== undefined) {
+        if (budgetJob) return { error: "this run's job has a budget already: its trial spends that" };
+        if (!deps.setBudget) return { error: "a trial takes no budget of its own here" };
+        if (!(Number.isFinite(budgetUsd) && budgetUsd > 0)) return { error: "budgetUsd is a positive number of dollars" };
       }
-      const cases = await (await casesRun(budgetJob))(claim);
-      if (!cases.length) return { error: "this check has no case yet: add a message that tests it" };
-      const batch: Batch = { id: newId(), ...(concept ? { concept } : {}), claim, ...(branch ? { branch } : {}), total: 0, done: 0, errors: [] };
-      if (!concept) touches.set(batch.id, testable.subjects);
+      const withBudget = budgetUsd !== undefined || (await budgeted(budgetJob));
+      const each = Number.isInteger(n) && n >= 1 && (n <= TRIAL_N_MAX || (n <= BUDGETED_MAX && withBudget)) ? n : null;
+      if (!each) return { error: `n is a whole number from 1 to ${TRIAL_N_MAX} (to ${BUDGETED_MAX} on a job with budget left): the samples of each case` };
+      // Its arms: on a branch, every sample of that arm runs on it, its pages and its params (src/branches.ts).
+      const arms = branches?.length ? branches : [branch ?? "main"];
+      if (branch && branches?.length) return { error: "give `branch` or `branches`, not both" };
+      if (arms.length > ARMS_MAX) return { error: `a trial compares at most ${ARMS_MAX} arms` };
+      if (new Set(arms).size !== arms.length) return { error: "an arm is named twice" };
+      for (const b of arms) if (b !== "main" && !(await deps.branches?.get(b))) return { error: `no branch "${b}" — GET /branches lists them` };
+      const branchOfArm = (a: number) => (arms[a] === "main" ? undefined : arms[a]);
+      let concept: string | undefined;
+      let cases: TestCase[];
+      let subjects: SubjectRef[];
+      if (claim) {
+        const testable = await caseSubjectsOf(claim);
+        if ("error" in testable) return testable;
+        subjects = testable.subjects;
+        concept = subjects.find((s): s is { kind: "concept"; name: string } => s.kind === "concept")?.name;
+        // A trial's root is observed on every sample, so its claims judge the runs:
+        // only the claim's own Concept or one above it, never an unrelated tree.
+        if (root && !concept) return { error: `root observes a tree of Concepts, and claim "${claim}" is not on a Concept` };
+        if (root && concept && root !== concept && !(await ancestorsOf(concept)).has(root)) {
+          return { error: `root "${root}" is not "${concept}" or a Concept above it: a trial observes the tree its claim's Concept is in` };
+        }
+        cases = (await casesOf(claim)).slice(-(withBudget ? BUDGETED_MAX : CASES_MAX));
+        if (!cases.length) return { error: "this check has no case yet: add a message that tests it" };
+      } else {
+        // A task set: every case of the claims its claim sets hold (about workflows it does not ship).
+        if (root) return { error: "root observes a tree of Concepts: a task set's claims are on workflows" };
+        const said = (await reader.workflowClaimsBySpeaker({ speaker: pkg!, includeSealed: true })).filter((r) => !r.workflow.startsWith(`${pkg}/`));
+        if (!said.length) return { error: `no task set "${pkg}" here: a package installed here whose claim sets hold claims (knowledge/trials lists them)` };
+        subjects = [...new Set(said.map((r) => r.workflow))].map((name) => ({ kind: "workflow" as const, name }));
+        const byId = new Map<string, TestCase>();
+        for (const r of said) for (const c of await casesOf(r.claim.id)) byId.set(c.id, c);
+        cases = [...byId.values()];
+        if (!cases.length) return { error: `the task set "${pkg}" has no case` };
+        if (cases.length > SET_CASES_MAX) return { error: `a trial runs at most ${SET_CASES_MAX} cases of a task set, and "${pkg}" has ${cases.length}` };
+      }
+      const batch: Batch = { id: newId(), ...(concept ? { concept } : {}), ...(claim ? { claim } : { package: pkg! }), ...(arms.length === 1 && branchOfArm(0) ? { branch: branchOfArm(0)! } : {}), total: 0, done: 0, errors: [] };
+      // A budget of its own: a job made for the trial, holding the person's amount.
+      if (budgetUsd !== undefined) {
+        budgetJob = `experiment-${batch.id}`;
+        await deps.setBudget!(budgetJob, budgetUsd);
+      }
+      if (!concept) touches.set(batch.id, subjects);
+      const rec: TrialRecord = {
+        id: batch.id,
+        at: (deps.now?.() ?? new Date()).toISOString(),
+        ...(by ? { by } : {}),
+        ...(budgetJob ? { budgetJob } : {}),
+        ...(claim ? { claim } : { package: pkg! }),
+        ...(root ? { root } : {}),
+        n: each,
+        arms,
+        cases: Object.fromEntries(cases.map((c) => [c.id, { request: labelOf(c), workflow: c.workflow }])),
+        samples: [],
+        status: "running",
+      };
+      // A case's samples on every arm side by side, so a budget that runs out leaves the arms alike.
       const samples: Sampled[] = [];
       for (const c of cases) {
         const judges = await claimsOfCase(c.id, claim);
-        for (let i = 0; i < each; i++) samples.push({ c, claims: judges, ...(root ? { root } : {}), ...(branch ? { branch } : {}) });
+        for (let i = 0; i < each; i++) {
+          for (let a = 0; a < arms.length; a++) {
+            const slot = rec.samples.push({ arm: a, case: c.id, state: "queued" }) - 1;
+            samples.push({ c, claims: judges, slot, ...(root ? { root } : {}), ...(branchOfArm(a) ? { branch: branchOfArm(a)! } : {}) });
+          }
+        }
       }
-      await start(batch, { by, budgetJob }, samples);
+      kept.set(rec.id, rec);
+      await saveRecord(rec);
+      await start(batch, { by, ...(budgetJob ? { budgetJob } : {}) }, samples);
       return { ok: true, batch };
     },
 
@@ -2518,9 +2935,81 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       return markEval(job);
     },
 
+    async record(id, opts = {}) {
+      const rec = await readRecord(id);
+      if (!rec) return null;
+      const texts = new Map<string, { text?: string; sealed?: boolean }>();
+      for (const claim of new Set(rec.samples.flatMap((x) => Object.keys(x.verdicts ?? {})))) {
+        const row = await reader.getClaim(claim, { includeSealed: true }).catch(() => null);
+        if (row) texts.set(claim, { ...(!row.sealed || opts.includeSealed ? { text: row.claim_text } : {}), ...(row.sealed ? { sealed: true } : {}) });
+      }
+      const b = rec.budgetJob ? await deps.budget?.(rec.budgetJob).catch(() => undefined) : undefined;
+      return trialView(rec, texts, b && rec.budgetJob ? { ...b, job: rec.budgetJob } : undefined);
+    },
+
+    async records(opts = {}) {
+      const names = (await readdir(runsDir).catch(() => [] as string[])).filter((f) => f.endsWith(".json"));
+      const all: TrialRecord[] = [];
+      for (const f of names) {
+        const rec = await readRecord(f.slice(0, -5));
+        if (rec?.id && Array.isArray(rec.samples)) all.push(rec);
+      }
+      all.sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
+      const out: TrialSummary[] = [];
+      for (const rec of all.slice(0, Math.max(1, Math.min(200, opts.limit ?? 50)))) {
+        const b = rec.budgetJob ? await deps.budget?.(rec.budgetJob).catch(() => undefined) : undefined;
+        out.push({
+          id: rec.id,
+          at: rec.at,
+          ...(rec.ended ? { ended: rec.ended } : {}),
+          ...(rec.by ? { by: rec.by } : {}),
+          status: rec.status,
+          ...(rec.claim ? { claim: rec.claim } : {}),
+          ...(rec.package ? { package: rec.package } : {}),
+          n: rec.n,
+          arms: rec.arms,
+          cases: Object.keys(rec.cases).length,
+          samples: rec.samples.length,
+          done: rec.samples.filter((x) => x.state === "done").length,
+          lost: rec.samples.filter((x) => x.state === "lost").length,
+          left: rec.samples.filter((x) => x.state === "queued" || x.state === "running").length,
+          cost: Math.round(rec.samples.reduce((n, x) => n + (x.cost ?? 0), 0) * 1e4) / 1e4,
+          ...(b && rec.budgetJob ? { budget: { ...b, job: rec.budgetJob } } : {}),
+        });
+      }
+      return out;
+    },
+
+    async taskSets() {
+      const by = new Map<string, { claims: string[]; workflows: Set<string> }>();
+      for (const r of await reader.workflowClaimsBySpeaker({ includeSealed: true })) {
+        if (!/^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*$/.test(r.speaker) || r.workflow.startsWith(`${r.speaker}/`)) continue;
+        const set = by.get(r.speaker) ?? { claims: [], workflows: new Set<string>() };
+        set.claims.push(r.claim.id);
+        set.workflows.add(r.workflow);
+        by.set(r.speaker, set);
+      }
+      const out: Array<{ package: string; claims: number; cases: number; workflows: string[] }> = [];
+      for (const [pkg, set] of [...by].sort(([a], [b]) => a.localeCompare(b))) {
+        const cases = new Set<string>();
+        for (const claim of set.claims) for (const c of await linkedTo(claim)) cases.add(c.id);
+        out.push({ package: pkg, claims: set.claims.length, cases: cases.size, workflows: [...set.workflows].sort() });
+      }
+      return out;
+    },
+
     async sweep() {
-      if (!deps.branches) return;
-      for (const b of await deps.branches.list().catch(() => [])) if (b.name.startsWith(TEST_BRANCH)) await dropBranch(b.name);
+      if (deps.branches) for (const b of await deps.branches.list().catch(() => [])) if (b.name.startsWith(TEST_BRANCH)) await dropBranch(b.name);
+      // A kept trial a restart cut short: what had not ended runs again.
+      for (const f of (await readdir(runsDir).catch(() => [] as string[])).filter((x) => x.endsWith(".json"))) {
+        const rec = await readJson<TrialRecord>(join(runsDir, f));
+        if (!rec || rec.status !== "running" || kept.has(rec.id) || !Array.isArray(rec.samples)) continue;
+        try {
+          await resume(rec);
+        } catch (err) {
+          console.warn(`[trials] the trial ${rec.id} was not resumed: ${errorText(err)}`);
+        }
+      }
     },
   };
   return cap;

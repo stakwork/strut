@@ -28,8 +28,8 @@ rule every change here is held to.
 | **Evidence** | One verdict: about one version of one subject, from one run, observed by code or asserted by a model or a person | built |
 | **Case** | What to run: a workflow, its input, optional `params`, what it starts from, and who it is for. A package ships cases with its claims (§6, task sets) | built |
 | **Branch** | A candidate: the Concept pages and the `params` that differ from main | built |
-| **Trial** | Run cases on a branch `n` times; every claim a case tests judges each sample | built |
-| **Compare** | The verdicts on two branches, with each side's pass rate and a p-value | built |
+| **Trial** | Run cases on one or more branches (its arms) `n` times; every claim a case tests judges each sample; kept, so a restart runs again what it cut short | built |
+| **Compare** | The verdicts on two branches, with each side's pass rate and a p-value; a trial's arms, each against its first | built |
 
 There are no other nouns. A dataset is a claim's cases. A rubric is its
 claims. A grader is a check. A benchmark run is a trial.
@@ -131,6 +131,13 @@ changes main's status.
 At most 20 samples a case and 20 cases a claim, or 100 of each on a job
 with budget left. Each sample records its verdicts, how long it took and
 what its model calls cost. It takes any claim a case tests.
+
+**A trial on arms** (an experiment run) takes a task set's cases (§6) or a
+claim's, and several branches. Every case runs `n` times on each, and the
+trial is kept as one record: how each sample ended, each arm's verdicts,
+time and cost, and each arm against the first. A sample lost to what it
+runs on (a provider that did not answer, a sandbox that went away) is left
+out, never judged as a failure. A restart runs again what it cut short.
 
 **A compare** is a test today (`knowledge/test`): main against a branch
 made for the change (`test-<id>`). The claims' cases run `n` times on

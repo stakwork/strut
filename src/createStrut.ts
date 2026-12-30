@@ -3390,6 +3390,8 @@ export async function createStrut<TServices = unknown>(
         return grantWidenedBy(flow, params, registry);
       },
       budget: async (job) => (services as { jobs?: Pick<JobsCapability, "budget"> }).jobs?.budget?.(job),
+      // A trial's own budget (a person's amount, `trial({ budgetUsd })`): on a job made for it.
+      setBudget: async (job, usd) => void (await setJobBudget(jobRoot(dataDir, job), job, parseBudgetUsd(usd))),
       run: async (workflow, input, o) => {
         if (o.params && Object.keys(o.params).length) {
           const flow = await workspace.getWorkflow(workflow);
@@ -13035,6 +13037,55 @@ export async function createStrut<TServices = unknown>(
       return branchError(c, err);
     }
   });
+  // Kept trials (src/trials.ts `TrialRecord`; plans/datasets-and-training.md
+  // item 2): a claim's cases or a task set's, on each of its arms (branches),
+  // each sample's end kept, each arm compared with the first. A person's
+  // door, an admin's: a trial spends, and its record holds sealed claims'
+  // sentences. The Knowledge app and a budgeted job reach the same through
+  // knowledge/trial and knowledge/trials.
+  const trialsRoute = async (c: Context): Promise<{ trials: TrialsCapability } | Response> => {
+    const trials = (services as Record<string, unknown>)["trials"] as TrialsCapability | undefined;
+    if (!trials) return c.json({ error: "this strut server keeps no claims (they need a graph): there are no trials" }, 409);
+    if ((await scopeOf(c)) !== "full") return c.json({ error: "forbidden: trials are an admin's (full scope)" }, 403);
+    return { trials };
+  };
+  app.post("/trials", async (c) => {
+    const at = await trialsRoute(c);
+    if (at instanceof Response) return at;
+    const draining = drainingResponse(c);
+    if (draining) return draining;
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    const str = (v: unknown) => v === undefined || (typeof v === "string" && v.length > 0);
+    const known = ["claim", "package", "branches", "n", "budgetUsd", "root"];
+    const fine =
+      !!body &&
+      Object.keys(body).every((k) => known.includes(k)) &&
+      str(body["claim"]) &&
+      str(body["package"]) &&
+      str(body["root"]) &&
+      Number.isInteger(body["n"]) &&
+      (body["budgetUsd"] === undefined || (typeof body["budgetUsd"] === "number" && body["budgetUsd"] > 0)) &&
+      (body["branches"] === undefined || (Array.isArray(body["branches"]) && body["branches"].length > 0 && body["branches"].every((b) => typeof b === "string" && b.length > 0)));
+    if (!fine) return c.json({ error: "body is { claim | package, n, branches?: [<branch> | \"main\"], budgetUsd?, root? }" }, 400);
+    const parsed = { data: body as { claim?: string; package?: string; branches?: string[]; n: number; budgetUsd?: number; root?: string } };
+    const by = await resolveActor(c);
+    const r = await at.trials.trial({ ...parsed.data, ...(by ? { by } : {}) });
+    if ("error" in r) return c.json(r, 400);
+    return c.json({ trial: await at.trials.record(r.batch.id, { includeSealed: true }) }, 202);
+  });
+  app.get("/trials", async (c) => {
+    const at = await trialsRoute(c);
+    if (at instanceof Response) return at;
+    const limit = Number(c.req.query("limit") ?? 50);
+    return c.json({ trials: await at.trials.records({ limit: Number.isFinite(limit) ? limit : 50 }), sets: await at.trials.taskSets() });
+  });
+  app.get("/trials/:id", async (c) => {
+    const at = await trialsRoute(c);
+    if (at instanceof Response) return at;
+    const view = await at.trials.record(c.req.param("id"), { includeSealed: true });
+    return view ? c.json(view) : c.json({ error: `no trial "${c.req.param("id")}" here` }, 404);
+  });
+
   // Main against the branch over the same claims (item d): one page
   // (`concept`), a tree (`tree`, its root's name) or every page with claims.
   app.get("/branches/:name/compare", async (c) => {

@@ -1120,7 +1120,7 @@ describe("strut/knowledge — seeded at boot beside strut/views", () => {
       // The learning loop: the Concepts that carry claims; a Concept's checks and the tests of its page, which an
       // admin runs, adds to and uses; what the dream learned (an admin's), and its changes a person decides here.
       "knowledge/claims",
-      "knowledge/checks", "knowledge/add-check", "knowledge/cases", "knowledge/trial", "knowledge/test", "knowledge/use", "knowledge/sample",
+      "knowledge/checks", "knowledge/add-check", "knowledge/cases", "knowledge/trial", "knowledge/trials", "knowledge/test", "knowledge/use", "knowledge/sample",
       "knowledge/cycles", "knowledge/query", "knowledge/schema-impact", "knowledge/delete-schema", "proposal/list", "proposal/get", "proposal/decide",
     ]);
     const info = JSON.parse(await readFile(join(app.dir, "dist", "build.json"), "utf8"));
