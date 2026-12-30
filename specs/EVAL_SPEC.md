@@ -70,7 +70,11 @@ Where a sample runs:
   strut journeys already play in (`src/journeys/copy.ts`), moved out of
   journeys so cases and journeys use one. A case needs it when its work
   writes apps, workflows or packages: samples run side by side on the live
-  strut would collide, and leave their writes behind.
+  strut would collide, and leave their writes behind. Its `start` may also
+  give the web its runs see (fixtures for the sites it names; every other
+  site is real) and test secrets, so the work calls the person's API as it
+  builds, and a check (`run/verify`) runs the workflow it built on other
+  inputs, on the same web.
 
 **Who it is for.** A case may have a `person`: what they want and know
 beyond what they asked. A stand-in plays them. After each turn it reads
@@ -233,6 +237,20 @@ needs no training code for it:
   proof that a change generalized and did not fork.
 - **Nothing names a kind of task.** A legal task, an app build and a
   video differ only in their cases, their claims and their pages.
+- **Strut's code holds two things, and changes only when one is
+  missing.**
+  - The instruments a check measures with: following a journey through
+    an app (`app/journey`), opening a page in a browser (`browser/verify`),
+    calling an endpoint (`http/verify`), running a workflow (`run/verify`),
+    and a model judging the work against a page (the standard check,
+    `concept-check`).
+  - The world a case's fresh strut gives the work: its packages' steps and
+    its own, the stand-in web (`start.web`) and test secrets
+    (`start.secrets`).
+- **A package holds everything particular to a task**: what is checked,
+  the expected answers, a rubric page, and any check composed as a
+  workflow. A new task, or a new way to grade one, is never a change to
+  strut.
 
 ---
 

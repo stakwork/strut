@@ -5,6 +5,7 @@
  */
 import { z } from "zod";
 import { nodeOfSubject } from "./graph/claims.js";
+import { webFixtureSchema, WEB_FIXTURES_MAX } from "./case-web.js";
 
 export const subjectSchema = z
   .object({
@@ -125,6 +126,15 @@ export type ClaimsBlock = NonNullable<z.infer<typeof claimsBlockSchema>>;
 /** A case's `start`: what the fresh strut it runs in holds. */
 export const caseStartSchema = z.object({
   packages: z.array(z.string().min(1)).default([]).describe("Packages to install first, as package/install refs (`file:<dir>` or a git URL)."),
+  web: z
+    .array(webFixtureSchema)
+    .max(WEB_FIXTURES_MAX)
+    .optional()
+    .describe("What its runs' web requests get (src/case-web.ts): each fixture answers its URL; any other page of a site they name answers 404; other sites are the real web."),
+  secrets: z
+    .record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string())
+    .optional()
+    .describe("Secrets its runs read, by name: test values, never real ones. The server's model keys stay its own."),
 });
 
 /** A case's `person`: who the work is for, played by a stand-in between its

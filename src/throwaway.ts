@@ -14,10 +14,14 @@
  *   are in memory.
  * - It holds no secret of the server's, nor of its environment's, except
  *   the model keys and gateway when `models` hands them over: a run that
- *   calls a model is billed as the server's own would be.
+ *   calls a model is billed as the server's own would be. A fresh case
+ *   hands it test `secrets` of its own, and a `web`: the sites its runs'
+ *   requests reach answered from fixtures (src/case-web.ts).
  * - Its STEPS are the caller's `registry`, which is the server's own steps
  *   run in this process: whoever opens one first refuses a step that keeps
  *   data at a fixed path (src/journeys/guard.ts), since that path is live.
+ *   With `ownSteps` (a fresh case's), its workspace's own are layered over
+ *   them: a step its work writes, and its packages' steps.
  * - Nothing runs in the background: no scheduler, resume, polls or package
  *   indexes, and every seeded feature (the orchestrator, the builder, jobs,
  *   Jamie, claims, voice) is off unless `on` names it.
@@ -36,7 +40,8 @@ import type { KitLocation } from "./apps/kit.js";
 import type { StrutFetch } from "./browser/service.js";
 import type { RunEvent, RunResult, StepRegistry } from "./core.js";
 import type { Strut, StrutRunOptions } from "./createStrut.js";
-import type { SecretsCapability } from "./capabilities.js";
+import { httpCapability, type SecretsCapability } from "./capabilities.js";
+import { fixtureWeb, type WebFixture } from "./case-web.js";
 import { conceptFiles, hostConcepts, type ConceptFiles } from "./concept-seed.js";
 import { jobRoot } from "./jobs.js";
 import { MODEL_SECRET } from "./journeys/recorded.js";
@@ -90,6 +95,13 @@ export interface ThrowawayOptions {
    *  branch's changes (src/branches.ts `changes`), so a case run fresh on a
    *  branch reads the branch's wording. A page strut does not ship is new. */
   pages?: ReadonlyArray<{ name: string; docs: string }>;
+  /** What its runs' web requests get, site by site (a fresh case's `start.web`). */
+  web?: readonly WebFixture[];
+  /** Secrets its runs read, by name: a fresh case's test values. Never a model key, which `models` answers. */
+  secrets?: Readonly<Record<string, string>>;
+  /** Its workspace's own steps over `registry` (createStrut's `ownSteps`):
+   *  its work may write a step, and a package it installs brings its own. */
+  ownSteps?: boolean;
 }
 
 export interface ThrowawayContents {
@@ -159,15 +171,17 @@ export async function openThrowaway(o: ThrowawayOptions, contents: ThrowawayCont
       store: new MemoryRunStore(),
       services: {
         secrets: {
-          get: async (name: string) => (MODEL_SECRET.test(name) ? o.models?.secrets?.get(name) : undefined),
+          get: async (name: string) => (MODEL_SECRET.test(name) ? o.models?.secrets?.get(name) : o.secrets?.[name]),
           git: async () => undefined,
         },
+        ...(o.web?.length ? { http: fixtureWeb(o.web, httpCapability()) } : {}),
         ...(o.pages?.length ? { conceptFiles: pagesOver(conceptFiles(hostConcepts(undefined).sets), o.pages) } : {}),
       },
       ...(o.models?.llmAuth ? { llmAuth: o.models.llmAuth } : {}),
       registry,
-      // The caller's registry holds the steps of the packages it installs.
-      ...(packages.length ? { registryHoldsPackages: true } : {}),
+      // The caller's registry holds the steps of the packages it installs,
+      // unless its own are layered over it.
+      ...(o.ownSteps ? { ownSteps: true } : packages.length ? { registryHoldsPackages: true } : {}),
       ...(o.kit ? { kit: o.kit } : {}),
       ...(o.webDist ? { webDist: o.webDist } : {}),
       serveUi: true,
