@@ -888,7 +888,14 @@ index. A change in this area updates this file, not AGENTS.md.
   again adding nothing, and with `rule` a new check on that page with the
   job as its first case; it runs nothing, so `requireKeeper` lets the job's
   own person keep it from strut's own page (Jamie: the opened job's "Keep as
-  a test"), and a rule stays an admin's): its first turn's workflow and
+  a test"), and a rule stays an admin's; or GENERATED AUTOMATICALLY from open
+  refuted `Evidence` via `src/refuted-cases.ts` (`generateRefutedTestCases`,
+  `trials.generateCases`, `knowledge/generate-cases`), which reads exclusively
+  through typed `ClaimsReader` with `includeSealed: false` (never raw Cypher),
+  deduplicates by canonical `(workflow, input, params, cut)` `testCaseId`,
+  prioritizes newest + diverse failures under a per-claim cap while preserving
+  hand-authored static cases, and skips jobs lacking deterministic replay
+  context): its first turn's workflow and
   the input it was launched with, without `session` (the job's own thread)
   and `cwd`, and `cut`, when it was asked (the earliest of the job's
   `createdAt`, its first run's `at` and that run's `run.start`). The cut is
@@ -1823,3 +1830,7 @@ a Concept's VERSION, what a claim about it is versioned by: `conceptVersionOf` (
 ### `src/graph/claims-writer.ts`
 
 ClaimsWriter: the claim graph's invariants — ≥1 check per claim, edits SUPERSEDE (successor claim carries ABOUT + checks; successor check takes over TESTS), retire = timestamp, detach = deleted edge, last check / last subject refused
+
+### `src/candidate-fix.ts`
+
+Shared `CandidateFix` contract (`{ cause_id, lever: "concept" | "prompt" | "tool" | "workflow" | "model", target_ref, diff, summary }`, validated by `candidateFixSchema` / `parseCandidateFix`) and 5-lever isolated trial execution (`isolateCandidateFix`) for Epistemic Graph Cause-driven fixes. Returns a uniform `CandidateFixHandle` (`{ branch_id, lever, base_ref, candidate_ref, isolation, fix, run, step?, throwaway?, cleanup }`): `concept` diffs apply inside a Strut Concept branch (`branches.create` + `onBranch`); `prompt` and `model` diffs apply via workflow `params` branches (grant-widening refused via `grantWidenedBy`); `tool`, `workflow`, and `workflow` (`kind: "app"`) diffs run strictly inside an isolated throwaway Strut (`openThrowaway`, which supports `contents.steps` on a cloned registry) so live `main` state is never mutated before human approval in the Cause Review App. Existing Claim/Eval processes are untouched.

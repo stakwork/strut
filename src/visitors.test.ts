@@ -25,7 +25,7 @@ import { countReads } from "./test-util/count-reads.js";
 import { lnSign, p256Key, p256Sign } from "./test-util/public-door.js";
 import { STEP_RUN_TOOL } from "./apps/tools.js";
 import { createRegistry } from "./steps/registry.js";
-import { VISIT_HEADER, emptySurface } from "./public-surface.js";
+import { VISIT_HEADER, emptySurface, visitorRefusal } from "./public-surface.js";
 import { testBackends } from "./graph/test-util.js";
 import { seedStrutDomain } from "./graph/schema-seed.js";
 import type { GraphBackend } from "./graph/backend.js";
@@ -187,6 +187,7 @@ describe("the seam (plans/app-repos.md §5.2)", () => {
     assert.equal(visitorWrite("app/state", { set: { a: 1 } }), true);
     assert.equal(visitorWrite("graph/create-node", {}), true);
     assert.equal(visitorWrite("graph/find", {}), false);
+    assert.deepEqual(["sqlite/exec", "sqlite/batch", "sqlite/query"].map((t) => visitorWrite(t, {})), [true, true, false]);
   });
 
   it("the rules: §5.1's list over the anonymous visitor's, and nothing past the public view", async () => {
@@ -215,6 +216,20 @@ describe("the seam (plans/app-repos.md §5.2)", () => {
     assert.equal(await signedInRefusal(surface, "v2", app, "task/submit", { lease: "l", answer: {} }, worker), null);
     assert.match((await signedInRefusal(surface, "v1", app, "task/next", {}, worker))!, /not the version in the public view/);
     assert.match((await signedInRefusal(surface, "v2", app, "app/grant", {}, worker))!, /not available/);
+  });
+
+  it("an app's own tables: closed unless it opens them, then a read for anyone and a change signed in", async () => {
+    const surface = { ...emptySurface(), apps: [{ name: "game" }] };
+    const app = { name: "game", version: "v2" };
+    const rules = { declared: [], spends: async () => true };
+    for (const t of ["sqlite/query", "sqlite/exec", "sqlite/batch"]) {
+      assert.match(visitorRefusal(surface, "v2", app, t, {})!, /does not open its tables to visitors/, t);
+      assert.match((await signedInRefusal(surface, "v2", app, t, {}, rules))!, /does not open its tables to visitors/, t);
+      assert.equal(await signedInRefusal(surface, "v2", app, t, {}, { ...rules, tables: true }), null, t);
+      assert.match((await signedInRefusal(surface, "v1", app, t, {}, { ...rules, tables: true }))!, /not the version in the public view/, t);
+    }
+    assert.equal(visitorRefusal(surface, "v2", app, "sqlite/query", {}, true), null);
+    for (const t of ["sqlite/exec", "sqlite/batch"]) assert.match(visitorRefusal(surface, "v2", app, t, {}, true)!, /sign in first/, t);
   });
 
   it("a worker's step is no visitor write: the task store counts its calls per worker", () => {

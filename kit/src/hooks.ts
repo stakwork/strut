@@ -2079,7 +2079,9 @@ export interface UseSqlOptions {
 
 /** ONE read of the app's own tables (`sqlite/query`), as a query: refetched
  *  when a `useSqlMutation` write lands. Values go in `params` (`?` as a list,
- *  `:name` as an object), never into the text. A blob comes back as `{ base64 }`. */
+ *  `:name` as an object), never into the text: the strut server runs only a
+ *  statement written whole in the published code. `:actor` and `:admin` are who
+ *  is asking, bound there. A blob comes back as `{ base64 }`. */
 export function useSql<Row = Record<string, unknown>>(sql: string | undefined, params?: unknown[] | Record<string, unknown>, opts: UseSqlOptions = {}): UseQueryResult<SqlRows<Row>> {
   const client = useStrutClient();
   return useQuery({

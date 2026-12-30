@@ -2,7 +2,7 @@ import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { BATCH_MAX, runBatch } from "../../../apps/data.js";
-import { appSchema, batchWithActor, onAppDatabase, paramsSchema } from "./_shared.js";
+import { appSchema, batchWithCaller, callerOf, onAppDatabase, paramsSchema } from "./_shared.js";
 
 /** Several writes on an app's own database in ONE transaction (plans/apps.md
  *  §4.4). From a page, kept as a step run with its viewer (§9). */
@@ -23,6 +23,6 @@ export default defineStep({
   }),
   output: z.object({ results: z.array(z.object({ changes: z.number(), lastInsertRowid: z.union([z.number(), z.string()]) })) }),
   async run(cfg, ctx?: StepContext<StrutCapabilities>) {
-    return onAppDatabase(ctx, cfg, "sqlite/batch", (db) => runBatch(db, batchWithActor(cfg.statements, ctx?.actor)));
+    return onAppDatabase(ctx, cfg, "sqlite/batch", (db) => runBatch(db, batchWithCaller(cfg.statements, callerOf(ctx))));
   },
 });

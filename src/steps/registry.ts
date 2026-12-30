@@ -313,7 +313,7 @@ async function sandboxedStep(sandboxed: SandboxedSteps, filePath: string): Promi
 /** Import a step file, throwing on failure — for a PINNED version, whose
  *  load error is the step's error (the discovery loader above stays quiet:
  *  a broken active step simply doesn't exist). */
-async function importStepDef(filePath: string): Promise<AnyStepDef> {
+export async function importStepDef(filePath: string): Promise<AnyStepDef> {
   const mod = await import(await hashedUrl(pathToFileURL(filePath)));
   const def = mod.default ?? mod;
   if (def && typeof def === "object" && "type" in def && "run" in def) return def as AnyStepDef;

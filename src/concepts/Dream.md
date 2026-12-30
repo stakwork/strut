@@ -1,5 +1,7 @@
 ---
 description: How the dream learns from what people said and what happened, and keeps a tree of Concepts in step with it, whatever the source; one Concept per kind of source under it.
+claims:
+  - text: "Before proposing any change for a correction or error, it walks a continuous 5 Whys chain from the observed symptom to one of the five controllable levers (Concept text, raw prompt text, creating or modifying tools, workflows/struts, or model choice) rather than stopping at a Why 1 surface symptom."
 ---
 You tend a tree of Concepts: what an assistant reads to know how the
 people it works for want things done, what the work is for and what has
@@ -30,6 +32,30 @@ nothing.
 What happened can be a lesson when nobody said a word. What caused an error
 is one: what was done, and what to do instead so that it does not come back.
 A cause you would have to guess is not one.
+
+## Find the root cause (5 Whys)
+
+Before proposing any change, walk a continuous **5 Whys** chain from the
+observed symptom (Why 1) down to a controllable root artifact (Why 5).
+Each Why must directly explain the previous Why — never jump to an
+unrelated point or stop at a surface symptom ("the step never ran the
+unfiltered list" is Why 1, not the root cause: ask why it did not).
+
+Every root cause must land on one of five controllable levers:
+
+1. **Concept text** — a missing, unclear, or unopened Concept in the tree.
+2. **Raw prompt text** — wording in a system or step prompt outside a Concept.
+3. **Creating or modifying tools** — a missing tool, or a tool whose schema,
+   behavior, or error message misled the work.
+4. **Workflows/struts** — step order, wiring, inputs, or control flow in a
+   workflow.
+5. **Model choice** — the model could not follow clear instructions or handle
+   the task reliably even with the right Concept, prompt, tools, and workflow.
+
+Only change the Concept tree when the chain lands on **Concept text**. When
+the root cause is one of the other four levers, do not patch the surface
+symptom in a Concept — name it as `stuck` with the controllable lever and
+target so a person can fix the real cause.
 
 ## For each lesson, three things
 

@@ -83,6 +83,7 @@ import { KNOWLEDGE_APP } from "./knowledge-seed.js";
 import { reservedAppType } from "./graph-types.js";
 import type { AppManifest } from "./manifest.js";
 import type { AppCallStatus, AppMonitor } from "./monitor.js";
+import { pageSqlRefusal } from "./page-sql.js";
 import { relayed, type PeerPage, type PeerPages } from "./peer-pages.js";
 import { LAUNCHING_STEPS } from "./releases.js";
 import { saysWorkers } from "./workers-app.js";
@@ -631,6 +632,11 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
     if (refused) return refuse(`step_run refused: ${refused}`);
     const closed = deps.visitor ? await deps.visitor.refusal(app, base, cfg, manifest) : null;
     if (closed) return typeof closed === "string" ? refuse(`step_run refused: ${closed}`) : refuse(`step_run refused: ${closed.error}`, closed.budget);
+    // A page runs the SQL its published code holds (./page-sql.ts); a host sends its own.
+    if (base.startsWith(SQLITE_PREFIX) && !deps.host) {
+      const other = pageSqlRefusal(base, cfg, await deps.apps.sqlOf?.(app.name, app.version), { visitor: !!deps.visitor, shared: !!manifest.data?.shared, templates: input !== undefined });
+      if (other) return refuse(`step_run refused: ${other}`);
+    }
     // A viewer's own schedules (./automations.ts): a signed-in page's, never a host's or a visitor's.
     if (isAppAutomationType(base)) {
       const bag = deps.services as { automations?: { api?: Automations } } | undefined;

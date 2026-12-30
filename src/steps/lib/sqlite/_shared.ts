@@ -35,7 +35,7 @@ export async function onAppDatabase<T>(ctx: StepContext<StrutCapabilities> | und
 export const paramsSchema = z
   .union([z.array(z.any()), z.record(z.string(), z.any())])
   .optional()
-  .describe("Values the statement names: a list for `?`, an object for `:name` / `@name` / `$name`. A boolean is 1 or 0, `{ base64 }` a blob, any other object or list its JSON text. `:actor` is strut's: the caller's own actor (a page's viewer).");
+  .describe("Values the statement names: a list for `?`, an object for `:name` / `@name` / `$name`. A boolean is 1 or 0, `{ base64 }` a blob, any other object or list its JSON text. `:actor` and `:admin` are strut's: the caller's own actor (a page's viewer), and 1 when they are an admin.");
 
 export const appSchema = z
   .string()
@@ -43,22 +43,36 @@ export const appSchema = z
   .optional()
   .describe("The app whose database this is — only where the call is not for an app already (a workflow of its own, an agent): an app's page and the runs it launched reach their own, and naming one is refused there.");
 
-/** A statement naming `:actor` (`@actor`, `$actor`) gets the CALLER's own
- *  actor there, bound by strut: a page's viewer, the person a host's call is
- *  for, a run's actor; NULL with none. So a page writes and reads "mine"
- *  (`assignee = :actor`) without being told who its viewer is. A value the
- *  caller names `actor` is replaced; its other values go by name too. */
-export function withActor(sql: string, params: SqlParams | undefined, actor: string | undefined): SqlParams | undefined {
-  if (!/[:@$]actor\b/.test(stripSql(sql))) return params;
-  if (Array.isArray(params)) throw new Error("a statement that names :actor takes its other values by name too (:name, in an object), not as a list");
-  return { ...(params ?? {}), actor: actor ?? null };
+/** Who a statement runs for. */
+export interface SqlCaller {
+  actor?: string | undefined;
+  /** They are an admin of this strut server. */
+  admin?: boolean;
 }
 
-/** A batch's statements, each with `:actor` bound (`withActor`). */
-export function batchWithActor(statements: readonly BatchStatement[], actor: string | undefined): BatchStatement[] {
+/** The caller as strut knows them: `admin` off the app door's word alone
+ *  (`AppRef.admin`), which a run the page launched carries. */
+export const callerOf = (ctx: StepContext<StrutCapabilities> | undefined): SqlCaller => ({ actor: ctx?.actor, admin: ctx?.app?.admin === true });
+
+/** A statement naming `:actor` or `:admin` (`@`, `$`) gets the CALLER there,
+ *  bound by strut: `actor` is a page's viewer, the person a host's call is
+ *  for, a run's actor, NULL with none; `admin` is 1 for an admin at the
+ *  app's page (and a run it launched), else 0. So the SQL itself says whose
+ *  row is whose (`owner = :actor OR :admin`), whatever the page sends: a
+ *  value the caller names `actor` or `admin` is replaced. Its other values go
+ *  by name too. */
+export function withCaller(sql: string, params: SqlParams | undefined, caller: SqlCaller): SqlParams | undefined {
+  const named = new Set([...stripSql(sql).matchAll(/[:@$](actor|admin)\b/g)].map((m) => m[1]!));
+  if (!named.size) return params;
+  if (Array.isArray(params)) throw new Error(`a statement that names :${[...named][0]} takes its other values by name too (:name, in an object), not as a list`);
+  return { ...(params ?? {}), ...(named.has("actor") ? { actor: caller.actor ?? null } : {}), ...(named.has("admin") ? { admin: caller.admin ? 1 : 0 } : {}) };
+}
+
+/** A batch's statements, each with its caller bound (`withCaller`). */
+export function batchWithCaller(statements: readonly BatchStatement[], caller: SqlCaller): BatchStatement[] {
   return statements.map((s) => {
     const sql = typeof s === "string" ? s : s.sql;
-    const params = withActor(sql, typeof s === "string" ? undefined : s.params, actor);
+    const params = withCaller(sql, typeof s === "string" ? undefined : s.params, caller);
     return params === undefined ? sql : { sql, params };
   });
 }

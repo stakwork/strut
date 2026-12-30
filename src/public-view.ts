@@ -42,8 +42,10 @@ export interface NeedLine {
 export interface PublicViewNeeds {
   /** `noAccount`: the version declares that strut draws no account widget
    *  over it (`account: { style: none }`): it draws its own sign-out and
-   *  wallet, which the card says. */
-  app?: { name: string; version: string; title: string; summary?: string; noAccount?: true };
+   *  wallet, which the card says. `tables`: the version opens its own
+   *  tables to visitors (`data.visitors`); `unowned`, the changes in its
+   *  SQL that check nobody (src/apps/page-sql.ts). */
+  app?: { name: string; version: string; title: string; summary?: string; noAccount?: true; tables?: { unowned: string[] } };
   workflow?: string;
   workflows: Array<NeedLine & { runs: boolean }>;
   steps: NeedLine[];
@@ -59,7 +61,7 @@ export interface PublicViewDeps {
   stepSources: () => Record<string, string>;
   /** The app's manifest at the version the public view would serve: the
    *  one named, else the one live now. */
-  app?: (name: string, version?: string) => Promise<{ version: string; title: string; summary?: string; noAccount?: true; grants: { workflows: string[]; steps: string[] } } | null>;
+  app?: (name: string, version?: string) => Promise<{ version: string; title: string; summary?: string; noAccount?: true; tables?: { unowned: string[] }; grants: { workflows: string[]; steps: string[] } } | null>;
   walk: (roots: string[]) => Promise<PublicConceptTree>;
 }
 
@@ -117,7 +119,7 @@ export async function publicViewNeeds(deps: PublicViewDeps, q: { app?: string; v
   if (q.app) {
     const app = deps.app ? await deps.app(q.app, q.version) : null;
     if (!app) return { error: `no app "${q.app}"${q.version ? ` at ${q.version}` : ""} on this strut server` };
-    out.app = { name: q.app, version: app.version, title: app.title, ...(app.summary ? { summary: app.summary } : {}), ...(app.noAccount ? { noAccount: true as const } : {}) };
+    out.app = { name: q.app, version: app.version, title: app.title, ...(app.summary ? { summary: app.summary } : {}), ...(app.noAccount ? { noAccount: true as const } : {}), ...(app.tables ? { tables: app.tables } : {}) };
     workflows = app.grants.workflows;
     runs = true;
     for (const type of app.grants.steps) {
@@ -427,7 +429,7 @@ export function needLine(l: NeedLine): string {
  * much else on this server it shows. In place, never folded: what goes
  * wrong or what anyone could reach — the yes failing, no sign-in, runs anyone
  * reads whole, a read that reaches an outside service with this server's
- * credentials. Under Details: who can use it,
+ * credentials, a change to the app's tables that any visitor may make. Under Details: who can use it,
  * the app and its hold, and each line of the cascade with what it exposes
  * (as the Public view tab shows it). `input` pins the version.
  */
@@ -457,6 +459,7 @@ export function makePublicCard(cfg: MakePublic, plan: MakePublicPlan | undefined
     ...(outside.length ? [`${andWords(outside)}, an outside service the page calls with this server's own credentials`] : []),
   ];
   if (exposes.length) fields.push({ label: "Anyone with the link reads", value: exposes.join("\n"), danger: true });
+  if (app.tables?.unowned.length) fields.push({ label: "Any signed-in visitor can change", value: app.tables.unowned.join("\n"), danger: true });
   const key = vis.visitorKey === "domain" ? "a key per domain, so a visitor is someone new on each domain" : "the root key, so a visitor is one person on every app here";
   const setting = vis.set ? "The public view's own setting, unchanged." : "The default; a person changes it in Publish → Public view.";
   fields.push(
@@ -476,6 +479,7 @@ export function makePublicCard(cfg: MakePublic, plan: MakePublicPlan | undefined
   // The version declares no account widget: said, since strut's own
   // sign-out and Withdraw are then not on the page.
   if (app.noAccount) fields.push({ label: "Account button", value: "Hidden. People sign out and withdraw in the app's own page." });
+  if (app.tables) fields.push({ label: "Its tables", value: "Open to visitors: anyone reads, whoever signs in saves" });
   const section = (label: string, lines: NeedLine[]) => {
     if (lines.length) fields.push({ label, value: lines.map(needLine).join("\n") });
   };

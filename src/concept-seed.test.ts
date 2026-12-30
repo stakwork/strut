@@ -413,7 +413,30 @@ describe("concept files (pure)", () => {
     // When a Concept goes, and when it does not.
     assert.match(docs, /what is still true in it moves there first\. What a person asked for\s+stays until a person says otherwise/);
     assert.match(docs, /its use says nothing of whether it is right, and is no reason for\s+it to go/);
-    assert.ok(docs.length < 6000, "a page read whole on every dream");
+    assert.ok(docs.length < 12000, `a page read whole on every dream (dream/workflow.yaml max: 12000): ${docs.length}`);
+  });
+
+  it("Dream embeds 5 Whys root-cause reasoning down to the five controllable levers and carries a Concept check for it", async () => {
+    const dream = parseConceptFile("Dream.md", await readFile(join(STRUT_CONCEPTS.dir, "Dream.md"), "utf-8"), STRUT_CONCEPTS.prefix);
+    const docs = dream.docs!;
+    assert.match(docs, /## Find the root cause \(5 Whys\)/);
+    assert.match(docs, /continuous \*\*5 Whys\*\* chain from the\s+observed symptom \(Why 1\) down to a controllable root artifact \(Why 5\)/);
+    assert.match(docs, /Each Why must directly explain the previous Why/);
+    for (const lever of ["**Concept text**", "**Raw prompt text**", "**Creating or modifying tools**", "**Workflows/struts**", "**Model choice**"]) {
+      assert.ok(docs.includes(lever), `Dream.md names controllable lever ${lever}`);
+    }
+    assert.match(docs, /Only change the Concept tree when the chain lands on \*\*Concept text\*\*/);
+    assert.match(docs, /name it as `stuck` with the controllable lever/);
+    assert.equal(dream.claims?.length, 1, "Dream carries a seeded Concept check for 5 Whys root-cause reasoning");
+    const checkText = dream.claims![0]!.text;
+    for (const term of ["5 Whys", "Concept text", "raw prompt text", "creating or modifying tools", "workflows/struts", "model choice", "Why 1"]) {
+      assert.ok(checkText.includes(term), `Dream Concept check mentions ${term}`);
+    }
+    const errors = parseConceptFile("Errors.md", await readFile(join(STRUT_CONCEPTS.dir, "Errors.md"), "utf-8"), STRUT_CONCEPTS.prefix);
+    assert.match(errors.docs!, /Walk the 5 Whys chain from the reported error symptom/);
+    for (const term of ["Concept text", "raw prompt text", "tools", "workflows/struts", "model choice"]) {
+      assert.ok(errors.docs!.includes(term), `Errors.md mentions ${term}`);
+    }
   });
 
   it("ships a source page under Dream for each kind of record strut keeps: the types it is made of, and what to look for in them", async () => {

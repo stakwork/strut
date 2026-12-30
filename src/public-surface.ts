@@ -834,6 +834,8 @@ export function visitorRefusal(
   app: { name: string; version: string },
   type: string,
   config: Record<string, unknown>,
+  /** The app opens its own tables to visitors (`data.visitors`). */
+  tables = false,
 ): string | null {
   const entry = surface.apps.find((a) => a.name === app.name);
   if (!entry) return `"${app.name}" is not in this strut server's public view`;
@@ -860,8 +862,12 @@ export function visitorRefusal(
   if (type === "app/state") return "nothing is kept for a visitor: the page keeps its state for the visit";
   if (type.startsWith("graph/")) return `"${type}" is not available in the public view (the graph reads are ${[...VISITOR_GRAPH_READS].join(", ")})`;
   if (type.startsWith("job/") || type.startsWith("app/")) return `"${type}" is not available in the public view`;
-  // An app's own database (plans/apps.md §4.4) is its people's, not its visitors'.
-  if (type.startsWith("sqlite/")) return `"${type}" is not available in the public view: an app's own database is not open to its visitors`;
+  // An app's own tables are its visitors' too when it says so, and a change
+  // is someone's: signed in (`signedInRefusal`).
+  if (type.startsWith("sqlite/")) {
+    if (!tables) return `"${type}" is not available in the public view: this app does not open its tables to visitors (app.yaml: data: { visitors: true })`;
+    return type === "sqlite/query" ? null : "sign in first: a visitor saves in an app's tables signed in";
+  }
   if (entry.reads?.includes(type)) return null;
   return `"${type}" is not one of this app's public reads — a person adds it in the Publish dialog's Public view tab`;
 }

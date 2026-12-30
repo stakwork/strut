@@ -19,8 +19,8 @@ import { WORKERS_APP } from "./workers-app.js";
 import { installWorkersPackage, PACKAGE_WORKERS_APP } from "../test-util/workers-package.js";
 import { sphinxCapability } from "../payments/sphinx-dm.js";
 import { payoutLine } from "../steps/lib/support/_shared.js";
-import { batchWithActor, withActor } from "../steps/lib/sqlite/_shared.js";
-import { COUNTS_SQL, CONVERSATION_SQL, LIST_SQL, PAYOUT_LINES_SQL, TAKE_SQL, THREAD_SQL, WELCOME_SQL } from "../test-util/support-sql.js";
+import { batchWithCaller, withCaller } from "../steps/lib/sqlite/_shared.js";
+import { COUNTS_SQL, CONVERSATION_SQL, LIST_SQL, PAYOUT_LINES_SQL, SETTINGS_SQL, STATUS_SQL, TAKE_SQL, THREAD_SQL, WELCOME_SQL } from "./__fixtures__/workers-package/apps/workers/src/support-sql.js";
 import { startFakeSphinxDaemon, type FakeSphinxDaemon } from "../../scripts/fake-sphinx-daemon.js";
 
 /**
@@ -245,7 +245,7 @@ describe("Support as an app (plans/people-and-hosts.md §5)", () => {
     assert.equal((await thread(BO)).filter((m) => m.from_me).length, 0, "no welcome saved yet");
     const saved = await page("sqlite/exec", { sql: WELCOME_SQL, params: { welcome: "Welcome! This is Support." } });
     assert.equal(saved.error, undefined, saved.error);
-    const [s1] = await rows("SELECT welcome_since FROM settings");
+    const [s1] = await rows(SETTINGS_SQL);
     assert.ok(s1.welcome_since > 0, "the save turned it on");
 
     const cy = key(0xc3);
@@ -272,9 +272,9 @@ describe("Support as an app (plans/people-and-hosts.md §5)", () => {
 
     // Saving again keeps when it was turned on; clearing turns it off.
     await page("sqlite/exec", { sql: WELCOME_SQL, params: { welcome: "Welcome, again." } });
-    assert.equal((await rows("SELECT welcome_since FROM settings"))[0].welcome_since, s1.welcome_since);
+    assert.equal((await rows(SETTINGS_SQL))[0].welcome_since, s1.welcome_since);
     await page("sqlite/exec", { sql: WELCOME_SQL, params: { welcome: "" } });
-    assert.equal((await rows("SELECT welcome_since FROM settings"))[0].welcome_since, null);
+    assert.equal((await rows(SETTINGS_SQL))[0].welcome_since, null);
     const ed = key(0xe5);
     await worker("/worker-contact", { pubkey: ed });
     await new Promise((r) => setTimeout(r, 200));
@@ -293,11 +293,11 @@ describe("Support as an app (plans/people-and-hosts.md §5)", () => {
     const set = await page("support/set-photo", { photo: { base64: JPEG, type: "image/jpeg" } });
     assert.equal(set.error, undefined, set.error);
     assert.match(set.result.url, /^https:\/\/memes\./);
-    const [s] = await rows("SELECT photo, photo_type, photo_url FROM settings");
+    const [s] = await rows(SETTINGS_SQL);
     assert.deepEqual([s.photo.base64, s.photo_type, s.photo_url], [JPEG, "image/jpeg", set.result.url]);
     assert.equal(((await (await fetch(`${daemon.url}/worker-photo`)).json()) as { img: string }).img, set.result.url);
     await page("support/set-photo", { photo: null });
-    assert.equal((await rows("SELECT photo_url FROM settings"))[0].photo_url, null);
+    assert.equal((await rows(SETTINGS_SQL))[0].photo_url, null);
   });
 
   it("the page's own columns: seen, done and taken, with :actor its viewer; the list and the tab's count", async () => {
@@ -308,21 +308,23 @@ describe("Support as an app (plans/people-and-hosts.md §5)", () => {
     assert.equal((await rows(CONVERSATION_SQL, { worker: actorOf(ADA) }, other))[0].assigned, "other", "another admin sees it taken");
     assert.deepEqual((await rows(LIST_SQL, { filter: "mine" })).map((r) => r.pubkey), [ADA]);
     assert.ok(!(await rows(LIST_SQL, { filter: "unassigned" })).some((r) => r.pubkey === ADA));
-    await page("sqlite/exec", { sql: "UPDATE conversations SET status = :status WHERE pubkey = :pubkey", params: { status: "done", pubkey: ADA } });
+    await page("sqlite/exec", { sql: STATUS_SQL, params: { status: "done", pubkey: ADA } });
     assert.ok((await rows(LIST_SQL, { filter: "done" })).some((r) => r.pubkey === ADA));
     // A worker writing again reopens it.
     await worker("/worker-dm", { pubkey: ADA, text: "one more thing" });
     assert.equal((await rows(CONVERSATION_SQL, { worker: actorOf(ADA) }))[0].status, "open");
     // Payout lines are the page's to switch.
     await page("sqlite/exec", { sql: PAYOUT_LINES_SQL, params: { on: false } });
-    assert.equal((await rows("SELECT payout_lines FROM settings"))[0].payout_lines, 0);
+    assert.equal((await rows(SETTINGS_SQL))[0].payout_lines, 0);
     await page("sqlite/exec", { sql: PAYOUT_LINES_SQL, params: { on: true } });
     // `:actor` is strut's to bind; a statement naming it takes its values by name.
-    assert.deepEqual(withActor("SELECT :actor AS me", undefined, "ada"), { actor: "ada" });
-    assert.deepEqual(withActor("SELECT ':actor' AS literal", { x: 1 }, "ada"), { x: 1 }, "not in a string");
-    assert.deepEqual(withActor("SELECT :actor", { actor: "forged" }, "ada"), { actor: "ada" });
-    assert.throws(() => withActor("SELECT :actor, ?", [1], "ada"), /by name/);
-    assert.deepEqual(batchWithActor(["SELECT 1", { sql: "SELECT $actor" }], undefined), ["SELECT 1", { sql: "SELECT $actor", params: { actor: null } }]);
+    assert.deepEqual(withCaller("SELECT :actor AS me", undefined, { actor: "ada" }), { actor: "ada" });
+    assert.deepEqual(withCaller("SELECT ':actor' AS literal", { x: 1 }, { actor: "ada" }), { x: 1 }, "not in a string");
+    assert.deepEqual(withCaller("SELECT :actor", { actor: "forged" }, { actor: "ada" }), { actor: "ada" });
+    assert.throws(() => withCaller("SELECT :actor, ?", [1], { actor: "ada" }), /by name/);
+    assert.deepEqual(withCaller("SELECT :admin", { admin: 1 }, { actor: "ada" }), { admin: 0 }, "said by strut alone");
+    assert.deepEqual(withCaller("SELECT :actor, :admin, :x", { x: 2 }, { actor: "ada", admin: true }), { x: 2, actor: "ada", admin: 1 });
+    assert.deepEqual(batchWithCaller(["SELECT 1", { sql: "SELECT $actor" }], {}), ["SELECT 1", { sql: "SELECT $actor", params: { actor: null } }]);
   });
 
   it("a settled payout's line goes to a worker who is Support's contact, once, while payout lines are on", async () => {

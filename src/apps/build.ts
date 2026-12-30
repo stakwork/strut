@@ -34,6 +34,7 @@ import { treeFiles, treeHash } from "../version.js";
 import { pathInside } from "../links.js";
 import { packagePrefixOf } from "../package-lookup.js";
 import { kitOf, type Kit, type KitLocation } from "./kit.js";
+import { pageSql, pageSqlWarnings, type PageSql } from "./page-sql.js";
 import { readManifest, SCREENSHOT_MAX_BYTES, type AppManifest } from "./manifest.js";
 
 export const DOCUMENT_FILE = "dist/index.html";
@@ -90,6 +91,9 @@ export interface BuildInfo {
   /** The document's size. */
   bytes: number;
   warnings: string[];
+  /** The SQL the page holds, all it may run (./page-sql.ts). Absent: the app
+   *  has no tables of its own, or it was built before this was read. */
+  sql?: PageSql;
   /** The manifest's title, for a host that shows the app by name. */
   title?: string;
   /** The wallet connection the version REQUESTS (`app.yaml`'s `wallet:`,
@@ -785,6 +789,17 @@ export async function buildApp(dir: string, deps: BuildDeps = {}): Promise<Build
     return { ok: false, errors: [...new Set(messages.map((m) => formatMessage(m, root)))], warnings };
   }
 
+  // The SQL the page holds, which is all it may run (./page-sql.ts).
+  let sql: PageSql | undefined;
+  if (manifest.grants.sqlite) {
+    try {
+      sql = await pageSql(js);
+      warnings.push(...pageSqlWarnings(sql, !!manifest.data?.visitors));
+    } catch (e) {
+      warnings.push(`the page's SQL could not be read, so no visitor runs any of it: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   // The source checks, over every root's sources (§2.1, §3.4). The Tailwind
   // scan reads the app's own sources and, of an imported app and of the kit,
   // only the modules the bundle kept: an app that draws one of strut/views'
@@ -845,6 +860,7 @@ export async function buildApp(dir: string, deps: BuildDeps = {}): Promise<Build
     imports,
     bytes,
     warnings,
+    ...(sql ? { sql } : {}),
     title: manifest.title,
     ...(manifest.wallet ? { wallet: manifest.wallet } : {}),
     ...(manifest.account ? { account: manifest.account } : {}),
