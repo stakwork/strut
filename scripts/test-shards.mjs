@@ -71,6 +71,70 @@ export const GRAPH_SECONDS = {
 /** The mean of its other files. */
 export const GRAPH_OTHER = 13;
 
+/** The default unit test globs run by `npm test` (`scripts/test.mjs`). */
+export const UNIT_TEST_GLOBS = [
+  "src/**/*.test.ts",
+  "kit/src/**/*.test.ts",
+  "web/src/**/*.test.ts",
+  "scripts/*.test.ts",
+  "scripts/*.test.mjs",
+];
+
+/** The default Neo4j graph test globs/files run by `npm run test:graph` (`scripts/test-graph.mjs`). */
+export const GRAPH_TEST_GLOBS = [
+  "src/graph/*.test.ts",
+  "src/steps/lib/graph/*.test.ts",
+  "src/concept-seed.test.ts",
+  "src/packages/install.test.ts",
+  "src/packages/build.test.ts",
+  "src/packages/graph-types.test.ts",
+  "src/packages/repo-types.test.ts",
+  "src/apps/graph-types.test.ts",
+  "src/history.test.ts",
+  "src/usage.test.ts",
+  "src/node-files.test.ts",
+  "src/steps/lib/dictation/dictation-vocabulary.test.ts",
+  "src/steps/lib/lingo/lingo.test.ts",
+];
+
+/** Parse `STRUT_TEST_FILES` (JSON array or newline/comma/whitespace-separated list).
+ *  Returns `null` when unset, or a deduplicated string array (possibly empty). */
+export function parseTestFiles(raw) {
+  if (raw === undefined || raw === null) return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return [];
+  let items;
+  if (trimmed.startsWith("[")) {
+    const parsed = JSON.parse(trimmed);
+    if (!Array.isArray(parsed) || !parsed.every((x) => typeof x === "string")) {
+      throw new Error("STRUT_TEST_FILES JSON must be an array of file paths");
+    }
+    items = parsed;
+  } else {
+    items = trimmed.split(/[\r\n,\s]+/);
+  }
+  const seen = new Set();
+  const out = [];
+  for (const item of items) {
+    const clean = item.trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+/** Parse `<index>/<total>` shard spec (`1 <= index <= total`). Returns null if invalid. */
+export function parseShard(raw) {
+  const m = /^([1-9]\d*)\/([1-9]\d*)$/.exec(String(raw ?? ""));
+  if (!m) return null;
+  const index = Number(m[1]);
+  const total = Number(m[2]);
+  if (index > total) return null;
+  return { index, total };
+}
+
 /** `files` in `total` shards: the longest first, each to the shard with the
  *  least so far. A shard keeps that order: a long file started last would
  *  run on alone after the rest. */
