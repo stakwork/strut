@@ -360,6 +360,10 @@ params:
     - remote/run-workflow
     - remote/call
     - remote/buy-credit
+    # A model provider added to the host's gateway from a key saved here
+    # (plans/add-model-provider.md): an admin's yes — the call is a
+    # proposal, the card says where the key goes.
+    - llm/add-provider
     # A server someone lets the job into over SSH: the public half of the
     # person's key, made the first time — the private half stays in strut
     # and signs through the agent's `sshKeys`, so bash's ssh just works.
@@ -369,7 +373,8 @@ params:
   # step, and strut runs it when they accept. Strut's own: package/install
   # (someone's code into this strut), package/commit (this server's edits pushed
   # to a repo with a person's credential), remote/buy-credit (this server's
-  # sats to another strut), app/make-public (an app in the public view: what
+  # sats to another strut), llm/add-provider (a key saved here sent to a
+  # model provider), app/make-public (an app in the public view: what
   # anyone sees), app/grant (what an app's manifest may name past a model's
   # publish: a sealed workflow, schedules it manages), a Concept page, a
   # check on one (what every later run of the page is judged by) and
@@ -381,6 +386,7 @@ params:
     - package/move-to-repo
     - package/create-repo
     - remote/buy-credit
+    - llm/add-provider
     - app/make-public
     - app/grant
     - knowledge/edit-page

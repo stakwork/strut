@@ -520,6 +520,10 @@ params:
     # workflow's (remote/run-workflow): a turn never waits on one.
     - remote/list
     - remote/buy-credit
+    # A model provider added to the host's gateway from a key saved here
+    # (plans/add-model-provider.md): an admin's yes — the call is a
+    # proposal, the card says where the key goes.
+    - llm/add-provider
   # Tools among the grants that need the PERSON's approval
   # (plans/proposals.md): a call records a proposal instead of running the
   # step, and strut runs it when they accept. Strut's own: app/grant (an
@@ -527,8 +531,9 @@ params:
   # src/apps/grants.ts),
   # app/make-public (an app in the public view, an admin's yes),
   # package/install (someone's code into this strut), package/commit (this
-  # server's edits pushed to a repo) and remote/buy-credit
-  # (this server's sats to another strut), which run only on a yes. A host
+  # server's edits pushed to a repo), remote/buy-credit (this server's sats
+  # to another strut) and llm/add-provider (a key saved here sent to a model
+  # provider, an admin's yes), which run only on a yes. A host
   # appends its gated writes (`createStrut({ orchestrator: { approve } })`).
   approve:
     - app/grant
@@ -541,6 +546,7 @@ params:
     - package/merge
     - package/release
     - remote/buy-credit
+    - llm/add-provider
     - knowledge/edit-page
     - knowledge/add-page
   # The WAKE (src/wake.ts, plans/jamie-app.md §1): when a job this
