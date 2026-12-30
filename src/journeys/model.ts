@@ -16,16 +16,18 @@ export const JOURNEY_MODEL = "sonnet";
 
 export function journeyModel(ctx: StepContext<unknown>, model = JOURNEY_MODEL): JourneyModel {
   const ask = async <T>(instruction: string, looked: Looked, schema: Record<string, unknown>): Promise<ModelAnswer<T>> => {
-    const { generateText, Output, jsonSchema } = await import("ai");
+    const { jsonSchema } = await import("ai");
     const r = await resolveModel({
       model: model ?? bootEnv()["STRUT_LLM_MODEL"],
       secrets: (ctx.services as { secrets?: SecretsCapability }).secrets,
       ...stepAuth(ctx),
     });
-    const result = await generateText({
+    const aieo = await loadAieo();
+    const { object, result } = await aieo.generateObjectText<T>({
       model: r.model,
+      provider: r.provider,
       maxOutputTokens: 1_000,
-      output: Output.object({ schema: jsonSchema(schema as Parameters<typeof jsonSchema>[0]) }),
+      schema: jsonSchema(schema as Parameters<typeof jsonSchema>[0]),
       messages: [
         {
           role: "user",
@@ -36,9 +38,8 @@ export function journeyModel(ctx: StepContext<unknown>, model = JOURNEY_MODEL): 
         },
       ],
     });
-    const { computeSessionCost } = await loadAieo();
-    const cost = computeSessionCost(r.provider, usageForCost(usageFromResult(result.usage, result.providerMetadata)), r.modelId) ?? 0;
-    return { value: result.output as T, cost };
+    const cost = aieo.computeSessionCost(r.provider, usageForCost(usageFromResult(result.usage, result.providerMetadata)), r.modelId) ?? 0;
+    return { value: object, cost };
   };
   return {
     judge: ({ sentence, looked }) =>
