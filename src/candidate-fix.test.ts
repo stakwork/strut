@@ -573,7 +573,7 @@ describe("isolateCandidateFix across all 5 levers", () => {
         },
         summary: "Patch demo-app UI in isolation",
       },
-      { strut },
+      { strut, kit: await kitForTests() },
     );
 
     const throwawayDir = handle.throwaway!.dataDir;
