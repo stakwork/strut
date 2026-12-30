@@ -26,7 +26,7 @@ rule every change here is held to.
 | **Claim** | A sentence about a subject (a step, a workflow, a Concept, an app, a node, a job), with one or more checks. Its status (supported, refuted, stale, unknown) is computed on read from its evidence, never stored | built |
 | **Check** | Any step or workflow that judges work and answers supports or refutes. Its policy (`always`, `on_change`, `sample`, `manual`) says when it fires. A journey is one kind of check (`app/journey`) | built |
 | **Evidence** | One verdict: about one version of one subject, from one run, observed by code or asserted by a model or a person | built |
-| **Case** | What to run: a workflow, its input, optional `params`, what it starts from, and who it is for | built |
+| **Case** | What to run: a workflow, its input, optional `params`, what it starts from, and who it is for. A package ships cases with its claims (§6, task sets) | built |
 | **Branch** | A candidate: the Concept pages and the `params` that differ from main | built |
 | **Trial** | Run cases on a branch `n` times; every claim a case tests judges each sample | built |
 | **Compare** | The verdicts on two branches, with each side's pass rate and a p-value | built |
@@ -155,6 +155,14 @@ works on evals has raw graph queries turned off.
 **Hidden journeys**. A journey check plays files in the app's
 own `journeys/`, which the model under test can read. A sealed claim's
 journey check takes the journey in its config instead.
+
+**Task sets**. A package may ship claims about a workflow it does not
+own (strut's `job`), each with the cases that test it, sealed when it
+says so: its claim sets, `claims/<name>.yaml`. That package is a task
+set. Its install records them as the package's claims, a release
+updates them, and its uninstall retires them. They sit in no YAML a run
+reads, and a case that starts fresh runs where the task set is not
+installed.
 
 ---
 

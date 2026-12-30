@@ -663,11 +663,20 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
    *
    * An outcome per subject, in order, never a throw. The registry is built
    * once, and only when there is a claim to read.
+   *
+   * `sets`: the entries are a package's CLAIM SETS (`claims/<path>.yaml`,
+   * about a workflow it does not ship), which may seal a claim: no YAML a
+   * run reads holds them (a workflow's block is read with the workflow, so
+   * it never seals one). A claim is then matched by its text and whether it
+   * is sealed, and sealed ones are read, written and retired like the rest.
    */
   async function applyPackageClaims(
     entries: ReadonlyArray<{ subject: SubjectInput; claims: readonly ClaimSpecInput[] }>,
     publisher: string,
+    opts: { sets?: boolean } = {},
   ): Promise<ClaimsReconcileOutcome[]> {
+    const sealedToo = opts.sets ? { includeSealed: true } : {};
+    const keyOf = (text: string, sealed: boolean) => `${sealed ? "sealed" : "open"}\n${text}`;
     const out: ClaimsReconcileOutcome[] = [];
     const actor: ClaimActor = { publisher, scoped: false };
     let ctx: NormalizeCtx | undefined;
@@ -684,19 +693,19 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
         ...(retired ? { retired } : {}),
         ...(checks.added || checks.edited || checks.retired ? { checks: { ...checks } } : {}),
       });
-      // A package's files are public: an eval's sealed claim is never shipped
-      // in one (a sealed workflow writes it at run time), so none is written,
-      // and none is matched or retired here.
-      const shipped = claims.filter((c) => !c.sealed);
+      // A workflow's block is read with the workflow: an eval's sealed claim
+      // is never shipped in one (a sealed workflow writes it at run time), so
+      // none is written, and none is matched or retired here. A claim set may.
+      const shipped = opts.sets ? claims : claims.filter((c) => !c.sealed);
       const unsealed = claims.length - shipped.length;
       try {
         if (shipped.length) ctx ??= await normalizeCtx();
-        const have = await reader.claimsFor(ref);
+        const have = await reader.claimsFor(ref, sealedToo);
         const want = await normalizeClaims(shipped, actor, ctx);
         for (const c of want) {
-          const same = have.filter((h) => h.claim_text === c.text);
+          const same = have.filter((h) => h.claim_text === c.text && !!h.sealed === c.sealed);
           if (!same.length) {
-            await writer.addClaim({ subjects: [ref], text: c.text, speaker: publisher, checks: c.checks });
+            await writer.addClaim({ subjects: [ref], text: c.text, speaker: publisher, checks: c.checks, ...(c.sealed ? { sealed: true } : {}) });
             added++;
             continue;
           }
@@ -704,7 +713,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
           const own = same.find((h) => h.speaker_name === publisher);
           if (!own) continue;
           // The package's own first: where one of its checks and someone else's match alike, it is the package's.
-          const pool = (await reader.checksFor(own.id)).sort((a, b) => Number(b.publisher === publisher) - Number(a.publisher === publisher));
+          const pool = (await reader.checksFor(own.id, sealedToo)).sort((a, b) => Number(b.publisher === publisher) - Number(a.publisher === publisher));
           const pairs: Array<[CheckData, CheckRow]> = [];
           let left = c.checks;
           const take = (match: (w: CheckData, k: CheckRow) => boolean) => {
@@ -736,10 +745,10 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
         }
         // What the package said that the file no longer does: retired. Not one
         // someone attached to another subject too: that use of it is theirs.
-        const texts = new Set(want.map((c) => c.text));
+        const texts = new Set(want.map((c) => keyOf(c.text, c.sealed)));
         for (const h of have) {
-          if (h.speaker_name !== publisher || texts.has(h.claim_text)) continue;
-          if ((await reader.subjectsOf(h.id)).length > 1) continue;
+          if (h.speaker_name !== publisher || texts.has(keyOf(h.claim_text, !!h.sealed))) continue;
+          if ((await reader.subjectsOf(h.id, sealedToo)).length > 1) continue;
           await writer.retireClaim(h.id);
           retired++;
         }

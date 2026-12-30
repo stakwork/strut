@@ -1,6 +1,9 @@
 # Datasets, training and RL environments on a box
 
-> **Status (2026-12-29): a plan. Nothing in it is built.** It extends
+> **Status (2026-12-29): a plan, item 1 built.** A package ships claim
+> sets (`claims/<name>.yaml`): claims about strut's `job`, sealed, with
+> their cases (docs/packages.md, docs/knowledge.md "A TASK SET").
+> Items 2–8 are not built. It extends
 > `specs/EVAL_SPEC.md` (one loop of claims, cases, branches, trials and
 > compares) and `plans/experiments.md` (a goal and a budget, and Jamie
 > does the rest) from "is this change better?" to "make a dataset from
@@ -87,7 +90,10 @@ The rules stay as they are:
    throwaway strut. The repository stays the package's source, opened as
    a repo and committed with `package/commit`. Today a package ships
    only claims about its own steps and workflows: no cases, nothing
-   sealed about another's workflow.
+   sealed about another's workflow. **Built (2026-12-29):** claim sets,
+   `claims/<name>.yaml`, each `{ workflow, sealed?, cases, claims }`;
+   every claim judged on every case of its file, its checks `manual`. A
+   package of claim sets alone is listed by them and uninstalls them.
 
 2. **Experiment runs at benchmark scale.** One run takes:
    - a task set;

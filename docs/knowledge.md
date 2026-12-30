@@ -1097,6 +1097,24 @@ index. A change in this area updates this file, not AGENTS.md.
   a step the package ships; an update retires a sentence the file no
   longer carries; what was not recorded is the install's warning. A page
   the package's uninstall retires takes its claims out of sight with it.
+  A TASK SET (2026-12-29, plans/datasets-and-training.md item 1) is a
+  package of CLAIM SETS (`claims/<path>.yaml`, docs/packages.md): claims
+  about a workflow it does not ship (strut's `job`), each with the cases
+  that test it, sealed when the set says so. `trials.claimSets(sets,
+  speaker)` records them at every install, as the package's: the claims
+  through `applyPackageClaims(…, { sets: true })` (matched by text and
+  sealing; a check the release changed edited in place, one it drops
+  retired; a sealed one written in the sealed namespace), over every
+  workflow the package spoke of before too, so what no set says now is
+  retired (no sets: the uninstall), then each claim's cases set whole to
+  those of every set holding it (`setCases`: a release's new request
+  replaces the old). Its checks are `manual`: a trial of its cases forces
+  them, and an ordinary run of `job` is never judged by them. Read back
+  with `reader.workflowClaimsBySpeaker` (one read: every claim about a
+  workflow, by speaker). The work never reads them: they are in no YAML a
+  run reads, the case's run logs name only open claims (as for any
+  sealed claim), and a case with `start` runs in a throwaway strut that
+  holds only its start packages, never the task set.
   A TEST is two wordings of one page run against the same checks: the page
   as it is, and the page with a change (`test({ concept, docs, n })`). The
   other wording is read by its runs on a Concept branch made for them

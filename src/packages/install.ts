@@ -56,7 +56,7 @@ import { buildApp, type BuildDeps as AppBuildDeps } from "../apps/build.js";
 import { copyAppDir, FIRST_PARTY_PREFIX, isFirstPartyName } from "../apps/files.js";
 import { readManifest } from "../apps/manifest.js";
 import type { ClaimsAuthoring } from "../claims-authoring.js";
-import type { PageClaim } from "../claims-schemas.js";
+import type { ClaimSet, PageClaim } from "../claims-schemas.js";
 import { walkSteps } from "../closure.js";
 import { conceptEdited, declaredAttributes, findConcepts, parseConceptFile, retireConcepts, seedConcepts, type ConceptFile } from "../concept-seed.js";
 import { secretFor, type SecretsCapability, type ShellCapability } from "../capabilities.js";
@@ -120,6 +120,12 @@ export interface PackageDeps extends InstalledDeps {
    *  (`trials.seed`, src/trials.ts): what was not recorded, a line each.
    *  Without it a page's claims are skipped, said. */
   pageClaims?(pages: ReadonlyArray<{ name: string; claims: PageClaim[] }>, speaker: string): Promise<string[]>;
+  /** Records a package's claim sets (`claims/<path>.yaml`): their claims, by
+   *  the package, sealed when they say so, and their cases (`trials.claimSets`,
+   *  src/trials.ts). What the package said about another's workflow that its
+   *  sets no longer carry is retired, so none (an uninstall) retires it all.
+   *  What was not recorded, a line each. Without it the sets are skipped, said. */
+  claimSets?(sets: readonly ClaimSet[], speaker: string): Promise<string[]>;
   /** The deployment's secrets, to report what `requires.secrets` lacks. */
   secrets?: SecretsCapability;
   /** PATH as the server's children see it, for `requires.binaries`. */
@@ -728,6 +734,19 @@ async function installSet(
     warnings.push(...(await deps.pageClaims(pages, pkg)));
   }
 
+  // Its claim sets: claims about a workflow it does not ship, and their
+  // cases, once everything their checks name is in. Every member, sets or
+  // none: a release that drops a set retires what it said.
+  for (const m of checked.members) {
+    const sets = m.info.claimSets ?? [];
+    if (!deps.claimSets) {
+      if (sets.length) warnings.push(`the claim sets of ${m.info.manifest.package} were not recorded: this server keeps no claims (they need a graph)`);
+      continue;
+    }
+    if (sets.length) tell({ phase: "claims", package: m.info.manifest.package });
+    warnings.push(...(await deps.claimSets(sets, m.info.manifest.package)));
+  }
+
   const root = members.at(-1)!;
   const kinds = ["type", "step", "workflow", "app", "concept"];
   for (const items of reports.values()) items.sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind) || a.name.localeCompare(b.name));
@@ -738,7 +757,8 @@ async function installSet(
       const items = reports.get(m.info.manifest.package)!;
       const here = before.get(m.info.manifest.package);
       const moved = !!here?.digest && here.digest !== m.info.digest;
-      const changed = items.some((i) => ["installed", "updated", "diverged", "retired"].includes(i.status));
+      // A package of claim sets alone writes no item: new here, it is installed.
+      const changed = items.some((i) => ["installed", "updated", "diverged", "retired"].includes(i.status)) || (!here?.digest && !!m.info.claimSets?.length);
       return {
         package: m.info.manifest.package,
         version: m.info.manifest.version,
@@ -1042,6 +1062,11 @@ async function checkSet(
           bad.push(`${item.claims}: ${(err instanceof Error ? err.message : String(err)).replace("Workflow YAML has an invalid `claims:` block", "not a list of claims")}`);
         }
       }
+    }
+    // A claim set's workflow is another's, here or in the set; its checks name steps that are.
+    for (const set of m.info.claimSets ?? []) {
+      if (!setWorkflows.has(set.workflow) && !workspaceWorkflows.has(set.workflow)) bad.push(`${set.path}: its claims are about the workflow ${set.workflow}, which is neither on this strut server nor in the packages`);
+      bad.push(...checkTypes(set.claims, knownStep).map((p) => `${set.path}: ${p}`));
     }
     withClaims.push({ ...m, claims });
   }
@@ -1415,10 +1440,11 @@ async function missingFor(deps: PackageDeps, members: Member[], actor: string | 
 
 export interface UninstallResult {
   package: string;
-  /** What went: the items still as the package installed them. */
-  removed: Array<{ kind: PackageItem["kind"]; name: string }>;
+  /** What went: the items still as the package installed them, and
+   *  (`claims`, named by the package) what its claim sets said. */
+  removed: Array<{ kind: PackageItem["kind"] | "claims"; name: string }>;
   /** What stayed, and why: a fork or an edited page is the person's work. */
-  kept: Array<{ kind: PackageItem["kind"]; name: string; reason: string }>;
+  kept: Array<{ kind: PackageItem["kind"] | "claims"; name: string; reason: string }>;
 }
 
 /**
@@ -1473,6 +1499,12 @@ export async function uninstallPackage(
     retire.splice(0, retire.length, ...retire.filter((r) => !held.has(r.name)));
     const retired = schema ? new Set(await retireConcepts(deps.graph, schema, { dir: "", prefix: conceptPrefix(pkg) }, retire)) : new Set<string>();
     for (const name of pages.map((i) => i.name).filter((n) => retired.has(n))) result.removed.push({ kind: "concept", name });
+  }
+  // What its claim sets said about other workflows is retired (their evidence stays with them).
+  if (p.claims) {
+    const unsaid = await deps.claimSets?.([], pkg);
+    if (unsaid?.length) result.kept.push({ kind: "claims", name: pkg, reason: unsaid.join("; ") });
+    else result.removed.push({ kind: "claims", name: pkg });
   }
   // Its graph types stay (a type is never removed: nodes may be of it); they
   // stop carrying its stamp, so it is no longer listed for them.
