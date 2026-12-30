@@ -220,6 +220,8 @@ export const EDGE_TYPE_COLUMNS: Readonly<Record<string, Readonly<Record<string, 
   // `context`: who said a memory fact, its message and run (fact-claims.ts).
   EVIDENCED_BY: { strength: "DOUBLE", context: "STRING" },
   HAS_SOURCE: { context: "STRING", start_time: "INT64", end_time: "INT64", post_url: "STRING" },
+  // Cause provenance: which diagnosis run linked it, the excerpt, and optional session turn.
+  OBSERVED_IN: { janitor_run_id: "STRING", excerpt: "STRING", session_turn: "INT64" },
   // How it is known, and when (epoch seconds, as the error's own times): errors.ts.
   CAUSED: { how: "STRING", at: "INT64" },
   FIXED: { how: "STRING", at: "INT64" },
@@ -340,7 +342,7 @@ const THING_SEED: NodeSchema = {
  *  The Strut types carry their domain and display keys. */
 function seedFlat(s: NodeSchema): Record<string, unknown> {
   const strut = getStrutSchema(s.type);
-  const domain = SEED_DOMAINS[s.type] === "Content" ? "Content" : undefined;
+  const domain = SEED_DOMAINS[s.type] === "Content" || SEED_DOMAINS[s.type] === "Epistemic" ? SEED_DOMAINS[s.type] : undefined;
   return {
     type: s.type,
     ...(s.parent ? { parent: s.parent } : {}),

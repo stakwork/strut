@@ -37,6 +37,8 @@ import type { NodeSchema } from "./schema-resolver.js";
 import type { AttrType } from "./strut-schemas.js";
 
 export const CONCEPT_TYPE = "Concept";
+/** A diagnosed root cause with a 5 Whys causal chain and controllable fix lever. */
+export const CAUSE_TYPE = "Cause";
 /** A person; the user is the one Person marked `is_owner` (no `Self` type). */
 export const PERSON_TYPE = "Person";
 /** A plan a job keeps in its `plan.md` (plans/plan-nodes.md), and one of its
@@ -143,6 +145,24 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     /** Who the work is for, a stand-in answering its turns (`Case.person`), as JSON. */
     case_person: "?string",
   }), embed: false },
+  seedType(CAUSE_TYPE, "cause-identity_key", ["name", "description", "mechanism"], "name", "description", {
+    /** Why 5 deduplication key: recurring failures with the same root cause merge on this key. */
+    identity_key: "string",
+    name: "string",
+    description: "?string",
+    /** Narrative explanation of how the root cause produces the failure. */
+    mechanism: "?string",
+    /** JSON array of the 5 Whys rungs from Why 1 (symptom) to Why 5 (controllable root). */
+    why_chain: "?string",
+    /** Controllable fix lever: concept | prompt | tool | workflow | model. */
+    root_kind: "?string",
+    /** Diagnosis category: correction, inefficiency, concept_issue, prompt_gap, reasoning_error, missing_context, format_violation, tool_gap, workflow_bug, model_choice. */
+    cause_type: "?string",
+    /** Controllable target artifact identifier (e.g. Concept name, workflow/step/app name). */
+    target_ref: "?string",
+  }, {
+    type_description: "A diagnosed root cause with a 5 Whys causal chain and controllable fix lever (concept, prompt, tool, workflow, or model).",
+  }),
   seedType(CONCEPT_TYPE, "concept-name", ["name", "description", "docs"], "name", "description", {
     name: "string",
     description: "?string",
@@ -454,6 +474,7 @@ export const SEED_DOMAINS: Readonly<Record<string, string>> = {
   [CHECK_TYPE]: "Epistemic",
   [EVIDENCE_TYPE]: "Epistemic",
   [TESTCASE_TYPE]: "Epistemic",
+  [CAUSE_TYPE]: "Epistemic",
   [CONCEPT_TYPE]: "General",
   [PERSON_TYPE]: "Entity",
   [PLAN_TYPE]: "General",
@@ -513,6 +534,12 @@ export const SEED_EDGES: readonly SeedEdgeDef[] = [
   { edge: "HAS_SOURCE", source: EVIDENCE_TYPE, target: "StrutAppVersion" },
   { edge: "SUPERSEDES", source: CLAIM_TYPE, target: CLAIM_TYPE },
   { edge: "SUPERSEDES", source: CHECK_TYPE, target: CHECK_TYPE },
+  // Cause provenance, hierarchy, and implicated target artifact (Epistemic Graph).
+  // `OBSERVED_IN` stays distinct from `Claim -[EVIDENCED_BY]-> Evidence` so edge
+  // columns and queries never collide across Neo4j and LadybugDB.
+  { edge: "OBSERVED_IN", source: CAUSE_TYPE, target: "Thing" },
+  { edge: "CAUSE_CHILD_OF", source: CAUSE_TYPE, target: CAUSE_TYPE },
+  { edge: "IMPLICATES", source: CAUSE_TYPE, target: "Thing" },
   { edge: "CHILD_OF", source: CONCEPT_TYPE, target: CONCEPT_TYPE },
   // The tree as every reader walks it — a parent points at its children
   // (graph/graph-get `children: "PARENT_OF"`, the seeded pages).

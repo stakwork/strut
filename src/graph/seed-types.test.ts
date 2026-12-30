@@ -161,5 +161,111 @@ for (const tb of testBackends()) {
       });
       assert.equal((await b.edges.write({ edge: "RELATED_TO", source_ref_id: section.ref_id, target_ref_id: topic.ref_id })).created, true);
     });
+
+    it("seeds Cause in the Epistemic domain with 5 Whys fields, OBSERVED_IN / CAUSE_CHILD_OF / IMPLICATES, and no collision with EVIDENCED_BY", async () => {
+      const causeSchema = (await b.schemas.schema("Cause"))!;
+      assert.equal(causeSchema.parent, "Thing");
+      assert.equal(causeSchema.key_spec, "cause-identity_key");
+      assert.equal(causeSchema.embed, true);
+      for (const attr of ["identity_key", "name", "description", "mechanism", "why_chain", "root_kind", "cause_type", "target_ref"]) {
+        assert.ok(attr in causeSchema.attributes, `Cause.${attr}`);
+      }
+      assert.ok(typeof (await b.reader.getSchema("Cause"))?.["type_description"] === "string");
+
+      // Cause appears in the epistemic domain alongside Claim, Check, Evidence, and TestCase.
+      const { schemas: epistemicSchemas } = await b.reader.listSchemas({ domains: ["epistemic"] });
+      assert.deepEqual(
+        epistemicSchemas.map((s) => s.type).sort(),
+        ["Cause", "Check", "Claim", "Evidence", "TestCase"],
+      );
+
+      // Edge-rule ancestor walk: OBSERVED_IN and IMPLICATES target Thing; CAUSE_CHILD_OF targets Cause.
+      assert.ok(await b.schemas.edgeSchema("OBSERVED_IN", "Cause", "Evidence"));
+      assert.ok(await b.schemas.edgeSchema("OBSERVED_IN", "Cause", "Error"));
+      assert.ok(await b.schemas.edgeSchema("OBSERVED_IN", "Cause", "StrutRun"));
+      assert.ok(await b.schemas.edgeSchema("CAUSE_CHILD_OF", "Cause", "Cause"));
+      assert.ok(await b.schemas.edgeSchema("IMPLICATES", "Cause", "Concept"));
+      assert.ok(await b.schemas.edgeSchema("IMPLICATES", "Cause", "StrutWorkflow"));
+
+      // End-to-end write + deduplication on identity_key.
+      const whyChain = JSON.stringify([
+        "Why 1: Build failed on Neo4j shard",
+        "Why 2: Schema count test expected 38 instead of 39",
+        "Why 3: New seed type was not reflected in Neo4j test",
+        "Why 4: Local unit test skipped Neo4j shard",
+        "Why 5: Concept lacked explicit checklist for Neo4j schema count files",
+      ]);
+      const parentCause = await b.nodes.write({
+        type: "Cause",
+        data: {
+          identity_key: "concept:graph-schema-tests-root",
+          name: "Schema count test drift",
+          description: "Recurring drift between seeded schemas and Neo4j schema count assertions.",
+          root_kind: "concept",
+          cause_type: "concept_issue",
+        },
+      });
+      const cause = await b.nodes.write({
+        type: "Cause",
+        data: {
+          identity_key: "concept:neo4j-schema-count-checklist",
+          name: "Missing Neo4j schema count checklist",
+          description: "Adding a seed type breaks Neo4j schema count assertions when tests are not updated together.",
+          mechanism: "Neo4j CI shards assert exact schema counts; omitting them breaks graph shards.",
+          why_chain: whyChain,
+          root_kind: "concept",
+          cause_type: "concept_issue",
+          target_ref: "Neo4j Schema Count Tests Break on New Strut Node Types",
+        },
+      });
+      const sameCause = await b.nodes.write({
+        type: "Cause",
+        data: {
+          identity_key: "concept:neo4j-schema-count-checklist",
+          name: "Missing Neo4j schema count checklist",
+        },
+      });
+      assert.equal(sameCause.ref_id, cause.ref_id, "Cause deduplicates on identity_key");
+
+      // Write Claim -[EVIDENCED_BY { strength, context }]-> Evidence AND Cause -[OBSERVED_IN { janitor_run_id, excerpt, session_turn }]-> same Evidence.
+      const claim = await b.nodes.write({ type: "Claim", data: { id: "c_cause_test", name: "CI passes", claim_text: "All Neo4j shards pass" } });
+      const ev = await b.nodes.write({ type: "Evidence", data: { id: "e_cause_test", name: "Shard 2 failed", content: "expected 38, got 39", evidence_mode: "observed", evidence_status: "collected" } });
+      const concept = await b.nodes.write({ type: "Concept", data: { name: "Neo4j Schema Count Tests Break on New Strut Node Types", description: "Update schema counts" } });
+
+      assert.equal((await b.edges.write({ edge: "EVIDENCED_BY", source_ref_id: claim.ref_id, target_ref_id: ev.ref_id, properties: { strength: -1, context: "ci-shard-2" } })).created, true);
+      assert.equal(
+        (await b.edges.write({
+          edge: "OBSERVED_IN",
+          source_ref_id: cause.ref_id,
+          target_ref_id: ev.ref_id,
+          properties: { janitor_run_id: "janitor-run-42", excerpt: "expected 38, got 39", session_turn: 3 },
+        })).created,
+        true,
+      );
+      assert.equal((await b.edges.write({ edge: "CAUSE_CHILD_OF", source_ref_id: cause.ref_id, target_ref_id: parentCause.ref_id })).created, true);
+      assert.equal((await b.edges.write({ edge: "IMPLICATES", source_ref_id: cause.ref_id, target_ref_id: concept.ref_id })).created, true);
+
+      // Verify OBSERVED_IN properties round-trip without colliding with EVIDENCED_BY.
+      const obsNeighbors = await b.reader.neighbors(cause.ref_id, { edge_types: ["OBSERVED_IN"], direction: "forward" });
+      assert.equal(obsNeighbors.edges.length, 1);
+      assert.equal(obsNeighbors.edges[0]!.target, ev.ref_id);
+      assert.equal(obsNeighbors.edges[0]!.properties["janitor_run_id"], "janitor-run-42");
+      assert.equal(obsNeighbors.edges[0]!.properties["excerpt"], "expected 38, got 39");
+      assert.equal(obsNeighbors.edges[0]!.properties["session_turn"], 3);
+
+      const evNeighbors = await b.reader.neighbors(claim.ref_id, { edge_types: ["EVIDENCED_BY"], direction: "forward" });
+      assert.equal(evNeighbors.edges.length, 1);
+      assert.equal(evNeighbors.edges[0]!.target, ev.ref_id);
+      assert.equal(evNeighbors.edges[0]!.properties["strength"], -1);
+      assert.equal(evNeighbors.edges[0]!.properties["context"], "ci-shard-2");
+
+      const childNeighbors = await b.reader.neighbors(cause.ref_id, { edge_types: ["CAUSE_CHILD_OF"], direction: "forward" });
+      assert.equal(childNeighbors.edges.length, 1);
+      assert.equal(childNeighbors.edges[0]!.target, parentCause.ref_id);
+
+      const impNeighbors = await b.reader.neighbors(cause.ref_id, { edge_types: ["IMPLICATES"], direction: "forward" });
+      assert.equal(impNeighbors.edges.length, 1);
+      assert.equal(impNeighbors.edges[0]!.target, concept.ref_id);
+    });
   });
 }
