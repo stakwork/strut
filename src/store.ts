@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { withPart, type ArchivedPart, type McpServer, type ModelUsage, type RunEvent, type RunOrigin, type RunSummary, type StepCounts } from "./core.js";
 import { addUsage, emptyUsage } from "./pricing.js";
-import { RunArchiveError, downloadLog, errorText, forgetLogs, logKey, uploadLog, type RunArchive } from "./run-archive.js";
+import { RunArchiveError, downloadLog, errorText, firstLineOf, forgetLogs, logKey, uploadLog, type RunArchive } from "./run-archive.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -730,9 +730,13 @@ export class FileRunStore implements RunStore {
     try {
       await downloadLog(archive.objects, log, this.logFile(workflow, runId));
     } catch (err) {
-      throw new RunArchiveError(`The log of run ${runId} of "${workflow}" is archived in ${archive.label} and could not be restored: ${errorText(err)}`);
+      throw this.unreadable(archive, workflow, runId, err);
     }
     console.log(`[archive] restored the log of ${workflow}/${runId} from ${archive.label}`);
+  }
+
+  private unreadable(archive: RunArchive, workflow: string, runId: string, err: unknown): RunArchiveError {
+    return new RunArchiveError(`The log of run ${runId} of "${workflow}" is archived in ${archive.label} and could not be restored: ${errorText(err)}`);
   }
 
   async archiveRun(workflow: string, runId: string, at: string): Promise<{ archive?: ArchivedPart } | null> {
@@ -1082,13 +1086,22 @@ export class FileRunStore implements RunStore {
   }
 
   /** The first line, read in blocks up to its newline. The runner writes
-   *  `run.start` first; a log that begins otherwise is read whole. */
+   *  `run.start` first; a log that begins otherwise is read whole. An
+   *  archived log's is read from the bucket and the log stays there: a pass
+   *  over a day's runs asks each who started it. */
   async getRunStart(workflow: string, runId: string): Promise<RunEvent | null> {
-    await this.ensureLog(workflow, runId);
-    const file = join(this.runDir(workflow, runId), "events.jsonl");
+    const line = (await this.localFirstLine(workflow, runId)) ?? (await this.archivedFirstLine(workflow, runId));
+    if (!line?.trim()) return null;
+    const first = parseJsonlLine<RunEvent>(line, this.logFile(workflow, runId));
+    if (first?.type === "run.start") return first;
+    return (await this.getRunEvents(workflow, runId)).find((e) => e.type === "run.start") ?? null;
+  }
+
+  /** Null when the log is not on this disk. */
+  private async localFirstLine(workflow: string, runId: string): Promise<string | null> {
     let fh;
     try {
-      fh = await open(file, "r");
+      fh = await open(this.logFile(workflow, runId), "r");
     } catch {
       return null;
     }
@@ -1106,11 +1119,21 @@ export class FileRunStore implements RunStore {
     } finally {
       await fh.close();
     }
-    const line = Buffer.concat(chunks).toString("utf-8");
-    if (!line.trim()) return null;
-    const first = parseJsonlLine<RunEvent>(line, file);
-    if (first?.type === "run.start") return first;
-    return (await this.getRunEvents(workflow, runId)).find((e) => e.type === "run.start") ?? null;
+    return Buffer.concat(chunks).toString("utf-8");
+  }
+
+  /** Null when the bucket has no log of the run's, or this store reads
+   *  only its disk. */
+  private async archivedFirstLine(workflow: string, runId: string): Promise<string | null> {
+    const archive = this.archive;
+    if (!archive || !this.restores) return null;
+    const held = (await this.getRunSummary(workflow, runId))?.parts?.log?.archive;
+    if (!held) return null;
+    try {
+      return await firstLineOf(archive.objects, held);
+    } catch (err) {
+      throw this.unreadable(archive, workflow, runId, err);
+    }
   }
 
   async lastRunAt(workflow: string): Promise<number | null> {

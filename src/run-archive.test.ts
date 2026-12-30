@@ -1,8 +1,11 @@
 import { describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
+import { finished } from "node:stream/promises";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { z } from "zod";
 import { defineStep, logEvicted, type RunEvent, type RunSummary, type StepRegistry } from "./core.js";
@@ -11,7 +14,7 @@ import { hiddenFromSteps } from "./env.js";
 import { MemoryObjectStore, type ObjectStore } from "./object-store.js";
 import { ARCHIVE_LOCAL_WINDOW, createRetention, parseRetention } from "./retention.js";
 import { searchRunEvents } from "./authoring.js";
-import { RunArchiveError, archiveFromEnv, checkArchive, type RunArchive } from "./run-archive.js";
+import { RunArchiveError, archiveFromEnv, checkArchive, firstLineOf, type RunArchive } from "./run-archive.js";
 import { FileRunStore, localRuns } from "./store.js";
 import { WorkspaceManager } from "./workspace.js";
 
@@ -391,7 +394,6 @@ describe("the run archive: restore on read", () => {
   const readers: Array<[string, (s: FileRunStore) => Promise<unknown>, (got: any) => void]> = [
     ["getRunEvents", (s) => s.getRunEvents("w", "1"), (got) => assert.deepEqual(got.map((e: RunEvent) => e.type), ["run.start", "step.end", "run.end"])],
     ["tailEvents", async (s) => { const seen: string[] = []; for await (const e of s.tailEvents("w", "1")) seen.push(e.type); return seen; }, (got) => assert.deepEqual(got, ["run.start", "step.end", "run.end"])],
-    ["getRunStart", (s) => s.getRunStart("w", "1"), (got) => assert.deepEqual([got.type, got.input], ["run.start", { n: "1" }])],
     ["readLogTail", (s) => s.readLogTail("w", "1", 64 * 1024), (got) => assert.equal(got.at(-1).type, "run.end")],
     ["repairLog (a durable resume's first step)", (s) => s.repairLog("w", "1"), (got) => assert.equal(got, false)],
   ];
@@ -425,12 +427,35 @@ describe("the run archive: restore on read", () => {
     assert.deepEqual(w.calls.filter((c) => c.startsWith("get ")), []);
   });
 
+  it("asking who started a run reads the log's first line in the bucket and restores nothing", async () => {
+    const w = await world();
+    await seed(w.store, "1");
+    await evict(w, "1");
+    const { result, logs } = await quiet(() => w.store.getRunStart("w", "1"));
+    assert.deepEqual([result?.type, result?.input], ["run.start", { n: "1" }]);
+    assert.deepEqual(logs, []);
+    assert.equal(await hasLog(w, "1"), false);
+    assert.equal(logEvicted(await w.store.getRunSummary("w", "1")), true);
+    // A log many blocks long: the download ends with its first line.
+    let sent = 0;
+    const long = gzipSync(Buffer.concat([Buffer.from(`${JSON.stringify(event("1", "run.start"))}\n`), randomBytes(4 << 20)]));
+    const body: Readable = Readable.from((function* () { for (; sent < long.length; sent += 65536) yield long.subarray(sent, sent + 65536); })());
+    assert.equal(JSON.parse(await firstLineOf({ get: async () => body } as unknown as ObjectStore, { key: "k", bytes: 0, size: 0, at: at(0) })).type, "run.start");
+    await finished(body).catch(() => {}); // cut off: an abort
+    assert.ok(sent < long.length / 2, `read ${sent} of ${long.length}`);
+    // The bucket failing is an error, never "no such run".
+    const down = await world({ get: async () => { throw new Error("connect ECONNREFUSED"); } });
+    await seed(down.store, "1");
+    await evict(down, "1");
+    await assert.rejects(down.store.getRunStart("w", "1"), (err) => err instanceof RunArchiveError && /could not be restored: connect ECONNREFUSED/.test(err.message));
+  });
+
   it("many readers at once: one restore", async () => {
     const w = await world();
     await seed(w.store, "1");
     await evict(w, "1");
-    const all = await quiet(() => Promise.all([w.store.getRunEvents("w", "1"), w.store.getRunStart("w", "1"), w.store.readLogTail("w", "1", 1024), w.store.getRunEvents("w", "1")]));
-    assert.deepEqual([all.result[0].length, all.result[1]?.type, all.result[2].length, all.result[3].length], [3, "run.start", 3, 3]);
+    const all = await quiet(() => Promise.all([w.store.getRunEvents("w", "1"), w.store.readLogTail("w", "1", 1024), w.store.getRunEvents("w", "1")]));
+    assert.deepEqual(all.result.map((r) => r.length), [3, 3, 3]);
     assert.deepEqual(w.calls.filter((c) => c.startsWith("get ")), ["get box-1/runs/w/1/events.jsonl.gz"]);
   });
 
