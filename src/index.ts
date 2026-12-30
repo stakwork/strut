@@ -642,6 +642,26 @@ export {
   type IsolateCandidateFixDeps,
   type IsolateCandidateFixOptions,
 } from "./candidate-fix.js";
+// Opt-in Glimmer dynamic prompt & toolset assembly from verified Epistemic Graph context.
+export {
+  DEFAULT_GLIMMER_FRESHNESS_DAYS,
+  DEFAULT_GLIMMER_MAX_CONCEPTS,
+  DEFAULT_GLIMMER_MAX_DOCS_CHARS,
+  aggregateCoverageStatus,
+  evaluateSubjectCoverage,
+  scoreTaskRelevance,
+  renderGlimmerPromptSection,
+  assembleGlimmerContext,
+  type CoverageStatus,
+  type SubjectCoverage,
+  type EvaluatedConcept,
+  type EvaluatedTool,
+  type ExclusionReason,
+  type ExcludedCandidate,
+  type GlimmerContextOptions,
+  type GlimmerAssemblyInput,
+  type GlimmerAssemblyResult,
+} from "./glimmer-context.js";
 // Automations — run a workflow on a schedule (plans/automations.md).
 export {
   triggerSchema,
