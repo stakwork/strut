@@ -43,6 +43,7 @@ import { ForYouTriagePanel } from "./ForYouTriagePanel";
 import { NodePill } from "./NodePill";
 import { nodesOnce } from "../lib/about";
 import { ThreadCards } from "./PullRequestCard";
+import { PrMergePlanSection } from "./PrMergePlanSection";
 import { Composer } from "./Composer";
 import { JobCard, useJob } from "./JobCard";
 import { SecretBox } from "./SecretBox";
@@ -828,6 +829,28 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
                   </ThreadCards.Provider>
                   </OpenInJamieContext.Provider>
                 </ReadOnlyContext.Provider>
+                {!unreadable && (
+                  <PrMergePlanSection
+                    deliverables={allDeliverables.items}
+                    busy={!!running}
+                    {...(reading || hosted
+                      ? {}
+                      : {
+                          onAskJamie: (prompt) =>
+                            void onSend(
+                              prompt,
+                              [],
+                              startedAgent
+                                ? pickedAgent(remembered) === startedAgent
+                                  ? remembered
+                                  : ""
+                                : pickedAgent(remembered)
+                                  ? ""
+                                  : remembered,
+                            ),
+                        })}
+                  />
+                )}
               </div>
             </div>
 

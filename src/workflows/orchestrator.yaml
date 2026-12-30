@@ -226,9 +226,22 @@ steps:
             - text: "{{ input.prompt }}"
           changes: []
           words: []
+  - id: prPlan
+    type: git/pr-merge-plan
+    depends: []
+    config:
+      session: "{{ !$prepared ? (input.session || '') : '' }}"
+    options:
+      onError:
+        id: noprplan
+        type: pack
+        config:
+          groups: []
+          errors: []
+          contextText: ""
   - id: turn
     type: agent
-    depends: [standing, recent, memory, scripted, lingo]
+    depends: [standing, recent, memory, scripted, lingo, prPlan]
     config:
       # A prepared turn's answer, scripted: no model call (above).
       reply: "{{ scripted?.reply }}"
@@ -264,7 +277,7 @@ steps:
       # system prompt, which the session froze at its first turn.
       # `context.where` is not read here: a wake puts it in its own line
       # (src/wake.ts), and a host keeps it in a person's line.
-      prompt: "{{ memory.text }}{{ recent.text }}{{ input.context?.line || '' }}{{ standing.admin === true ? 'The person is an admin of this server: what needs an admin to approve, they approve themself. ' : '' }}{{ peers.peers.length ? (peers.self?.id ? 'This server is @' + peers.self?.id + (peers.self?.label ? ' (' + peers.self?.label + ')' : '') + '. Other servers' : 'Servers') + ' you can ask: ' +peers.peers.map(p => '@' + p.id + (p.label ? ' (' + p.label + ')' : '')).join(', ') + '. ' : '' }}{{ scripted?.prompt ?? (lingo?.lines?.length ? lingo.lines[0]?.text : undefined) ?? input.prompt }}"
+      prompt: "{{ memory.text }}{{ recent.text }}{{ prPlan?.contextText || '' }}{{ input.context?.line || '' }}{{ standing.admin === true ? 'The person is an admin of this server: what needs an admin to approve, they approve themself. ' : '' }}{{ peers.peers.length ? (peers.self?.id ? 'This server is @' + peers.self?.id + (peers.self?.label ? ' (' + peers.self?.label + ')' : '') + '. Other servers' : 'Servers') + ' you can ask: ' +peers.peers.map(p => '@' + p.id + (p.label ? ' (' + p.label + ')' : '')).join(', ') + '. ' : '' }}{{ scripted?.prompt ?? (lingo?.lines?.length ? lingo.lines[0]?.text : undefined) ?? input.prompt }}"
       # The person's words alone, what the graph keeps as this turn's text.
       message: "{{ input.prompt }}"
       # Each section's hash, and the ids of the lines picked, kept on the
