@@ -142,6 +142,10 @@ from the rest.
   grant `graph/create-node` and `graph/find`, write one node per finished
   round and read the top ten: `graph/find { node_type: "Score", orderBy:
   "points", desc: true, limit: 10 }`.
+- **What players make** for others to visit — a level, an island, a note:
+  the app's own tables, where each row has an owner and only its owner
+  changes it (the App Concept's "Whose data is it?"). Never mark a row's
+  maker with a key the page made up.
 - **Playing together**: `useChannel` (the App Concept's "Live between the
   people on an app"). Send your own position as a keyed state 10–20 times a
   second (a sender may send 30 a second) and draw the others between their

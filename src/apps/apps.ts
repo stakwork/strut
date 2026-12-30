@@ -64,6 +64,7 @@ import { treeHash } from "../version.js";
 import { packagePrefixOf } from "../package-lookup.js";
 import { newestVersion, publishedBy, versionLabelOrder, type AppListEntry, type AppRecord, type AppRelease, type AppReleaseSummary, type PublishedBy, type Upstream, type VersionSource, type WorkspaceStore } from "../workspace.js";
 import type { GraphBackend } from "../graph/backend.js";
+import type { PageSql } from "./page-sql.js";
 import { buildApp, readBuildInfo, type BuildDeps, type BuildInfo, type BuildResult, type InstalledApp } from "./build.js";
 import { copyAppDir, isEmptyDir, isPreviewLabel, listAppFiles, reservedAppName, validateAppName } from "./files.js";
 import { memoryAppGrants, type AppGrant, type AppGrantKind, type AppGrantStore } from "./grants.js";
@@ -360,6 +361,10 @@ export interface AppsCapability {
    *  made on this server, which is changed here. Off `manifestOf`'s
    *  remembered record. Optional: a host's own capability may not say. */
   origin?(name: string): Promise<string | undefined>;
+  /** The SQL a version's page holds (./page-sql.ts), off its build; undefined
+   *  when its build says nothing of it. Asked on every `sqlite/*` call of a
+   *  page. Optional: a host's own capability may not say. */
+  sqlOf?(name: string, version: string): Promise<PageSql | undefined>;
   /** A version's directory (the active one by default), or null. */
   versionDir(name: string, version?: string): Promise<{ path: string; version: string; hash: string } | null>;
   /** Build the directory in place (`dist/`), with the installed apps and the
@@ -793,6 +798,20 @@ export function createApps(deps: AppsDeps): AppsCapability {
     return { path, version: rec.version, hash: rec.hash };
   };
 
+  // Where a version's build was last read: a version's directory does not
+  // move, and one no longer kept is made and built again (`versionDir`).
+  const builtAt = new Map<string, string>();
+  const sqlOf = async (name: string, version: string): Promise<PageSql | undefined> => {
+    const key = `${name}@${version}`;
+    const at = builtAt.get(key);
+    const build = at ? await readBuildInfo(at) : null;
+    if (build) return build.sql;
+    const dir = await versionDir(name, version).catch(() => null);
+    if (!dir) return undefined;
+    if (!isPreviewLabel(version)) builtAt.set(key, dir.path);
+    return (await readBuildInfo(dir.path))?.sql;
+  };
+
   /** Has an imported kit moved since the build (§3.4)? */
   const importMoved = async (imp: BuildInfo["imports"][number]): Promise<boolean> => {
     const now = await workspace.getApp(imp.name, imp.pinned ? imp.version : undefined).catch(() => null);
@@ -888,6 +907,7 @@ export function createApps(deps: AppsDeps): AppsCapability {
     },
 
     manifestOf,
+    sqlOf,
 
     async origin(name) {
       const app = await manifestOf(name);

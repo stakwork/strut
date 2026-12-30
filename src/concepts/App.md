@@ -136,6 +136,7 @@ data:
   graph:
     types: {}                  # node types it declares and may WRITE (below: Graph types)
   shared: false                # true: one set of data for everyone who has the app (below: Shared data)
+  visitors: false              # true: a public page's visitors use its own tables too (below: Whose data is it?)
 permissions: []                # motion, camera, geolocation, live-video: beyond every app's (below)
 account: { corner: top-right, style: pill }   # where strut's account widget sits on a public page (below); optional
 worker: acme/work              # the package whose worker steps its page calls (below: Worker apps); optional
@@ -512,7 +513,11 @@ more than read:
   `graph/find` on those types reads every visitor's rows. A visitor's edit
   or delete reaches ANY row of a declared type, not only their own: for a
   leaderboard grant `graph/create-node` alone, and put who wrote a row in
-  the row itself when the page shows it.
+  the row itself when the page shows it. Where people change what they
+  made, use the app's own tables:
+- `useSql` and `useSqlMutation`, where the app opens its tables to visitors
+  (`data: { visitors: true }`): each person changes their own rows and
+  nobody else's, as the SQL says ("Whose data is it?", below).
 - `useLaunch` starts a granted workflow that spends nothing (no `agent`,
   no `llm`) as the visitor, who then reads back their own runs of it. One
   that spends starts only if it is runnable (priced, or free under a daily
@@ -521,7 +526,8 @@ more than read:
 
 A step of your own that a visitor's page calls runs on what a visitor's
 call carries: `ctx.services.http`, `secrets`, the graph, `runs` and
-`people` — no `shell`, no files, no app tables (`appDb`). Such a step works
+`people` — no `shell`, no files, no app tables (`appDb`; the page's own
+`useSql` reaches them where the app opens them). Such a step works
 for a member and fails for every visitor, each worker who signs in through
 Peel included, and `app/build` warns naming it. So keep a list the page
 shows in rows of a type the app declares (a worker's page: what the run
@@ -1213,11 +1219,73 @@ file, shared by every version of the app.
   10000): page with `LIMIT … OFFSET`, or aggregate.
 - **A workflow the app launches** reads and writes the same database with
   the `sqlite/*` steps, naming no app: it is the app's.
-- **Members only.** A visitor's page (the public view, every worker) is
-  refused `useSql`: a public or worker app keeps its rows in a type it
-  declares (Graph types).
+- **Visitors only where the app says so**: `data: { visitors: true }`. Without
+  it a visitor's page (the public view, every worker) is refused `useSql`.
 - Refused everywhere: `ATTACH`, `DETACH`, `VACUUM INTO`, `load_extension`
   and a `PRAGMA` that sets anything.
+
+## Whose data is it?
+
+Before you make a table, decide who may SEE a row and who may CHANGE it.
+Most apps want: everyone sees it, only its owner changes it.
+
+Strut fills in who is asking, and a page cannot fake it:
+
+- `:actor` is their id, the same on every visit; NULL when nobody is signed in.
+- `:admin` is 1 for an admin of this server, else 0.
+
+Keep the owner on the row, and check it in every change:
+
+```sql
+CREATE TABLE posts (id INTEGER PRIMARY KEY, owner TEXT NOT NULL, text TEXT NOT NULL);
+CREATE TABLE likes (post INTEGER NOT NULL, owner TEXT NOT NULL, PRIMARY KEY (post, owner));
+```
+
+```tsx
+const { exec } = useSqlMutation();
+await exec("INSERT INTO posts (owner, text) VALUES (:actor, :text)", { text });
+await exec("UPDATE posts SET text = :text WHERE id = :id AND (owner = :actor OR :admin)", { id, text });
+await exec("DELETE FROM posts WHERE id = :id AND (owner = :actor OR :admin)", { id });
+await exec("INSERT INTO likes (post, owner) VALUES (:post, :actor) ON CONFLICT DO NOTHING", { post });
+
+const posts = useSql("SELECT id, text, owner = :actor AS mine FROM posts ORDER BY id DESC"); // everyone's, and which are mine
+const drafts = useSql("SELECT id, text FROM drafts WHERE owner = :actor");                   // mine alone
+```
+
+A change to a row that is not theirs does nothing: `changes` is 0.
+
+- **Hiding a button protects nothing.** Whoever opens the app can run any
+  SQL in its code, with any values: a moderator's delete too, so it checks
+  `:admin`. The SQL is the lock, the button is only the handle.
+- **Never decide who owns a row by something the page sends**: a key it made
+  up, a name, an id in a param. Only `:actor`.
+- **Select only what this person may see.** A column you do not draw still
+  reaches their browser: name the columns, never `*`, on rows of other
+  people.
+- **A like, a vote or a score is one row per person**, never a number anyone
+  can raise: count the rows. To save over their own, the owner is in the key:
+  `INSERT INTO scores (owner, best) VALUES (:actor, :best) ON CONFLICT
+  (owner) DO UPDATE SET best = max(best, excluded.best)`. Never `INSERT OR
+  REPLACE`: it takes over the row with that key, whoever owns it.
+- **Write every statement out whole.** The page runs only the SQL written in
+  its published code, so one made while it runs is refused. Constants may be
+  joined in (`SELECT ${COLUMNS} FROM posts`, an `ORDER BY` picked from a
+  table of them); what a person chose goes in `params`. A list is one
+  param: `WHERE id IN (SELECT value FROM json_each(:ids))`. Which column to
+  set is one statement per column. `app/build` warns of SQL it sees made
+  while the page runs.
+- **Open it to visitors** with `data: { visitors: true }`, when the app is
+  for people with no account here. Anyone then reads what its `SELECT`s
+  give, and whoever signs in saves; call `signIn()` before the first save.
+  Each `exec` or `batch` is one write of the visitor's day. `app/build` names
+  every change that checks neither `:actor` nor `:admin`: fix it, or be sure
+  that anyone at all may make it.
+- **A workflow the app launches** gets `:actor` too (who launched it), but
+  runs whatever SQL it holds: check the owner there as well.
+
+Before you hand it over, use it as two people (a journey's `as:` switches
+who is using it): one makes something, and the other must see what you
+meant them to see and must not be able to change it.
 
 ## Shared data
 
@@ -1254,6 +1322,8 @@ files. Without it, each copy of the app keeps its own.
   error: nothing is saved in its place.
 - Never open the tables' file in a custom step (`ctx.services.appDb`): it
   is refused where the data is kept elsewhere. Use the `sqlite/*` steps.
+- **Its members are trusted with it**: other people's computers send their
+  own runs' SQL to these tables, so a member is not held to the page's.
 
 ## Graph types
 
