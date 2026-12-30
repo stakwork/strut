@@ -122,7 +122,8 @@ approve: "{{ params.approve }}"      # step types among agentTools; globs as age
 ```
 
 `expandAgentTools` resolves both lists against the registry. A type in
-`approve` that is not granted is a warning (nothing to gate). A type in
+`approve` that is not granted has no tool to gate, but `meta/run-step`
+proposes it rather than running it (2026-12-29: `ctx.asks`). A type in
 both is built by `buildRegistryTools` as today and then WRAPPED
 (`src/proposals.ts`, `gateTool`): its description gains one sentence
 ("Nothing happens when you call this: it is proposed to the person, who

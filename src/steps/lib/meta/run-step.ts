@@ -19,6 +19,15 @@ function gatedRefusal(type: string, ctx: Pick<StepContext, "gated" | "package">)
   return `Nothing was run — "${type}" asks the person before it runs here, so meta/run-step does not run it. Call it as your tool ${tool}: that proposes the call, and it runs when they accept.`;
 }
 
+/** Whether the agent calling this tool asks a person before running `type`
+ *  though it is none of its tools (`ctx.asks`): proposed here, as its tool
+ *  would be. Compared as `gatedRefusal` compares. */
+function asked(type: string, ctx: Pick<StepContext, "asks" | "package">): boolean {
+  if (!ctx.asks?.size) return false;
+  const asks = new Set([...ctx.asks].map(baseType));
+  return asks.has(nameInPackage(ctx.package, baseType(type), (t) => asks.has(t)));
+}
+
 /** The step as this run's registry holds it, by its bare type, named from
  *  the agent's package as its tools are. A step published since the run
  *  began is not in it: that one runs as before. */
@@ -43,7 +52,9 @@ const PROPOSED_NOTE =
  * decides, `admin_required:` in a turn whose person is known not to be an
  * admin, held in a trial. Without this a step that declares `approver` but
  * is in no `approve` list would run here with no card
- * (plans/admin-asks-assistant.md §2).
+ * (plans/admin-asks-assistant.md §2). So is a step the calling agent's
+ * `approve` names that is none of its tools (`ctx.asks`): left out of the
+ * tools, it waits for the person all the same.
  */
 async function propose(type: string, def: AnyStepDef, cfg: { config?: Record<string, unknown>; rationale?: string }, ctx: StepContext): Promise<unknown> {
   const parsed = def.input.safeParse(cfg.config ?? {});
@@ -89,7 +100,7 @@ export default defineStep({
     const refused = gatedRefusal(cfg.type, ctx);
     if (refused) return { error: refused };
     const known = defOf(cfg.type, ctx);
-    if (known?.def.approver !== undefined) return propose(known.type, known.def, cfg, ctx);
+    if (known && (known.def.approver !== undefined || asked(known.type, ctx))) return propose(known.type, known.def, cfg, ctx);
     // The assistant's own turn (the conversation workflow) answers from what
     // this server already holds and never waits on work: by name it READS
     // (a step whose `effect` is `read`) and proposes (above). Anything else
