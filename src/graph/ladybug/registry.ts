@@ -220,8 +220,6 @@ export const EDGE_TYPE_COLUMNS: Readonly<Record<string, Readonly<Record<string, 
   // `context`: who said a memory fact, its message and run (fact-claims.ts).
   EVIDENCED_BY: { strength: "DOUBLE", context: "STRING" },
   HAS_SOURCE: { context: "STRING", start_time: "INT64", end_time: "INT64", post_url: "STRING" },
-  // Cause provenance: which diagnosis run linked it, the excerpt, and optional session turn.
-  OBSERVED_IN: { janitor_run_id: "STRING", excerpt: "STRING", session_turn: "INT64" },
   // How it is known, and when (epoch seconds, as the error's own times): errors.ts.
   CAUSED: { how: "STRING", at: "INT64" },
   FIXED: { how: "STRING", at: "INT64" },

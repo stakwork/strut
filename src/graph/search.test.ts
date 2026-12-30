@@ -685,7 +685,7 @@ for (const tb of testBackends()) {
       assert.equal(concept["domain"], undefined);
       assert.equal(concept["key_spec"], "concept-name");
       assert.equal(concept.attributes["file"], "?string");
-      assert.equal(new Set(edges.map((e) => e.edge_type)).size, 40);
+      assert.equal(new Set(edges.map((e) => e.edge_type)).size, 39);
       assert.ok(edges.some((e) => e.edge_type === "FIRST_STEP" && e.source_type === "StrutWorkflowVersion" && e.target_type === "StrutWorkflowStep"));
       assert.ok(edges.some((e) => e.edge_type === "NEXT" && e.source_type === "StrutWorkflowStep" && e.target_type === "StrutWorkflowStep"));
       assert.ok(edges.some((e) => e.edge_type === "STEP_TYPE" && e.source_type === "StrutWorkflowStep" && e.target_type === "StrutStep"));

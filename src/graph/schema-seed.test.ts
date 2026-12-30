@@ -84,7 +84,7 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     // 38 since an Error's ABOUT, one per kind of place; 39 since what a
     // Concept is ABOUT. Last, a Jamie turn's speaker.
     const seedRows = SEED_EDGES.filter((e) => e.edge !== "CHILD_OF").map((e) => `${e.source}-[${e.edge}]->${e.target}`);
-    assert.equal(seedRows.length, 43);
+    assert.equal(seedRows.length, 44);
     assert.deepEqual(r1.createdEdgeSchemas, [...STRUT_EDGES.filter((e) => !e.ladybugOnly).map((e) => `${e.source}-[${e.edge}]->${e.target}`), ...seedRows, "Person-[SENT]->StrutAgentSession"]);
     assert.deepEqual(r1.foreign, {});
     assert.ok(!r1.createdEdgeSchemas.includes("StrutRun-[ACCESSED]->Thing"));
@@ -127,7 +127,6 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     assert.equal(cause.properties["domain"], "Epistemic");
     assert.equal(cause.properties["identity_key"], "string");
     assert.equal(cause.properties["mechanism"], "?string");
-    assert.equal(cause.properties["why_chain"], "?string");
     assert.equal(cause.properties["root_kind"], "?string");
     assert.equal(cause.properties["cause_type"], "?string");
     assert.equal(cause.properties["target_ref"], "?string");
