@@ -1055,7 +1055,7 @@ for (const tb of testBackends().filter((t) => t.name === "neo4j")) describe("a g
       await b.tx((tx) => tx.run(`CREATE (:Schema {ref_id: "own-error", type: "Error", parent: "Thing", node_key: "error-name", name: "string", is_deleted: false})`));
       const r = await seedStrutDomain(b);
       assert.match(r.foreign["Error"] ?? "", /keyed by error-name/);
-      assert.ok(!r.createdEdgeSchemas.some((e) => /-\[(CAUSED|FIXED)\]->/.test(e)));
+      assert.ok(!r.createdEdgeSchemas.some((e) => /-\[(CAUSED|FIXED)\]->Error$/.test(e)));
       const ws = new GraphWorkspaceStore(b, { materializeDir: join(root, "steps"), appsDir: join(root, "apps") });
       await ws.publishWorkflowByContent("orders", "name: orders\nsteps: []\n");
       await noteRun(b, { workflow: "orders", runId: "1", success: false, startedAt: T0, failure: { message: "it broke", at: T0 } }, async () => null);

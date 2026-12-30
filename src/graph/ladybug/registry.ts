@@ -340,7 +340,7 @@ const THING_SEED: NodeSchema = {
  *  The Strut types carry their domain and display keys. */
 function seedFlat(s: NodeSchema): Record<string, unknown> {
   const strut = getStrutSchema(s.type);
-  const domain = SEED_DOMAINS[s.type] === "Content" ? "Content" : undefined;
+  const domain = SEED_DOMAINS[s.type] === "Content" || SEED_DOMAINS[s.type] === "Epistemic" ? SEED_DOMAINS[s.type] : undefined;
   return {
     type: s.type,
     ...(s.parent ? { parent: s.parent } : {}),

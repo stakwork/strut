@@ -11,7 +11,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
       LADYBUG_SCHEMAS.map((s) => s.type),
       [
         ...LADYBUG_STRUT_TYPES,
-        "Claim", "Check", "Evidence", "TestCase", "Concept", "Person", "Plan", "PlanStep", "Usage", "Error",
+        "Claim", "Check", "Evidence", "TestCase", "Cause", "Concept", "Person", "Plan", "PlanStep", "Usage", "Error",
         "Content", "Video", "Article", "SocialMediaPost", "WebPage", "TextContent", "Image",
         "Account", "Topic",
         "Lingo", "EdgeText", "Merge", "Mishearing",
@@ -69,7 +69,16 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
     for (const e of LADYBUG_EDGES) {
       assert.ok(kept.has(e.source) && (kept.has(e.target) || e.target === "Thing"), `${e.source}-[${e.edge}]->${e.target}`);
     }
-    assert.deepEqual(LADYBUG_EDGES.filter((e) => e.target === "Thing"), [{ edge: "ABOUT", source: "Concept", target: "Thing" }], "a page may be about any node");
+    assert.deepEqual(
+      LADYBUG_EDGES.filter((e) => e.target === "Thing"),
+      [
+        { edge: "ABOUT", source: "Cause", target: "Thing" },
+        { edge: "CAUSED", source: "Cause", target: "Thing" },
+        { edge: "HAS_SOURCE", source: "Cause", target: "Thing" },
+        { edge: "ABOUT", source: "Concept", target: "Thing" },
+      ],
+      "a Cause may point to any node via ABOUT / CAUSED / HAS_SOURCE, and a page may be about any node",
+    );
     for (const e of STRUT_EDGES) {
       const inFile = kept.has(e.source) && kept.has(e.target);
       assert.equal(ladybugEdge(e.edge, e.source, e.target) !== null, inFile, `${e.source}-[${e.edge}]->${e.target}`);
@@ -145,7 +154,11 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
     assert.equal(wfStep["embed"], false);
     assert.equal(wfStep["untyped_search"], false);
     assert.equal(seed.schemas.find((s) => s["type"] === "StrutStep")!["exact_key"], true);
-    assert.equal(seed.schemas.find((s) => s["type"] === "Claim")!["domain"], undefined);
+    assert.equal(seed.schemas.find((s) => s["type"] === "Claim")!["domain"], "Epistemic");
+    const seededCause = seed.schemas.find((s) => s["type"] === "Cause")!;
+    assert.equal(seededCause["domain"], "Epistemic");
+    assert.equal(seededCause["key_spec"], "cause-identity_key");
+    assert.ok(typeof seededCause["type_description"] === "string");
     assert.equal(seed.edges, LADYBUG_EDGES);
     assert.match(seed.id, /^ladybug_ontology_seed:[0-9a-f]{16}$/);
     assert.equal(ontologySeed().id, seed.id, "the same content, the same stamp");
@@ -153,7 +166,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
 
   it("the seed's stamp is pinned: a new stamp re-seeds every file's Schema rows at its next open", () => {
     // Change this only with a change to the seed's content you mean to ship.
-    assert.equal(ontologySeed().id, "ladybug_ontology_seed:3dcc8721419324f4");
+    assert.equal(ontologySeed().id, "ladybug_ontology_seed:ad6aeb206f927f7a");
   });
 
   it("seeds Content, its kinds of media, Account, and Topic with descriptions and edges", () => {
