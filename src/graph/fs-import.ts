@@ -33,7 +33,7 @@
  * again at the next boot.
  */
 import { basename, join } from "node:path";
-import { FileWorkspaceStore, provenance, versionLabelOrder, type FileWorkspaceSnapshot } from "../workspace.js";
+import { FileWorkspaceStore, provenance, versionLabelOrder, workflowProvenance, type FileWorkspaceSnapshot } from "../workspace.js";
 import { contentHash } from "../version.js";
 import type { GraphWorkspaceStore } from "./workspace-store.js";
 
@@ -89,7 +89,7 @@ export async function importFileWorkspace(dataDir: string, target: GraphWorkspac
           await target.publishWorkflow(wf.name, v.label, v.yaml, v.info.description, wf.meta.category, wf.meta.publisher, {
             upstream: v.info.upstream ?? null,
             publishedAt: v.info.createdAt,
-            ...provenance(v.info),
+            ...workflowProvenance(v.info),
           });
           report.workflowVersions++;
         } catch (err) {

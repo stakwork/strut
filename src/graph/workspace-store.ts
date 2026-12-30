@@ -53,6 +53,7 @@ import {
   upstreamFor,
   fromPackage,
   refuseUnderInstalledPackage,
+  UNKNOWN_BUILDER_MODEL,
   type OpenPackages,
   appListEntry,
   appRecord,
@@ -108,6 +109,7 @@ interface WorkflowRow {
   category?: string;
   publisher?: string;
   active_version?: string;
+  builder_model?: string;
   /** JSON-encoded `Automation[]` (plans/automations.md §2). */
   automations?: string;
   /** The owning actor and per-run cap (plans/mothership-cost-control.md). */
@@ -150,6 +152,7 @@ interface VersionRow {
   actor?: string;
   job?: string;
   run_id?: string;
+  builder_model?: string;
   /** JSON `Upstream`. */
   upstream?: string;
 }
@@ -230,8 +233,8 @@ function parseJson<T>(text: string | undefined): T | undefined {
   }
 }
 
-const WORKFLOW_FIELDS = ["ref_id", "name", "description", "category", "publisher", "active_version", "automations", "owner", "max_run_cost_usd", "disabled", ...WORKFLOW_USAGE_FIELDS] as const;
-const VERSION_FIELDS = ["ref_id", "name", "content_hash", "version_label", "description", "published_at", "source", "publisher", "version_source", "actor", "job", "run_id", "upstream", "created_at"] as const;
+const WORKFLOW_FIELDS = ["ref_id", "name", "description", "category", "publisher", "active_version", "builder_model", "automations", "owner", "max_run_cost_usd", "disabled", ...WORKFLOW_USAGE_FIELDS] as const;
+const VERSION_FIELDS = ["ref_id", "name", "content_hash", "version_label", "description", "published_at", "source", "publisher", "version_source", "actor", "job", "run_id", "builder_model", "upstream", "created_at"] as const;
 const STEP_FIELDS = ["ref_id", "step_type", "tier", "description", "publisher", "active_version"] as const;
 /** Predicate selecting custom-tier `StrutStep` nodes (including legacy nodes
  *  written before `tier` existed, whose `tier` is NULL). */
@@ -239,6 +242,9 @@ const CUSTOM_STEP = "(s.tier IS NULL OR s.tier = 'custom')";
 /** The ledger stamp of the one-time step backfill (`backfillWorkflowSteps`),
  *  per namespace. */
 const STEPS_BACKFILL_MIGRATION_ID = "strut_workflow_steps_backfill_v1";
+/** The ledger stamp of the one-time builder-model backfill
+ *  (`backfillWorkflowBuilderModels`), per namespace. */
+const BUILDER_MODEL_BACKFILL_MIGRATION_ID = "strut_workflow_builder_model_backfill_v1";
 const STEP_VERSION_FIELDS = ["ref_id", "step_type", "content_hash", "version_label", "description", "published_at", "source", "publisher", "version_source", "actor", "job", "run_id", "upstream", "created_at"] as const;
 /** A version's fields for its metadata record: all but the source. */
 const META_VERSION_FIELDS = VERSION_FIELDS.filter((f) => f !== "source");
@@ -291,6 +297,7 @@ function versionInfo(v: VersionRow | StepVersionRow) {
     ...(v.description !== undefined ? { description: v.description } : {}),
     hash: v.content_hash,
     ...publisherInfo(v),
+    ...("builder_model" in v && v.builder_model ? { builderModel: v.builder_model } : {}),
     ...(upstream ? { upstream } : {}),
   };
 }
@@ -488,6 +495,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
         ...(w.category ? { category: w.category } : {}),
         ...(w.publisher ? { publisher: w.publisher } : {}),
         ...(active?.version_source ? { activeSource: active.version_source } : {}),
+        ...(active?.builder_model ? { builderModel: active.builder_model } : {}),
         ...(w.owner ? { owner: w.owner } : {}),
         ...(w.max_run_cost_usd != null ? { maxRunCostUsd: Number(w.max_run_cost_usd) } : {}),
         ...(packageCap != null ? { packageMaxRunCostUsd: packageCap } : {}),
@@ -641,10 +649,12 @@ export class GraphWorkspaceStore implements WorkspaceStore {
         source: yamlStr,
         params_json: parsed["params"] != null ? JSON.stringify(parsed["params"]) : undefined,
         publisher,
+        builder_model: opts?.builderModel,
         upstream: upstream ? JSON.stringify(upstream) : undefined,
       });
     }
-    await this.activate(name, { ref_id: versionRef, hash, description }, category, publisher, !w || opts?.activate !== false);
+    const builderModel = existing ? existing.builder_model : opts?.builderModel;
+    await this.activate(name, { ref_id: versionRef, hash, description, builder_model: builderModel }, category, publisher, !w || opts?.activate !== false);
     await this.linkVersionDeps(versionRef, yamlStr);
     await this.writeVersionSteps(versionRef, name, hash, yamlStr);
     if (!existing) await this.linkPublishers(versionRef, opts);
@@ -652,12 +662,12 @@ export class GraphWorkspaceStore implements WorkspaceStore {
   }
 
   /** Point the workflow node (creating it if needed) at a version: mirror the
-   *  version's description onto the workflow, swap the ACTIVE_VERSION edge.
+   *  version's description and builder_model onto the workflow, swap the ACTIVE_VERSION edge.
    *  With `move` false the version only joins the workflow (VERSION_OF), and
    *  the pointer and description stay. */
   private async activate(
     name: string,
-    version: { ref_id: string; hash: string; description: string | undefined },
+    version: { ref_id: string; hash: string; description: string | undefined; builder_model?: string },
     category?: string,
     publisher?: string,
     move = true,
@@ -668,12 +678,14 @@ export class GraphWorkspaceStore implements WorkspaceStore {
     if (!w) {
       const r = await nodes.write({
         type: "StrutWorkflow",
-        data: compact({ name, description: version.description, category, publisher, active_version: version.hash }),
+        data: compact({ name, description: version.description, category, publisher, active_version: version.hash, builder_model: version.builder_model }),
       });
       wfRef = r.ref_id;
     } else {
       wfRef = w.ref_id;
-      const desired: Record<string, unknown> = move ? { active_version: version.hash, description: version.description } : {};
+      const desired: Record<string, unknown> = move
+        ? { active_version: version.hash, description: version.description, builder_model: version.builder_model }
+        : {};
       if (category !== undefined) desired["category"] = category;
       if (publisher !== undefined) desired["publisher"] = publisher;
       const patch = patchFor(w as unknown as Record<string, unknown>, desired);
@@ -945,7 +957,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
         `Version "${version}" not found for workflow "${name}". Available: ${versions.map((x) => x.version_label).join(", ")}`,
       );
     }
-    await this.activate(name, { ref_id: v.ref_id, hash: v.content_hash, description: v.description });
+    await this.activate(name, { ref_id: v.ref_id, hash: v.content_hash, description: v.description, builder_model: v.builder_model });
   }
 
   async setParam(
@@ -1612,6 +1624,50 @@ export class GraphWorkspaceStore implements WorkspaceStore {
     }
     await this.backend.schemaSource?.stampMigration(id);
     return { status: "done", versions: written };
+  }
+
+  /**
+   * ONCE PER NAMESPACE, retroactively mark every existing live
+   * `StrutWorkflowVersion` and `StrutWorkflow` without a recorded
+   * `builder_model` as `"unknown"`, stamped in the `Migration` ledger so it
+   * runs once and never overwrites post-migration publishes.
+   */
+  async backfillWorkflowBuilderModels(): Promise<{ status: "done" | "already_done"; workflows: number; versions: number }> {
+    const id = `${BUILDER_MODEL_BACKFILL_MIGRATION_ID}:${this.ns}`;
+    const [ledger] = await this.backend.query(`MATCH (m:Migration {migration_id: $id}) RETURN count(m) AS c`, { id });
+    if (Number(ledger?.["c"] ?? 0) > 0) return { status: "already_done", workflows: 0, versions: 0 };
+    const d = this.d;
+    const missingVersions = await this.backend.query(
+      `MATCH ${d.node("v", "StrutWorkflowVersion", { namespace: "$ns" })}
+       WHERE ${d.live("v")} AND (v.builder_model IS NULL OR v.builder_model = '')
+       RETURN v.ref_id AS ref_id`,
+      { ns: this.ns },
+    );
+    for (const r of missingVersions) {
+      await this.backend.nodes.update(String(r["ref_id"]), { set: { builder_model: UNKNOWN_BUILDER_MODEL } });
+    }
+    const missingWorkflows = await this.backend.query(
+      `MATCH ${d.node("w", "StrutWorkflow", { namespace: "$ns" })}
+       WHERE ${d.live("w")} AND (w.builder_model IS NULL OR w.builder_model = '')
+       RETURN w.ref_id AS ref_id`,
+      { ns: this.ns },
+    );
+    const activeModels = new Map<string, string>();
+    if (missingWorkflows.length > 0) {
+      const activeRows = await this.backend.query(
+        `MATCH ${d.node("w", "StrutWorkflow", { namespace: "$ns" })}-[:ACTIVE_VERSION]->${d.node("v", "StrutWorkflowVersion", { namespace: "$ns" })}
+         WHERE ${d.live("w")} AND ${d.live("v")} AND v.builder_model IS NOT NULL AND v.builder_model <> ''
+         RETURN w.ref_id AS wf, v.builder_model AS model`,
+        { ns: this.ns },
+      );
+      for (const r of activeRows) activeModels.set(String(r["wf"]), String(r["model"]));
+    }
+    for (const r of missingWorkflows) {
+      const refId = String(r["ref_id"]);
+      await this.backend.nodes.update(refId, { set: { builder_model: activeModels.get(refId) ?? UNKNOWN_BUILDER_MODEL } });
+    }
+    await this.backend.schemaSource?.stampMigration(id);
+    return { status: "done", workflows: missingWorkflows.length, versions: missingVersions.length };
   }
 }
 

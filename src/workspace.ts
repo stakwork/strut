@@ -213,6 +213,9 @@ export function renderWorkflowYaml(name: string, content: WorkflowContent | stri
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
+/** Sentinel recorded on workflows/versions created before builder-model tracking existed. */
+export const UNKNOWN_BUILDER_MODEL = "unknown";
+
 export interface WorkflowVersionInfo {
   createdAt: string;
   description?: string;
@@ -228,6 +231,11 @@ export interface WorkflowVersionInfo {
    *  (`PublishOptions.job`). Absent when no run did. */
   job?: string;
   runId?: string;
+  /** The LLM model ID that built this version (canonical `provider/id`,
+   *  e.g. `anthropic/claude-sonnet-4-6` or a Tinker checkpoint ID), or
+   *  `"unknown"` for versions created before builder-model tracking existed.
+   *  Absent on new versions not built by an LLM (e.g. `seed`, `ui`, `api`). */
+  builderModel?: string;
   /** The package this version came from, or derives from (see `Upstream`). */
   upstream?: Upstream;
 }
@@ -326,6 +334,9 @@ export interface PublishOptions {
    *  another label or as a `stamp`; content that was deleted is new. */
   job?: string;
   runId?: string;
+  /** The LLM model ID that built this workflow version (when built by an
+   *  agent or the AI builder), or `"unknown"` when backfilled. */
+  builderModel?: string;
   /** `actor` is no known person of this strut's (`StepContext.unknownActor`):
    *  recorded as it was given, with no `Person` made or linked for it. */
   unknownActor?: true;
@@ -372,12 +383,30 @@ export function provenance(opts?: PublishOptions): Pick<WorkflowVersionInfo, "so
   return { ...(opts?.source ? { source: opts.source } : {}), ...by };
 }
 
+/** Workflow-version provenance: `provenance` plus `builderModel` when set. */
+export function workflowProvenance(
+  opts?: Pick<WorkflowVersionInfo, "source" | "actor" | "job" | "runId" | "builderModel"> & Pick<PublishOptions, "unknownActor">,
+): Pick<WorkflowVersionInfo, "source" | "actor" | "job" | "runId" | "builderModel"> {
+  return { ...provenance(opts), ...(opts?.builderModel ? { builderModel: opts.builderModel } : {}) };
+}
+
 /** Who publishes, and the run and job they publish from. */
 export type PublishedBy = Pick<PublishOptions, "actor" | "job" | "runId" | "unknownActor">;
+
+/** Who publishes a workflow version, plus the LLM model that built it when
+ *  authored by an agent. */
+export type WorkflowPublishedBy = PublishedBy & Pick<PublishOptions, "builderModel">;
 
 /** The set fields of a `PublishedBy`, picked out of anything that carries them. */
 export function publishedBy(o: PublishedBy): PublishedBy {
   return { ...(o.actor ? { actor: o.actor } : {}), ...(o.job ? { job: o.job } : {}), ...(o.runId ? { runId: o.runId } : {}), ...(o.unknownActor ? { unknownActor: true } : {}) };
+}
+
+/** The LLM model ID driving this step's turn, when running as an agent's tool
+ *  (`ctx.turnModel` for strut's own agent, `ctx.acpModel` for an ACP coding
+ *  agent). Absent outside an agent turn. */
+export function builderModelFrom(ctx: Pick<StepContext, "turnModel" | "acpModel">): string | undefined {
+  return ctx.turnModel || ctx.acpModel || undefined;
 }
 
 /** What a STEP that publishes passes on: its run's person, its run, and the
@@ -387,6 +416,14 @@ export function publishedBy(o: PublishedBy): PublishedBy {
  *  the one it checks, and neither made this. */
 export function publishedFrom(ctx: Pick<StepContext, "actor" | "job" | "runId" | "proposal" | "unknownActor" | "test">): PublishedBy {
   return publishedBy({ ...ctx, job: ctx.test ? undefined : ctx.job, runId: ctx.proposal?.by.runId ?? ctx.runId });
+}
+
+/** `publishedFrom` plus `builderModel` for workflow-authoring steps. */
+export function workflowPublishedFrom(
+  ctx: Pick<StepContext, "actor" | "job" | "runId" | "proposal" | "unknownActor" | "test" | "turnModel" | "acpModel">,
+): WorkflowPublishedBy {
+  const builderModel = builderModelFrom(ctx);
+  return { ...publishedFrom(ctx), ...(builderModel ? { builderModel } : {}) };
 }
 
 export interface WorkflowMetadata {
@@ -634,6 +671,9 @@ export interface WorkflowListEntry {
    *  (`WorkflowVersionInfo.source`): `seed` for strut's or a host's own, which
    *  the package page leaves out (plans/packages-ux.md §1). */
   activeSource?: VersionSource;
+  /** The LLM model ID that built the active version, or `"unknown"` for
+   *  retroactively backfilled workflows. Absent when not built by a model. */
+  builderModel?: string;
   /** The owning actor and run cap, if set (see WorkflowMetadata). */
   owner?: string;
   maxRunCostUsd?: number;
@@ -878,6 +918,10 @@ export interface WorkspaceStore extends SubflowResolver {
    *  createStrut; a store that never gets one keeps the rule for every
    *  installed package. */
   setOpenPackages?(check: OpenPackages): void;
+  /** One-shot backfill: retroactively mark every existing stored workflow and
+   *  workflow version without a recorded `builderModel` as `"unknown"`.
+   *  Idempotent (stamped once per workspace/namespace). */
+  backfillWorkflowBuilderModels?(): Promise<{ status: "done" | "already_done"; workflows: number; versions: number }>;
 }
 
 // ── Filesystem implementation ──────────────────────────────────────────────
@@ -918,6 +962,7 @@ export class FileWorkspaceStore implements WorkspaceStore {
           ...(meta.category ? { category: meta.category } : {}),
           ...(meta.publisher ? { publisher: meta.publisher } : {}),
           ...(meta.versions[meta.active]?.source ? { activeSource: meta.versions[meta.active]!.source } : {}),
+          ...(meta.versions[meta.active]?.builderModel ? { builderModel: meta.versions[meta.active]!.builderModel } : {}),
           ...(meta.owner ? { owner: meta.owner } : {}),
           ...(meta.maxRunCostUsd != null ? { maxRunCostUsd: meta.maxRunCostUsd } : {}),
           ...(meta.versions[meta.active]?.upstream?.maxRunCostUsd != null ? { packageMaxRunCostUsd: meta.versions[meta.active]!.upstream!.maxRunCostUsd } : {}),
@@ -1072,7 +1117,7 @@ export class FileWorkspaceStore implements WorkspaceStore {
       createdAt: opts?.publishedAt ?? new Date().toISOString(),
       description,
       hash,
-      ...(known ? { ...provenance(known), ...knownContent(known, opts) } : provenance(opts)),
+      ...(known ? { ...workflowProvenance(known), ...knownContent(known, opts) } : workflowProvenance(opts)),
       ...(upstream ? { upstream } : {}),
     };
     if (!prior || opts?.activate !== false) meta.active = version;
@@ -1929,6 +1974,41 @@ export class FileWorkspaceStore implements WorkspaceStore {
       await mkdir(dirname(dest), { recursive: true });
       await rename(this.appMetaPath(name), dest);
     }
+  }
+
+  /** One-shot backfill: mark every existing stored workflow version without a
+   *  recorded `builderModel` as `"unknown"`, stamped by a marker file under
+   *  `workflows/` so it runs once per workspace. */
+  async backfillWorkflowBuilderModels(): Promise<{ status: "done" | "already_done"; workflows: number; versions: number }> {
+    const workflowsDir = join(this.root, "workflows");
+    const marker = join(workflowsDir, ".builder-model-backfill-v1");
+    try {
+      await stat(marker);
+      return { status: "already_done", workflows: 0, versions: 0 };
+    } catch {
+      // Not stamped yet.
+    }
+    let workflows = 0;
+    let versions = 0;
+    for (const name of await this.workflowNames()) {
+      const meta = await this.readWorkflowMetadata(name);
+      if (!meta) continue;
+      let dirty = false;
+      for (const info of Object.values(meta.versions)) {
+        if (!info.builderModel) {
+          info.builderModel = UNKNOWN_BUILDER_MODEL;
+          versions++;
+          dirty = true;
+        }
+      }
+      if (dirty) {
+        await writeFile(join(this.workflowDir(name), "_metadata.json"), JSON.stringify(meta, null, 2), "utf-8");
+        workflows++;
+      }
+    }
+    await mkdir(workflowsDir, { recursive: true });
+    await writeFile(marker, `${new Date().toISOString()}\n`, "utf-8");
+    return { status: "done", workflows, versions };
   }
 
   // ── Private helpers ────────────────────────────────────────────────────

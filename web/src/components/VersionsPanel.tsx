@@ -136,6 +136,11 @@ export function VersionsPanel(props: {
               <span class="auto-meta" title={new Date(v.createdAt).toLocaleString()}>{published(v.createdAt)}</span>
             </div>
             {v.description && <div class="auto-hint">{v.description}</div>}
+            {v.builderModel && (
+              <div class="auto-meta" title={v.builderModel}>
+                <span class="version-builder-model">model <strong>{v.builderModel}</strong></span>
+              </div>
+            )}
             {v.job && (
               <div class="auto-meta">
                 <span>made by job <button class="link-button" onClick={() => props.onOpenJob(v.job!)}>{v.job}</button></span>

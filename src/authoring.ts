@@ -3,7 +3,7 @@ import { withoutSealed } from "./ledger.js";
 import { runsAsOf, workRuns, type TrialCaller } from "./runs.js";
 import { coerceJsonArg, foldAccessedNodes, withAccessedNodes, withUsage, type AccessedNode, type ModelUsage, type AnyStepDef, type Flow, type McpServer, type RunEvent, type RunResult, type RunSummary, type RunTrial, type StepRegistry } from "./core.js";
 import { buildRunView, type RunViewOptions } from "./run-view.js";
-import { claimsBlockOf, flowFromYaml, provenance, publishedBy, workflowDisabled, type PublishedBy, type PublishOptions, type WorkflowMetadata, type WorkspaceStore } from "./workspace.js";
+import { claimsBlockOf, flowFromYaml, provenance, publishedBy, workflowDisabled, workflowProvenance, type PublishedBy, type PublishOptions, type WorkflowMetadata, type WorkflowPublishedBy, type WorkspaceStore } from "./workspace.js";
 import type { RunStore } from "./store.js";
 import { countUsage, generateRunId, localRuns, stepRunKey, stepTypeOfRunKey } from "./store.js";
 import { runWorkflow, type RunCaller } from "./runner.js";
@@ -126,6 +126,7 @@ export async function listWorkflowEntries(
       ...(w.description ? { description: w.description } : {}),
       ...(w.category ? { category: w.category } : {}),
       ...(w.publisher ? { publisher: w.publisher } : {}),
+      ...(w.builderModel ? { builderModel: w.builderModel } : {}),
       ...(from ? { origin: from } : {}),
     };
   });
@@ -201,9 +202,9 @@ export async function readWorkflow(
     versions,
     description: meta.versions[meta.active]?.description,
     ...(meta.publisher ? { publisher: meta.publisher } : {}),
-    // Which door wrote this version (`seed`, `agent`, `ui`, …), who, and the
-    // run and job that made it, when recorded.
-    ...provenance(meta.versions[resolved]),
+    // Which door wrote this version (`seed`, `agent`, `ui`, …), who, the
+    // run and job that made it, and the builder model when recorded.
+    ...workflowProvenance(meta.versions[resolved]),
     yaml,
   };
 }
@@ -603,7 +604,7 @@ export interface AuthoringCapability {
     description?: string,
     category?: string,
     claims?: ClaimSpecInput[],
-    by?: PublishedBy,
+    by?: WorkflowPublishedBy,
   ): Promise<unknown>;
   /** `publishWorkflow` of the active version's YAML with `edits` applied
    *  (`applyEdits`): a small change without resending the whole YAML. */
@@ -613,7 +614,7 @@ export interface AuthoringCapability {
     description?: string,
     category?: string,
     claims?: ClaimSpecInput[],
-    by?: PublishedBy,
+    by?: WorkflowPublishedBy,
   ): Promise<unknown>;
   /** ROLLBACK: make an existing version the active one; nothing is
    *  published. A workflow's target version is held to what a publish of it

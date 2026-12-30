@@ -22,6 +22,9 @@ export interface AiDeps {
    *  billed to it, and a workflow it publishes with no owner adopts it
    *  (plans/mothership-cost-control.md §2). Optional. */
   actor?: string;
+  /** The resolved LLM model ID driving this builder turn (canonical
+   *  `provider/id`), recorded on workflow versions the builder publishes. */
+  model?: string;
   /** Local directory for cassettes (`run_step` record/replay). Optional:
    *  without it, cassette modes report an error instead of recording. */
   dataDir?: string;

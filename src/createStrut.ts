@@ -32,7 +32,7 @@ import {
 } from "./chat-store.js";
 import { CHAT_RETAIN, cachedSystem, compactAtFromEnv, compactionMessage, overMark, resultCapChars, summarize } from "./compaction.js";
 import { createDrain, DrainingError, parseDrainBody } from "./drain.js";
-import { assertWorkflowEnabled, workflowDisabled, FileWorkspaceStore, claimsBlockOf, provenance, publishedBy, readClaimsBlock, versionLabelOrder, type PublishedBy, type PublishOptions, type WorkspaceStore } from "./workspace.js";
+import { assertWorkflowEnabled, workflowDisabled, FileWorkspaceStore, claimsBlockOf, provenance, publishedBy, readClaimsBlock, versionLabelOrder, workflowProvenance, type PublishedBy, type PublishOptions, type WorkspaceStore } from "./workspace.js";
 import type { InputBlock } from "./input-block.js";
 import { buildRegistry, resolveStep } from "./steps/registry.js";
 import { GraphWorkspaceStore } from "./graph/workspace-store.js";
@@ -2955,6 +2955,18 @@ export async function createStrut<TServices = unknown>(
       .seedBuiltinSteps(registry, stepSources)
       .catch((err) => console.warn(`[steps] could not seed built-in step types:`, err instanceof Error ? err.message : err));
   }
+  // Once per workspace, before boot seeders publish anything new: mark every
+  // workflow and version created before builder-model tracking as `"unknown"`.
+  if (baseWorkspace.backfillWorkflowBuilderModels) {
+    await baseWorkspace
+      .backfillWorkflowBuilderModels()
+      .then((r) => {
+        if (r.status === "done" && (r.workflows || r.versions)) {
+          console.log(`[workspace] workflow builder models backfilled as unknown: ${r.workflows} workflow(s), ${r.versions} version(s)`);
+        }
+      })
+      .catch((err) => console.warn(`[workspace] could not backfill workflow builder models:`, err instanceof Error ? err.message : err));
+  }
 
   // The workflows strut ships: `job` (plans/jobs.md §5; src/job-seed.ts),
   // `orchestrator` (src/orchestrator-seed.ts) and `builder`
@@ -5414,7 +5426,7 @@ export async function createStrut<TServices = unknown>(
         version,
         createdAt: info.createdAt,
         description: info.description,
-        ...provenance(info),
+        ...workflowProvenance(info),
       }))
       // Newest first; two published in one millisecond, the later label first.
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || versionLabelOrder(b.version, a.version));
@@ -13442,6 +13454,7 @@ export async function createStrut<TServices = unknown>(
 
           const deps = {
             ...builderDeps(actor),
+            model: llm.name,
             ...(turnSandbox ? { shell: { cwd: dataDir, sandbox: <T>(use: (box: RunSandbox) => Promise<T>) => use(turnSandbox!) } } : {}),
             // A chat started over the assistant MCP door: its tool results
             // carry absolute links (an artifact's with its read token), so

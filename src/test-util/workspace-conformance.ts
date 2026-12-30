@@ -292,6 +292,51 @@ export function workspaceConformance(impl: WorkspaceImpl): void {
       assert.equal(v["v4"]?.source, undefined, "a publish that names no door records none");
     });
 
+    it("records builderModel per version, mirrors the active version on listWorkflows, and backfills pre-existing workflows as unknown", async () => {
+      // Pre-existing workflows without a builderModel (created before tracking existed).
+      await ws.createWorkflow("legacy", { steps, params: { greeting: "v1" } }, undefined, undefined, undefined, { source: "agent", actor: "ada" });
+      const legacyV1 = await ws.getWorkflowSource("legacy", "v1");
+      await ws.publishWorkflowByContent("legacy", legacyV1.replace("v1", "v2"), undefined, undefined, undefined, { source: "builder", actor: "ada" });
+      // A workflow that already has a recorded builderModel before backfill runs.
+      await ws.createWorkflow("already-tagged", { steps, params: { greeting: "tagged" } }, undefined, undefined, undefined, {
+        source: "agent",
+        builderModel: "anthropic/claude-sonnet-5-5",
+      });
+
+      const first = await ws.backfillWorkflowBuilderModels?.();
+      assert.equal(first?.status, "done");
+      assert.equal(first?.workflows, 1);
+      assert.equal(first?.versions, 2);
+
+      const legacyMeta = (await ws.getWorkflowMetadata("legacy"))!;
+      assert.equal(legacyMeta.versions["v1"]?.builderModel, "unknown");
+      assert.equal(legacyMeta.versions["v2"]?.builderModel, "unknown");
+      assert.equal((await ws.listWorkflows()).find((w) => w.name === "legacy")?.builderModel, "unknown");
+      assert.equal((await ws.getWorkflowMetadata("already-tagged"))!.versions["v1"]?.builderModel, "anthropic/claude-sonnet-5-5");
+
+      // Second backfill is a no-op and never touches post-migration publishes.
+      await ws.publishWorkflowByContent("legacy", legacyV1.replace("v1", "v3"), undefined, undefined, undefined, {
+        source: "agent",
+        builderModel: "tinker/Qwen/Qwen4-35B-A3B",
+      });
+      await ws.createWorkflow("manual-after", { steps, params: { greeting: "hand" } }, undefined, undefined, undefined, { source: "ui" });
+      const second = await ws.backfillWorkflowBuilderModels?.();
+      assert.deepEqual(second, { status: "already_done", workflows: 0, versions: 0 });
+      assert.equal((await ws.getWorkflowMetadata("manual-after"))!.versions["v1"]?.builderModel, undefined);
+
+      // Active version switches update the listed builderModel (including rollback).
+      assert.equal((await ws.listWorkflows()).find((w) => w.name === "legacy")?.builderModel, "tinker/Qwen/Qwen4-35B-A3B");
+      await ws.setActiveVersion("legacy", "v1");
+      assert.equal((await ws.listWorkflows()).find((w) => w.name === "legacy")?.builderModel, "unknown");
+
+      // Re-publishing identical content under a different model keeps the original version's builderModel.
+      await ws.publishWorkflowByContent("legacy", legacyV1.replace("v1", "v3"), undefined, undefined, undefined, {
+        source: "agent",
+        builderModel: "google/gemini-4-neon",
+      });
+      assert.equal((await ws.getWorkflowMetadata("legacy"))!.versions["v3"]?.builderModel, "tinker/Qwen/Qwen4-35B-A3B");
+    });
+
     it("a seed's publish of known content fills in a door its version never recorded; no publish of it changes one, or says who made it", async () => {
       // A version written before its door was recorded (a workflow before
       // 2026-10-06, a step before 2026-10-26) reads like one published with

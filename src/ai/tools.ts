@@ -364,8 +364,12 @@ export function buildTools(deps: AiDeps): ToolSet {
 
   /** A workflow with no owner is adopted by the chat's actor when it publishes
    *  it (plans/mothership-cost-control.md §2). */
-  // Every version the builder publishes records who asked for it.
-  const publishOpts: PublishOptions = { source: "builder", ...(deps.actor ? { actor: deps.actor } : {}) };
+  // Every version the builder publishes records who asked for it and the model that built it.
+  const publishOpts: PublishOptions = {
+    source: "builder",
+    ...(deps.actor ? { actor: deps.actor } : {}),
+    ...(deps.model ? { builderModel: deps.model } : {}),
+  };
   const adopt = async (name: string) => {
     if (!deps.actor) return;
     const meta = await deps.workspace.getWorkflowMetadata(name).catch(() => null);

@@ -615,6 +615,9 @@ export interface WorkflowEntry {
   /** Where the active version came from, when recorded: `seed` is strut's or
    *  the host's own. */
   activeSource?: string;
+  /** The LLM model ID that built the active version, or `"unknown"` for
+   *  retroactively backfilled workflows. */
+  builderModel?: string;
   /** The owning actor and per-run LLM spend cap, if set
    *  (plans/mothership-cost-control.md). */
   owner?: string;
@@ -639,6 +642,8 @@ export interface WorkflowMeta {
     /** The job and the run that made it. */
     job?: string;
     runId?: string;
+    /** The LLM model ID that built it, or `"unknown"` when backfilled. */
+    builderModel?: string;
     /** The package this version came from — or, on a fork, derives from. */
     upstream?: Upstream;
   }>;
@@ -760,6 +765,8 @@ export interface WorkflowVersionStats {
   /** The job and the run that made it. */
   job?: string;
   runId?: string;
+  /** The LLM model ID that built this version, or `"unknown"` when backfilled. */
+  builderModel?: string;
   /** Finished runs that executed this version's content, by status. */
   runs: number;
   success: number;

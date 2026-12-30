@@ -280,6 +280,9 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       publisher: "?string",
       /** Content hash of the active version (mirrors `ACTIVE_VERSION`). */
       active_version: "?string",
+      /** The LLM model ID that built the active version (mirrors the active
+       *  `StrutWorkflowVersion.builder_model`), or `"unknown"` when backfilled. */
+      builder_model: "?string",
       /** JSON-encoded `Automation[]` — the workflow's schedules
        *  (plans/automations.md §2). Workflow-level, like `category`. */
       automations: "?string",
@@ -338,6 +341,9 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       /** The job and the run that made the version (`PublishOptions.job`). */
       job: "?string",
       run_id: "?string",
+      /** The LLM model ID that built this version (canonical `provider/id`),
+       *  or `"unknown"` for versions created before builder-model tracking. */
+      builder_model: "?string",
       /** `Upstream`, JSON-encoded (marketplace.md §3). */
       upstream: "?string",
     },
