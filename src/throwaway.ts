@@ -284,6 +284,8 @@ export async function runKept(t: Throwaway, home: Home, workflow: string, input:
     const was = await there.store.getRunSummary(m.workflow, m.runId);
     const summary = was && kept.branch ? { ...was, branch: kept.branch } : was;
     if (summary) await home.store.finalize(m.workflow, m.runId, summary);
+    // Its recorded model calls (`RunTrial.record`) come home with it.
+    for (const c of (await there.store.modelCalls?.(m.workflow, m.runId)) ?? []) await home.store.putModelCalls?.(m.workflow, m.runId, c.name, c.record);
     const start = events.find((e) => e.type === "run.start");
     if (start) await recordCaused(home.dataDir, m.workflow, start);
     const cost = summary?.totals?.cost;

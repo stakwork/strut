@@ -187,6 +187,11 @@ export interface ResolveModelOptions {
   /** What the hook is told; the provider is filled in here. */
   auth?: Omit<LlmAuthContext, "provider">;
   ctx?: StepContext<unknown>; session?: string;
+  /** For a run that records its model calls (`ctx.calls`, src/model-calls.ts):
+   *  the function tool each tool the PROVIDER defines is recorded as, by name
+   *  (the agent's text editor on Anthropic: what every other provider is
+   *  offered in its place). */
+  recordAs?: Record<string, { description?: unknown; inputSchema?: unknown }>;
 }
 
 export interface ResolvedModel {
@@ -273,6 +278,13 @@ export async function resolveModel(opts: ResolveModelOptions = {}): Promise<Reso
   if (grant?.baseUrl) model = await idleTimeoutOnce(model);
   model = await applyModelWrappers(model, { provider: r.provider, modelId: r.modelId, baseUrl: grant?.baseUrl, routed: !!grant?.baseUrl, ctx: opts.ctx, session: opts.session });
   model = await counted(model);
+  // A trial that asked keeps every call (src/model-calls.ts): outermost, so
+  // it sees the prompt every provider is handed, before any provider's own
+  // rewrite (`imagesBesideToolResults`). It changes no request.
+  if (opts.ctx?.calls) {
+    const { recording } = await import("./model-calls.js");
+    model = await recording(model, { calls: opts.ctx.calls, run: opts.ctx.runId, step: opts.ctx.path, model: r.name, ...(opts.recordAs ? { recordAs: opts.recordAs } : {}) });
+  }
   return {
     provider: r.provider,
     modelId: r.modelId,

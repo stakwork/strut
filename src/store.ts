@@ -347,6 +347,13 @@ export interface RunStore {
   appendStepRecord?(workflow: string, runId: string, path: string, record: unknown): Promise<void>;
   stepRecords?(workflow: string, runId: string, path: string): Promise<unknown[]>;
   dropStepRecords?(workflow: string, runId: string, path: string): Promise<void>;
+  /** The run's recorded MODEL CALLS (`RunTrial.record`, src/model-calls.ts):
+   *  one record per agent loop, under the loop's own name, written whole at
+   *  each call, kept with the run (deleted and evicted with it; the archive
+   *  holds the log alone). Optional, the two of them: a store without them
+   *  records nothing. `modelCalls` reads every one, in name order. */
+  putModelCalls?(workflow: string, runId: string, name: string, record: unknown): Promise<void>;
+  modelCalls?(workflow: string, runId: string): Promise<Array<{ name: string; record: unknown }>>;
   /** Heal a log left torn by a crash mid-append (a truncated final line with
    *  no newline) so the next append starts on a fresh line instead of being
    *  glued onto the fragment. Called before a durable resume; returns true
@@ -854,6 +861,31 @@ export class FileRunStore implements RunStore {
     await serially(file, () => rm(file, { force: true }));
   }
 
+  /** `<run>/calls/<encoded name>.json`, written beside and renamed into place. */
+  async putModelCalls(workflow: string, runId: string, name: string, record: unknown): Promise<void> {
+    const dir = join(this.runDir(workflow, runId), "calls");
+    const file = join(dir, `${encodeURIComponent(name)}.json`);
+    await serially(file, async () => {
+      await mkdir(dir, { recursive: true });
+      await writeFile(`${file}.tmp`, JSON.stringify(record), "utf-8");
+      await rename(`${file}.tmp`, file);
+    });
+  }
+
+  async modelCalls(workflow: string, runId: string): Promise<Array<{ name: string; record: unknown }>> {
+    const dir = join(this.runDir(workflow, runId), "calls");
+    const files = (await readdir(dir).catch(() => [] as string[])).filter((f) => f.endsWith(".json")).sort();
+    const out: Array<{ name: string; record: unknown }> = [];
+    for (const f of files) {
+      try {
+        out.push({ name: decodeURIComponent(f.slice(0, -5)), record: JSON.parse(await readFile(join(dir, f), "utf-8")) });
+      } catch {
+        // One the process died writing is left out: its last whole copy was renamed in place.
+      }
+    }
+    return out;
+  }
+
   async append(workflow: string, runId: string, event: RunEvent): Promise<void> {
     const dir = this.runDir(workflow, runId);
     const line = JSON.stringify(event) + "\n";
@@ -1156,9 +1188,23 @@ export class MemoryRunStore implements RunStore {
   jobCallbacks: Map<string, string> = new Map();
   /** A step's own records, by `<workflow>/<runId>` then path. */
   steps: Map<string, Map<string, unknown[]>> = new Map();
+  /** Recorded model calls, by `<workflow>/<runId>` then name. */
+  calls: Map<string, Map<string, unknown>> = new Map();
 
   private key(workflow: string, runId: string): string {
     return `${workflow}/${runId}`;
+  }
+
+  async putModelCalls(workflow: string, runId: string, name: string, record: unknown): Promise<void> {
+    const k = this.key(workflow, runId);
+    const run = this.calls.get(k) ?? new Map<string, unknown>();
+    this.calls.set(k, run);
+    run.set(name, JSON.parse(JSON.stringify(record ?? null)));
+  }
+
+  async modelCalls(workflow: string, runId: string): Promise<Array<{ name: string; record: unknown }>> {
+    const run = this.calls.get(this.key(workflow, runId));
+    return run ? [...run.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, record]) => ({ name, record })) : [];
   }
 
   async appendStepRecord(workflow: string, runId: string, path: string, record: unknown): Promise<void> {
@@ -1221,6 +1267,7 @@ export class MemoryRunStore implements RunStore {
     this.mcp.delete(k);
     this.jobCallbacks.delete(k);
     this.steps.delete(k);
+    this.calls.delete(k);
     this.summaries.set(k, withPart(summary, "log", { ...summary.parts?.log, evictedAt }));
     return true;
   }
@@ -1234,8 +1281,10 @@ export class MemoryRunStore implements RunStore {
       this.jobCallbacks.delete(this.key(workflow, id));
     }
     // Every record of the workflow's runs, as the file store's directory goes.
-    for (const k of [...this.steps.keys()]) {
-      if (k.startsWith(`${workflow}/`) && !k.slice(workflow.length + 1).includes("/")) this.steps.delete(k);
+    for (const map of [this.steps, this.calls]) {
+      for (const k of [...map.keys()]) {
+        if (k.startsWith(`${workflow}/`) && !k.slice(workflow.length + 1).includes("/")) map.delete(k);
+      }
     }
   }
 
@@ -1247,6 +1296,7 @@ export class MemoryRunStore implements RunStore {
     this.mcp.delete(k);
     this.jobCallbacks.delete(k);
     this.steps.delete(k);
+    this.calls.delete(k);
   }
 
   async setRunCallback(workflow: string, runId: string, url: string): Promise<void> {
