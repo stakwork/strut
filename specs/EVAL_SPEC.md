@@ -208,6 +208,12 @@ needs no training code for it:
   that sample's verdicts.
 - **Export** (`GET /workflows/:name/samples`): a trial's samples as rows (run, branch, case,
   each claim's verdict, time, cost, transcript), read by the trainer.
+- **Recorded calls and a dataset.** A trial that asks (`record`) keeps
+  every model call of its samples as the model was handed it, and a
+  dataset build turns the samples whose checks all passed into
+  conversations in the OpenAI chat format: nothing before a person's last
+  message trained, whole samples held out, secrets masked
+  (docs/knowledge.md, plans/datasets-and-training.md items 4 and 5).
 - **Exact tokens.** Strut's own agent loop calls an OpenAI-compatible
   proxy the trainer runs over its sampler, which keeps the tokens it
   sampled and their probabilities. What is trained is then what is

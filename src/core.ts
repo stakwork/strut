@@ -272,6 +272,17 @@ export interface RunTrial {
    *  the stand-in for the person said to that turn's reply, and it belongs to
    *  that turn's work (src/work.ts), so the checks judge every turn as one. */
   after?: string;
+  /** Keep every model call the run makes (`StepContext.calls`,
+   *  src/model-calls.ts): its trial asked (`trial({ record })`), so a
+   *  dataset can be built from its samples. */
+  record?: true;
+}
+
+/** A run's recorded model calls (`RunTrial.record`): one record per agent
+ *  loop, kept beside the run under a name of the loop's own and written
+ *  again at each of its calls (`RunStore.putModelCalls`). */
+export interface ModelCalls {
+  put(name: string, record: unknown): Promise<void>;
 }
 
 /**
@@ -378,6 +389,10 @@ export interface StepContext<TServices = unknown> {
    *  again. The step drops them when it ends. Absent outside the runner and
    *  on a store that keeps none. */
   records?: StepRecords;
+  /** Where the run keeps its model calls, when its trial asked for them
+   *  (`RunTrial.record`): `resolveModel` records every call through it.
+   *  Absent otherwise, and on a store that keeps none. */
+  calls?: ModelCalls;
   /** True when this step is executing as an AGENT'S TOOL CALL (granted via
    *  `agentTools`) rather than as a step of the workflow's DAG. A step that
    *  acts on the caller's authority reads it: what a harness workflow does

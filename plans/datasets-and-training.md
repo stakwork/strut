@@ -1,13 +1,17 @@
 # Datasets, training and RL environments on a box
 
-> **Status (2026-12-29): a plan, items 1 and 2 built.** A package ships
+> **Status (2026-12-30): a plan, items 1–5 built.** A package ships
 > claim sets (`claims/<name>.yaml`): claims about strut's `job`, sealed,
 > with their cases (docs/packages.md, docs/knowledge.md "A TASK SET"). A
 > trial runs a task set on several branches, kept as one record that a
 > restart picks up, each branch against the first, lost samples left out
 > (docs/knowledge.md "A TRIAL IS KEPT"; `POST /trials`, the Knowledge
-> app's Experiments, `knowledge/trial` in a budgeted job). Items 3–8 are
-> not built. It extends
+> app's Experiments, `knowledge/trial` in a budgeted job). Its runs say
+> they are tests. Asked to, it keeps every model call of its samples, and
+> a dataset is built from the ones that passed (docs/knowledge.md "A
+> TRIAL'S MODEL CALLS AND A DATASET", docs/models.md "Recorded calls";
+> `POST /trials { record }`, `knowledge/dataset`). Items 6–8 are not
+> built. It extends
 > `specs/EVAL_SPEC.md` (one loop of claims, cases, branches, trials and
 > compares) and `plans/experiments.md` (a goal and a budget, and Jamie
 > does the rest) from "is this change better?" to "make a dataset from
@@ -135,7 +139,15 @@ The rules stay as they are:
    run, rewritten at each call, and starts a new one where it compacted
    the history. They're in the OpenAI chat format strut sends any
    OpenAI-compatible model, so training data is what serving gets. Off
-   unless asked. This replaces the laptop proxy.
+   unless asked. This replaces the laptop proxy. **Built (2026-12-30):**
+   `trial({ record: true })` → `RunTrial.record` → `ctx.calls`, recorded
+   by a language-model middleware in `resolveModel` (the AI SDK's
+   standardized prompt, tools and answer, so the same whatever provider
+   answered; the request unchanged), one file per loop in
+   `<run>/calls/`, a fresh sample's brought home with its log. Anthropic's
+   own text editor is recorded as the function every other provider is
+   offered. The archive holds a run's log alone, so retention's eviction
+   drops its calls.
 
 5. **Dataset builds.** A step over an experiment's samples:
    - keep those whose checks all passed;
@@ -146,7 +158,11 @@ The rules stay as they are:
    It writes one conversation per line (system prompt, tools, messages,
    each assistant message marked trained or not) and keeps the file as
    the experiment's artifact, for download or for item 6. Which arms
-   and cases to include are params; it names no kind of task.
+   and cases to include are params; it names no kind of task. **Built
+   (2026-12-30):** `knowledge/dataset` and `POST /trials/:id/dataset
+   { arms?, cases?, holdOut? }` write `<dataDir>/trials/datasets/<id>.jsonl`
+   (`GET /trials/:id/dataset?split=`), the deployment's secrets and common
+   token shapes masked; the task repo's `train/sft.py` reads it as it is.
 
 6. **A training job from a package.** `train` takes a dataset, a base
    model and its settings. It fine-tunes (LoRA), and reads the

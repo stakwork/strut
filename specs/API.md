@@ -838,13 +838,15 @@ into the checkout in the form its seeder or install reads and reloads it
 from there; its result is `{ checkout, dir, written, removed, reloaded,
 next }`.
 
-### Kept trials: experiment runs (`src/trials.ts`; `plans/datasets-and-training.md` item 2)
+### Kept trials: experiment runs (`src/trials.ts`; `plans/datasets-and-training.md` items 2, 4 and 5)
 
 | Method | Path | Body | Response |
 | --- | --- | --- | --- |
-| POST   | `/trials` | `{ claim \| package, n, branches?: string[], budgetUsd?, root? }` | 202 `{ trial: TrialView }` |
+| POST   | `/trials` | `{ claim \| package, n, branches?: string[], budgetUsd?, root?, record?: boolean }` | 202 `{ trial: TrialView }` |
 | GET    | `/trials?limit=` | — | 200 `{ trials: TrialSummary[], sets: [{ package, claims, cases, workflows }] }` |
 | GET    | `/trials/:id` | — | 200 `TrialView`; 404 with none |
+| POST   | `/trials/:id/dataset` | `{ arms?: string[], cases?: string[], holdOut?: number }` | 201 `DatasetInfo`; 400 (it kept no model calls, an arm or case it lacks); 404 with no such trial |
+| GET    | `/trials/:id/dataset?split=train\|test` | — | 200 `application/x-ndjson`, one `DatasetLine` a line; 404 with none built |
 
 An admin's (full scope, else 403; 409 with no claims layer). `POST` runs a
 claim's cases (`claim`) or a task set's (`package`: every case its claim
@@ -856,11 +858,33 @@ it); nothing is kept of it for a report turn, since none follows. A task
 set runs at most 1,000 cases. It answers at once; the trial is KEPT
 (`<dataDir>/trials/runs/<id>.json`, `TrialRecord`), written at each sample's
 end, and a restart runs again every sample that had not ended (one a
-drain refused waits for it).
+drain refused waits for it). `record: true` keeps every model call of its
+samples' runs (`RunTrial.record`, `src/model-calls.ts`), so a dataset can be
+built from it; off unless asked.
+
+`POST /trials/:id/dataset` builds the trial's DATASET (`src/datasets.ts`)
+from those calls: every sample whose checks all passed, on the `arms` and
+`cases` named (absent: all), each agent loop of its work one conversation,
+only what the work did after a case's person's last message trained,
+`holdOut` whole samples marked `split: "test"` (the same ones each build:
+the first by a hash of the sample's run), the deployment's secret values and
+common token shapes masked. Built whole, it replaces the one before and is
+noted on the trial (`dataset`). `DatasetInfo` is `{ at, by?, arms, cases?,
+holdOut, samples, heldOut, conversations, trained, bytes, left: { failed,
+unjudged, unended, unrecorded } }`: samples kept and how many held out, the
+lines, the assistant messages trained, the file's size, and the samples left
+out (a check failed, none judged it, it did not end done, it kept no calls).
+`GET` reads it back, `split` for one side. A `DatasetLine` is `{ sample,
+case, arm, split, run, step, model, system, tools: [{ name, description,
+parameters }], messages }`: the OpenAI chat format (`messages` are `{ role:
+"user" | "system", content }`, `{ role: "assistant", content, tool_calls?:
+[{ id, type: "function", function: { name, arguments } }], trainable }` and
+`{ role: "tool", tool_call_id, name, content }`, every `content` text), what
+a trainer's renderer reads with the system prompt and tools apart.
 
 `TrialView` is `{ id, at, ended?, by?, status: "running" | "done", claim?,
-package?, n, budget?: { usd, spentUsd, leftUsd, job }, arms, claims, cases,
-left }`. Each of `arms` is `{ branch, samples, passed, judged, done, lost,
+package?, n, record?: true, dataset?: DatasetInfo, budget?: { usd, spentUsd,
+leftUsd, job }, arms, claims, cases, left }`. Each of `arms` is `{ branch, samples, passed, judged, done, lost,
 unrun, left, ms, cost, compare? }`: `judged` the samples a check judged,
 `passed` those every check held on, `lost` the samples what they run on
 failed (the model's provider answered 429 or 5xx or was overloaded, a
@@ -877,11 +901,12 @@ samples left out, `{ arm, case, state, run?, why? }`. `TrialSummary` is `{
 id, at, ended?, by?, status, claim?, package?, n, arms, cases, samples,
 done, lost, left, cost, budget? }`, newest first.
 
-The same, as steps: `knowledge/trial` (`package`, `branches`, and
-`budgetUsd` from strut's own admin page) and `knowledge/trials` (`{ trial? }`:
-one, or the list with the task sets and branches), for the Knowledge app's
-Experiments and a job with a budget, which reads a sealed claim's
-sentence never.
+The same, as steps: `knowledge/trial` (`package`, `branches`, `record`, and
+`budgetUsd` from strut's own admin page), `knowledge/trials` (`{ trial? }`:
+one, or the list with the task sets and branches) and `knowledge/dataset`
+(`{ trial, arms?, cases?, holdOut? }`, answering `DatasetInfo`), for the
+Knowledge app's Experiments and a job with a budget, which reads a sealed
+claim's sentence never.
 
 ### 5.8 An app's claims (`src/journeys/claims.ts`; `plans/journey-claims.md`)
 

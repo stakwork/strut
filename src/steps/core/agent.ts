@@ -1727,26 +1727,25 @@ const agentStep = defineStep({
     // sandboxed to cwd. For anthropic use the provider-defined tool (the
     // model is specially trained on it); other providers get an identical generic
     // tool. The key MUST be `str_replace_based_edit_tool` for the anthropic case.
-    allTools.str_replace_based_edit_tool = textEditorTool
-      ? textEditorTool
-      : tool({
-          description:
-            "View and edit text files (sandboxed to the working dir). Commands: " +
-            '`view` (path, optional view_range [start,end]), `create` (path, file_text), ' +
-            "`str_replace` (path, old_str must match EXACTLY once, new_str), " +
-            "`insert` (path, insert_line — 0 = top of file, insert_text).",
-          inputSchema: z.object({
-            command: z.enum(["view", "create", "str_replace", "insert"]),
-            path: z.string(),
-            file_text: z.string().optional(),
-            insert_line: z.number().int().optional(),
-            new_str: z.string().optional(),
-            insert_text: z.string().optional(),
-            old_str: z.string().optional(),
-            view_range: z.array(z.number().int()).optional(),
-          }) as any,
-          execute: async (input: TextEditInput) => textEditIn(input, editRoots(cwd, !!ctx?.sandbox), resultCap, ctx?.sandbox?.folders),
-        });
+    const editorTool = tool({
+      description:
+        "View and edit text files (sandboxed to the working dir). Commands: " +
+        '`view` (path, optional view_range [start,end]), `create` (path, file_text), ' +
+        "`str_replace` (path, old_str must match EXACTLY once, new_str), " +
+        "`insert` (path, insert_line — 0 = top of file, insert_text).",
+      inputSchema: z.object({
+        command: z.enum(["view", "create", "str_replace", "insert"]),
+        path: z.string(),
+        file_text: z.string().optional(),
+        insert_line: z.number().int().optional(),
+        new_str: z.string().optional(),
+        insert_text: z.string().optional(),
+        old_str: z.string().optional(),
+        view_range: z.array(z.number().int()).optional(),
+      }) as any,
+      execute: async (input: TextEditInput) => textEditIn(input, editRoots(cwd, !!ctx?.sandbox), resultCap, ctx?.sandbox?.folders),
+    });
+    allTools.str_replace_based_edit_tool = textEditorTool ?? editorTool;
 
     // Apply toolFilter (empty = all). Unknown names are ignored.
     const filter = cfg.toolFilter ?? [];
@@ -1821,6 +1820,8 @@ const agentStep = defineStep({
       secrets: (ctx?.services as { secrets?: SecretsCapability } | undefined)?.secrets,
       // Where to send the call and how to attribute it (plans/mothership-cost-control.md §1).
       ...stepAuth(ctx, cfg.session),
+      // A recorded call names Anthropic's own editor as the one every other provider gets (src/model-calls.ts).
+      ...(textEditorTool && ctx?.calls ? { recordAs: { str_replace_based_edit_tool: editorTool } } : {}),
     });
     const model: any = resolved.model;
     // What a failure names (`streamError`): the model, and the gateway when
