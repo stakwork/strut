@@ -3440,6 +3440,8 @@ export async function createStrut<TServices = unknown>(
             on: FRESH_FEATURES,
             models: { ...(secretsCap ? { secrets: secretsCap } : {}), ...(opts.llmAuth ? { llmAuth: opts.llmAuth } : {}) },
             ...(pages.length ? { pages } : {}),
+            ...(start.web?.length ? { web: start.web } : {}),
+            ...(start.secrets ? { secrets: start.secrets } : {}),
           },
           { workflows, packages: start.packages.map((ref) => ({ ref })) },
         );

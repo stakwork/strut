@@ -549,6 +549,61 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.equal((await trials.sample({ workflow: "mark", run: runs[0]! }))?.status, "success", "a sample reads as one of this server's runs");
   });
 
+  it("a fresh case's web and secrets: its runs' requests to a site it names are answered from its fixtures, with its secrets, and run/verify checks a workflow there on other inputs", async () => {
+    // An adapter: a secret, and a request through the services bag.
+    const get = defineStep({
+      type: "test/get",
+      input: z.object({ kind: z.string() }),
+      output: z.any(),
+      run: async ({ kind }, ctx: StepContext) => {
+        const s = ctx.services as { secrets: { get(n: string): Promise<string | undefined> }; http(u: string, o?: unknown): Promise<{ status: number; body: unknown }> };
+        const res = await s.http("https://api.example.test/things", { query: { kind }, headers: { authorization: `Bearer ${await s.secrets.get("API_KEY")}` } });
+        return { status: res.status, body: res.body };
+      },
+    });
+    const strut = await boot([get] as AnyStepDef[]);
+    const trials = trialsOf(strut);
+    await strut.workspace.publishWorkflowByContent("lookup", ["name: lookup", "steps:", "  - id: got", "    type: test/get", '    config: { kind: "{{ input.kind }}" }', ""].join("\n"));
+    const { buildClaimsAuthoring } = await import("../claims-authoring.js");
+    const claims = buildClaimsAuthoring({ graph: backend, workspace: strut.workspace, getRegistry: async () => strut.getRegistry() });
+    const verify = (name: string) => ({ type: "run/verify", config: { workflow: "lookup", input: { kind: "b" }, expect: { output: { status: 200, "body.name": name } } }, policy: "manual" as const });
+    const holds = await claims.addClaim({ subjects: [{ kind: "workflow", name: "lookup" }], text: "It finds a b", checks: [verify("Bee")] }, { publisher: "ada", scoped: false });
+    const wrong = await claims.addClaim({ subjects: [{ kind: "workflow", name: "lookup" }], text: "It finds an a for a b", checks: [verify("Ay")] }, { publisher: "ada", scoped: false });
+    assert.ok("ok" in holds && "ok" in wrong);
+    const auth = { authorization: "Bearer k-1" };
+    const start = {
+      packages: [],
+      web: [
+        { url: "https://api.example.test/things?kind=a", headers: auth, body: { name: "Ay" } },
+        { url: "https://api.example.test/things?kind=b", headers: auth, body: { name: "Bee" } },
+      ],
+      secrets: { API_KEY: "k-1" },
+    };
+    for (const claim of [holds.id, wrong.id]) {
+      const [c] = ok(await trials.setCases({ claim, cases: [{ workflow: "lookup", input: { kind: "a" }, start }] })).cases;
+      assert.deepEqual(c!.start, start, "the case keeps its web and secrets");
+    }
+
+    const started = ok(await trials.trial({ claim: holds.id, n: 1, by: "ada" }));
+    for (const end = Date.now() + 60_000; started.batch.done < started.batch.total; ) {
+      if (Date.now() > end) throw new Error(`the sample never finished: ${JSON.stringify(started.batch)}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    await projectionsSettled(backend);
+    assert.deepEqual(started.batch.errors, []);
+    const [runId] = await strut.store.listRuns("lookup");
+    assert.deepEqual((await strut.store.getRunSummary("lookup", runId!))?.output, { status: 200, body: { name: "Ay" } }, "the sample's own run read its web, with its secret");
+    const { sampleOf } = await import("../trials.js");
+    const verdict = async (claim: string) => (await strut.claims!.evidenceFor(claim, undefined, { includeSealed: true })).map(sampleOf).filter((x) => x !== null).map((x) => x.supports);
+    assert.deepEqual(await verdict(holds.id), [true], "the check ran the workflow on another input, on the same web");
+    assert.deepEqual(await verdict(wrong.id), [false]);
+
+    // Here, with no web of its own, the same site is the real one: the check never reaches the fixtures.
+    const { runSingleStep } = await import("../run-step.js");
+    const real = await runSingleStep("test/get", strut.getRegistry(), { ...(strut.services as object), http: async () => ({ status: 599, ok: false, headers: {}, body: "real" }) }, { config: { kind: "b" } });
+    assert.deepEqual(real.output, { status: 599, body: "real" });
+  });
+
   it("a case with a person: its stand-in answers each reply here, each answer is the next turn in the same fresh strut, and the checks judge every turn as one work", async () => {
     // A turn: what it was told, kept in the data folder of the strut it runs in.
     const said = defineStep({

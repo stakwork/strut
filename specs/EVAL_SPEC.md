@@ -70,7 +70,11 @@ Where a sample runs:
   strut journeys already play in (`src/journeys/copy.ts`), moved out of
   journeys so cases and journeys use one. A case needs it when its work
   writes apps, workflows or packages: samples run side by side on the live
-  strut would collide, and leave their writes behind.
+  strut would collide, and leave their writes behind. Its `start` may also
+  give the web its runs see (fixtures for the sites it names; every other
+  site is real) and test secrets, so the work calls the person's API as it
+  builds, and a check (`run/verify`) runs the workflow it built on other
+  inputs, on the same web.
 
 **Who it is for.** A case may have a `person`: what they want and know
 beyond what they asked. A stand-in plays them. After each turn it reads
