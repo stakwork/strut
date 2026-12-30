@@ -9,6 +9,15 @@
  *   concepts/<file>.md           → a Concept page, named by its `name`
  *   apps/<name>/                 → the app <package>/<name>, a directory with app.yaml
  *   graph/<Type>.yaml            → the graph type <Type> and its edges (./graph-types.ts)
+ *   claims/<path>.yaml           → a claim set: claims about a workflow it does not ship, with their cases
+ *
+ * A CLAIM SET (`ClaimSet`, src/claims-schemas.ts; plans/datasets-and-training.md
+ * item 1) is a task of a task set: `workflow` (strut's `job`, say), `cases`,
+ * each that workflow's input with what it starts from and who it is for, and
+ * `claims`, each judged on every one of those cases, `sealed` to keep them
+ * from the work. It is no item: nothing is published, and the install records
+ * the claims (by the package, as its own) and their cases (src/trials.ts
+ * `claimSets`). A package of claim sets alone is a task set.
  *
  * The manifest's `job:` names the steps the `job` workflow's agent may call
  * (plans/followed-repos.md §3; stadeum plans/software.md §5, item 16):
@@ -173,6 +182,7 @@ import { FORGE_STEPS, GIT_HOST_RE, type GitHost } from "../git-hosts.js";
 import { HUMAN_STEPS, type HumanStep, type ProvidesHuman } from "../human-provider.js";
 import { JOURNEY_STEPS, type ProvidesJourney } from "../journeys/package-seed.js";
 import { parseConceptFile } from "../concept-seed.js";
+import { claimSetSchema, type ClaimSet } from "../claims-schemas.js";
 import { packagePrefixOf } from "../package-lookup.js";
 import { hashTree } from "../version.js";
 import { validateStepName, validateWorkflowName } from "../workspace.js";
@@ -527,6 +537,8 @@ export interface PackageInfo {
   cleanup?: string;
   /** The manifest's `calls:`, its app by its full name. */
   calls?: PackageCalls;
+  /** Its claim sets (`claims/<path>.yaml`), in file order. */
+  claimSets?: ClaimSet[];
 }
 
 /** What a group call records onto: the scribe's job kind (a Concept page of
@@ -633,6 +645,7 @@ export async function readPackage(dir: string): Promise<PackageInfo> {
   const claims: string[] = [];
   const apps = new Map<string, boolean>();
   const pages = new Map<string, string>(); // a Concept's name → its file
+  const claimSets: ClaimSet[] = [];
   const unknown = new Set<string>();
   for (const file of files) {
     const slash = file.indexOf("/");
@@ -673,9 +686,16 @@ export async function readPackage(dir: string): Promise<PackageInfo> {
           items.push({ kind: "app", name: `${pkg}/${app}`, path: `apps/${app}` });
         }
         if (rest.slice(at + 1) === "app.yaml") apps.set(app, true);
+      } else if (top === "claims") {
+        if (!rest.endsWith(".yaml")) throw new Error("a claim set is a .yaml file, claims/<name>.yaml");
+        const parsed = claimSetSchema.safeParse(loadYaml(await readFile(join(dir, file), "utf-8")));
+        if (!parsed.success) throw new Error(`not a claim set: ${parsed.error.issues.map((i) => `${i.path.join(".") || "(file)"}: ${i.message}`).join("; ")} — it is { workflow, sealed?, cases: [{ input, params?, start?, person? }], claims: [{ text, checks }] }`);
+        const set = parsed.data;
+        if (set.workflow === pkg || set.workflow.startsWith(`${pkg}/`)) throw new Error(`${set.workflow} is the package's own workflow: its claims go in its \`claims:\` block`);
+        claimSets.push({ ...set, path: file });
       } else if (!unknown.has(top)) {
         unknown.add(top);
-        problems.push(`${top}/ is not a folder this strut server knows (workflows, steps, concepts, apps, graph) — a package from a newer strut release?`);
+        problems.push(`${top}/ is not a folder this strut server knows (workflows, steps, concepts, apps, graph, claims) — a package from a newer strut release?`);
       }
     } catch (err) {
       problems.push(`${file}: ${err instanceof Error ? err.message : String(err)}`);
@@ -688,7 +708,18 @@ export async function readPackage(dir: string): Promise<PackageInfo> {
     else step.claims = file;
   }
   for (const [app, hasManifest] of apps) if (!hasManifest) problems.push(`apps/${app}/: an app's folder holds its app.yaml`);
-  if (!problems.length && !items.length) problems.push("no items — a package holds at least one workflow, step, Concept, app or graph type");
+  if (!problems.length && !items.length && !claimSets.length) problems.push("no items — a package holds at least one workflow, step, Concept, app, graph type or claim set");
+  // One sentence about one workflow is one claim, in every set that has it: the same checks and sealing each time.
+  const said = new Map<string, { path: string; as: string }>();
+  for (const set of claimSets) {
+    for (const c of set.claims) {
+      const key = `${set.workflow}\n${c.text.trim()}`;
+      const as = JSON.stringify([!!set.sealed, c.checks]);
+      const was = said.get(key);
+      if (was && was.as !== as) problems.push(`${set.path}: the claim "${c.text.trim().slice(0, 80)}" is in ${was.path} too, with other checks or sealing — one sentence is one claim`);
+      if (!was) said.set(key, { path: set.path, as });
+    }
+  }
   const job = manifest.job ? jobGrant(pkg, manifest.job, items, problems) : undefined;
   const readable = readableSecrets(manifest);
   for (const name of manifest.provides?.secrets ?? []) {
@@ -785,6 +816,7 @@ export async function readPackage(dir: string): Promise<PackageInfo> {
     ...(journey ? { journey } : {}),
     ...(cleanup ? { cleanup } : {}),
     ...(calls ? { calls } : {}),
+    ...(claimSets.length ? { claimSets } : {}),
   };
 }
 

@@ -41,7 +41,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { branchNamespace, type BranchesCapability } from "./branches.js";
 import { fileArtifactsCapability, type ArtifactsCapability } from "./capabilities.js";
 import type { CheckSpecInput, ClaimsAuthoring } from "./claims-authoring.js";
-import { caseSchema, type Case, type CasePerson, type CaseStart, type PageClaim } from "./claims-schemas.js";
+import { caseSchema, type Case, type CasePerson, type CaseStart, type ClaimSet, type PageClaim } from "./claims-schemas.js";
 import { parseConceptFile, renderConceptPage, type ConceptFiles } from "./concept-seed.js";
 import { applyTextEdits, type TextEdit } from "./graph/text-edits.js";
 import type { ConceptSources, ProposedCheckout } from "./concept-sources.js";
@@ -367,6 +367,12 @@ export interface TrialsCapability {
    *  written with the checks it names, or the standard check; cases are only added. `speaker` is strut for its own
    *  Concepts, a package's name for its. What was not recorded, a line each. */
   seed(pages: ReadonlyArray<{ name: string; claims: PageClaim[] }>, speaker: string): Promise<string[]>;
+  /** A package's CLAIM SETS (`claims/<path>.yaml`, a task set; src/packages/format.ts), recorded at its install:
+   *  each claim about the set's workflow, by the package and sealed when the set says so, its checks as the
+   *  file has them (`applyPackageClaims` with `sets`), and its cases those of every set that holds it, whole.
+   *  What the package said about a workflow it does not ship that no set says now is retired, so no sets (an
+   *  uninstall) retires all of it. What was not recorded, a line each. */
+  claimSets(sets: readonly ClaimSet[], speaker: string): Promise<string[]>;
   /** Boot: the test branches a restart left, dropped. */
   sweep(): Promise<void>;
   /** Whether `job` works on evals: it read a Concept's checks, gave a claim
@@ -2454,6 +2460,52 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         } catch (err) {
           said(`${page.name}: its claims were not recorded: ${errorText(err)}`);
         }
+      }
+      return problems;
+    },
+
+    async claimSets(sets, speaker) {
+      const problems: string[] = [];
+      const said = (line: string) => {
+        problems.push(line);
+        console.warn(`[trials] ${line}`);
+      };
+      try {
+        const elsewhere = (w: string) => !w.startsWith(`${speaker}/`);
+        const sealedOf = (set: ClaimSet) => set.sealed === true;
+        // Every workflow it spoke of before is in the call, so what no set says now is retired.
+        const byWorkflow = new Map<string, Array<{ text: string; checks: CheckSpecInput[]; sealed?: boolean }>>();
+        for (const r of await reader.workflowClaimsBySpeaker({ speaker, includeSealed: true })) if (elsewhere(r.workflow)) byWorkflow.set(r.workflow, []);
+        for (const set of sets) {
+          const list = byWorkflow.get(set.workflow) ?? [];
+          for (const c of set.claims) {
+            if (list.some((x) => x.text === c.text.trim() && !!x.sealed === sealedOf(set))) continue;
+            // Its checks judge its cases alone: a trial forces them, nothing else fires them.
+            list.push({ text: c.text.trim(), checks: c.checks.map((k) => ({ ...k, policy: "manual" as const })), ...(sealedOf(set) ? { sealed: true } : {}) });
+          }
+          byWorkflow.set(set.workflow, list);
+        }
+        const entries = [...byWorkflow].map(([name, list]) => ({ subject: { kind: "workflow" as const, name }, claims: list }));
+        const outcomes = entries.length ? await claims.applyPackageClaims(entries, speaker, { sets: true }) : [];
+        for (const [i, o] of outcomes.entries()) if (o.error) said(`${speaker}'s claims about the workflow ${entries[i]!.subject.name} were not all recorded: ${o.error}`);
+        // Each claim's cases are those of every set that holds it, replaced whole.
+        const now = await reader.workflowClaimsBySpeaker({ speaker, includeSealed: true });
+        const casesOf = new Map<string, Case[]>();
+        for (const set of sets) {
+          for (const c of set.claims) {
+            const row = now.find((r) => r.workflow === set.workflow && r.claim.claim_text === c.text.trim() && !!r.claim.sealed === sealedOf(set));
+            if (!row) continue;
+            const list = casesOf.get(row.claim.id) ?? [];
+            for (const k of set.cases) if (!list.some((x) => caseIdOf(x) === caseIdOf({ workflow: set.workflow, ...k }))) list.push({ workflow: set.workflow, ...k });
+            casesOf.set(row.claim.id, list);
+          }
+        }
+        for (const [claim, list] of casesOf) {
+          const set = await cap.setCases({ claim, cases: list });
+          if ("error" in set) said(`${speaker}: the cases of a claim of its claim sets were not recorded: ${set.error}`);
+        }
+      } catch (err) {
+        said(`${speaker}: its claim sets were not recorded: ${errorText(err)}`);
       }
       return problems;
     },

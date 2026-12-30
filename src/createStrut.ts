@@ -7186,6 +7186,11 @@ export async function createStrut<TServices = unknown>(
       const trials = (services as Record<string, unknown>)["trials"] as TrialsCapability | undefined;
       return trials ? trials.seed(pages, speaker) : pages.some((p) => p.claims.length) ? [`the claims of ${speaker}'s pages were not recorded: this server keeps no claims (they need a graph)`] : [];
     },
+    // Its claim sets (a task set's claims about another's workflow, and their cases), the same way.
+    claimSets: async (sets, speaker) => {
+      const trials = (services as Record<string, unknown>)["trials"] as TrialsCapability | undefined;
+      return trials ? trials.claimSets(sets, speaker) : sets.length ? [`the claim sets of ${speaker} were not recorded: this server keeps no claims (they need a graph)`] : [];
+    },
     ...(secretsCap ? { secrets: secretsCap } : {}),
     gitSecret,
     gitLocal,

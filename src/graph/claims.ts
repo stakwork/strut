@@ -1073,6 +1073,25 @@ export class ClaimsReader {
     return rows.map((r) => r["name"]).filter((v): v is string => typeof v === "string" && !!v).sort();
   }
 
+  /** Every active claim about a workflow that names its speaker (`speaker`:
+   *  that one's alone), with the workflow — sealed ones with `includeSealed`. What a package's claim sets said, among them, is read
+   *  off this (src/trials.ts `claimSets`, src/packages/installed.ts). One
+   *  read, whatever the box holds. */
+  async workflowClaimsBySpeaker(opts: { speaker?: string; includeSealed?: boolean } = {}): Promise<Array<{ speaker: string; workflow: string; claim: ClaimRow }>> {
+    const d = this.d;
+    const rows = await this.graph.query(
+      `MATCH ${d.node("c", CLAIM_TYPE)}-[a:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("s", SUBJECT_NODE.workflow.label, { namespace: "$ns" })}
+       WHERE c.namespace IN $claimNs AND ${d.edgeLive("a")} AND ${d.live("c")} AND ${d.live("s")} AND c.belief_valid_to IS NULL AND c.speaker_name IS NOT NULL${opts.speaker ? " AND c.speaker_name = $speaker" : ""}
+       RETURN s.name AS workflow, ${d.project("c", CLAIM_FIELDS)} AS claim`,
+      { ns: this.ns, claimNs: this.claimNamespaces(opts.includeSealed), ...(opts.speaker ? { speaker: opts.speaker } : {}) },
+    );
+    return rows.flatMap((r) => {
+      const claim = claimRow(r["claim"] as Record<string, unknown>);
+      const workflow = r["workflow"];
+      return typeof workflow === "string" && claim.speaker_name ? [{ speaker: claim.speaker_name, workflow, claim }] : [];
+    });
+  }
+
   /** Claims `ABOUT` a subject — active ones unless `includeRetired`; with
    *  a run's `cut`, those made and linked before it. */
   async claimsFor(subject: SubjectRef, opts: { includeRetired?: boolean; includeSealed?: boolean; cut?: GraphCut } = {}): Promise<ClaimRow[]> {

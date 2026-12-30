@@ -114,6 +114,26 @@ describe("readPackage", () => {
     await bad({ ...PACKAGE, "apps/empty/src/a.ts": "x" }, /apps\/empty\/: an app's folder holds its app\.yaml/);
     await bad({ ...PACKAGE, "apps/v2/app.yaml": "title: x" }, /version label/);
     await bad({ "strut.yaml": PACKAGE["strut.yaml"]!, "README.md": "x" }, /no items/);
+    // A claim set: about another's workflow, its checks judging its cases alone, a person only on a fresh case.
+    const set = (extra: string, check = "{ description: look }") => `workflow: job\n${extra}cases:\n  - input: { prompt: Make a counter }\nclaims:\n  - text: It counts\n    checks:\n      - ${check}\n`;
+    await bad({ ...PACKAGE, "claims/own.yaml": set("").replace("workflow: job", "workflow: acme/linear/sync") }, /claims\/own\.yaml: acme\/linear\/sync is the package's own workflow/);
+    await bad({ ...PACKAGE, "claims/always.yaml": set("", "{ type: exec, config: { cmd: 'true' }, policy: always }") }, /claims\/always\.yaml: not a claim set: .*policy manual/);
+    await bad({ ...PACKAGE, "claims/person.yaml": set("").replace("{ prompt: Make a counter }", "{ prompt: Make a counter }\n    person: { knows: They want it red }") }, /a case with a person starts fresh/);
+    await bad({ ...PACKAGE, "claims/a.yaml": set("sealed: true\n"), "claims/b.yaml": set("") }, /claims\/b\.yaml: the claim "It counts" is in claims\/a\.yaml too, with other checks or sealing/);
+    await bad({ ...PACKAGE, "claims/notes.md": "x" }, /a claim set is a \.yaml file/);
+  });
+
+  it("reads a package of claim sets alone: a task set", async () => {
+    const info = await readPackage(
+      await pkgDir({
+        "strut.yaml": "package: acme/tasks\nversion: '1'\n",
+        "claims/counter.yaml": "workflow: job\nsealed: true\ncases:\n  - input: { prompt: Make a counter }\n    start: { packages: [] }\nclaims:\n  - text: It counts\n    checks:\n      - { type: app/journey, config: { journey: count } }\n",
+      }),
+    );
+    assert.deepEqual(info.items, []);
+    assert.deepEqual(info.claimSets, [
+      { path: "claims/counter.yaml", workflow: "job", sealed: true, cases: [{ input: { prompt: "Make a counter" }, start: { packages: [] } }], claims: [{ text: "It counts", checks: [{ type: "app/journey", config: { journey: "count" } }] }] },
+    ]);
   });
 
   it("names a Concept page by the name in its front matter whatever its file (the new form), and by its file in the old form", async () => {

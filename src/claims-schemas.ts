@@ -145,6 +145,36 @@ export const caseSchema = z.object({
   person: casePersonSchema.optional().describe("A stand-in for who the work is for: answers each reply until the work is what they want. Only with `start`."),
 });
 export type Case = z.infer<typeof caseSchema>;
+
+/** A package's CLAIM SET (`claims/<name>.yaml`; a task set's task, plans/
+ *  datasets-and-training.md item 1): claims about a workflow the package
+ *  does not ship (strut's `job`), and the cases that test every one of them.
+ *  `sealed` keeps them from the work (specs/EVAL_SPEC.md §6): no YAML a run
+ *  reads holds them. Its checks judge its cases alone, so a check's policy
+ *  is `manual`, the default here. */
+export const claimSetSchema = z
+  .object({
+    workflow: z.string().min(1),
+    sealed: z.boolean().optional(),
+    cases: z
+      .array(
+        z
+          .object({ input: caseSchema.shape.input, params: caseSchema.shape.params, start: caseSchema.shape.start, person: caseSchema.shape.person })
+          .strict()
+          .refine((c) => !c.person || !!c.start, { message: "a case with a person starts fresh: give it start" }),
+      )
+      .min(1),
+    claims: z
+      .array(
+        claimSpecSchema
+          .extend({ checks: z.array(checkSpecSchema.refine((k) => !k.policy || k.policy === "manual", { message: "a claim set's checks judge its cases alone: policy manual" })).min(1) })
+          .strict(),
+      )
+      .min(1),
+  })
+  .strict();
+/** A claim set as the package reads it, and the file it came from. */
+export type ClaimSet = z.infer<typeof claimSetSchema> & { path: string };
 /** Who a case's work is for (`Case.person`). */
 export type CasePerson = z.infer<typeof casePersonSchema>;
 /** What a fresh case starts from. */

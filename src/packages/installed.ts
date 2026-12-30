@@ -30,7 +30,8 @@ import {
 } from "../workspace.js";
 import type { PackageCache } from "./cache.js";
 import type { PackageChange } from "./pushes.js";
-import { MANIFEST_FILE, PACKAGE_DIGEST, type DeclaredImage } from "./format.js";
+import { MANIFEST_FILE, PACKAGE_DIGEST, PACKAGE_NAME, type DeclaredImage } from "./format.js";
+import { ClaimsReader } from "../graph/claims.js";
 import { packageTypeStamps, type TypeStamp } from "./graph-types.js";
 import { perFolder } from "../folder-maps.js";
 
@@ -108,6 +109,10 @@ export interface InstalledPackage {
   /** `private.domains` in its `strut.yaml`: the graph domains it keeps to
    *  itself (src/graph/scope.ts `PrivateDomains`). */
   privateDomains?: string[];
+  /** How many claims its claim sets (`claims/*.yaml`) hold here, about
+   *  workflows it does not ship (src/trials.ts `claimSets`). A package of
+   *  claim sets alone (a task set) is known by them: it publishes nothing. */
+  claims?: number;
   /** `GET /packages`'s (`withMissing`): what it requires that this server
    *  lacks, read as an install's `missing` reads it. `secrets`: the
    *  required ones (`secrets` less `optional`) the deployment has no value
@@ -426,6 +431,16 @@ export async function listInstalledPackages(deps: InstalledDeps): Promise<Instal
     if (!p.graphTypes && p.digest === stamp.digest) p.graphTypes = types.sort();
   }
 
+  // A package's claim sets publish nothing (src/trials.ts `claimSets`):
+  // what it said about workflows it does not ship says it is here. With
+  // nothing else to name its release, that is the newest one in the cache
+  // whose sets carry every one of those sentences.
+  for (const [pkg, said] of await claimSetSentences(deps.graph)) {
+    const p = entry(pkg);
+    p.claims = said.size;
+    if (!p.digest) await setsFromCache(deps.cache, p, said);
+  }
+
   const kinds = ["workflow", "step", "app", "concept"];
   return [...packages.values()]
     .map((p) => {
@@ -504,6 +519,82 @@ async function fromCache(cache: PackageCache, p: InstalledPackage, c: PackageCon
     return;
   }
 }
+
+/** What each package's claim sets said here: by package, each claim as
+ *  `<workflow>\n<sentence>`, about a workflow outside the package. */
+async function claimSetSentences(graph: GraphBackend | undefined): Promise<Map<string, Set<string>>> {
+  const out = new Map<string, Set<string>>();
+  if (!graph) return out;
+  const rows = await new ClaimsReader(graph).workflowClaimsBySpeaker({ includeSealed: true }).catch(() => []);
+  for (const r of rows) {
+    if (!PACKAGE_NAME.test(r.speaker) || r.workflow.startsWith(`${r.speaker}/`)) continue;
+    const said = out.get(r.speaker) ?? new Set<string>();
+    said.add(`${r.workflow}\n${r.claim.claim_text}`);
+    out.set(r.speaker, said);
+  }
+  return out;
+}
+
+/** A package of claim sets alone: its digest is the cached directory of
+ *  that package whose sets say every sentence it said, the highest version
+ *  when more than one does. */
+async function setsFromCache(cache: PackageCache, p: InstalledPackage, said: ReadonlySet<string>): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(cache.root);
+  } catch {
+    return;
+  }
+  let best: { digest: string; version?: string } | undefined;
+  for (const n of names.sort()) {
+    const digest = n.replace("-", ":");
+    if (!PACKAGE_DIGEST.test(digest)) continue;
+    const dir = cache.dirOf(digest);
+    let parsed: { package?: unknown; version?: unknown } | undefined;
+    try {
+      const manifest = await readText(join(dir, MANIFEST_FILE));
+      parsed = manifest === undefined ? undefined : (loadYaml(manifest) as typeof parsed);
+    } catch {
+      continue;
+    }
+    if (parsed?.package !== p.package) continue;
+    const has = new Set<string>();
+    for (const file of await yamlFilesUnder(join(dir, "claims"))) {
+      try {
+        const set = loadYaml(await readFile(file, "utf-8")) as { workflow?: unknown; claims?: Array<{ text?: unknown }> } | null;
+        for (const c of set?.claims ?? []) if (typeof set?.workflow === "string" && typeof c?.text === "string") has.add(`${set.workflow}\n${c.text.trim()}`);
+      } catch {
+        // A set that does not read says nothing.
+      }
+    }
+    if (![...said].every((x) => has.has(x))) continue;
+    const version = typeof parsed.version === "string" ? parsed.version : undefined;
+    if (!best || newerVersion(version, best.version)) best = { digest, ...(version ? { version } : {}) };
+  }
+  if (!best) return;
+  p.digest = best.digest;
+  if (best.version) p.version = best.version;
+}
+
+/** Every `.yaml` file under `dir`, at any depth; none when it is not there. */
+async function yamlFilesUnder(dir: string): Promise<string[]> {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (const e of entries) {
+    if (e.isDirectory()) out.push(...(await yamlFilesUnder(join(dir, e.name))));
+    else if (e.isFile() && e.name.endsWith(".yaml")) out.push(join(dir, e.name));
+  }
+  return out;
+}
+
+/** `a` is a later release than `b`: dotted numbers compared as numbers. */
+const newerVersion = (a: string | undefined, b: string | undefined): boolean =>
+  (a ?? "").localeCompare(b ?? "", undefined, { numeric: true }) > 0;
 
 /** A page's hash as its stamp carries it (`stampOf`, concept-seed.ts). */
 export const conceptHash = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 12);

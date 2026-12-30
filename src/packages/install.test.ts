@@ -12,6 +12,7 @@ import type { KitLocation } from "../apps/kit.js";
 import { seedConcepts, STRUT_CONCEPTS } from "../concept-seed.js";
 import { createStrut, type Strut } from "../createStrut.js";
 import type { GraphBackend } from "../graph/backend.js";
+import { ClaimsReader } from "../graph/claims.js";
 import { seedStrutDomain } from "../graph/schema-seed.js";
 import { testBackends } from "../graph/test-util.js";
 import { GraphWorkspaceStore } from "../graph/workspace-store.js";
@@ -928,6 +929,75 @@ for (const tb of testBackends()) {
       // The same package again writes nothing twice.
       assert.equal((await api.install(`file:${dir}`)).status, 201);
       assert.deepEqual((await trials.checks("Linear"))!.checks.map((c) => c.id), view.checks.map((c) => c.id));
+    });
+
+    it("a task set: its claim sets' claims about another's workflow, sealed when they say so, with their cases; a release edits and drops them; an uninstall retires them", async () => {
+      const solve = "name: solve\ninput:\n  prompt: { type: string }\nsteps:\n  - id: say\n    type: log\n    config: { message: \"{{ input.prompt }}\" }\n";
+      assert.equal((await api.req("/workflows/solve", json({ version: "v1", yaml: solve }))).status, 201);
+      const counter = (check: string, prompt: string) =>
+        [
+          "workflow: solve",
+          "sealed: true",
+          "cases:",
+          `  - input: { prompt: ${JSON.stringify(prompt)} }`,
+          "claims:",
+          "  - text: \"Counter: the count goes up\"",
+          "    checks:",
+          `      - { type: exec, config: { cmd: "true" }, name: ${check} }`,
+          "",
+        ].join("\n");
+      const greeting = "workflow: solve\ncases:\n  - input: { prompt: Say hello }\nclaims:\n  - text: \"Greeting: it says hello\"\n    checks:\n      - { description: read the reply }\n";
+      const R1 = { "strut.yaml": "package: acme/tasks\nversion: 1.0.0\n", "claims/counter.yaml": counter("plays", "Make a counter"), "claims/greeting.yaml": greeting };
+      type Listing = { id: string; text: string; speaker?: string; sealed?: boolean; checks: Array<{ id: string; name?: string; policy?: string }> };
+      const claims = async (sealed = false) => ((await (await api.req(`/claims?kind=workflow&name=solve${sealed ? "&includeSealed=true" : ""}`)).json()) as { claims: Listing[] }).claims;
+      const reader = new ClaimsReader(backend);
+      const casesOf = async (id: string) => (await reader.testCasesFor(id, { includeSealed: true })).map((t) => t.input);
+
+      const dir1 = await writeTree(R1, "r1");
+      const r1 = await api.install(`file:${dir1}`);
+      assert.equal(r1.status, 201, JSON.stringify(r1.body));
+      assert.deepEqual(r1.body.warnings, []);
+      assert.equal(r1.body.packages[0]!.status, "installed");
+      assert.deepEqual((await claims()).map((c) => c.text), ["Greeting: it says hello"], "an open read never shows a sealed claim");
+      const all = await claims(true);
+      const sealed = all.find((c) => c.sealed)!;
+      assert.deepEqual([sealed.text, sealed.speaker, sealed.checks.map((k) => [k.name, k.policy])], ["Counter: the count goes up", "acme/tasks", [["plays", "manual"]]]);
+      assert.deepEqual(await casesOf(sealed.id), [{ prompt: "Make a counter" }]);
+      const open = all.find((c) => !c.sealed)!;
+      assert.deepEqual([open.speaker, open.checks.map((k) => k.policy)], ["acme/tasks", ["manual"]], "a claim set's checks judge its cases alone");
+      // A trial runs the package's case, and its sealed check judges the run.
+      const trials = (strut.services as unknown as { trials: { trial(i: { claim: string; n: number }): Promise<{ ok?: true; error?: string }> } }).trials;
+      const started = await trials.trial({ claim: sealed.id, n: 1 });
+      assert.equal(started.ok, true, JSON.stringify(started));
+      let verdicts: Awaited<ReturnType<ClaimsReader["evidenceFor"]>> = [];
+      for (let i = 0; i < 100 && !verdicts.length; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        verdicts = await reader.evidenceFor(sealed.id, undefined, { includeSealed: true });
+      }
+      assert.deepEqual(verdicts.map((e) => [Math.sign(e.strength ?? 0), e.source?.context?.trial]), [[1, true]]);
+      const { digest } = await readPackage(dir1);
+      const listed = (await api.list()).find((p) => p.package === "acme/tasks");
+      assert.deepEqual([listed?.digest, listed?.version, listed?.claims, listed?.items], [digest, "1.0.0", 2, []], "a package of claim sets alone is listed by them");
+      assert.equal((await api.install(`file:${dir1}`)).body.packages[0]!.status, "present", "the same files again: nothing to do");
+      assert.deepEqual((await claims(true)).map((c) => c.id).sort(), all.map((c) => c.id).sort());
+
+      // A release that changes a check and a case, and drops a set.
+      const R2 = { "strut.yaml": "package: acme/tasks\nversion: 1.1.0\n", "claims/counter.yaml": counter("counts", "Make a counter that starts at 1") };
+      const r2 = await strut.packages.install(`file:${await writeTree(R2, "r2")}`, { door: "distro" });
+      assert.deepEqual(r2.warnings, []);
+      assert.equal(r2.packages[0]!.status, "updated");
+      const [after] = await claims(true);
+      assert.equal(after!.id, sealed.id, "the same claim");
+      assert.deepEqual(after!.checks.map((k) => k.name), ["counts"]);
+      assert.deepEqual(await casesOf(after!.id), [{ prompt: "Make a counter that starts at 1" }], "its cases are the file's, whole");
+      assert.deepEqual((await claims(true)).length, 1, "the dropped set's claim is retired");
+      assert.equal((await api.list()).find((p) => p.package === "acme/tasks")?.version, "1.1.0");
+
+      const gone = await api.uninstall("acme/tasks");
+      assert.equal(gone.status, 200, JSON.stringify(gone.body));
+      assert.deepEqual(gone.body.removed, [{ kind: "claims", name: "acme/tasks" }]);
+      assert.deepEqual(await claims(true), []);
+      assert.equal((await api.list()).find((p) => p.package === "acme/tasks"), undefined);
     });
 
     it("says how far it is: each phase in order, the Concepts and their tree counted", async () => {
