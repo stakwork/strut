@@ -3494,7 +3494,7 @@ export async function createStrut<TServices = unknown>(
             const paramOverrides = overridesOn(on?.params, (ro as { paramOverrides?: BranchParams }).paramOverrides);
             return runKept(
               t,
-              { store, dataDir, ...(jobs?.recordCost ? { spent: (job, runId, usd) => jobs.recordCost!(job, runId, usd) } : {}) },
+              { store, dataDir, workspace, ...(jobs?.recordCost ? { spent: (job, runId, usd) => jobs.recordCost!(job, runId, usd) } : {}) },
               workflow,
               input,
               // As the person: their secrets, and theirs whatever it calls.

@@ -313,6 +313,9 @@ export interface Home {
   /** What a kept run that spends a job's budget here cost (`totals.cost`):
    *  the throwaway's jobs never heard of that job, so home's records it. */
   spent?(job: string, runId: string, usd: number): Promise<void>;
+  /** Home's workflows: where a kept run's version of one is recorded, beside
+   *  the active one, when home has the workflow but not that version. */
+  workspace?: Pick<WorkspaceStore, "getWorkflowMetadata" | "getWorkflowHash" | "publishWorkflowByContent">;
 }
 
 /** How long `runKept` waits for the rest of a work once its first run ended. */
@@ -341,6 +344,7 @@ export async function runKept(t: Throwaway, home: Home, workflow: string, input:
   }
   for (const m of members) {
     if (await home.store.getRunStart(m.workflow, m.runId)) throw new Error(`this server already has the run ${m.workflow}/${m.runId}`);
+    await keepVersion(t, home, m.workflow, (await there.store.getRunStart(m.workflow, m.runId))?.workflowHash);
     // A run made for a branch says so here, as one run on it would: its
     // verdicts count on that branch (src/graph/claims.ts `evidenceOn`).
     const events: RunEvent[] = (await there.store.getRunEvents(m.workflow, m.runId)).map((e) => (kept.branch && e.type === "run.start" ? { ...e, branch: kept.branch } : e));
@@ -358,6 +362,27 @@ export async function runKept(t: Throwaway, home: Home, workflow: string, input:
   const job = o.job ? jobRoot(t.dataDir, o.job) : undefined;
   if (job && existsSync(job)) await cp(job, jobRoot(home.dataDir, o.job!), { recursive: true, filter: (f) => !/(^|\/)node_modules$/.test(f) });
   return result;
+}
+
+/** The version of `name` a kept run ran (`hash`, its `run.start.workflowHash`),
+ *  recorded at home, not active, when home has the workflow but not that
+ *  version: a fresh strut seeds its own `job` with its packages' grants, and
+ *  a check's evidence is about the version the run ran, so without it the
+ *  verdict had no version to be about. A workflow home lacks (the work's
+ *  own) stays the throwaway's. */
+async function keepVersion(t: Throwaway, home: Home, name: string, hash: string | undefined): Promise<void> {
+  if (!hash || !home.workspace || !(await home.workspace.getWorkflowMetadata(name))) return;
+  if (await versionWithHash(home.workspace, name, hash)) return;
+  const at = await versionWithHash(t.strut.workspace, name, hash);
+  if (!at) return;
+  const yaml = await t.strut.workspace.getWorkflowSource(name, at);
+  await home.workspace.publishWorkflowByContent(name, yaml, undefined, undefined, "trial", { activate: false, reactivateKnown: false });
+}
+
+async function versionWithHash(ws: Pick<WorkspaceStore, "getWorkflowMetadata" | "getWorkflowHash">, name: string, hash: string): Promise<string | undefined> {
+  const meta = await ws.getWorkflowMetadata(name);
+  for (const v of Object.keys(meta?.versions ?? {})) if ((await ws.getWorkflowHash(name, v)) === hash) return v;
+  return undefined;
 }
 
 /** `pages` read in place of `shipped`'s, by name as a Concept's key is

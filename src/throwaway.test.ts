@@ -68,3 +68,38 @@ describe("a throwaway strut handed its registry", () => {
     }
   });
 });
+
+describe("a run kept home", () => {
+  it("records the version of a workflow it ran when home has the workflow but not that version, not active; a workflow home lacks stays the throwaway's", async () => {
+    const { mkdtemp, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { openThrowaway, runKept } = await import("./throwaway.js");
+    const { createRegistry } = await import("./steps/registry.js");
+    const { WorkspaceManager } = await import("./workspace.js");
+    const { MemoryRunStore } = await import("./store.js");
+    const dir = await mkdtemp(join(tmpdir(), "strut-kept-test-"));
+    const home = { store: new MemoryRunStore(), dataDir: join(dir, "home"), workspace: new WorkspaceManager(join(dir, "home-ws")) };
+    const flow = (said: string) => ["name: w", "steps:", "  - id: s", "    type: pack", `    config: { said: ${said} }`, ""].join("\n");
+    await home.workspace.publishWorkflowByContent("w", flow("home"));
+    const t = await openThrowaway({ registry: await createRegistry([]), admin: "pat", ownSteps: true, label: "kept test" }, { workflows: [{ name: "w", yaml: flow("there") }] });
+    try {
+      await t.strut.workspace.publishWorkflowByContent("only-there", ["name: only-there", "steps:", "  - id: s", "    type: pack", "    config: { ok: true }", ""].join("\n"));
+      const r = await runKept(t, home, "w", {}, {});
+      assert.deepEqual(r.output, { said: "there" });
+      const start = await home.store.getRunStart("w", r.runId);
+      const meta = await home.workspace.getWorkflowMetadata("w");
+      assert.equal(meta?.active, "v1", "home's own version stays the active one");
+      const hashes = await Promise.all(Object.keys(meta!.versions).map((v) => home.workspace.getWorkflowHash("w", v)));
+      assert.ok(start?.workflowHash && hashes.includes(start.workflowHash), "the version the run ran is one home has");
+      assert.equal(Object.keys(meta!.versions).length, 2);
+      await runKept(t, home, "w", {}, {});
+      assert.equal(Object.keys((await home.workspace.getWorkflowMetadata("w"))!.versions).length, 2, "recorded once");
+      await runKept(t, home, "only-there", {}, {});
+      assert.equal(await home.workspace.getWorkflowMetadata("only-there"), null, "the work's own workflow is not home's");
+    } finally {
+      await t.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

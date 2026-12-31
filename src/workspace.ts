@@ -263,7 +263,7 @@ export interface WorkflowVersionInfo {
  *  package the operator's distro applied, with no ask (§12), `repo` a
  *  package this strut works on as a git checkout (app-repos.md §3).
  *  So "is the active version still the seed?" is one lookup. */
-export type VersionSource = "seed" | "ui" | "api" | "builder" | "agent" | "promote" | "install" | "distro" | "repo";
+export type VersionSource = "seed" | "ui" | "api" | "builder" | "agent" | "promote" | "install" | "distro" | "repo" | "trial";
 
 /** Where an installed version came from (marketplace.md §3): which package
  *  at which version, its tree digest, the source it was fetched from, and the
