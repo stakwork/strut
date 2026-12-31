@@ -225,7 +225,8 @@ export interface TrialSummary {
 
 /** Why a sample's run says nothing of the work, or undefined: the budget
  *  refused it (`unrun`), or what it runs on failed (`lost`) — the model's
- *  provider answered 429 or 5xx (or was overloaded), a connection broke, or
+ *  provider answered 429 or 5xx (or was overloaded), a connection broke or
+ *  could not be made (a host that did not resolve: the network was down), or
  *  it was cancelled. A run the work ended badly (a 400, a step that threw,
  *  too many steps) is the work's, and counts. */
 export function lostOf(res: Pick<RunResult, "status" | "error">): SampleOutcome | undefined {
@@ -236,7 +237,7 @@ export function lostOf(res: Pick<RunResult, "status" | "error">): SampleOutcome 
   if (res.status === "cancelled") return { state: "lost", why: "the run was cancelled" };
   const m = res.error?.message ?? "";
   if (/\(HTTP (?:429|5\d\d)\b/.test(m) || /\b(?:overloaded|rate.?limit(?:ed)?|service unavailable|bad gateway|gateway time-?out)\b/i.test(m)) return { state: "lost", why: `the model's provider did not answer: ${m.slice(0, 300)}` };
-  if (/\b(?:fetch failed|socket hang up|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|UND_ERR_SOCKET|other side closed)\b/.test(m)) return { state: "lost", why: `a connection broke: ${m.slice(0, 300)}` };
+  if (/\b(?:fetch failed|socket hang up|Cannot connect to API|ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|UND_ERR_SOCKET|other side closed)\b/.test(m)) return { state: "lost", why: `a connection broke: ${m.slice(0, 300)}` };
   return undefined;
 }
 
