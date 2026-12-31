@@ -40,6 +40,7 @@ grants:
     - proposal/decide
     - sheets/get-values
     - git/pull-request-status
+    - git/pr-merge-plan
     - git/merge-pull-request
     - lingo/save
     - secret/add

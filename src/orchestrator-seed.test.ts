@@ -48,7 +48,7 @@ describe("the orchestrator workflow strut ships", () => {
     assert.equal(v.ok, true, JSON.stringify(v.errors, null, 2));
 
     const flow = flowFromYaml(ORCHESTRATOR_WORKFLOW, "v1", text);
-    assert.deepEqual(flow.steps.map((s) => s.type), ["job/dir", "context/concept", "context/concept", "context/concept", "strut/list-peers", "proposal/standing", "context/recent", "context/memory", "if", "pack", "if", "lingo/correct", "agent", "if", "job/start", "pack"]);
+    assert.deepEqual(flow.steps.map((s) => s.type), ["job/dir", "context/concept", "context/concept", "context/concept", "strut/list-peers", "proposal/standing", "context/recent", "context/memory", "if", "pack", "if", "lingo/correct", "git/pr-merge-plan", "agent", "if", "job/start", "pack"]);
     // The rules are a Concept page (plans/claim-trials.md §1): read as it
     // is, so the turn opens it and its claims judge the turn. The workflow
     // carries no copy of it: where no graph holds the page, the step reads
@@ -105,11 +105,22 @@ describe("the orchestrator workflow strut ships", () => {
     // (Peel, the daemon: a person, never a role) and a host's launch with the
     // key (Hive, voice) add nothing, so every other host reads as before.
     // `scripted` and `lingo` are in every run's scope: undefined when skipped.
-    const message = (standing: { admin?: boolean }, scripted?: { prompt: string }, recent = { text: "", hash: "" }, memory = { text: "", hash: "" }, lingo?: { lines: Array<{ text?: string }> }) =>
-      resolveTemplate(turn["prompt"] as string, { input: { prompt: "make it public", context: { line: "Tue 17 Nov 11:34. " } }, peers: { peers: [] }, standing, scripted, recent, memory, lingo });
+    const message = (
+      standing: { admin?: boolean },
+      scripted?: { prompt: string },
+      recent = { text: "", hash: "" },
+      memory = { text: "", hash: "" },
+      lingo?: { lines: Array<{ text?: string }> },
+      prPlan = { contextText: "" },
+    ) =>
+      resolveTemplate(turn["prompt"] as string, { input: { prompt: "make it public", context: { line: "Tue 17 Nov 11:34. " } }, peers: { peers: [] }, standing, scripted, recent, memory, lingo, prPlan });
     assert.equal(message({ admin: true }), "Tue 17 Nov 11:34. The person is an admin of this server: what needs an admin to approve, they approve themself. make it public");
     assert.equal(message({ admin: false }), "Tue 17 Nov 11:34. make it public");
     assert.equal(message({}), "Tue 17 Nov 11:34. make it public");
+    assert.equal(
+      message({}, undefined, { text: "", hash: "" }, { text: "", hash: "" }, undefined, { contextText: "PR PLAN\n\n" }),
+      "PR PLAN\n\nTue 17 Nov 11:34. make it public",
+    );
     // A prepared turn's message is the package's, fenced (plans/package-seams.md §7).
     assert.equal(message({}, { prompt: "started for the person by x: <<<message\nhi\n>>>" }), "Tue 17 Nov 11:34. started for the person by x: <<<message\nhi\n>>>");
     // Lingo rewrites human turns in place when matched; verbatim stays in `message`.
@@ -132,8 +143,8 @@ describe("the orchestrator workflow strut ships", () => {
     const picks = (memoryPicked: boolean, $prepared?: unknown) => resolveTemplate(memoryCfg["picked"] as string, { params: { memoryPicked }, $prepared });
     assert.deepEqual([picks(true), picks(false), picks(true, { brief: "b" })], [true, false, false]);
     // Neither needs anything before it, so they run beside the rest; the turn waits for all of them.
-    for (const id of ["recent", "memory", "human"]) assert.deepEqual(flow.steps.find((st) => st.id === id)!.depends, []);
-    assert.deepEqual(flow.steps.find((st) => st.id === "turn")!.depends, ["standing", "recent", "memory", "scripted", "lingo"]);
+    for (const id of ["recent", "memory", "human", "prPlan"]) assert.deepEqual(flow.steps.find((st) => st.id === id)!.depends, []);
+    assert.deepEqual(flow.steps.find((st) => st.id === "turn")!.depends, ["standing", "recent", "memory", "scripted", "lingo", "prPlan"]);
     assert.deepEqual(turn["tags"], { memory: "{{ memory.hash }}", lists: "{{ memory.lists || '' }}", picked: "{{ memory.ids }}", recent: "{{ recent.hash }}" });
     assert.deepEqual(turn["carry"], ["{{ memory.carry }}", "{{ recent.carry }}"], "a compaction drops neither");
     // Recent Work's lists come from the memory, or from their own step when that one is given its name.

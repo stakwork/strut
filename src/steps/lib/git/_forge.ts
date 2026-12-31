@@ -73,6 +73,8 @@ export const pullRequestStatusOutput = z
         .passthrough(),
     ),
     counts: z.object({ passed: z.number(), failed: z.number(), running: z.number(), skipped: z.number(), total: z.number() }),
+    files: z.array(z.string()).optional(),
+    filesTruncated: z.boolean().optional(),
   })
   .passthrough();
 export type PullRequestStatus = z.infer<typeof pullRequestStatusOutput>;

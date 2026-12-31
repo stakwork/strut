@@ -37,6 +37,17 @@ export { RunHealth, type RunHealthProps } from "./components/RunHealth";
 export { WorkProducts, type WorkProductsProps, type WorkProductRenderer, type WorkProductRendererProps } from "./components/WorkProducts";
 export { PrdCard, type PrdCardProps, type PrdOptionPoints } from "./components/PrdCard";
 export { PlanChart, type PlanChartProps } from "./components/PlanChart";
+export {
+  PrMergePlanCard,
+  updatePrPrompt,
+  updateWavePrompt,
+  type PrMergePlanCardProps,
+  type PrMergePlanGroup,
+  type PrMergePlanWave,
+  type PrMergePlanItem,
+  type PrMergePlanBlocker,
+  type PrMergePlanError,
+} from "./components/PrMergePlanCard";
 export { NodeCard, type NodeCardProps } from "./components/NodeCard";
 export { SheetView, SHEETS_STEP, SHEET_INTERVAL_MS, type SheetViewProps } from "./components/SheetView";
 export { SpotCheck, type SpotCheckProps } from "./components/SpotCheck";

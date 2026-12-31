@@ -27,10 +27,17 @@ export default defineStep({
   input: z.object({
     url: z.string().min(1).describe("the pull request's page, https://<host>/…"),
     logs: z.boolean().optional().describe("also read each failed check's log into a file to search: why a check failed"),
+    files: z.boolean().optional().describe("also list changed file paths in the pull request"),
   }),
   output: pullRequestStatusOutput,
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     const step = forgeStepFor(ctx, cfg.url, "pull_request_status", "reads a pull request");
-    return pullRequestStatusOutput.parse(await callForgeStep(ctx, step, { url: cfg.url, ...(cfg.logs !== undefined ? { logs: cfg.logs } : {}) }));
+    return pullRequestStatusOutput.parse(
+      await callForgeStep(ctx, step, {
+        url: cfg.url,
+        ...(cfg.logs !== undefined ? { logs: cfg.logs } : {}),
+        ...(cfg.files !== undefined ? { files: cfg.files } : {}),
+      }),
+    );
   },
 });

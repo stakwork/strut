@@ -260,12 +260,16 @@ async function errorsAt(b: GraphBackend, place: string, openAt?: number): Promis
   return rows.map((r) => present<HeldError>(r["e"]));
 }
 
-/** The oldest of a place's errors that was seen once and that nothing links
- *  to: the one a new error takes the place of. */
+/** The oldest of a place's errors that was seen once and that nothing live links
+ *  to (including `(:Cause)-[:CAUSED]->(:Error)`): the one a new error takes the place of. */
 async function forgettable(b: GraphBackend, here: HeldError[]): Promise<string | undefined> {
   const once = here.filter((e) => e.seen_count === 1 && e.error_message !== REST).sort((x, y) => x.last_seen_at - y.last_seen_at);
   if (!once.length) return undefined;
-  const linked = await b.query(`MATCH (x)-[r]->${b.dialect.node("e", ERROR_TYPE)} WHERE e.ref_id IN $refs RETURN DISTINCT e.ref_id AS ref`, { refs: once.map((e) => e.ref_id) });
+  const d = b.dialect;
+  const linked = await b.query(
+    `MATCH (x)-[r]->${d.node("e", ERROR_TYPE)} WHERE e.ref_id IN $refs AND ${d.live("x")} AND ${d.edgeLive("r")} RETURN DISTINCT e.ref_id AS ref`,
+    { refs: once.map((e) => e.ref_id) },
+  );
   return once.find((e) => !linked.some((l) => l["ref"] === e.ref_id))?.ref_id;
 }
 
@@ -294,10 +298,16 @@ async function errorOf(b: GraphBackend, here: HeldError[], s: Sighting): Promise
 
 /** Where the error keeps when each was written. */
 const DATED = { CAUSED: "caused_at", FIXED: "fixed_at" } as const;
+/** Source node types whose `CAUSED` edges `errors.ts` manages (never `Cause`). */
+const ERROR_CAUSED_SOURCES = ["StrutJob", "StrutArtifact"] as const;
 
-/** Take back every `edge` into an error. */
+/** Take back every `edge` into an error managed by `errors.ts`. */
 async function unlink(b: GraphBackend, edge: keyof typeof DATED, error: string, tx: GraphTx): Promise<void> {
-  await tx.run(`MATCH (x)-[r:${edge}]->${b.dialect.node("e", ERROR_TYPE, { namespace: "$ns", ref_id: "$e" })} DELETE r`, { ns: b.namespace, e: error });
+  const sourceFilter = edge === "CAUSED" ? ` WHERE ${b.dialect.isType("x", ERROR_CAUSED_SOURCES)}` : "";
+  await tx.run(
+    `MATCH (x)-[r:${edge}]->${b.dialect.node("e", ERROR_TYPE, { namespace: "$ns", ref_id: "$e" })}${sourceFilter} DELETE r`,
+    { ns: b.namespace, e: error },
+  );
   await b.nodes.update(error, { remove: [DATED[edge]] }, { tx });
 }
 
