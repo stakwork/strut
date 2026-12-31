@@ -1254,6 +1254,21 @@ export class ClaimsReader {
     return out;
   }
 
+  /** Which of these `TestCase`s an open claim tests, a retired one too. Any
+   *  other is a HIDDEN task, which sealed claims alone test (src/trials.ts
+   *  `TrialView`). */
+  async openTestCases(ids: readonly string[]): Promise<Set<string>> {
+    if (!ids.length) return new Set();
+    const d = this.d;
+    const rows = await this.graph.query(
+      `MATCH ${d.node("t", TESTCASE_TYPE, { namespace: "$ns" })}-[r:\`${CLAIM_EDGES.TESTS}\`]->${d.node("c", CLAIM_TYPE, { namespace: "$ns" })}
+       WHERE t.id IN $ids AND ${d.edgeLive("r")}
+       RETURN DISTINCT t.id AS id`,
+      { ns: this.ns, ids: [...ids] },
+    );
+    return new Set(rows.map((r) => String(r["id"])));
+  }
+
   /** The ACTIVE claims a `TestCase` tests, by id: what one replay of it is judged by. */
   async claimsOfTestCase(caseId: string, opts: { includeSealed?: boolean } = {}): Promise<string[]> {
     const d = this.d;
@@ -1457,16 +1472,16 @@ export class ClaimsReader {
    * every step it executed, and this returns both. Superseded and retired
    * claims keep their evidence, so each row reads the claim text the check
    * actually tested. `limit` counts runs — the newest with evidence —
-   * `before` pages past a run id, `runId` narrows to one run. Newest run
-   * first; within a run, by path.
+   * `before` pages past a run id, `runId` narrows to one run, `runIds` to
+   * those. Newest run first; within a run, by path.
    */
-  async evidenceForRuns(runKey: string, opts: { runId?: string; before?: string; limit?: number; includeSealed?: boolean } = {}): Promise<RunEvidenceRow[]> {
+  async evidenceForRuns(runKey: string, opts: { runId?: string; runIds?: readonly string[]; before?: string; limit?: number; includeSealed?: boolean } = {}): Promise<RunEvidenceRow[]> {
     const d = this.d;
     const limit = Math.max(1, Math.trunc(opts.limit ?? 50));
     const claimNs = this.claimNamespaces(opts.includeSealed);
     // Each filter only when asked: a null parameter in a comparison is typed
     // as a boolean by Ladybug and the comparison then fails on the string.
-    const narrow = [opts.runId ? "AND r.run_id = $runId" : "", opts.before ? "AND r.run_id < $before" : ""].join(" ");
+    const narrow = [opts.runId ? "AND r.run_id = $runId" : "", opts.runIds ? "AND r.run_id IN $runIds" : "", opts.before ? "AND r.run_id < $before" : ""].join(" ");
     const rows = await this.evidenceRows(
       `MATCH ${d.node("r", "StrutRun", { namespace: "$ns", workflow_name: "$key" })}
        WHERE true ${narrow}
@@ -1477,7 +1492,7 @@ export class ClaimsReader {
        WITH r ORDER BY r.run_id DESC LIMIT ${limit}
        MATCH ${d.node("c", CLAIM_TYPE)}-[eb:\`${CLAIM_EDGES.EVIDENCED_BY}\`]->${d.node("e", EVIDENCE_TYPE)}-[hr:\`${CLAIM_EDGES.HAS_SOURCE}\`]->(r)
        WHERE c.namespace IN $claimNs AND e.namespace IN $claimNs AND ${d.edgeLive("eb")} AND ${d.edgeLive("hr")} AND ${d.live("e")}`,
-      { ns: this.ns, claimNs, key: runKey, ...(opts.runId ? { runId: opts.runId } : {}), ...(opts.before ? { before: opts.before } : {}) },
+      { ns: this.ns, claimNs, key: runKey, ...(opts.runId ? { runId: opts.runId } : {}), ...(opts.runIds ? { runIds: [...opts.runIds] } : {}), ...(opts.before ? { before: opts.before } : {}) },
     );
     const runMs = (e: RunEvidenceRow) => Number(e.source?.run_id) || 0;
     const path = (e: RunEvidenceRow) => e.source?.context?.path ?? "";

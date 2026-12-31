@@ -257,7 +257,13 @@ describe("mapCheckResult — the check contract", () => {
     assert.deepEqual(mapCheckResult("clip/judge", { status: "error", error: { message: "app never booted" } }), { kind: "cannot-run", reason: "app never booted" });
     assert.equal(mapCheckResult("clip/judge", { status: "cancelled" }).kind, "cannot-run");
     assert.deepEqual(mapCheckResult("llm", ok({ text: "looks fine to me" })), { kind: "cannot-run", reason: "the check returned no { supports, content }" });
-    assert.equal(mapCheckResult("clip/judge", ok({ supports: "yes", content: "x" })).kind, "cannot-run", "supports must be a boolean");
+    assert.deepEqual(mapCheckResult("clip/judge", ok({ supports: "yes", content: "x" })), { kind: "cannot-run", reason: "the check returned no { supports, content }" }, "supports must be a boolean");
+  });
+
+  it("a check that ran and left `supports` out says its claim is not about this subject", () => {
+    for (const out of [{ content: "wrote no plan" }, { supports: null, content: "asked for no plan" }, { text: "…", object: { content: "wrote no plan" } }, { json: { content: "wrote no plan" } }]) {
+      assert.deepEqual(mapCheckResult("subflow", ok(out)), { kind: "cannot-run", reason: "the check returned no { supports, content }", silent: true });
+    }
   });
 
   it("a model's judgment is asserted; a check that ran and says nothing about the subject is not evaluated", () => {

@@ -2,8 +2,9 @@
 // training.md item 2): the trials kept here, newest first, each a task set
 // or a check run on its arms (branches), and one opened: each arm's samples
 // judged and passed, lost, time and cost, against the first; each case by
-// arm. An admin starts one from a task set, the arms and a budget
-// (`knowledge/trial`); `knowledge/trials` reads them.
+// arm; each sample that failed or has no verdict, with why, opened. An admin
+// starts one from a task set, the arms and a budget (`knowledge/trial`);
+// `knowledge/trials` reads them.
 import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FlaskConical, Loader2, X } from "lucide-react";
@@ -12,8 +13,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import { armLine, compareWord, money, type TrialList, type TrialView } from "../lib/experiments";
+import { armLine, caseName, compareWord, failedRows, leftRows, money, type SampleRow, type TrialList, type TrialView } from "../lib/experiments";
 import { SectionLabel } from "./bits";
+import { SamplePanel } from "./Checks";
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const answer = <T,>(r: unknown): T => {
@@ -136,7 +138,38 @@ function StartForm({ list, onStarted }: { list: TrialList; onStarted: (id: strin
   );
 }
 
-/** One run: each arm against the first, then each case by arm. */
+/** Samples, a row each, opened at a click when there is a run to open. */
+function SampleRows({ view, label, rows, testId }: { view: TrialView; label: string; rows: SampleRow[]; testId: string }) {
+  const [open, setOpen] = useState<string | null>(null);
+  if (!rows.length) return null;
+  const cases = new Map(view.cases.map((c) => [c.id, c]));
+  return (
+    <section className="space-y-1" data-testid={testId}>
+      <SectionLabel>{label}</SectionLabel>
+      {rows.map((r) => (
+        <div key={r.key}>
+          <button
+            type="button"
+            disabled={!r.sample}
+            onClick={() => setOpen(open === r.key ? null : r.key)}
+            aria-expanded={open === r.key}
+            className="flex w-full items-center gap-3 rounded px-1 py-1 text-left enabled:hover:bg-muted/50"
+            data-testid={`${testId}-row`}
+          >
+            <span className="w-24 shrink-0 truncate font-medium">{r.arm}</span>
+            <span className="min-w-0 flex-1 truncate">{caseName(cases.get(r.case))}</span>
+            <span className="min-w-0 flex-1 truncate text-muted-foreground" title={r.words}>
+              {r.words}
+            </span>
+          </button>
+          {open === r.key && r.sample && <SamplePanel sample={r.sample} admin />}
+        </div>
+      ))}
+    </section>
+  );
+}
+
+/** One run: each arm against the first, each case by arm, then its samples that failed or have no verdict. */
 function TrialDetail({ id }: { id: string }) {
   const client = useStrutClient();
   const q = useQuery({
@@ -189,7 +222,7 @@ function TrialDetail({ id }: { id: string }) {
           {v.cases.map((c) => (
             <tr key={c.id}>
               <td className="max-w-xs truncate" title={c.request}>
-                {c.request}
+                {caseName(c)}
               </td>
               {c.arms.map((a, i) => (
                 <td key={i}>
@@ -201,6 +234,8 @@ function TrialDetail({ id }: { id: string }) {
           ))}
         </tbody>
       </table>
+      <SampleRows view={v} label="Failed" rows={failedRows(v)} testId="experiment-failed" />
+      <SampleRows view={v} label="No verdict" rows={leftRows(v)} testId="experiment-left" />
     </div>
   );
 }

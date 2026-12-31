@@ -264,7 +264,9 @@ index. A change in this area updates this file, not AGENTS.md.
   (`knowledge/checks`, `compare`, `cases`, `trial`, `test`, `sample`,
   `add-check`: `noteEvalJob` marks it on that first touch, sealed claims or
   not, so the refusal says nothing of what is sealed; `withEval`,
-  src/graph/scope.ts) — and to a reader held to a `graphReaders` list that
+  src/graph/scope.ts; in every run of a trial or a job its typed reads show
+  no `TestCase` and nothing a trial left either, "A HIDDEN TASK" below) — and
+  to a reader held to a `graphReaders` list that
   does not name `"sealed"`. A run outside any eval (the assistant's
   `graph_query`, another job) still reads them raw: a person's tools. A graph whose own namespace is named
   `"sealed"` is refused at boot.
@@ -788,9 +790,10 @@ index. A change in this area updates this file, not AGENTS.md.
   one export that wants trials. WHO LEAVES THEM OUT: every list of runs
   (`GET /workflows/:name/runs`, `run/list`, `meta/list-runs`,
   `meta/search-runs`'s newest, the assistant's `list_runs`: `leftOutTrial`,
-  src/runs.ts), but for `trials` (`?trials=1`) and the asking sample's own
-  runs, which its later turns read back (the runner tells every trial's run
-  reads which sample asks, `bindTrial`); the job index (`GET /jobs`,
+  src/runs.ts), but for `trials` (`?trials=1`; a hidden task's stay left out,
+  "A HIDDEN TASK" below) and the asking sample's own
+  runs, which its later turns read back (the runner tells every trial's and
+  job's run reads who asks, `bindTrial`); the job index (`GET /jobs`,
   `job/list`, Recent Jobs: decided on the id, before a record is read), but
   for `trials` (`?trials=1`) and the past job a case replays as; the dream
   and the memory pick (a trial's job's nodes by `job_id`; run logs are never
@@ -1262,12 +1265,33 @@ index. A change in this area updates this file, not AGENTS.md.
   running record that had not ended, on its arm's branch, judged by the
   claims its case tests now (`resume`); one whose case or branch is gone is
   `unrun`. `record(id)` reads it as a `TrialView` (`trialView`, pure): each
-  arm's samples judged and passed (every check held), done, lost, unrun and
+  arm's samples judged and passed, done, lost, unrun and
   left, its time and cost, and against the first arm (`compareClaimStats`
   over samples: Fisher exact, `better`/`worse` only at p < 0.05); each claim
   by arm, its sentence only for a caller who may read a sealed one; each
-  case by arm; and the samples left out, a line each. `records()` lists them,
-  newest first; `taskSets()` the packages whose claim sets hold claims here.
+  case by arm; each sample that failed (`failed`: its arm, case, run, the
+  `error` its run ended on, and each failing claim's newest words, `saidOf`,
+  off the verdicts' `content`), so a reader sees why and opens the run with
+  `knowledge/sample`; and each sample with no verdict (`left`), with its run
+  and `why`. HOW A SAMPLE COMES OUT (`outcomeOf`, 2026-12-31): FAILED when its
+  run ended on an error of its own work (in any turn, `lostOf` answering
+  none), whatever its checks could read, or when any check said no; PASSED
+  when every check that had something to say held; else NO VERDICT, `done` but
+  not judged: a check could not run (`missed` on the sample, each claim's and
+  why, since such a check writes no evidence), the pass did not finish, or
+  nothing judged it. A check its policy skipped changes nothing, nor does one
+  that ran and left `supports` out or null, its claim not about this work
+  (`answersNothing`, src/claim-templates.ts: `lastVerify.silent`), nor a
+  template's later stage. A claim's own row goes by its own
+  checks; with no word from them, a run's error fails it too. Lost and not run
+  samples stay out of every count. A trial kept before this has neither `error`
+  nor `missed`: it reads by the verdicts it kept, so a crash its check could
+  not read has no verdict, and a half-checked sample still passes. Two readers
+  keep their own rule: `dataset` takes a sample by its verdicts alone, so a
+  half-checked one can be in it, and a page's test (`test`) counts the
+  evidence on each side, so a crash its check could not read is left out.
+  `records()` lists them, newest first; `taskSets()` the packages whose claim
+  sets hold claims here.
   `budgetUsd` (a person's, from strut's own admin page or `POST /trials`) is
   a budget of its own on a job made for the trial, `experiment-<id>`
   (`TrialsDeps.setBudget` → `setJobBudget`): nothing of it is kept for a
@@ -1278,11 +1302,37 @@ index. A change in this area updates this file, not AGENTS.md.
   `knowledge/trials` reads one (`{ trial }`) or the list with the task sets
   and branches; the Knowledge app's EXPERIMENTS (an admin's) lists them,
   starts one from a task set, its arms, samples of each and a budget, and
-  opens one; `POST /trials`, `GET /trials[/:id]` are an admin's doors
-  (specs/API.md). A job with a budget holds `knowledge/trial` and
+  opens one (under its tables "Failed" and "No verdict": a row a sample, a click
+  on it the sample's message, reply and files); `POST /trials`, `GET /trials[/:id]`
+  are an admin's doors (specs/API.md). A job with a budget holds `knowledge/trial` and
   `knowledge/trials` (job.yaml). Not built: a job told when its trial ends
   (it reads `knowledge/trials` on its next turn), stopping a trial, and a
   test's samples kept the same way.
+  A HIDDEN TASK (2026-12-31, plans/experiments.md) is a case sealed claims
+  alone test. A job that runs trials must not learn it, or it would tune the
+  work to the answers, so any caller but `sealedCaller` (strut's admin page,
+  a sealed harness) has its counts and nothing else. A case an open claim
+  tests too, retired or not, stays readable, its sealed claims' words left out
+  as everywhere. THE MARK is the run's own stamp: `RunTrial.claims` names the
+  open claims alone, so a trial's run that names none is a hidden task's
+  (`hiddenRun`, src/runs.ts); a trial's record is read against the graph
+  (`openTestCases`). CLOSED: `knowledge/trials` (no request, run, words or
+  reason: `sealed: true` and its tallies), `knowledge/sample` (refused),
+  `knowledge/test`'s answer (its id alone) and a Concept's `running` errors
+  and `problem` ("a hidden task's run failed"), `knowledge/cases` on a sealed
+  claim (refused: it answered with the list, and could empty it), every read
+  of runs a step has (`run/*`, `meta/*`, a peer's: "not there", as
+  `hiddenFrom` says, whatever trial a step claims to ask as: `runDoorsAs`, set
+  by the runner), and typed graph reads (`ReadScope.noTests`, src/graph/cut.ts:
+  no `TestCase`, no node marked `trial`, none of a trial's job). OPEN TO its
+  own sample's later turns, to the checks that judge it (`checkServices`,
+  src/verify.ts), and to a person: the assistant's `list_runs`, the workflow
+  chat and HTTP, whose doors say `person`. NOT CLOSED: a shell or a custom
+  step's code that reads the server's disk outside container mode; what the
+  work under test itself writes somewhere a job reads; an open claim's check
+  that quotes it; a peer's own key on this server's HTTP routes; and
+  `knowledge/dataset { into }`, which hands a job the passing samples of a
+  hidden task whole, since a trainer needs them.
   A TRIAL'S MODEL CALLS AND A DATASET (2026-12-30, plans/datasets-and-
   training.md items 4 and 5; specs/EVAL_SPEC.md §9): `trial({ record: true })`
   keeps every model call of its samples' runs, off unless asked. The trial's

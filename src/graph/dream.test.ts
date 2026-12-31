@@ -530,7 +530,7 @@ for (const tb of testBackends().filter((b) => !readers || b.kind === "ladybug"))
     verdict = null;
     const a = await say("what time is it in Lisbon?");
     const passA = await verified(ORCHESTRATOR_WORKFLOW, a["runId"]);
-    assert.deepEqual(passA["checks"].map((k: any) => k.lastVerify), [{ skipped: "cannot-launch", reason: "the check returned no { supports, content }" }]);
+    assert.deepEqual(passA["checks"].map((k: any) => k.lastVerify), [{ skipped: "cannot-launch", reason: "the check returned no { supports, content }", silent: true }]);
     assert.equal((await claimsOn("Personal"))[0]!["status"], "unknown");
 
     verdict = false;

@@ -304,7 +304,7 @@ for (const tb of testBackends()) describe(`a claim on a Concept judged against t
     assert.equal((await claimOn(strut, "Job"))["status"], "unknown");
     assert.equal((await claimOn(strut, "Planning"))["status"], "unknown");
     // Asked by hand, the same: a judge that gives no verdict is never a pass or a fail.
-    assert.deepEqual(conceptChecks(await verify(strut, ORCHESTRATOR_WORKFLOW, turn)), [["concept:Job", { skipped: "cannot-launch", reason: "the check returned no { supports, content }" }]]);
+    assert.deepEqual(conceptChecks(await verify(strut, ORCHESTRATOR_WORKFLOW, turn)), [["concept:Job", { skipped: "cannot-launch", reason: "the check returned no { supports, content }", silent: true }]]);
 
     // The next one-run work with a verdict: evidence at the id, path and source one run always had.
     handedVerdict = false;

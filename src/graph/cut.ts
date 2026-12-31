@@ -89,9 +89,20 @@ export const CUT_PARAM = "$cut_before";
  *  neo4j-engine.ts's own merge says it.) */
 export const backFrom = (x: string, now: string): string => `${x}.deleted_from = ${x}.deleted_at, ${x}.deleted_until = CAST(${now} AS INT64), ${x}.deleted_at = NULL`;
 
-export function cutSql(kind: "neo4j" | "ladybug", cut: GraphCut | undefined): CutSql {
-  if (!cut) return NO_CUT;
+/** A trial's own job's id (src/jobs.ts `isTrialJob`), as a pattern. */
+export const TRIAL_JOB_ID = "trial-t[0-9a-f]{10}-[0-9a-f]{8}";
+
+/** `noTests`: in a run that is part of an eval, or may come to be (`withEval`,
+ *  scope.ts), what is tested and what the tests left are not there: a
+ *  `TestCase`, and each node a trial's run or job left (`trial`, `job_id`).
+ *  What of them such a run may read, the trials say (`knowledge/trials`,
+ *  `knowledge/sample`): a hidden task is its counts alone. */
+export function cutSql(kind: "neo4j" | "ladybug", cut: GraphCut | undefined, noTests?: boolean): CutSql {
   const lady = kind === "ladybug";
+  const tests = noTests
+    ? (a: string) => ` AND ${lady ? `${a}.node_type <> 'TestCase'` : `NOT ${a}:TestCase`} AND coalesce(${a}.trial, false) = false AND NOT coalesce(${a}.job_id, '') =~ '${TRIAL_JOB_ID}'`
+    : () => "";
+  if (!cut) return noTests ? { ...NO_CUT, node: tests } : NO_CUT;
   // Made by then, and not one that was deleted then and is back. Gone since a time not known, it was gone then.
   const made = (a: string) =>
     `${lady ? `(${a}.created_at IS NULL OR ${a}.created_at < ${CUT_PARAM})` : `coalesce(${a}.date_added_to_graph < ${CUT_PARAM}, true)`} AND (${a}.deleted_until IS NULL OR ${a}.deleted_until < ${CUT_PARAM} OR coalesce(${a}.deleted_from, 0) >= ${CUT_PARAM})`;
@@ -103,7 +114,7 @@ export function cutSql(kind: "neo4j" | "ladybug", cut: GraphCut | undefined): Cu
     } AND ${lady ? "end_node" : "endNode"}(${r}).name IN $cut_pages`;
   const pages = cut.pages?.length ? cut.pages : undefined;
   return {
-    node: (a) => ` AND ((${made(a)})${pages ? ` OR (${page(a)})` : ""})`,
+    node: (a) => ` AND ((${made(a)})${pages ? ` OR (${page(a)})` : ""})${tests(a)}`,
     edge: (r) => ` AND ((${made(r)})${pages ? ` OR (${place(r)})` : ""})`,
     params: { [CUT_PARAM.slice(1)]: cut.before, ...(pages ? { cut_pages: pages } : {}) },
   };

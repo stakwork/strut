@@ -113,7 +113,7 @@ import { applyScreenshots, screenshotsProblem, type ScreenshotEntry } from "./ap
 import { shotProblem } from "./steps/lib/app/look.js";
 import { tagArtifacts } from "./steps/lib/strut/run-workflow.js";
 import { buildProvenance } from "./provenance.js";
-import { RUN_GET_MAX_WAIT_MS, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, launchedAt, leftOutTrial, listEntryOf, matchesRunFilter, ofSample, runSeen, runsAsOf, runsPage, runsPageWhere, sinceMs, type RunCaller, type RunLaunchBy, type RunListEntry, type RunTranscript, type RunsCapability } from "./runs.js";
+import { RUN_GET_MAX_WAIT_MS, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, hiddenFrom, launchedAt, leftOutTrial, listEntryOf, matchesRunFilter, ofSample, runSeen, runsAsOf, runsPage, runsPageWhere, sinceMs, type RunCaller, type RunLaunchBy, type RunListEntry, type RunTranscript, type RunsCapability } from "./runs.js";
 import { blankSecrets, launchedBy, runSecrets, secretsReader } from "./run-secrets.js";
 import type { AppManifest } from "./apps/manifest.js";
 import type { GraphReader } from "./graph/search.js";
@@ -4632,7 +4632,7 @@ export async function createStrut<TServices = unknown>(
     const isWork = async (runId: string) => {
       const live = controllers.get(`${name}/${runId}`);
       const summary = live ? null : await summaryOf(runId);
-      return !leftOutTrial(live ? { trial: live.trial } : (summary ?? (await store.getRunStart(name, runId).catch(() => null))), undefined, trials);
+      return !leftOutTrial(live ? { trial: live.trial } : (summary ?? (await store.getRunStart(name, runId).catch(() => null))), { person: true }, trials);
     };
     // A link's token lists its person's own, of the newest `RUN_LIST_MAX_LIMIT` runs.
     const linked = personOf(c);
@@ -12627,12 +12627,17 @@ export async function createStrut<TServices = unknown>(
    *  sees none of a run that ended since, which was going then. */
   const statusUnended = async (workflow: string, runId: string, by: RunCaller | undefined): Promise<string> =>
     by?.trial?.cut && (await store.getRunSummary(workflow, runId)) ? "running" : liveStatus(workflow, runId);
-  /** `openFlow` for one run: a scoped caller's own runs only, and in a test
-   *  on a past job those of then — any other is not there, as a run that
-   *  does not exist is not. */
+  /** Is it a hidden task's run, and not the asker's own sample's (`hiddenFrom`)? */
+  const isHidden = async (workflow: string, runId: string, by: RunCaller | undefined): Promise<boolean> => {
+    const live = controllers.get(`${workflow}/${runId}`);
+    return hiddenFrom(live ? { trial: live.trial, job: live.job?.id } : ((await store.getRunSummary(workflow, runId)) ?? (await store.getRunStart(workflow, runId).catch(() => null))), by);
+  };
+  /** `openFlow` for one run: a scoped caller's own runs only, no hidden
+   *  task's, and in a test on a past job those of then — any other is not
+   *  there, as a run that does not exist is not. */
   const openRun = async (workflow: string, runId: string, by: RunCaller | undefined): Promise<{ flow: Flow; visible: boolean }> => {
     const { flow, scoped } = await openFlow(workflow, by);
-    return { flow, visible: (!scoped || (await ownRun(workflow, runId, by))) && (await trialSees(workflow, runId, by)) };
+    return { flow, visible: (!scoped || (await ownRun(workflow, runId, by))) && (await trialSees(workflow, runId, by)) && !(await isHidden(workflow, runId, by)) };
   };
   /** A job's runs, newest first, off its record — every workflow it ran;
    *  a sealed workflow's runs left out (a model's door). */

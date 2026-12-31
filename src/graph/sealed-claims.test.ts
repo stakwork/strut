@@ -50,9 +50,11 @@ import graphFind from "../steps/lib/graph/find.js";
 import graphQuery from "../steps/lib/graph/query.js";
 import metaListClaims from "../steps/lib/meta/list-claims.js";
 import knowledgeAddCheck from "../steps/lib/knowledge/add-check.js";
+import knowledgeCases from "../steps/lib/knowledge/cases.js";
 import knowledgeChecks from "../steps/lib/knowledge/checks.js";
 import knowledgeCompare from "../steps/lib/knowledge/compare.js";
 import knowledgeClaims from "../steps/lib/knowledge/claims.js";
+import knowledgeTest from "../steps/lib/knowledge/test.js";
 import type { GraphBackend } from "./backend.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
 import { seedConceptSchema, testBackends } from "./test-util.js";
@@ -83,6 +85,15 @@ const plainCheckStep = defineStep({
   output: z.any(),
   async run(cfg) {
     return { supports: true, content: cfg.note };
+  },
+});
+
+const boomStep = defineStep({
+  type: "test/boom",
+  input: z.object({ text: z.string() }),
+  output: z.any(),
+  async run(cfg) {
+    throw new Error(`cannot answer "${cfg.text}"`);
   },
 });
 
@@ -134,6 +145,7 @@ for (const tb of testBackends()) describe(`sealed claims on ${tb.name}`, { skip:
       [sealedGraderStep.type]: sealedGraderStep,
       [plainCheckStep.type]: plainCheckStep,
       [echoStep.type]: echoStep,
+      [boomStep.type]: boomStep,
       [graphSearch.type]: graphSearch,
       [graphGet.type]: graphGet,
       [graphNeighbors.type]: graphNeighbors,
@@ -172,7 +184,7 @@ for (const tb of testBackends()) describe(`sealed claims on ${tb.name}`, { skip:
         return runWorkflow(flow, input, registry, {
           store,
           workspace: ws,
-          services: { dataDir: dir, graph: backend, knowledge, trials },
+          services: { dataDir: dir, graph: backend, knowledge, trials, branches },
           workflowHash: hash ?? undefined,
           branch: opts.branch,
           trial: opts.trial,
@@ -510,6 +522,31 @@ for (const tb of testBackends()) describe(`sealed claims on ${tb.name}`, { skip:
     const asked = (await knowledgeChecks.run({ concept: "Firm", includeSealed: true } as never, budgetedJobCtx)) as { checks: Array<{ id: string }> };
     assert.deepEqual(asked.checks.map((c) => c.id), [open.id]);
     await assert.rejects(() => knowledgeChecks.run({ concept: "Firm" }, trialCtx), /trial/i);
+
+    // A HIDDEN task: a case sealed claims alone test. The optimizer may not have it by setting that claim's cases…
+    await ws.publishWorkflow("breaks", "v1", wfYaml.replace("name: solver", "name: breaks").replace("test/echo", "test/boom"), "breaks", undefined, "person", { source: "api" });
+    const hiddenCase = { workflow: "breaks", input: { q: "nobody tells the optimizer" } };
+    const both = await trials.setCases({ claim: added.id, cases: [sharedCase, hiddenCase] });
+    assert.ok("ok" in both);
+    const hiddenId = both.cases.find((c) => c.id !== sc1.cases[0]!.id)!.id;
+    assert.deepEqual([...(await claims.reader.openTestCases([sc1.cases[0]!.id, hiddenId]))], [sc1.cases[0]!.id]);
+    await assert.rejects(() => knowledgeCases.run({ claim: added.id, cases: [] }, budgetedJobCtx), /sealed/);
+    assert.equal((await claims.reader.testCasesFor(added.id, { includeSealed: true })).length, 2, "nothing was changed");
+    // …nor by running it: a test names it by its id, and a run of it that fails says no more than that.
+    const tested = async (ctx: StepContext<any>) => {
+      const r = (await knowledgeTest.run({ concept: "Firm", docs: `Changed for ${ctx.job ?? "an admin"}.`, n: 1 }, ctx)) as { cases: Array<{ id: string; request?: string }> };
+      for (let i = 0; i < 200 && (await trials.checks("Firm"))!.running.length; i++) await new Promise((r) => setTimeout(r, 50));
+      return Object.fromEntries(r.cases.map((c) => [c.id, c.request]));
+    };
+    const forJob = await tested(budgetedJobCtx);
+    assert.deepEqual(Object.keys(forJob).sort(), [sc1.cases[0]!.id, hiddenId].sort());
+    assert.equal(forJob[hiddenId], undefined);
+    assert.match(forJob[sc1.cases[0]!.id]!, /case-1/);
+    const problemFor = async (ctx: StepContext<any>) => ((await knowledgeChecks.run({ concept: "Firm" }, ctx)) as { problem?: string }).problem!;
+    assert.match(await problemFor(budgetedJobCtx), /a hidden task's run failed/);
+    assert.doesNotMatch(await problemFor(budgetedJobCtx), /nobody tells/);
+    assert.match(await problemFor(adminPageCtx), /cannot answer "nobody tells the optimizer"/);
+    assert.match((await tested(adminPageCtx))[hiddenId]!, /nobody tells/);
   });
 
   it("node claims and custom steps take identity from the run, never the input: a custom step can neither seal nor read sealed, and node/verify strips sealed outcomes", async () => {

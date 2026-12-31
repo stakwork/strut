@@ -4,12 +4,14 @@ import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import type { RunEvent, StepRegistry } from "./core.js";
+import { z } from "zod";
+import { defineStep, type RunEvent, type StepRegistry } from "./core.js";
+import { runWorkflow } from "./runner.js";
 import { RUN_EVENTS_MAX as KIT_RUN_EVENTS_MAX } from "../kit/src/hooks.js";
-import { RUN_EVENTS_MAX, RUN_FILE_MAX_BYTES, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, launchedAt, leftOutTrial, listEntryOf, matchesRunFilter, mediaTypeOf, runsPage, runsPageWhere, sinceMs, workRuns, type RunsCapability } from "./runs.js";
+import { RUN_EVENTS_MAX, RUN_FILE_MAX_BYTES, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, hiddenFrom, launchedAt, leftOutTrial, listEntryOf, matchesRunFilter, mediaTypeOf, runsPage, runsPageWhere, sinceMs, workRuns, type RunsCapability } from "./runs.js";
 import type { AuthoringCapability } from "./authoring.js";
 import { MemoryRunStore } from "./store.js";
-import { FileWorkspaceStore } from "./workspace.js";
+import { FileWorkspaceStore, flowFromYaml } from "./workspace.js";
 import { createStrut } from "./createStrut.js";
 
 /**
@@ -73,6 +75,15 @@ describe("runs — the pure parts", () => {
     assert.equal(leftOutTrial({ trial, job: "trial-b" }, { trial, trialJob: "trial-a" }), true, "another sample of the same case");
     assert.equal(leftOutTrial({ trial: { ...trial, case: "case-2" } }, { trial }), true);
     for (const work of [{}, { job: "j" }, null, undefined]) assert.equal(leftOutTrial(work), false);
+
+    // A hidden task's names no claim: there for its own sample and a person, asked for or not.
+    const hidden = { case: "case-3", claims: [] };
+    assert.equal(hiddenFrom({ trial: hidden, job: "trial-c" }), true);
+    assert.equal(leftOutTrial({ trial: hidden, job: "trial-c" }, undefined, true), true);
+    assert.equal(hiddenFrom({ trial: hidden, job: "trial-c" }, { trial: hidden, trialJob: "trial-c" }), false);
+    assert.equal(hiddenFrom({ trial: hidden, job: "trial-c" }, { trial: hidden, trialJob: "trial-d" }), true);
+    assert.equal(leftOutTrial({ trial: hidden, job: "trial-c" }, { person: true }, true), false);
+    for (const run of [{ trial }, {}, null, undefined]) assert.equal(hiddenFrom(run), false);
 
     // Newest first: every other run a trial's.
     const ids = Array.from({ length: 10 }, (_, i) => String(1761000000000 + i)).reverse();
@@ -223,6 +234,67 @@ describe("run/list — what one call reads of a big workflow", () => {
 });
 
 describe("a trial's runs are no work done here", () => {
+  it("a hidden task's run is not there for a job at any door to runs, whatever its step says; its own sample and a person read it", async () => {
+    const dir = join(tmpdir(), `strut-runs-${randomUUID()}`);
+    await mkdir(dir, { recursive: true });
+    const workspace = new FileWorkspaceStore(dir);
+    await workspace.publishWorkflowByContent("wf", ["name: wf", "steps:", "  - id: a", "    type: log", "    config:", "      message: hi"].join("\n"));
+    const store = new MemoryRunStore();
+    const strut = await createStrut({ workspace, store, dataDir: dir, registry: {} as StepRegistry, serveUi: false, enableChat: false, autoResume: false, scheduler: false });
+    try {
+      const hidden = { case: "case-h", claims: [] };
+      const job = "trial-t0123456789-00000001";
+      const [open, secret] = ["1761000002000", "1761000001000"];
+      for (const [runId, trial] of [[open, { case: "case-o", claims: ["c-1"] }], [secret, hidden]] as const) {
+        const at = new Date(Number(runId)).toISOString();
+        const marked = { trial, ...(runId === secret ? { job } : {}) };
+        await store.append("wf", runId, { ts: at, runId, path: "wf", type: "run.start", input: { ask: `asked ${runId}` }, ...marked });
+        await store.append("wf", runId, { ts: at, runId, path: "wf/a", type: "step.end", stepType: "log", output: "hi" });
+        await store.finalize("wf", runId, { runId, workflow: "wf", startedAt: at, finishedAt: at, durationMs: 1, status: "success", input: { ask: `asked ${runId}` }, ...marked });
+      }
+      /** Every read of a run the bag has, as a step asks it: what each door shows of `runId`. */
+      const look = defineStep({
+        type: "look",
+        input: z.object({ runId: z.string(), by: z.any().optional() }),
+        output: z.any(),
+        async run(cfg, ctx) {
+          const { runs, authoring } = ctx!.services as { runs: RunsCapability; authoring: AuthoringCapability };
+          const q = { workflow: "wf", runId: cfg.runId };
+          const has = (v: unknown) => JSON.stringify(v ?? null).includes(`asked ${cfg.runId}`) || JSON.stringify(v ?? null).includes(`"runId":"${cfg.runId}"`);
+          return {
+            "run/get": has(await runs.get(q, cfg.by)),
+            "run/events": has(await runs.events(q, cfg.by).catch(() => null)),
+            "run/list": has(await runs.list({ workflow: "wf", trials: true }, cfg.by)),
+            "meta/get-run": has(((v) => ((v as { error?: string }).error ? null : v))(await authoring.getRun("wf", cfg.runId, {}, cfg.by))),
+            "meta/list-runs": has(await authoring.listRuns("wf", 50, cfg.by, true)),
+            "meta/search-runs": has(((await authoring.searchRuns("wf", "hi", { runIds: [cfg.runId] }, cfg.by)) as { runsWithMatches: unknown }).runsWithMatches),
+          };
+        },
+      });
+      const flow = flowFromYaml("asks", "v1", 'name: asks\nsteps:\n  - id: look\n    type: look\n    config: { runId: "{{ input.runId }}", by: "{{ input.by }}" }\n');
+      const services = { ...(strut.services as object), trials: { isEvalJob: () => true } };
+      const doors = async (runId: string, opts: object, by?: object) => {
+        const ran = await runWorkflow(flow, { runId, by }, { look } as unknown as StepRegistry, { services, ...opts });
+        assert.equal(ran.status, "success", JSON.stringify(ran.error));
+        return new Set(Object.values(ran.output as Record<string, boolean>));
+      };
+      const [shown, notThere] = [new Set([true]), new Set([false])];
+      assert.deepEqual(await doors(secret, { job: "experiment-1" }), notThere);
+      assert.deepEqual(await doors(secret, { job: "experiment-1" }, { trial: hidden, trialJob: job }), notThere, "said to be the sample's");
+      assert.deepEqual(await doors(secret, { job: "experiment-1" }, { person: true }), notThere, "said to be a person's");
+      assert.deepEqual(await doors(secret, {}), notThere, "nor for a run of no job");
+      assert.deepEqual(await doors(secret, { job, trial: hidden }), shown, "its own sample's later turn");
+      assert.deepEqual(await doors(open, { job: "experiment-1" }), shown, "an open task's is read as before");
+
+      const get = async (path: string) => (await (await strut.app.request(`/workflows/wf/runs${path}`)).json()) as unknown;
+      assert.deepEqual(((await get("?trials=1")) as Array<{ runId: string }>).map((r) => r.runId), [open, secret]);
+      assert.deepEqual(((await get(`/${secret}`)) as { input: unknown }).input, { ask: `asked ${secret}` });
+    } finally {
+      await strut.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("every list of a workflow's runs leaves them out but for `trials`: GET /workflows/:name/runs, run/list, the builder's meta/list-runs and its search", async () => {
     const dir = join(tmpdir(), `strut-runs-${randomUUID()}`);
     await mkdir(dir, { recursive: true });

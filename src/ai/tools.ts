@@ -1244,7 +1244,7 @@ export function buildTools(deps: AiDeps): ToolSet {
           const deadline = Date.now() + wait;
           while (!(await deps.store.getRunSummary(name, runId)) && Date.now() < deadline) await sleep(Math.min(500, deadline - Date.now()));
         }
-        const view = await readRun(deps.store, name, runId, { path, fullEvents });
+        const view = await readRun(deps.store, name, runId, { path, fullEvents }, { person: true });
         if ("error" in view) return view;
         const summary = await deps.store.getRunSummary(name, runId);
         const l = await links(name, runId, summary?.output, summary?.job);
@@ -1283,7 +1283,7 @@ export function buildTools(deps: AiDeps): ToolSet {
         ignoreCase: z.boolean().default(true).describe("Case-insensitive matching (default true)."),
       }),
       execute: async ({ name, pattern, runIds, runLimit, maxMatches, ignoreCase }) => {
-        return searchRunEvents(deps.store, name, pattern, { runIds, runLimit, maxMatches, ignoreCase });
+        return searchRunEvents(deps.store, name, pattern, { runIds, runLimit, maxMatches, ignoreCase, by: { person: true } });
       },
     }),
 
