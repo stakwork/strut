@@ -7,6 +7,7 @@ import {
   rollbackCauseFix,
   type CauseRollbackReceipt,
 } from "../../../cause-apply.js";
+import { recordCauseRollbackFeedback } from "../../../cause-feedback.js";
 import { pageCall } from "../../../run-step.js";
 
 /**
@@ -37,9 +38,20 @@ export default defineStep({
         "cause/rollback-fix requires a human-triggered call (Cause Review App page action or approved proposal)",
       );
     }
-    return rollbackCauseFix(cfg.proposal_id, depsFromStepContext(ctx), {
+    const deps = depsFromStepContext(ctx);
+    const receipt = await rollbackCauseFix(cfg.proposal_id, deps, {
       ...(ctx.actor ? { by: ctx.actor } : {}),
       ...(cfg.reason ? { reason: cfg.reason } : {}),
     });
+    if (deps.graph && deps.proposals) {
+      const proposal = await deps.proposals.get(cfg.proposal_id).catch(() => null);
+      if (proposal) {
+        await recordCauseRollbackFeedback(deps.graph, proposal, receipt, {
+          ...(ctx.actor ? { by: ctx.actor } : {}),
+          ...(cfg.reason ? { reason: cfg.reason } : {}),
+        }).catch((err) => console.error(`[cause-feedback] rollback ${cfg.proposal_id}:`, err));
+      }
+    }
+    return receipt;
   },
 });

@@ -132,6 +132,10 @@ export const causeFixProposalInputSchema = z
     target_label: z.string().min(1).optional(),
     diff: z.string().optional(),
     git_target: gitArtifactTargetSchema.optional(),
+    /** Recursion depth of the learning signal that produced this proposal (0 = initial failure). */
+    signal_depth: z.number().int().min(0).optional(),
+    /** Graph `ref_id` of the prior feedback learning signal that triggered this proposal, if any. */
+    parent_signal_ref_id: z.string().min(1).optional(),
   })
   .refine((d) => d.cause_id === d.candidate_fix.cause_id, {
     message: "cause_id must match candidate_fix.cause_id",
@@ -147,6 +151,8 @@ export type CauseFixProposalInput = {
   target_label?: string;
   diff?: string;
   git_target?: GitArtifactTarget;
+  signal_depth?: number;
+  parent_signal_ref_id?: string;
 };
 
 /** Validate and parse an unknown payload into a `CauseFixProposalInput`. */

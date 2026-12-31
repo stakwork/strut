@@ -268,6 +268,8 @@ import { fileMcpRegistry, gatedByDefault, mcpStepDef, parseRegistration, resolve
 import { createTurnDoors, listenBase, sandboxListenBase } from "./turn-doors.js";
 import { PROPOSAL_FEED_READ_MAX, createProposalFeed } from "./proposal-feed.js";
 import { briefOf, decideProposal, proposalEnd, threadOf, visibleTo, listProposals, proposalsCapability, proposalsRoot, readProposal, DECIDED, PROPOSAL_LIST_DEFAULT, PROPOSAL_PARK_PREFIX, type Decision, type Proposal, type ProposalsCapability, type ProposalStatus } from "./proposals.js";
+import { isCauseProposal } from "./cause-apply.js";
+import { recordCauseProposalDecision, trackCauseFeedback } from "./cause-feedback.js";
 import type { AssistantChatDoor } from "./ai/assistant-tools.js";
 import { shellCapability, type ShellCapability } from "./capabilities.js";
 import { launcherMode, launcherSettings, sandboxRule } from "./agent-launcher/runs.js";
@@ -9691,6 +9693,13 @@ export async function createStrut<TServices = unknown>(
       decided: (p) => {
         const thread = threadOf(p);
         if (thread) void wakes.jobEnded(thread, proposalEnd(p)).catch((err) => console.error(`[wake] proposal ${p.id}:`, err));
+        if (proposalGraph && isCauseProposal(p) && (p.status === "applied" || p.status === "rejected")) {
+          void trackCauseFeedback(
+            recordCauseProposalDecision(proposalGraph, p).catch((err) =>
+              console.error(`[cause-feedback] proposal ${p.id}:`, err),
+            ),
+          );
+        }
       },
     });
   ownProposals.decide = decide;
