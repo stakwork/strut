@@ -609,17 +609,25 @@ export function createApps(deps: AppsDeps): AppsCapability {
     });
   };
 
+  /** Each version's directory, off one read of the app: they are siblings
+   *  (`appVersionDir`), so none is asked for by itself. */
+  const versionPaths = async (name: string, rec: AppRecord): Promise<(version: string) => string> => {
+    const folder = dirname((await workspace.materializeAppVersion(name, rec.version)).path);
+    return (version) => join(folder, version);
+  };
+
   /** Drop the directories of the versions no longer kept (their trees stay). */
-  const evict = async (name: string): Promise<number> => {
-    const rec = await workspace.getApp(name);
+  const evict = async (name: string, rec?: AppRecord | null): Promise<number> => {
+    rec ??= await workspace.getApp(name);
     if (!rec) return 0;
     // A version a release names keeps its directory: a rebuild would take
     // today's kit and imports, and a rollback serves the bytes that were live.
     const kept = new Set([...keptVersions(Object.keys(rec.versions), rec.active), ...(rec.releases ?? []).map((r) => r.version)]);
     let n = 0;
-    for (const v of Object.keys(rec.versions)) {
+    const pathOf = await versionPaths(name, rec);
+    for (const [v, { hash }] of Object.entries(rec.versions)) {
       if (kept.has(v)) continue;
-      const { path, hash } = await workspace.materializeAppVersion(name, v);
+      const path = pathOf(v);
       if (!(await isDir(path))) continue;
       if (await withLock(`app-version:${path}`, () => evictVersionDir(path, hash))) n++;
     }
@@ -1167,14 +1175,15 @@ export function createApps(deps: AppsDeps): AppsCapability {
       for (const { name } of await workspace.listApps()) {
         const rec = await workspace.getApp(name).catch(() => null);
         if (!rec) continue;
+        const pathOf = await versionPaths(name, rec);
         for (const [v, info] of Object.entries(rec.versions)) {
-          const { path } = await workspace.materializeAppVersion(name, v);
+          const path = pathOf(v);
           if ((await readTree(path))?.hash === info.hash || !(await isDir(path))) continue;
           const tree = await withLock(`app-version:${path}`, () => recordTree(path, info.hash));
           if (tree.hash === info.hash) recorded++;
           else mismatched.push(`${name}@${v}`);
         }
-        evicted += await evict(name);
+        evicted += await evict(name, rec);
       }
       return { recorded, evicted, mismatched };
     },

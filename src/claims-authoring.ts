@@ -886,11 +886,14 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
     async reconcileWorkflowClaims(names?: readonly string[]): Promise<ClaimsReconcileOutcome[]> {
       const out: ClaimsReconcileOutcome[] = [];
       const entries = await deps.workspace.listWorkflows();
+      // All of them (each boot): their sources in one read, never one each.
+      const sources: Awaited<ReturnType<WorkspaceStore["listWorkflowSources"]>> = names ? {} : await deps.workspace.listWorkflowSources();
       let ctx: NormalizeCtx | undefined;
       for (const w of entries) {
         if (names && !names.includes(w.name)) continue;
         try {
-          const block = claimsBlockOf(await deps.workspace.getWorkflowSource(w.name, w.activeVersion));
+          const read = sources[w.name];
+          const block = claimsBlockOf(read?.version === w.activeVersion ? read.yaml : await deps.workspace.getWorkflowSource(w.name, w.activeVersion));
           if (!block) continue;
           ctx ??= await normalizeCtx();
           const actor: ClaimActor = { publisher: w.publisher || YAML_STAMP, scoped: false };

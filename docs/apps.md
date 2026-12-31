@@ -61,7 +61,8 @@ index. A change in this area updates this file, not AGENTS.md.
   the newest five keep their directory, an older one is restored and rebuilt
   (~2 s) the first time it is read (`ensure` in apps.ts — every read goes
   through it) and a rollback to one that no longer builds is refused; the
-  boot's `apps.compact()` records versions published before it. The
+  boot's `apps.compact()` records versions published before it (one read of
+  each app: a version's directory is its label under the app's). The
   document is served with an `ETag` (`private, no-cache`), so a host's
   `If-None-Match` is a 304 while the version is unchanged. The fs → graph import carries the pointers; the
   directories stay. **A publish builds first** (`createApps`,

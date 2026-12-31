@@ -378,8 +378,9 @@ export function standInStep(def: StepDefinition, url: string, root = IMAGE_STRUT
  *  `buildRegistry`'s `sandboxed`): each file's definition and its stand-in. */
 export interface SandboxedSteps {
   /** The definitions of these files, each by its hashed URL: the
-   *  definition, or why it doesn't load. */
-  define(urls: string[]): Promise<Map<string, StepDefinition | { error: string }>>;
+   *  definition, or why it doesn't load (`unanswered`: the sandbox's own
+   *  failure, which says nothing of the file). */
+  define(urls: string[]): Promise<Map<string, StepDefinition | { error: string; unanswered?: true }>>;
   standIn(def: StepDefinition, url: string): AnyStepDef;
 }
 
@@ -399,7 +400,7 @@ export function sandboxedSteps(o: { sandboxFor: SandboxFor; cacheDir: string; ro
   return {
     standIn: (def, url) => standInStep(def, url, root),
     async define(urls) {
-      const out = new Map<string, StepDefinition | { error: string }>();
+      const out = new Map<string, StepDefinition | { error: string; unanswered?: true }>();
       const missing: string[] = [];
       for (const url of urls) {
         const hit = cached.get(url) ?? (await readFile(fileOf(url), "utf8").then((t) => JSON.parse(t) as StepDefinition | { error: string }, () => undefined));
@@ -421,7 +422,7 @@ export function sandboxedSteps(o: { sandboxFor: SandboxFor; cacheDir: string; ro
             const message = e instanceof Error ? e.message : String(e);
             // The sandbox, or the runner itself, is no answer about the file.
             if (failure || /^the step runner (ended|did not start)/.test(message)) {
-              out.set(url, { error: failure?.message ?? message });
+              out.set(url, { error: failure?.message ?? message, unanswered: true });
               continue;
             }
             got = { error: message };

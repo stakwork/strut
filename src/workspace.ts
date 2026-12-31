@@ -811,6 +811,9 @@ export interface WorkspaceStore extends SubflowResolver {
   getWorkflowVersion(name: string, version: string): Promise<Flow>;
   /** Raw YAML source of a workflow version (throws when missing). */
   getWorkflowSource(name: string, version: string): Promise<string>;
+  /** Every workflow's ACTIVE version with its YAML, by name, in one read:
+   *  `getWorkflowSource` for all of them. */
+  listWorkflowSources(): Promise<Record<string, { version: string; yaml: string }>>;
   /** Content hash of a version's source (active when omitted), or null. */
   getWorkflowHash(name: string, version?: string): Promise<string | null>;
   /** The workflow's metadata record (active version, versions, category,
@@ -896,6 +899,13 @@ export interface WorkspaceStore extends SubflowResolver {
    *  records this on `run.start.stepHashes`: the only record of which step
    *  version a run executed (plans/claims.md §3). */
   getActiveStepHashes(): Promise<Record<string, string>>;
+  /** Every custom step's ACTIVE version with its source (helpers included),
+   *  by type, in one read: `getStepSource` for all of them. */
+  listStepSources(): Promise<Record<string, { hash: string; code: string }>>;
+  /** What the registry built from this store depends on, as one string: the
+   *  same string, the same registry. Absent on a store whose step files a
+   *  person may edit in place, which is built again each time. */
+  stepsStamp?(): Promise<string>;
   getStepVersionSource(name: string, version: string): Promise<string>;
   /** One archived version as an importable file + its content hash — what
    *  a PINNED reference (`type@vN`, src/step-ref.ts) loads through
@@ -1053,6 +1063,15 @@ export class FileWorkspaceStore implements WorkspaceStore {
   }
 
   /** Get the raw YAML source for a workflow version. */
+  async listWorkflowSources(): Promise<Record<string, { version: string; yaml: string }>> {
+    const out: Record<string, { version: string; yaml: string }> = {};
+    for (const w of await this.listWorkflows()) {
+      const yaml = await this.getWorkflowSource(w.name, w.activeVersion).catch(() => undefined);
+      if (yaml !== undefined) out[w.name] = { version: w.activeVersion, yaml };
+    }
+    return out;
+  }
+
   async getWorkflowSource(name: string, version: string): Promise<string> {
     return readFile(join(this.workflowDir(name), `${version}.yaml`), "utf-8");
   }
@@ -1793,6 +1812,15 @@ export class FileWorkspaceStore implements WorkspaceStore {
 
   async listStepMetadata(): Promise<Record<string, StepInfo>> {
     return { ...(await this.readStepMetadata(this.customStepsDir()))?.steps };
+  }
+
+  async listStepSources(): Promise<Record<string, { hash: string; code: string }>> {
+    const out: Record<string, { hash: string; code: string }> = {};
+    for (const [type, hash] of Object.entries(await this.getActiveStepHashes())) {
+      const src = await this.getStepSource(type);
+      if (src?.origin === "custom") out[type] = { hash, code: src.code };
+    }
+    return out;
   }
 
   async getActiveStepHashes(): Promise<Record<string, string>> {
