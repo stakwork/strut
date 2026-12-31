@@ -816,7 +816,14 @@ index. A change in this area updates this file, not AGENTS.md.
   package's steps never loaded), its model keys alone
   (`STRUT_PROVIDERS` included, so a branch whose params name a record's model
   runs there too) and its gateway, and the seeded features a server runs but claims, page
-  history and speech (`FRESH_FEATURES`). `runKept` runs the case there and,
+  history and speech (`FRESH_FEATURES`). It has a GRAPH of its own, a
+  LadybugDB file (`graph: true`, 2026-12-30), as a box does: a start
+  package's graph types install there and its work can make its own (on
+  files, before, such a package was refused, `package_conflict: the graph
+  types … need a graph`, and a package task with a schema could not run).
+  Strut's pages are seeded into it from git; on a branch, the branch's
+  wording is written over them (src/throwaway.ts), since a read finds the
+  graph's page before the files. `runKept` runs the case there and,
   once its work is done, copies each of its runs home (log, summary, what
   caused it) with its job's directory (no `node_modules`), and records each
   top-level run's cost on the budget job it spends, as a run that settles

@@ -7,8 +7,11 @@
  * run on the throwaway before it is dropped (src/trials.ts).
  *
  * - Its WORKSPACE is its own: plain files, or a LadybugDB file of its own
- *   (`graph`) when a package it installs keeps graph types. Never the
- *   server's graph, which is live data.
+ *   (`graph`): a journey's copy has one when a package it installs keeps
+ *   graph types, and a fresh sample always does, as a box has one (its
+ *   start's graph types install, and its work can make its own). Never the
+ *   server's graph, which is live data. With `pages` (a branch's wording) on
+ *   a graph, the pages strut seeded from git are rewritten with them.
  * - Its DATA FOLDER is also its steps' data root (`ctx.dataRoot`,
  *   `STRUT_DATA_ROOT`): what a step keeps there is gone with it. Its runs
  *   are in memory.
@@ -37,6 +40,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { inProcessRequest } from "./auth.js";
 import type { KitLocation } from "./apps/kit.js";
+import type { GraphBackend } from "./graph/backend.js";
 import type { StrutFetch } from "./browser/service.js";
 import type { RunEvent, RunResult, StepRegistry } from "./core.js";
 import type { Strut, StrutRunOptions } from "./createStrut.js";
@@ -80,7 +84,7 @@ export interface ThrowawayOptions {
   registry: StepRegistry;
   /** The actor its admin requests are made as. */
   admin: string;
-  /** A graph of its own (a LadybugDB file), for packages that keep graph types. */
+  /** A graph of its own (a LadybugDB file): for packages that keep graph types, and a fresh sample's work. */
   graph?: boolean;
   kit?: KitLocation;
   webDist?: string;
@@ -145,7 +149,7 @@ export async function openThrowaway(o: ThrowawayOptions, contents: ThrowawayCont
   const { MemoryRunStore } = await import("./store.js");
   let strut: Strut | undefined;
   /** Its own graph, when it has one. */
-  let graph: { close(): Promise<void> } | undefined;
+  let graph: GraphBackend | undefined;
   const drop = async () => {
     await strut?.close().catch(() => undefined);
     await graph?.close().catch(() => undefined);
@@ -206,6 +210,14 @@ export async function openThrowaway(o: ThrowawayOptions, contents: ThrowawayCont
       return text ? (JSON.parse(text) as Record<string, unknown>) : {};
     };
 
+    // ── A branch's wording, on a graph: boot seeded strut's pages from git,
+    // and a read finds the graph's page before the files (`pages`, above).
+    // Written as the seed writes a page (a graph step refuses to change a
+    // page from git): an upsert by name keeps its description and parents.
+    if (graph && o.pages?.length) {
+      for (const p of o.pages) await graph.nodes.write({ type: "Concept", data: { name: p.name, docs: p.docs } }, "upsert", { embed: "later" });
+    }
+
     // ── Workflows first: an app's grants must name ones that exist. Each is
     // published by the admin, so a task type can start it where every run
     // needs someone to bill (STRUT_MOTHERSHIP_REQUIRED, read from this process).
@@ -260,7 +272,7 @@ export async function openThrowaway(o: ThrowawayOptions, contents: ThrowawayCont
 }
 
 /** Its workspace: files, or a LadybugDB file of its own under `root`. */
-async function workspaceOf(root: string, withGraph: boolean | undefined, opened: (g: { close(): Promise<void> }) => void): Promise<WorkspaceStore> {
+async function workspaceOf(root: string, withGraph: boolean | undefined, opened: (g: GraphBackend) => void): Promise<WorkspaceStore> {
   const { WorkspaceManager } = await import("./workspace.js");
   if (!withGraph) return new WorkspaceManager(join(root, "ws"));
   // Lazily: the native addon loads only for a throwaway that needs a graph.

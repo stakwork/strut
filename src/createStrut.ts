@@ -3460,6 +3460,9 @@ export async function createStrut<TServices = unknown>(
             webDist,
             label: "fresh sample",
             on: FRESH_FEATURES,
+            // A graph of its own, as a box has: its start's graph types
+            // install, and its work can make its own.
+            graph: true,
             models: { ...(secretsCap ? { secrets: secretsCap } : {}), ...(opts.llmAuth ? { llmAuth: opts.llmAuth } : {}) },
             ...(pages.length ? { pages } : {}),
             // Its work may write a step, and its start packages bring theirs.

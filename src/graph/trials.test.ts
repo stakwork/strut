@@ -632,6 +632,40 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.deepEqual(real.output, { status: 599, body: "real" });
   });
 
+  it("a fresh sample has a graph of its own: its start package's graph type installs, its work writes a node of it and finds it there, and none of it lands here", async () => {
+    const strut = await boot();
+    const trials = trialsOf(strut);
+    const pkg = join(dir, "notes");
+    await mkdir(join(pkg, "graph"), { recursive: true });
+    await writeFile(join(pkg, "strut.yaml"), "package: test/notes\nversion: 0.1.0\n");
+    await writeFile(join(pkg, "graph", "Note.yaml"), ["type_description: A note someone kept.", "attributes:", "  title: string", "key_spec: title", "title_key: title", ""].join("\n"));
+    const note = ["name: note", "input:", "  title: { type: string }", "steps:", "  - id: made", "    type: graph/create-node", '    config: { node_type: Note, node_data: { title: "{{ input.title }}" } }', "  - id: read", "    type: graph/find", '    config: { node_type: Note, where: { title: "{{ input.title }}" } }', ""];
+    await strut.workspace.publishWorkflowByContent("note", note.join("\n"));
+    const { buildClaimsAuthoring } = await import("../claims-authoring.js");
+    const claims = buildClaimsAuthoring({ graph: backend, workspace: strut.workspace, getRegistry: async () => strut.getRegistry() });
+    const kept = await claims.addClaim(
+      { subjects: [{ kind: "workflow", name: "note" }], text: "It keeps a note", checks: [{ type: "run/verify", config: { workflow: "note", input: { title: "Harbor map" }, expect: { contains: ["Harbor map"] } }, policy: "manual" }] },
+      { publisher: "ada", scoped: false },
+    );
+    assert.ok("ok" in kept, JSON.stringify(kept));
+    ok(await trials.setCases({ claim: kept.id, cases: [{ workflow: "note", input: { title: "Tide tables" }, start: { packages: [`file:${pkg}`] } }] }));
+    const started = ok(await trials.trial({ claim: kept.id, n: 1, by: "ada" }));
+    for (const end = Date.now() + 60_000; started.batch.done < started.batch.total; ) {
+      if (Date.now() > end) throw new Error(`the sample never finished: ${JSON.stringify(started.batch)}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    await projectionsSettled(backend);
+    assert.deepEqual(started.batch.errors, []);
+    const [runId] = await strut.store.listRuns("note");
+    const summary = await strut.store.getRunSummary("note", runId!);
+    assert.equal(summary?.status, "success", JSON.stringify(summary?.error));
+    assert.match(JSON.stringify(summary?.output), /Tide tables/, "the sample's run wrote the node and found it");
+    const { sampleOf } = await import("../trials.js");
+    const verdicts = (await strut.claims!.evidenceFor(kept.id, undefined, { includeSealed: true })).map(sampleOf).filter((x) => x !== null).map((x) => x.supports);
+    assert.deepEqual(verdicts, [true], "the check wrote and found another note in the same graph");
+    assert.ok(!(await backend.schemas.schema("Note")), "the package's type is the sample's, not this server's");
+  });
+
   it("a case with a person: its stand-in answers each reply here, each answer is the next turn in the same fresh strut, and the checks judge every turn as one work", async () => {
     // A turn: what it was told, kept in the data folder of the strut it runs in.
     const said = defineStep({
