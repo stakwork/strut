@@ -66,6 +66,7 @@ import { readConceptTreeVersion, readConceptVersion } from "./concept-version.js
 import { claimCountOf, type ClaimCount } from "./claim-stats.js";
 import type { WorkSubject } from "../work.js";
 import { webFixtureSchema, type WebFixture } from "../case-web.js";
+import { graphSeedSchema, type GraphSeed } from "../graph-seed.js";
 import { z } from "zod";
 
 export { COMPARE_ALPHA, claimCountOf, clopperPearsonLow, compareClaimStats, fisherExactTwoSided, type ClaimCount, type CompareOutcome } from "./claim-stats.js";
@@ -196,7 +197,7 @@ export function canonicalParams(params?: Record<string, unknown>): string | unde
  *  the hash matches `testCaseId(workflow, input)` identically.
  *  The same case is ONE node however many claims it tests, and writing it
  *  again writes nothing. Lowercase hex, as a node key needs. */
-export function testCaseId(workflow: string, input: unknown, params?: Record<string, unknown>, cut?: string, start?: StartRow, person?: { knows: string; turns?: number }): string {
+export function testCaseId(workflow: string, input: unknown, params?: Record<string, unknown>, cut?: string, start?: StartRow, person?: PersonRow): string {
   const p = canonicalParams(params);
   // A past job's case (`cut`) is its own: the same message asked at another
   // time is another case. So is one run fresh (`start`), from what it holds,
@@ -508,7 +509,7 @@ export interface TestCaseRow {
   /** Run in a fresh strut holding these (`Case.start`). */
   start?: StartRow;
   /** Who the work is for, a stand-in answering its turns (`Case.person`). */
-  person?: { knows: string; turns?: number };
+  person?: PersonRow;
   created_at: number;
 }
 
@@ -1687,6 +1688,15 @@ export interface StartRow {
   packages: string[];
   web?: WebFixture[];
   secrets?: Record<string, string>;
+  graph?: GraphSeed;
+}
+
+/** Who a fresh case's work is for (`Case.person`): what they know, which
+ *  a stand-in answers from, and their own secrets. */
+export interface PersonRow {
+  knows?: string;
+  turns?: number;
+  secrets?: Record<string, string>;
 }
 
 /** A case's `case_start`, read: what its fresh strut holds; undefined when
@@ -1695,28 +1705,38 @@ export interface StartRow {
 function startIn(json: unknown): StartRow | undefined {
   if (typeof json !== "string" || !json) return undefined;
   try {
-    const v = JSON.parse(json) as { packages?: unknown; web?: unknown; secrets?: unknown } | null;
+    const v = JSON.parse(json) as { packages?: unknown; web?: unknown; secrets?: unknown; graph?: unknown } | null;
     if (!v || typeof v !== "object") return undefined;
     const web = z.array(webFixtureSchema).safeParse(v.web);
     const secrets = z.record(z.string(), z.string()).safeParse(v.secrets);
+    const graph = graphSeedSchema.safeParse(v.graph);
     return {
       packages: Array.isArray(v.packages) ? v.packages.filter((p): p is string => typeof p === "string" && !!p) : [],
       ...(v.web !== undefined && web.success ? { web: web.data } : {}),
       ...(v.secrets !== undefined && secrets.success ? { secrets: secrets.data } : {}),
+      ...(v.graph !== undefined && graph.success ? { graph: graph.data } : {}),
     };
   } catch {
     return undefined;
   }
 }
 
-/** A case's `case_person`, read: who answers its turns; undefined when it
- *  has none or it does not read (that case then runs with no one answering). */
-function personIn(json: unknown): { knows: string; turns?: number } | undefined {
+/** A case's `case_person`, read: who its work is for; undefined when it
+ *  has none or it does not read (that case then runs as no one, with no one
+ *  answering). */
+function personIn(json: unknown): PersonRow | undefined {
   if (typeof json !== "string" || !json) return undefined;
   try {
-    const v = JSON.parse(json) as { knows?: unknown; turns?: unknown } | null;
-    if (!v || typeof v.knows !== "string" || !v.knows) return undefined;
-    return { knows: v.knows, ...(typeof v.turns === "number" && Number.isInteger(v.turns) ? { turns: v.turns } : {}) };
+    const v = JSON.parse(json) as { knows?: unknown; turns?: unknown; secrets?: unknown } | null;
+    if (!v || typeof v !== "object") return undefined;
+    const knows = typeof v.knows === "string" && v.knows ? v.knows : undefined;
+    const secrets = z.record(z.string(), z.string()).safeParse(v.secrets);
+    if (!knows && !secrets.success) return undefined;
+    return {
+      ...(knows ? { knows } : {}),
+      ...(typeof v.turns === "number" && Number.isInteger(v.turns) ? { turns: v.turns } : {}),
+      ...(v.secrets !== undefined && secrets.success ? { secrets: secrets.data } : {}),
+    };
   } catch {
     return undefined;
   }

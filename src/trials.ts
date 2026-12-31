@@ -698,7 +698,7 @@ export interface TrialsDeps {
    *  drops it once the sample is judged. On a `branch`, the fresh strut reads
    *  the branch's changed pages and its runs get its params; its kept runs
    *  say the branch. Without it such a case is not run. */
-  fresh?(c: { workflow: string; start: CaseStart; branch?: string }, o: { actor?: string }): Promise<{ run: TrialsDeps["run"]; services: unknown; close(): Promise<void> }>;
+  fresh?(c: { workflow: string; start: CaseStart; person?: CasePerson; branch?: string }, o: { actor?: string }): Promise<{ run: TrialsDeps["run"]; services: unknown; close(): Promise<void> }>;
   /** The stand-in for a case's person (`Case.person`, specs/EVAL_SPEC.md
    *  §3): what they say to the latest reply in `thread`, or null when they
    *  say nothing. It runs here, on main: never in a sample's fresh strut or
@@ -1755,7 +1755,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     const spent = budgetJob ? await spentOut(budgetJob, batch.id) : undefined;
     if (spent) return notRun(spent);
     if (s.c.start && !deps.fresh) return notRun("this server runs no case fresh (`start`)");
-    if (s.c.person && !deps.person) return notRun("this server has no stand-in for a case's person");
+    if (s.c.person?.knows && !deps.person) return notRun("this server has no stand-in for a case's person");
     const job = deps.jobs?.workflows.includes(s.c.workflow) ? trialJobId(batch.id) : undefined;
     let open: string[];
     let pages: string[] | undefined;
@@ -1791,7 +1791,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       // above it: the verifier is handed it, below.
       const logsRoot = !!s.root && (!!batch.test || !batch.claim || open.includes(batch.claim));
       // A fresh case's sample runs in a strut of its own (`deps.fresh`).
-      if (s.c.start) fresh = await deps.fresh!({ workflow: s.c.workflow, start: s.c.start, ...(s.branch ? { branch: s.branch } : {}) }, actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {});
+      if (s.c.start) fresh = await deps.fresh!({ workflow: s.c.workflow, start: s.c.start, ...(s.c.person ? { person: s.c.person } : {}), ...(s.branch ? { branch: s.branch } : {}) }, actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {});
       const runner = fresh ?? deps;
       const actor = actors.get(batch.id);
       const trial: RunTrial = { case: s.c.id, claims: open, ...(logsRoot ? { root: s.root! } : {}), ...(s.c.cut ? { cut: s.c.cut, pages: pages! } : {}), ...(batch.record ? { record: true as const } : {}) };
@@ -1811,16 +1811,17 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       // A run the provider or the budget cut off says nothing of the work:
       // it is left out, never judged as a failure.
       let cut = lostOf(res);
-      // A case with a person: after each turn its stand-in reads the
-      // conversation and answers, and the answer is the next turn's message
-      // (the job's own session goes on), until they say nothing or have
-      // answered `turns` times. Each turn belongs to the first one's work
-      // (`trial.after`), which the checks then judge whole.
-      if (s.c.person && !cut) {
+      // A case with a person who knows what they want: after each turn its
+      // stand-in reads the conversation and answers, and the answer is the
+      // next turn's message (the job's own session goes on), until they say
+      // nothing or have answered `turns` times. Each turn belongs to the first
+      // one's work (`trial.after`), which the checks then judge whole.
+      const knows = s.c.person?.knows;
+      if (s.c.person && knows && !cut) {
         const turns: PersonTurn[] = [{ reply: res.output, ...(res.status !== "success" ? { error: res.error?.message ?? res.status } : {}) }];
         let last = res;
         for (let n = 0; n < (s.c.person.turns ?? PERSON_TURNS) && last.status === "success"; n++) {
-          const said = await deps.person!({ knows: s.c.person.knows, thread: personThread(s.c.input, turns) }, { ...(actor ? { actor } : {}), ...(budgetJob ? { budgetJob } : {}) });
+          const said = await deps.person!({ knows, thread: personThread(s.c.input, turns) }, { ...(actor ? { actor } : {}), ...(budgetJob ? { budgetJob } : {}) });
           if (!said) break;
           turns.at(-1)!.said = said;
           last = await turn({ ...s.c.input, prompt: said }, last.runId);

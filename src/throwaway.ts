@@ -29,7 +29,8 @@
  * What it is handed is published in this order, each as its admin:
  * workflows (an app's grants must name ones that exist), packages, each
  * installed from its files (an install publishes the package's own apps),
- * then the other apps from their files.
+ * then the other apps from their files, and last its starting data, nodes
+ * and edges in its graph (src/graph-seed.ts).
  */
 import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -40,7 +41,10 @@ import type { KitLocation } from "./apps/kit.js";
 import type { StrutFetch } from "./browser/service.js";
 import type { RunEvent, RunResult, StepRegistry } from "./core.js";
 import type { Strut, StrutRunOptions } from "./createStrut.js";
-import { httpCapability, type SecretsCapability } from "./capabilities.js";
+import { httpCapability, secretsCapability, type SecretsCapability } from "./capabilities.js";
+import { actorSecretStore, type ActorSecretStore } from "./actor-secrets.js";
+import { seedGraph, type GraphSeed } from "./graph-seed.js";
+import { MemorySecretStore } from "./secret-store.js";
 import { fixtureWeb, type WebFixture } from "./case-web.js";
 import { conceptFiles, hostConcepts, type ConceptFiles } from "./concept-seed.js";
 import { jobRoot } from "./jobs.js";
@@ -102,6 +106,10 @@ export interface ThrowawayOptions {
   /** Its workspace's own steps over `registry` (createStrut's `ownSteps`):
    *  its work may write a step, and a package it installs brings its own. */
   ownSteps?: boolean;
+  /** Secrets its `admin`, the person every run here is, holds as their own
+   *  (a fresh case's `person.secrets`): read first by a run of theirs, and
+   *  a package step's `secrets.own`. */
+  ownSecrets?: Readonly<Record<string, string>>;
 }
 
 export interface ThrowawayContents {
@@ -117,6 +125,9 @@ export interface ThrowawayContents {
   packages?: ReadonlyArray<{ ref: string; package?: string }>;
   /** Published from these files. One a package installed is left to it. */
   apps?: ReadonlyArray<{ name: string; from: string; upstream?: Upstream }>;
+  /** Nodes and edges written into its graph last, once the packages that
+   *  declare their types are in (src/graph-seed.ts). Needs `graph`. */
+  graph?: GraphSeed;
 }
 
 export interface Throwaway {
@@ -170,10 +181,13 @@ export async function openThrowaway(o: ThrowawayOptions, contents: ThrowawayCont
       dataDir: join(root, "data"),
       store: new MemoryRunStore(),
       services: {
-        secrets: {
-          get: async (name: string) => (MODEL_SECRET.test(name) ? o.models?.secrets?.get(name) : o.secrets?.[name]),
-          git: async () => undefined,
-        },
+        // Strut's own capability over its own values, so a run with a
+        // principal reads its person's first and a package step gets `own`.
+        // No git token: a repository is cloned as no one.
+        secrets: secretsCapability(
+          { get: async (name: string) => (MODEL_SECRET.test(name) ? o.models?.secrets?.get(name) : o.secrets?.[name]) },
+          { actors: await heldBy(o.admin, o.ownSecrets), gitSecret: () => undefined },
+        ),
         ...(o.web?.length ? { http: fixtureWeb(o.web, httpCapability()) } : {}),
         ...(o.pages?.length ? { conceptFiles: pagesOver(conceptFiles(hostConcepts(undefined).sets), o.pages) } : {}),
       },
@@ -235,6 +249,16 @@ export async function openThrowaway(o: ThrowawayOptions, contents: ThrowawayCont
       if (!published.ok) throw new Error(`${label}: ${app.name} did not build: ${published.errors.join("; ")}`);
     }
 
+    // ── Its starting data, through the graph steps a run uses.
+    if (contents.graph && (contents.graph.nodes.length || contents.graph.edges.length)) {
+      if (!o.graph) throw new Error(`${label}: starting data needs a graph of its own (\`graph\`)`);
+      await seedGraph(async (type, config) => {
+        const r = (await call("POST", `/steps/${encodeURIComponent(type)}/run`, { config })) as { status?: string; output?: unknown; error?: unknown };
+        if (r.status && r.status !== "success") throw new Error(`${type} failed: ${JSON.stringify(r.error).slice(0, 300)}`);
+        return r.output;
+      }, contents.graph);
+    }
+
     return {
       strut: made,
       dataDir: made.dataDir,
@@ -257,6 +281,13 @@ export async function openThrowaway(o: ThrowawayOptions, contents: ThrowawayCont
     await drop();
     throw err;
   }
+}
+
+/** An actor-secret store holding `values` as `actor`'s own. */
+async function heldBy(actor: string, values: Readonly<Record<string, string>> = {}): Promise<ActorSecretStore> {
+  const store = actorSecretStore(new MemorySecretStore());
+  for (const [name, value] of Object.entries(values)) await store.set(actor, name, value);
+  return store;
 }
 
 /** Its workspace: files, or a LadybugDB file of its own under `root`. */

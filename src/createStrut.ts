@@ -3438,7 +3438,7 @@ export async function createStrut<TServices = unknown>(
       // A case with `start` runs each sample FRESH (specs/EVAL_SPEC.md §3): a
       // throwaway strut of its own with this server's steps and model access,
       // its run kept here and its checks run there.
-      fresh: async ({ workflow: name, start, branch }, o) => {
+      fresh: async ({ workflow: name, start, person, branch }, o) => {
         const { openThrowaway, runKept, FRESH_FEATURES } = await import("./throwaway.js");
         // The case's workflow and those it reaches, at the versions this
         // server runs; one this server lacks is a start package's to bring.
@@ -3452,10 +3452,16 @@ export async function createStrut<TServices = unknown>(
         const on = branch ? await branchesCap?.get(branch) : undefined;
         if (branch && !on) throw new Error(`no branch "${branch}" here`);
         const pages = branch ? await branchesCap!.changes(branch) : [];
+        // Whom its runs are: the person the case's work is for, the
+        // throwaway's admin, holding their own secrets there.
+        const who = o.actor ?? "strut";
         const t = await openThrowaway(
           {
             registry,
-            admin: o.actor ?? "strut",
+            admin: who,
+            // A graph of its own, whatever this server's backend: a package
+            // that keeps graph types installs, and its starting data goes in.
+            graph: true,
             ...(opts.kit ? { kit: opts.kit } : {}),
             webDist,
             label: "fresh sample",
@@ -3466,8 +3472,9 @@ export async function createStrut<TServices = unknown>(
             ownSteps: true,
             ...(start.web?.length ? { web: start.web } : {}),
             ...(start.secrets ? { secrets: start.secrets } : {}),
+            ...(person?.secrets ? { ownSecrets: person.secrets } : {}),
           },
-          { workflows, packages: start.packages.map((ref) => ({ ref })) },
+          { workflows, packages: start.packages.map((ref) => ({ ref })), ...(start.graph ? { graph: start.graph } : {}) },
         );
         return {
           run: async (workflow, input, { branch: onBranch, ...ro }) => {
@@ -3483,7 +3490,8 @@ export async function createStrut<TServices = unknown>(
               { store, dataDir, ...(jobs?.recordCost ? { spent: (job, runId, usd) => jobs.recordCost!(job, runId, usd) } : {}) },
               workflow,
               input,
-              { ...ro, ...(paramOverrides ? { paramOverrides } : {}) },
+              // As the person: their secrets, and theirs whatever it calls.
+              { ...ro, actor: ro.actor ?? who, principal: who, ...(paramOverrides ? { paramOverrides } : {}) },
               branch ? { branch } : {},
             );
           },

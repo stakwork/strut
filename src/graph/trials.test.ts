@@ -549,7 +549,7 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.equal((await trials.sample({ workflow: "mark", run: runs[0]! }))?.status, "success", "a sample reads as one of this server's runs");
   });
 
-  it("a fresh case's web, secrets and steps: its runs' requests to a site it names are answered from its fixtures, with its secrets; a step its packages bring or its work writes runs there; and run/verify checks a workflow there on other inputs", async () => {
+  it("a fresh case's world: its web and secrets, a step its packages bring or its work writes, a graph of its own with its starting data, and a person its runs act as with their own secrets; run/verify checks a workflow there", async () => {
     // An adapter: a secret, and a request through the services bag.
     const get = defineStep({
       type: "test/get",
@@ -625,6 +625,62 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.deepEqual(authored.batch.errors, []);
     assert.deepEqual(await verdict(built.id), [true], "the package's step and the work's own ran where the work built them");
     assert.equal(strut.getRegistry()["test/plus-one"], undefined, "nothing it wrote is here");
+
+    // A fresh strut's graph is its own, whatever this server's: a package
+    // that keeps graph types installs, and the case's starting data is in it.
+    // Its runs are the case's person, with that person's own secrets.
+    const harbor = join(dir, "harbor");
+    await mkdir(join(harbor, "steps"), { recursive: true });
+    await mkdir(join(harbor, "graph"), { recursive: true });
+    await writeFile(join(harbor, "strut.yaml"), "package: test/harbor\nversion: 0.1.0\nrequires:\n  optional: [HARBOR_TOKEN]\nprovides:\n  secrets: [HARBOR_TOKEN]\n");
+    await writeFile(join(harbor, "graph", "Harbor.yaml"), "type_description: A harbor.\nrole: entity\nattributes:\n  name: string\nkey_spec: name\n");
+    await writeFile(join(harbor, "graph", "Boat.yaml"), "type_description: A boat.\nrole: entity\nattributes:\n  name: string\n  crew: ?int\nkey_spec: name\nedges:\n  - [MOORED_AT, Harbor]\n");
+    await writeFile(
+      join(harbor, "steps", "token.ts"),
+      'import { z, defineStep } from "strut";\nexport default defineStep({ type: "test/harbor/token", input: z.object({}), output: z.any(), async run(_cfg, ctx) { const s = ctx.services.secrets; return { own: (await s.own?.get("HARBOR_TOKEN")) ?? null, read: (await s.get("HARBOR_TOKEN")) ?? null }; } });\n',
+    );
+    await strut.workspace.publishWorkflowByContent(
+      "moorings",
+      ["name: moorings", "steps:", "  - id: boats", "    type: graph/find", "    config: { node_type: Boat }", "  - id: token", "    type: test/harbor/token", "    config: {}", "  - id: out", "    type: pack", '    config: { boats: "{{ boats }}", own: "{{ token.own }}", read: "{{ token.read }}" }', ""].join("\n"),
+    );
+    const moored = await claims.addClaim(
+      {
+        subjects: [{ kind: "workflow", name: "moorings" }],
+        text: "Its boats and its person's token are there",
+        checks: [{ type: "run/verify", config: { workflow: "moorings", expect: { contains: ["Kestrel", "person-token-7"], not_contains: ["deploy-token-1"] } }, policy: "manual" }],
+      },
+      { publisher: "ada", scoped: false },
+    );
+    assert.ok("ok" in moored, JSON.stringify(moored));
+    const seed = {
+      nodes: [
+        { id: "k", type: "Boat", data: { name: "Kestrel", crew: 3 } },
+        { id: "h", type: "Harbor", data: { name: "North Quay" } },
+      ],
+      edges: [{ from: "k", to: "h", type: "MOORED_AT" }],
+    };
+    const [world] = ok(
+      await trials.setCases({
+        claim: moored.id,
+        cases: [{ workflow: "moorings", input: {}, start: { packages: [`file:${harbor}`], graph: seed, secrets: { HARBOR_TOKEN: "deploy-token-1" } }, person: { secrets: { HARBOR_TOKEN: "person-token-7" } } }],
+      }),
+    ).cases;
+    assert.deepEqual(world!.start?.graph, seed, "the case keeps its starting data");
+    assert.deepEqual(world!.person, { secrets: { HARBOR_TOKEN: "person-token-7" } }, "and a person who is only their secrets");
+    const sampled = ok(await trials.trial({ claim: moored.id, n: 1, by: "ada" }));
+    for (const end = Date.now() + 60_000; sampled.batch.done < sampled.batch.total; ) {
+      if (Date.now() > end) throw new Error(`the sample never finished: ${JSON.stringify(sampled.batch)}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    await projectionsSettled(backend);
+    assert.deepEqual(sampled.batch.errors, []);
+    const said = (await strut.claims!.evidenceFor(moored.id, undefined, { includeSealed: true })).map((e) => (e as { content?: string }).content);
+    assert.deepEqual(await verdict(moored.id), [true], `the check read the seeded boat and the person's own token where the work ran: ${JSON.stringify(said)}`);
+    const [mooringsRun] = await strut.store.listRuns("moorings");
+    const out = (await strut.store.getRunSummary("moorings", mooringsRun!))?.output as { own?: string; read?: string; boats?: unknown };
+    assert.deepEqual([out.own, out.read], ["person-token-7", "person-token-7"], "a run of theirs reads their own value first, and a package step holds it as `own`");
+    assert.match(JSON.stringify(out.boats), /Kestrel/);
+    assert.equal(turns, 0, "a person with no `knows` says nothing between turns");
 
     // Here, with no web of its own, the same site is the real one: the check never reaches the fixtures.
     const { runSingleStep } = await import("../run-step.js");

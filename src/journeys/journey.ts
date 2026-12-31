@@ -18,6 +18,7 @@
  */
 import yaml from "js-yaml";
 import { z } from "zod";
+import { graphSeedSchema } from "../graph-seed.js";
 
 export type JourneyTarget = "app" | "web";
 
@@ -163,7 +164,8 @@ const appFile = z.object({
     workflows: z.record(z.string(), text).optional(),
     files: z.record(z.string(), text).optional(),
     app_state: record.optional(),
-    graph: z.array(record).optional(),
+    /** Nodes and edges in the copy's graph, as a fresh case's `start.graph` takes them (src/graph-seed.ts). */
+    graph: graphSeedSchema.optional(),
     /** What each package the journey reaches sets up for it, `{ <publisher/name>: { … } }`: handed to
      *  the package's own steps as `ask` (`provides.journey`, ./package-seed.ts), and only it reads it. */
     packages: z.record(z.string().regex(/^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*$/, "a package is named publisher/name"), z.record(z.string(), z.unknown())).optional(),
