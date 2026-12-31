@@ -305,6 +305,7 @@ import { openHistory, type History, type HistoryCapability, type HistoryTouch } 
 import "./privacy/register.js";
 import { seedPrivacyWorkflows } from "./privacy/seed.js";
 import { seedMediaWorkflows } from "./media-seed.js";
+import { seedClaimTemplates } from "./claim-templates-seed.js";
 import { HOME_POSTS, homeSyncRole, homeSyncRoutes, seedHomeSyncWorkflow, type HomeSyncRole } from "./home-sync.js";
 import { VOICE_POSTS, voiceConfig, voiceRoutes, warmSpeech, type VoiceConfig } from "./voice.js";
 import { appOfDomain, createPublicSurface, normalizeSurface, signInOf, surfaceProblem, VISIT_HEADER, visitProblem, visitorOfVisit, visitorRefusal, visitorRuns, type PublicSurface } from "./public-surface.js";
@@ -701,6 +702,10 @@ export interface StrutOptions<TServices = unknown> {
    *  cases their files carry (src/trials.ts): the checks of strut's own
    *  pages are not recorded, so nothing judges work against them. */
   concepts?: false | { personal?: boolean; organization?: boolean; claims?: boolean };
+  /** Starter ClaimTemplate nodes and collector StrutWorkflows
+   *  (`src/claim-templates-seed.ts`, plans/claim-templates.md): seeded on a
+   *  graph workspace when claims are enabled. `false` seeds nothing. */
+  claimTemplates?: boolean;
   /** The `orchestrator` workflow strut ships (`src/orchestrator-seed.ts`):
    *  one conversation turn that answers with its tools and starts jobs
    *  detached. Seeded as `job` is, with the same host delta (`{ tools,
@@ -3349,6 +3354,20 @@ export async function createStrut<TServices = unknown>(
   const claimsGraph = claimsEnabled ? workspace.graph : undefined;
   // An eval's sealed claims are kept in a reserved namespace: a graph whose own namespace has that name is refused, never hidden.
   if (claimsGraph) await (await import("./graph/claims.js")).assertSealedNamespaceFree(claimsGraph);
+  // Starter ClaimTemplate nodes and their versioned collector StrutWorkflows
+  // (src/claim-templates-seed.ts, plans/claim-templates.md Step 3a).
+  if (claimsGraph && opts.claimTemplates !== false) {
+    try {
+      const seeded = await seedClaimTemplates(workspace, claimsGraph);
+      for (const t of seeded) {
+        if (t.workflowChanged || t.edgeCreated) {
+          console.log(`[claim-templates] seeded ${t.id} -> ${t.workflow}${t.workflowVersion ? ` @ ${t.workflowVersion}` : ""}`);
+        }
+      }
+    } catch (err) {
+      console.warn("[claim-templates] could not seed starter ClaimTemplates:", err instanceof Error ? err.message : err);
+    }
+  }
   // The job index (plans/job-claims.md §1–§2): a job subject's node is
   // upserted from its record, its active version is its newest turn.
   const claimsJobs = (services as Record<string, unknown>)["jobs"] as JobsCapability | undefined;
