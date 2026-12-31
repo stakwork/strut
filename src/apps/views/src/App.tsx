@@ -7,7 +7,7 @@ import { LANGS, StrutProvider, useStrutClient, useStrutHost, type HostState, typ
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import {
-  AgentTrace, ArtifactView, ConceptDiff, DocumentView, LaunchForm, PlanChart, PrdCard, PrMergePlanCard, TaskForm, WorkerTask, WorkHome, RunHealth, NodeCard, NodeGraph, NodeSearch, RunGraph, RunList, RunStatus, RunTimeline, SheetView, SHEETS_STEP, SpotCheck, Transcript, WalkView, WalkthroughPlayer, WorkProducts, type RunGraphSelection,
+  ActionRequiredCard, AgentTrace, ArtifactView, ConceptDiff, DocumentView, LaunchForm, PlanChart, PrdCard, PrMergePlanCard, TaskForm, WorkerTask, WorkHome, RunHealth, NodeCard, NodeGraph, NodeSearch, RunGraph, RunList, RunStatus, RunTimeline, SheetView, SHEETS_STEP, SpotCheck, Transcript, WalkView, WalkthroughPlayer, WorkProducts, type RunGraphSelection,
 } from "./index";
 import { editEntry, type ConceptPage } from "@strut/kit";
 import { createFixtureClient } from "./fixtures/client";
@@ -22,6 +22,7 @@ import { BIG_WALK_RUN_ID } from "./fixtures/walk-large";
 import { LARGE_RUN_HIGHLIGHTS, LARGE_RUN_ID, LARGE_RUN_WORKFLOW } from "./fixtures/run-large";
 import { SPOT_RUN_ID, SPOT_SUBJECTS, SPOT_WORKFLOW } from "./fixtures/provenance";
 import { CAKE_CARD, CANVAS_CAKE_CARD, LEGACY_CAKE_CARD } from "./fixtures/prd";
+import { EPISTEMIC_SCHEDULE_ACTION_REQUIRED, MIXED_ACTION_REQUIRED } from "./fixtures/action-required";
 import { FORK_PLAN, LINE_PLAN, RUNNING_JOB } from "./fixtures/plan";
 import { MULTI_WAVE_MERGE_PLAN, PARALLEL_MERGE_PLAN } from "./fixtures/pr-merge-plan";
 import { HISTORY_COMMITS, HISTORY_FROM, HISTORY_TO, LIVE_PARENTS, PROPOSALS } from "./fixtures/history";
@@ -84,6 +85,63 @@ function PrdDemo() {
             <button type="button" onClick={() => { setSent(undefined); setRound((r) => r + 1); }} className="rounded-md border px-2 py-0.5 hover:bg-muted">Again</button>
           </div>
           <pre className="overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs" data-testid="prd-sent">{sent}</pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Action Required card: single schedule approval or multi-step mixed status; shows what completing a step sends. */
+function ActionRequiredDemo() {
+  const [mode, setMode] = useState<"schedule" | "mixed">("schedule");
+  const [round, setRound] = useState(0);
+  const [sent, setSent] = useState<string>();
+  const data = mode === "mixed" ? MIXED_ACTION_REQUIRED : EPISTEMIC_SCHEDULE_ACTION_REQUIRED;
+  return (
+    <div className="flex max-w-2xl flex-col gap-3">
+      <div className="flex flex-wrap gap-1">
+        {(
+          [
+            ["schedule", "epistemic-continuous-checks schedule"],
+            ["mixed", "multi-step (mixed status)"],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => {
+              setMode(id);
+              setSent(undefined);
+            }}
+            className={cn(
+              "rounded-md border px-2.5 py-1 text-xs",
+              mode === id ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/60",
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <ActionRequiredCard
+        key={`${mode}-${round}`}
+        data={data}
+        onComplete={(_item, message) => setSent(message)}
+      />
+      {sent && (
+        <div className="flex items-center justify-between gap-2 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground" data-testid="action-required-sent">
+          <span>
+            <span className="font-medium text-foreground">Sent to Jamie:</span> {sent}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setSent(undefined);
+              setRound((r) => r + 1);
+            }}
+            className="shrink-0 rounded-md border px-2 py-0.5 hover:bg-background"
+          >
+            Reset
+          </button>
         </div>
       )}
     </div>
@@ -531,6 +589,13 @@ const ENTRIES: Entry[] = [
     grants: "none: it draws the card it is given · the page's own launch sends the message",
     usage: `<PrdCard prd={prdJson} version={2} onGo={(message) => client.run("run/launch", { workflow: "job", job, input: { prompt: message } })} />`,
     demo: () => <PrdDemo />,
+  },
+  {
+    name: "ActionRequiredCard",
+    what: "An Action Required card (kind `action_required`): compact list of human-required steps (enabling a recurring automation, approving a proposal, merging a pull request) with a calm status badge, direct action links, a per-row Details toggle for human-readable config/why, and an 'I completed this step' button that notifies Jamie.",
+    grants: "none: it draws the payload it is given · the page's own launch sends the completion message",
+    usage: `<ActionRequiredCard data={actionRequiredJson} onComplete={(_item, message) => client.run("run/launch", { workflow: "job", job, input: { prompt: message } })} />`,
+    demo: () => <ActionRequiredDemo />,
   },
   {
     name: "PlanChart",

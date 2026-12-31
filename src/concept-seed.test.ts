@@ -553,7 +553,7 @@ describe("concept files (pure)", () => {
 
     // context/concept: the same section a graph would give.
     const run = (config: Record<string, unknown>, sv: Record<string, unknown> = services) => conceptStep.run(conceptStep.input.parse(config), { services: sv } as never);
-    const out = await run({ name: "Job", max: 10000 });
+    const out = await run({ name: "Job", max: 12000 });
     assert.ok(out.text.startsWith('Knowledge on this server — the "Job" Concept'), out.text.slice(0, 80));
     assert.equal(out.listed, read["children"].length, "listed reports the count of PARENT_OF children");
     assert.ok(out.text.includes("The work is done when it is VERIFIED") && out.text.includes("To record a new kind, add a child Concept here"), "the page's docs, whole under the cap the job gives it");
@@ -935,7 +935,7 @@ for (const tb of testBackends()) {
       const run = (config: Record<string, unknown>, services: Record<string, unknown> = { graph: b }) =>
         conceptStep.run(conceptStep.input.parse(config), { services } as never);
 
-      const out = await run({ name: "Job", max: 10000 }); // the job workflow's own read: the page is its agent's whole instructions
+      const out = await run({ name: "Job", max: 12000 }); // the job workflow's own read: the page is its agent's whole instructions
       assert.ok(out.text.startsWith('Knowledge on this server — the "Job" Concept'), out.text);
       assert.ok(out.text.includes("To record a new kind, add a child Concept here"), "the page's docs");
       assert.ok(out.text.includes("- Explore — Finding out how something works."), "its kinds");
@@ -960,7 +960,7 @@ for (const tb of testBackends()) {
       await page("Job", "THE FILE'S JOB PAGE.", { description: "The file's." });
       const files = conceptFiles([set()]);
       assert.deepEqual(await run({ name: "Loner", frame: false }, { graph: b, conceptFiles: files }), { text: "Shipped, never seeded here." });
-      const live = await run({ name: "Job", max: 10000 }, { graph: b, conceptFiles: files });
+      const live = await run({ name: "Job", max: 12000 }, { graph: b, conceptFiles: files });
       assert.ok(live.text.includes("To record a new kind, add a child Concept here") && !live.text.includes("THE FILE'S JOB PAGE"), "the graph's page wins");
       assert.deepEqual(accessedNodesOf(live)?.map((n) => n.ref_id), [strut["Job"]!.ref_id]);
       const viaRegistry = await runSingleStep("context/concept", await createRegistry([]), { graph: b }, { config: { name: "Job", tool: "graph_get" } });

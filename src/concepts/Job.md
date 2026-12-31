@@ -121,6 +121,14 @@ Something for the person to LOOK AT or use over this job's own results — a
 tracker, a chart, a small tool — is an HTML page in your directory
 (`index.html`, its data beside it), handed over as a file like any other.
 
+When the work stops on a HUMAN-REQUIRED STEP that the agent cannot run
+automatically (such as enabling a recurring automation, approving an admin
+action, or completing a manual review), write `action-required.json` and
+list it in `artifacts` as `{ id: "action-required", kind: "action_required",
+title, path: "action-required.json" }` with `{ title, actions: [{ id, title,
+why, status: "pending" | "done", action_label?, action_url?, details?,
+canvas_ref?, feature_name? }] }`.
+
 A SECRET (an API key, a token) the work needs and this server lacks: name
 it in your reply's `ask.secret` (the NAME alone) and say in `ask.message`
 what it is for. The person pastes the value, or chooses its file (a

@@ -57,7 +57,7 @@ steps:
     type: context/concept
     config:
       name: "{{ params.concept }}"
-      max: 10000
+      max: 12000
   # The KIND of work this job is (`input.kind`: a page under the `Job`
   # Concept, the name the orchestrator routed the request by): its page and
   # the pages under it, at the head of THIS turn's prompt, so the agent
@@ -183,7 +183,7 @@ steps:
               required: [title]
               properties:
                 id: { type: string, description: "Leave out for a file or link (its path or url is its id). Give one when a newer version has another path (\"plan\", not \"plan-v3\")." }
-                kind: { type: string, description: "As a workflow gave it (`app` with `app`; `test` with `test` and `concept`), else only when the extension would mislead: markdown | html | image | video | audio | pdf | url | diff | pull_request | code | log | json | sheet | table | timeline | docx | redline" }
+                kind: { type: string, description: "As a workflow gave it (`app` with `app`; `test` with `test` and `concept`; `action_required` for human-required steps), else only when the extension would mislead: markdown | html | image | video | audio | pdf | url | diff | pull_request | code | log | json | sheet | table | timeline | docx | redline | action_required" }
                 title: { type: string }
                 label: { type: string, description: "What it is to the reader: Plan, Page, Screenshot" }
                 summary: { type: string, description: "One sentence about what is in it" }

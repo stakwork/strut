@@ -38,6 +38,10 @@
  *   `prd`      `path` a Requirements card, `prd.json` (plans/requirements-
  *              card.md; the kit's `parsePrd`): always declared, never read
  *              off a name
+ *   `action_required`
+ *              `path` (e.g. `action-required.json`) or inline `content`
+ *              (the kit's `parseActionRequired`): human-required steps
+ *              rendered as a compact Action Required card in Jamie chat
  *
  * A host that does not know a kind shows the link (`url`, or the file a
  * `path` resolved to): so a product of these kinds carries a `path` or a

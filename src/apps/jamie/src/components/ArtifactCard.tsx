@@ -15,6 +15,7 @@ import { appKey, artifactDownloadLink, artifactLink, artifactShareUrl, cardWord,
 import type { ArtifactRef, JobView } from "../lib/types";
 import { CaptchaCard } from "./CaptchaCard";
 import { RequirementsCard } from "./RequirementsCard";
+import { ActionRequiredArtifact } from "./ActionRequiredArtifact";
 import { AppClaims } from "./AppClaims";
 import { TestCard } from "./TestCard";
 import { PullRequestCard } from "./PullRequestCard";
@@ -144,6 +145,18 @@ export function ArtifactCard({
   if (pr) return <PullRequestCard pr={pr} title={artifact.title} {...(job ?? artifact.job ? { job: job ?? artifact.job } : {})} {...(conversation ? { conversation } : {})} />;
   if (place.show === "captcha") return <CaptchaCard title={artifact.title} job={place.job} path={place.path} {...(place.run ? { run: place.run } : {})} {...(conversation ? { conversation } : {})} />;
   if (place.show === "prd") return <RequirementsCard artifact={artifact} job={place.job} path={place.path} {...(place.run ? { run: place.run } : {})} {...(conversation ? { conversation } : {})} />;
+  if (place.show === "action_required") {
+    return (
+      <ActionRequiredArtifact
+        artifact={artifact}
+        {...(place.job ?? job ?? artifact.job ? { job: place.job ?? job ?? artifact.job } : {})}
+        {...(place.path ? { path: place.path } : {})}
+        {...(place.run ? { run: place.run } : {})}
+        {...(place.content !== undefined ? { content: place.content } : {})}
+        {...(conversation ? { conversation } : {})}
+      />
+    );
+  }
 
   const inline = place.show === "file" || place.show === "content" || place.show === "sheet" || place.show === "claims" || place.show === "test";
   const Icon = iconOf(artifact, place);
@@ -328,7 +341,7 @@ function wordOf(artifact: ArtifactRef, place: ArtifactPlace): string {
 /** The card's icon, by what the entry is. */
 function iconOf(artifact: ArtifactRef, place: ArtifactPlace): ArtifactIcon {
   if (place.show === "missing") return TriangleAlert;
-  if (place.show === "claims" || place.show === "prd") return ListChecks;
+  if (place.show === "claims" || place.show === "prd" || place.show === "action_required") return ListChecks;
   if (place.show === "test") return FlaskConical;
   if (place.show === "link" && (artifact.kind === "app" || artifact.app)) {
     const key = appKey(artifact)?.split("@", 1)[0];

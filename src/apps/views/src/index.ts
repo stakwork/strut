@@ -36,6 +36,7 @@ export { MermaidDiagram, MermaidDiagrams, type MermaidDiagramProps } from "./com
 export { RunHealth, type RunHealthProps } from "./components/RunHealth";
 export { WorkProducts, type WorkProductsProps, type WorkProductRenderer, type WorkProductRendererProps } from "./components/WorkProducts";
 export { PrdCard, type PrdCardProps, type PrdOptionPoints } from "./components/PrdCard";
+export { ActionRequiredCard, type ActionRequiredCardProps } from "./components/ActionRequiredCard";
 export { PlanChart, type PlanChartProps } from "./components/PlanChart";
 export {
   PrMergePlanCard,
