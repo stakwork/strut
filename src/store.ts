@@ -1,5 +1,5 @@
 import { mkdir, writeFile, appendFile, readdir, readFile, open, rename, rm, stat } from "node:fs/promises";
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { withPart, type ArchivedPart, type McpServer, type ModelUsage, type RunEvent, type RunOrigin, type RunSummary, type StepCounts } from "./core.js";
@@ -315,6 +315,11 @@ export interface RunStore {
   /** Remove ONE run's record, log and steps (a load test's person's run,
    *  src/test-cleanup.ts). Nothing to remove is not an error. */
   deleteRun(workflow: string, runId: string): Promise<void>;
+  /** Every run of `from` made a run of `to`, a workflow that took its place
+   *  (src/packages/publish-app.ts): listed there from now on, and still found
+   *  under the name it ran as, which its job and its log hold. Optional: a
+   *  store without it keeps the runs where they are. */
+  moveRuns?(from: string, to: string): Promise<void>;
   /** Where the run's result is POSTed when it settles (`POST …/run
    *  { callback }`): the host's credential, kept HERE and never in the log
    *  — the events and the summary carry its origin only, and no endpoint
@@ -626,6 +631,9 @@ export function upgradeSummary(summary: RunSummary): RunSummary {
 
 // ── Filesystem implementation ──────────────────────────────────────────────
 
+/** Under the store's root: the workflows whose runs moved, old name → new. */
+const RUN_MOVES_FILE = "run-moves.json";
+
 /**
  * Stores runs under `<workspaceRoot>/workflows/<workflow>/runs/<runId>/` —
  * and the two non-workflow buckets (above) under `steps/<type>/runs/` and
@@ -638,8 +646,13 @@ export class FileRunStore implements RunStore {
   /** False on the `local()` view: nothing is restored. */
   private restores = true;
 
+  /** A workflow whose runs moved (`moveRuns`) → where they are. */
+  private moved: Map<string, string>;
+
   constructor(workspaceRoot: string) {
     this.workspaceRoot = workspaceRoot;
+    const file = join(workspaceRoot, RUN_MOVES_FILE);
+    this.moved = new Map(existsSync(file) ? Object.entries(JSON.parse(readFileSync(file, "utf-8")) as Record<string, string>) : []);
   }
 
   useArchive(archive: RunArchive): void {
@@ -650,6 +663,7 @@ export class FileRunStore implements RunStore {
     if (!this.archive) return this;
     const view = new FileRunStore(this.workspaceRoot);
     view.archive = this.archive;
+    view.moved = this.moved;
     view.restores = false;
     return view;
   }
@@ -684,8 +698,28 @@ export class FileRunStore implements RunStore {
     if (this.archive && key) void forgetLogs(this.archive, [key]);
   }
 
+  /** A run's folder; one that moved (`moveRuns`) is where it is now. A new
+   *  run of the old name is that name's own. */
   private runDir(workflow: string, runId: string): string {
-    return join(this.runsDir(workflow), runId);
+    const own = join(this.runsDir(workflow), runId);
+    const to = this.moved.get(workflow);
+    if (!to || existsSync(own)) return own;
+    const there = join(this.runsDir(to), runId);
+    return existsSync(there) ? there : own;
+  }
+
+  async moveRuns(from: string, to: string): Promise<void> {
+    const [src, dst] = [this.runsDir(from), this.runsDir(to)];
+    const ids = await readdir(src).catch(() => [] as string[]);
+    if (!ids.length) return;
+    // The name first: a run is found under it whichever side of the move it is on.
+    for (const [old, at] of this.moved) if (at === from) this.moved.set(old, to);
+    this.moved.set(from, to);
+    const file = join(this.workspaceRoot, RUN_MOVES_FILE);
+    await writeFile(`${file}.tmp`, JSON.stringify(Object.fromEntries(this.moved), null, 2), "utf-8");
+    await rename(`${file}.tmp`, file);
+    await mkdir(dst, { recursive: true });
+    for (const id of ids) if (!existsSync(join(dst, id))) await rename(join(src, id), join(dst, id));
   }
 
   private logFile(workflow: string, runId: string): string {

@@ -159,6 +159,9 @@ export interface Automations {
   /** Drop a workflow's schedules from the tick loop and their callback
    *  secrets (the workflow is being deleted; its metadata goes with it). */
   forget(workflow: string): Promise<void>;
+  /** The schedules of `from` on `to`, a workflow that took its place: the
+   *  same ones, on or off as they were. */
+  move(from: string, to: string): Promise<void>;
   /** Make the automations packages ship exactly `shipped`: one each, on its
    *  workflow, its id `packageAutomationId(package, name)`. What is missing
    *  is made (on), a changed trigger, input or name is followed, and an
@@ -598,6 +601,18 @@ export function createAutomations(deps: AutomationsDeps): Automations {
       const list = (await workspace.getWorkflowMetadata(workflow).catch(() => null))?.automations ?? [];
       for (const a of list) await saveCallback(a.id, null, a.callback);
     },
+
+    move: (from, to) =>
+      serial(async () => {
+        const list = (await workspace.getWorkflowMetadata(from))?.automations ?? [];
+        if (!list.length) return;
+        const there = (await workspace.getWorkflowMetadata(to))?.automations ?? [];
+        const next = [...there, ...list.filter((a) => !there.some((b) => b.id === a.id))];
+        await workspace.setWorkflowAutomations(to, next);
+        await workspace.setWorkflowAutomations(from, []);
+        setEntries(from, []);
+        setEntries(to, next);
+      }),
 
     syncPackageSchedules: (shipped, keep = []) =>
       serial(async () => {

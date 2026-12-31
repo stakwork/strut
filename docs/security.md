@@ -475,8 +475,8 @@ container in the compose (strut and any service that registers steps).
   the same: reading every conversation is full scope alone, and a run's log
   or a job's thread holds one. On a GET it passes `MEMBER_ROUTES`;
   `/people/places`, `/proposals[/:id]`, `/conversations`, `/inbox`,
-  `/rooms`, `/channels`, `/voice/calls` and `/tests`, which answer for the
-  request's actor; the workflows (not their keys, version list or export),
+  `/rooms`, `/channels`, `/voice/calls`, `/tests` and `/packages/releases`
+  (what the person sent), which answer for the request's actor; the workflows (not their keys, version list or export),
   the steps with their schema and source, `/graph/get`, an app's `/usage`
   (less a warning's `example`), `/publisher` and the package catalog and
   archives; and a peer's read-through. `GET /jobs` needs `mine=1`, `GET

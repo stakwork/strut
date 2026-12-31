@@ -3,6 +3,8 @@ import type { CardField } from "../../../core.js";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { PACKAGE_NAME } from "../../../packages/format.js";
+import type { AppPublishPlan } from "../../../packages/publish-app.js";
+import type { RunThere } from "../../../packages/pushes.js";
 import { adminStanding, proposalsOf } from "../../../proposals.js";
 import { changesCount, commitBranch, describeSend, itemNames, messageField, messageTitle, notOpened, repoName } from "./_shared.js";
 import { publishedFrom } from "../../../workspace.js";
@@ -51,14 +53,21 @@ import { publishedFrom } from "../../../workspace.js";
  * push" decides. Its yes is the person's own when their own link carries it
  * (`packages.ownLink`); one that would go out with the box's token is an
  * admin's, as a repository's commit is.
+ *
+ * AN APP made here (`app`, with `to`) is published to a linked server
+ * (src/packages/publish-app.ts): its first commit makes it the team's there
+ * and here, so the next is a team package's. It gives the app here another
+ * name, so its yes is an admin's, as the page's own Publish is.
  */
 
 type Packages = NonNullable<StrutCapabilities["packages"]>;
 /** The linked strut a package is the team's from, when it is. */
 const teamOf = async (packages: Packages | undefined, pkg: string) => (await packages?.installed?.(pkg).catch(() => undefined))?.team;
 
-const input = z.object({
-  package: z.string().regex(PACKAGE_NAME, "a package is named publisher/name").describe("publisher/name"),
+const fields = z.object({
+  package: z.string().regex(PACKAGE_NAME, "a package is named publisher/name").optional().describe("publisher/name"),
+  app: z.string().min(1).optional().describe("instead of package: an app made here, to publish to the linked server `to`"),
+  to: z.string().min(1).optional().describe("with app: the server's id (strut/list-peers)"),
   message: z
     .string()
     .min(1)
@@ -73,12 +82,16 @@ const input = z.object({
     .optional()
     .describe("repo only: true for a new branch and pull request, only if the person asked; with another `branch` a pull request opens unless false. GitHub only"),
 });
+const input = fields
+  .refine((q) => !!q.package !== !!q.app, { message: "package/commit takes `package`, or `app` with `to`" })
+  .refine((q) => !!q.app === !!q.to, { message: "`app` and `to` go together: the app made here, and the linked server it goes to (strut/list-peers)" });
+type Input = z.infer<typeof fields>;
 
 export default defineStep({
   type: "package/commit",
   effect: "write",
   description:
-    "Commit a package to where it lives: a repo's edits are pushed to its git branch, a package kept here is released here, a team's package goes back to the server it came from. " +
+    "Commit a package to where it lives: a repo's edits are pushed to its git branch, a package kept here is released here, a team's package goes back to the server it came from. With `app` and `to`: publish an app made here to a linked server, for everyone there. " +
     "The call becomes a card the person approves; the result comes on a later turn. Put what changed in `message` and why in `rationale`. " +
     "An installed package not opened as a repo needs package/move-to-repo first. If refused with admin_required, tell the person an admin commits it.",
   input,
@@ -88,20 +101,31 @@ export default defineStep({
   // box's setting as the check — an admin's alone while members may not push.
   // The team's goes out over a link: the person's own yes when their own
   // link carries it, an admin's when it would carry the box's token.
+  // An app's gives it another name here: an admin's.
   async approver(cfg, ctx: StepContext<StrutCapabilities>) {
     const packages = ctx.services?.packages;
-    if (!packages?.homePlan || (await packages.repo?.(cfg.package))) return "admin";
+    if (!cfg.package || !packages?.homePlan || (await packages.repo?.(cfg.package))) return "admin";
     const plan = await packages.homePlan(cfg.package);
     if (plan) return plan.membersPush !== "off" ? undefined : "admin";
     const team = await teamOf(packages, cfg.package);
     const actor = ctx.actor ?? ctx.principal;
     return team && actor && (await packages.ownLink?.(team, actor)) ? undefined : "admin";
   },
+  // Nothing for a person to decide: the server would refuse it, or has it.
+  async answerGated(cfg, ctx: StepContext<StrutCapabilities>) {
+    if (!cfg.app || !cfg.to) return undefined;
+    const plan = await ctx.services?.packages?.appPlan?.(cfg.app, cfg.to, ctx.actor);
+    if (plan?.refused) return { published: false, reason: plan.refused.message };
+    if (plan?.state === "same") return { published: false, reason: `${plan.title} is on ${plan.to.label} as it is here` };
+    if (plan?.state === "waiting") return { published: false, reason: `${plan.title} waits for an admin of ${plan.to.label} to accept it` };
+    return undefined;
+  },
   async describe(cfg, ctx: StepContext<StrutCapabilities>) {
+    if (!cfg.package) return describeApp(cfg, await ctx.services?.packages?.appPlan?.(cfg.app!, cfg.to!, ctx.actor).catch(() => undefined));
     const title = `Commit ${cfg.package} to its repository`;
     const repo = await ctx.services?.packages?.repo?.(cfg.package).catch(() => undefined);
     const plan = repo ? undefined : await ctx.services?.packages?.homePlan?.(cfg.package).catch(() => undefined);
-    if (plan) return describeHere(cfg, plan, (await adminStanding(ctx, proposalsOf(ctx.services))) === false);
+    if (plan) return describeHere({ ...cfg, package: cfg.package }, plan, (await adminStanding(ctx, proposalsOf(ctx.services))) === false);
     const team = repo ? undefined : await teamOf(ctx.services?.packages, cfg.package);
     if (team) {
       const sent = await ctx.services?.packages?.pushPlan?.(cfg.package, team, ctx.actor).catch(() => undefined);
@@ -143,7 +167,15 @@ export default defineStep({
   },
   // What the person reads once it applied: above all, a pull request still
   // to merge, since until then the change is live here and nowhere else.
-  outcome(out: { committed?: boolean; commit?: string; branch?: string; pushed?: boolean; pr?: { url: string; number: number }; prSkipped?: string; protectedBranch?: string; package?: string; version?: string; state?: string; to?: string; caughtUp?: boolean }) {
+  outcome(out: { published?: { title: string; to: string; there?: RunThere }; committed?: boolean; commit?: string; branch?: string; pushed?: boolean; pr?: { url: string; number: number }; prSkipped?: string; protectedBranch?: string; package?: string; version?: string; state?: string; to?: string; caughtUp?: boolean }) {
+    if (out?.published) {
+      const { title, to, there } = out.published;
+      if (out.state === "waiting") return `${title} waits for an admin of ${to} to accept it.`;
+      if (there?.status === "waiting") return `${title} is on ${to}. An admin there adds its keys first: ${there.secrets.join(", ")}.`;
+      if (there?.status === "ask") return `${title} is on ${to}. An admin there turns it on.`;
+      if (there?.status === "error") return `${title} is on ${to}, but did not open there: ${there.error}`;
+      return `${title} is on ${to}.`;
+    }
     // The team's, sent to the server it is followed from.
     if (out?.state && out.to) {
       const again = out.caughtUp ? ` ${out.to} had a newer release: this server took it first, and the change went in on it.` : "";
@@ -167,6 +199,10 @@ export default defineStep({
       );
     }
     const packages = ctx.services?.packages;
+    if (!cfg.package) {
+      if (!packages?.publishApp) throw new Error("package/commit needs strut's package door (ctx.services.packages.publishApp); the standard strut server provides it.");
+      return packages.publishApp(cfg.app!, cfg.to!, { proposal: ctx.proposal.id, message: cfg.message, ...publishedFrom(ctx) });
+    }
     const kept = !!(await packages?.homePlan?.(cfg.package).catch(() => undefined)) || !!(await teamOf(packages, cfg.package));
     if (packages?.repo && !kept && !(await packages.repo(cfg.package).catch(() => undefined))) {
       const here = await packages.installed?.(cfg.package).catch(() => undefined);
@@ -186,9 +222,31 @@ export default defineStep({
 
 type HomePlan = NonNullable<Awaited<ReturnType<NonNullable<NonNullable<StrutCapabilities["packages"]>["homePlan"]>>>>;
 
+/** The card of an app published to a linked server: the app, the server, and
+ *  what the person could not guess. */
+function describeApp(cfg: Input, plan: AppPublishPlan | undefined) {
+  const title = plan?.title ?? cfg.app!;
+  const to = plan?.to.label ?? cfg.to!;
+  const changed = plan?.state === "changed";
+  const summary = messageTitle(cfg.message);
+  const fields: CardField[] = [
+    { label: `On ${to}`, value: plan?.lands === "review" ? "Opens for everyone once an admin there accepts it." : "Opens for everyone right away." },
+    ...(changed ? [] : [{ label: "Here", value: "Your copy and theirs become one app: changes published by anyone reach everyone." }]),
+    ...(plan?.another ? [{ label: "Already there", value: `Another app called ${title}. This adds a second one.` }] : []),
+    ...(plan?.startsEmpty ? [{ label: "Saved data", value: `Shared on ${to} from now on, and starts empty.` }] : []),
+    ...messageField(cfg.message),
+  ];
+  return {
+    title: changed ? `Publish changes to ${title} on ${to}` : `Publish ${title} to ${to}`,
+    ...(summary ? { summary } : {}),
+    fields,
+    actions: { accept: "Publish", reject: "Don't publish" },
+  };
+}
+
 /** The card of a release here: the version, what it builds on, what
  *  changed, and, for a member while the box reviews first, that it waits. */
-function describeHere(cfg: z.infer<typeof input>, plan: HomePlan, member: boolean) {
+function describeHere(cfg: { package: string; message: string }, plan: HomePlan, member: boolean) {
   const version = plan.version ?? "the next version";
   const sent = plan.changes.filter((c) => c.change === "edited" || c.change === "new").map((c) => c.name);
   const waits = member && plan.membersPush === "review";

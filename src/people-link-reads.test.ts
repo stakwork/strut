@@ -145,6 +145,7 @@ describe("what a token on a Peel link reads", () => {
     ["/channels?app=board@v1", 426],
     ["/publisher", 404],
     ["/packages/catalog", 404],
+    ["/packages/releases", 200],
     [`/packages/acme/none/archive?digest=sha256:${"0".repeat(64)}`, 404],
   ];
 
@@ -196,7 +197,7 @@ describe("what a token on a Peel link reads", () => {
   it("any other read is refused: another person's session, the lists of everyone's work, what an admin sets", async () => {
     const others = [
       "/sessions", "/sessions/messages?id=bob", "/chats", "/chat/c1", "/jobs", "/jobs?q=x", "/runs/active", "/people", "/people/accounts", "/secrets",
-      "/peers", "/mcp-servers", "/graph/changes", "/graph/nodes/n1", "/graph/types", "/earnings", "/public-view", "/automations", "/packages", "/packages/releases",
+      "/peers", "/mcp-servers", "/graph/changes", "/graph/nodes/n1", "/graph/types", "/earnings", "/public-view", "/automations", "/packages",
       "/workflows/hello/keys", "/workflows/hello/versions", "/workflows/hello/export", "/apps/board", "/apps/board/grants", "/steps/log/stats", "/not-a-route",
     ];
     for (const who of ["ada", "eve"]) {

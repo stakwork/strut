@@ -11,8 +11,7 @@
  * review" so no reader of "newest release" takes it, until an admin
  * merges it (`main` moved to it, the yank cleared) or declines it (the
  * yank says "declined"). The route decides who is a member: a person
- * token always is, since it never says its role here; full scope is the
- * admin, as `on`.
+ * token is, unless its link is an admin's; full scope is the admin, as `on`.
  *
  * A push is fast-forward only: it names the release it was built on
  * (`base`), and `main` must still hold it (or hold none of the package
@@ -20,8 +19,10 @@
  * `main` moved past is never merged over the other change: its pusher
  * pulls and pushes again.
  *
- * The box never installs what is pushed: it holds the tree in its cache by
- * digest and serves it from the archive route, as any release it publishes.
+ * The box holds what is pushed in its cache by digest and serves it from the
+ * archive route, as any release it publishes. It runs it only when the push
+ * asks (`run`: an app published to it, ./publish-app.ts), once it is on
+ * `main`: at once, or at the merge.
  *
  * The RECORD (`<dataDir>/packages/pushes.json`) is the box's own file,
  * never the signed catalog: a catalog's seal says the box released it, and
@@ -91,6 +92,9 @@ export interface PushRecord {
    *  the signed catalog (package-homes Decided 21). */
   message?: string;
   at: string;
+  /** Its sender asked that this server run it too (an app published here:
+   *  ./publish-app.ts): the yes that lets it in opens it as well. */
+  run?: true;
   /** `main`: it went straight in; `waiting`: for an admin's review; `merged` / `declined`: decided. */
   state: "main" | "waiting" | "merged" | "declined";
   /** Who decided a reviewed push, and when. */
@@ -121,7 +125,7 @@ export interface Pushes {
   /** Every push here: waiting ones first, then newest first. */
   list(): Promise<PushRecord[]>;
   /** Take a package's tar: onto `main`, or held for review with `waiting`. */
-  push(tar: Buffer, opts: { base?: string; actor?: string; message?: string; waiting: boolean }): Promise<PushOutcome>;
+  push(tar: Buffer, opts: { base?: string; actor?: string; message?: string; waiting: boolean; run?: boolean }): Promise<PushOutcome>;
   /** What a push changed since the release it was built on. */
   diff(digest: string): Promise<RepoDiff & { package: string; version: string; digest: string; base?: string }>;
   /** A waiting push onto `main`, behind the same fast-forward check. */
@@ -252,6 +256,7 @@ export function createPushes(deps: PushesDeps): Pushes {
           ...(opts.actor ? { actor: opts.actor } : {}),
           ...(opts.message?.trim() ? { message: opts.message.trim() } : {}),
           at: now(),
+          ...(opts.run ? { run: true as const } : {}),
           state: opts.waiting ? "waiting" : "main",
         };
         await write([...all, record]);
@@ -376,14 +381,36 @@ export interface SendOutcome {
   /** The subscription that follows it here, and its sync when the push is in. */
   subscription: string;
   sync?: SyncOutcome;
+  /** With `run`, once it is in: how it went there (`RunThere`). */
+  there?: RunThere;
+}
+
+/** A release its sender asked the server to run, as the server answers:
+ *  running, waiting for keys an admin there gives it, not run until an admin
+ *  there says so, or why it did not start. */
+export type RunThere = { status: "running" } | { status: "waiting"; secrets: string[] } | { status: "ask" } | { status: "error"; error: string };
+
+export interface SendInput {
+  peer?: string;
+  package: string;
+  version?: string;
+  picks?: PushPicks;
+  replace?: string[];
+  actor?: string;
+  message?: string;
+  waiting?: boolean;
+  run?: boolean;
+  sent?(built: BuildResult): Promise<void>;
 }
 
 export interface PushSender {
   /** `replace`: the locked edits here, by name, whose push replaces a change
    *  the team made since (`PackageChange.replaces`): refused unless named.
    *  No `peer`: Commit… here, onto this box's own latest (`deps.box`), held
-   *  for review with `waiting`, its `message` kept on the box's record. */
-  send(input: { peer?: string; package: string; version?: string; picks?: PushPicks; replace?: string[]; actor?: string; message?: string; waiting?: boolean }): Promise<SendOutcome>;
+   *  for review with `waiting`, its `message` kept on the box's record.
+   *  `run`: ask the peer to run it too. `sent`: called once the peer took it
+   *  and it is followed here, before that syncs (./publish-app.ts). */
+  send(input: SendInput): Promise<SendOutcome>;
   /** What Commit… here would release: the release it builds on, the version
    *  it counts to, and what changed. Undefined when this box is not the
    *  package's home: it is opened as a repo, followed from elsewhere,
@@ -404,6 +431,14 @@ const nextPatch = (v?: string) => {
   return m ? `${m[1]}.${m[2]}.${Number(m[3]) + 1}` : undefined;
 };
 const keyOf = (i: { kind: string; name: string }) => `${i.kind}:${i.name}`;
+
+/** An id for the subscription to one package: a peer's, or this server's own (`here`). */
+export const subscriptionIdFor = (from: string, pkg: string, taken: ReadonlySet<string>): string => {
+  let id = `${from}.${pkg.replace("/", ".")}`;
+  if (peerIdProblem(id) || id.length > 64) id = `${from.slice(0, 40)}.${createHash("sha256").update(pkg).digest("hex").slice(0, 12)}`;
+  while (taken.has(id)) id = `${id.slice(0, 56)}-${randomBytes(3).toString("hex")}`;
+  return id;
+};
 
 export function createPushSender(deps: PushSenderDeps): PushSender {
   const installedOf = async (pkg: string) => (await deps.installed()).find((p) => p.package === pkg);
@@ -464,10 +499,11 @@ export function createPushSender(deps: PushSenderDeps): PushSender {
     return true;
   };
 
+  type Answer = { error?: string; current?: string | null; state?: string; there?: RunThere };
   /** Build and send once, on `base`: to the peer, or with none onto this
    *  box's own latest. A refusal that the caller acts on (`release_behind`)
    *  comes back as an answer; any other is thrown. */
-  const attempt = async (input: { peer?: string; package: string; version?: string; picks?: PushPicks; actor?: string; message?: string; waiting?: boolean }, base: string | undefined, from: CachedPackage | undefined) => {
+  const attempt = async (input: SendInput, base: string | undefined, from: CachedPackage | undefined) => {
     const built = await deps.build(await requestOf(input.package, input, from));
     if (from && (await unchanged(built, from))) throw new PushRefusal("release_present", `nothing changed here since ${input.package} ${from.manifest.version} (${base})`);
     const tar = await packTar(built.dir, built.files);
@@ -475,15 +511,16 @@ export function createPushSender(deps: PushSenderDeps): PushSender {
       // Commit… here: onto this box's own latest, as a push from elsewhere lands.
       try {
         const out = await deps.box!.push(tar, { ...(base ? { base } : {}), ...(input.actor ? { actor: input.actor } : {}), ...(input.message ? { message: input.message } : {}), waiting: !!input.waiting });
-        return { ok: true, status: 201, body: { state: out.record.state } as { error?: string; current?: string | null; state?: string }, built };
+        return { ok: true, status: 201, body: { state: out.record.state } as Answer, built };
       } catch (err) {
         if (!(err instanceof PushRefusal) || err.code !== "release_behind") throw err;
-        return { ok: false, status: 409, body: { error: err.message, current: err.current ?? null } as { error?: string; current?: string | null; state?: string }, built };
+        return { ok: false, status: 409, body: { error: err.message, current: err.current ?? null } as Answer, built };
       }
     }
     let res: Response;
+    const query = new URLSearchParams({ ...(base ? { base } : {}), ...(input.run ? { run: "1" } : {}) }).toString();
     try {
-      res = await deps.peers(input.actor).fetch(input.peer, `/packages/releases${base ? `?base=${encodeURIComponent(base)}` : ""}`, {
+      res = await deps.peers(input.actor).fetch(input.peer, `/packages/releases${query ? `?${query}` : ""}`, {
         method: "POST",
         headers: { "content-type": "application/x-tar", ...(input.message?.trim() ? { [RELEASE_MESSAGE_HEADER]: encodeURIComponent(input.message.trim()) } : {}) },
         body: new Uint8Array(tar),
@@ -494,16 +531,8 @@ export function createPushSender(deps: PushSenderDeps): PushSender {
       if (message.startsWith("peer_unknown:")) throw err;
       throw new PushRefusal("release_unreachable", `the peer ${input.peer}: ${message}`, undefined, 502);
     }
-    const body = (await res.json().catch(() => ({}))) as { error?: string; current?: string | null; state?: string };
+    const body = (await res.json().catch(() => ({}))) as Answer;
     return { ok: res.ok, status: res.status, body, built };
-  };
-
-  /** A subscription id for a package followed from a peer. */
-  const idFor = (peer: string, pkg: string, taken: Set<string>) => {
-    let id = `${peer}.${pkg.replace("/", ".")}`;
-    if (peerIdProblem(id) || id.length > 64) id = `${peer.slice(0, 40)}.${createHash("sha256").update(pkg).digest("hex").slice(0, 12)}`;
-    while (taken.has(id)) id = `${id.slice(0, 56)}-${randomBytes(3).toString("hex")}`;
-    return id;
   };
 
   return {
@@ -647,16 +676,20 @@ export function createPushSender(deps: PushSenderDeps): PushSender {
           throw new PushRefusal(code, (body.error ?? `the peer ${input.peer} answered ${status}`).replace(/^[a-z_]+: /, ""), body.current, status);
         }
         const state = body.state === "waiting" ? "waiting" : "main";
-        let id = sub?.id;
-        if (!id) {
-          id = idFor(home ? "here" : input.peer!, pkg, new Set(subs.map((s) => s.id)));
-          await deps.subscriptions.set(
-            home
-              ? { id, here: true, package: pkg, ...(input.actor ? { actor: input.actor } : {}) }
-              : { id, peer: input.peer!, channel: PUSH_CHANNEL, package: pkg, ...(input.actor ? { actor: input.actor } : {}) },
-          );
-        }
+        const id = sub?.id ?? subscriptionIdFor(home ? "here" : input.peer!, pkg, new Set(subs.map((s) => s.id)));
         await deps.subscriptions.markPushed(id, built.digest);
+        // Followed before anything here changes for it (`sent`), so what goes
+        // wrong in between leaves an app that still knows its server.
+        await deps.subscriptions.hold(id, async () => {
+          if (!sub) {
+            await deps.subscriptions.set(
+              home
+                ? { id, here: true, package: pkg, ...(input.actor ? { actor: input.actor } : {}) }
+                : { id, peer: input.peer!, channel: PUSH_CHANNEL, package: pkg, ...(input.actor ? { actor: input.actor } : {}) },
+            );
+          }
+          await input.sent?.(built);
+        });
         const sync = state === "main" ? await deps.subscriptions.sync(id) : undefined;
         return {
           package: pkg,
@@ -667,6 +700,7 @@ export function createPushSender(deps: PushSenderDeps): PushSender {
           ...(caughtUp || round ? { caughtUp: true as const } : {}),
           subscription: id,
           ...(sync ? { sync } : {}),
+          ...(body.there ? { there: body.there } : {}),
         };
       }
     },

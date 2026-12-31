@@ -76,6 +76,7 @@ import { isSealedStep, sealedStepPatterns } from "../sealed.js";
 import { baseType } from "../step-ref.js";
 import { isSystemWorkflow } from "../system-workflows.js";
 import { hashTree, treeFiles } from "../version.js";
+import { nameInPackageAsync, stepInPackage } from "../package-lookup.js";
 import { packagePrefixOf, type Upstream, type VersionSource, type WorkspaceStore } from "../workspace.js";
 import { dumpYaml, loadYaml } from "../yaml.js";
 import { archiveProblem } from "./archive.js";
@@ -367,6 +368,13 @@ async function pickedFiles(deps: BuildDeps, req: BuildRequest): Promise<PackageF
     }
   }
 
+  // An item of the package names the package's own first, as it does when it
+  // runs (src/package-lookup.ts): a release's `score-report` calls the
+  // `score/shout` it brought, whose name here is `acme/my-game/score/shout`.
+  const stepFor = (by: string, ref: string) => (under(by) ? stepInPackage(pkg, ref, (t) => custom.has(t)) : ref);
+  const workflowFor = (by: string, name: string) => nameInPackageAsync(under(by) ? pkg : undefined, name, async (n) => !!(await deps.workspace.getWorkflowMetadata(n)));
+  const appFor = (by: string, name: string) => nameInPackageAsync(under(by) ? pkg : undefined, name, async (n) => !!(await deps.workspace.getApp(n)));
+
   const originOf = async (kind: Kind, name: string): Promise<Origin | null> => {
     const meta =
       kind === "workflow" ? await deps.workspace.getWorkflowMetadata(name) : kind === "step" ? await deps.workspace.getStepMetadata(name) : await deps.workspace.getApp(name);
@@ -477,9 +485,10 @@ async function pickedFiles(deps: BuildDeps, req: BuildRequest): Promise<PackageF
   // The closure walks a workflow the package carries and stops at any other:
   // a pin carries its own closure, the host's is the installing strut's.
   let root = "";
-  const resolver: SubflowResolver = {
+  const resolver: SubflowResolver & Pick<WorkspaceStore, "getWorkflowMetadata"> = {
     getWorkflow: (name) => walkInto(name),
     getWorkflowVersion: (name) => walkInto(name),
+    getWorkflowMetadata: (name) => deps.workspace.getWorkflowMetadata(name),
   };
   const walkInto = async (name: string): Promise<Flow> => {
     if (!(await carries("workflow", name))) return { steps: [] } as unknown as Flow;
@@ -496,13 +505,13 @@ async function pickedFiles(deps: BuildDeps, req: BuildRequest): Promise<PackageF
   /** What one closure reached: every step type, subflow and grant classified. */
   const reachAll = async (closure: FlowClosure, seen: Step[], by: string): Promise<void> => {
     for (const s of seen) {
-      if (!hasTemplates(s.type)) await reachStep(s.type, by);
+      if (!hasTemplates(s.type)) await reachStep(stepFor(by, s.type), by);
       if (s.type !== "subflow") continue;
       const cfg = (s.config ?? {}) as Record<string, unknown>;
       const wf = cfg["workflow"];
       if (typeof wf !== "string" || hasTemplates(wf)) continue;
       if (cfg["version"] !== undefined) problems.push(`${by} calls ${wf} at ${String(cfg["version"])}: a version label is this strut's own — call the workflow by name`);
-      await reachWorkflow(wf, by);
+      await reachWorkflow(await workflowFor(by, wf), by);
     }
     for (const grant of closure.agentTools) {
       if (grant.startsWith("mcp/")) continue; // a registered MCP server: the deployment's
@@ -534,7 +543,7 @@ async function pickedFiles(deps: BuildDeps, req: BuildRequest): Promise<PackageF
     workflows.add(name);
     root = name;
     const seen: Step[] = [];
-    const closure = await flowClosure(flow, resolver, (s) => seen.push(s));
+    const closure = await flowClosure(flow, resolver, (s) => seen.push(s), under(name) ? { name, stepExists: (t) => custom.has(t) } : undefined);
     walked.push(...seen);
     await reachAll(closure, seen, name);
     const why = [
@@ -567,11 +576,12 @@ async function pickedFiles(deps: BuildDeps, req: BuildRequest): Promise<PackageF
     if (!built || built.hash !== rec.hash) problems.push(`${at} has no build of its sources, so the apps it imports cannot be read — build and publish it again`);
     for (const imp of built?.hash === rec.hash ? built.imports : []) {
       if (imp.pinned) problems.push(`${at} imports ${imp.name}@${imp.version}: a version label is this strut's own — import the app by name`);
-      else await reachApp(imp.name, `the app ${name}`);
+      else await reachApp(await appFor(name, imp.name), `the app ${name}`);
     }
-    for (const wf of [...rec.manifest.grants.workflows, ...rec.manifest.grants.automations.filter((g) => !g.includes("*"))]) await walkWorkflow(wf, `the app ${name}`);
+    for (const wf of [...rec.manifest.grants.workflows, ...rec.manifest.grants.automations.filter((g) => !g.includes("*"))]) await walkWorkflow(await workflowFor(name, wf), `the app ${name}`);
     for (const grant of rec.manifest.grants.steps) {
-      const types = grant.includes("*") ? Object.keys(registry).filter((t) => globToRegExp(grant).test(t)) : [grant];
+      const matches = (t: string) => globToRegExp(grant).test(t) || (under(name) && under(t) && globToRegExp(grant).test(pathOf(t)));
+      const types = grant.includes("*") ? Object.keys(registry).filter(matches) : [stepFor(name, grant)];
       for (const type of types) {
         await reachStep(type, `the app ${name} (grant ${grant})`);
         // What it may call with any config: what a step reads by default.

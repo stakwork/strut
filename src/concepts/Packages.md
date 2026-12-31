@@ -33,6 +33,16 @@ bare name. With no publisher name yet, say an admin names this server
 first; make the items anyway. When the person asks for a repository, it
 goes in one (`package/create-repo`, below).
 
+AN APP MADE HERE, FOR THE TEAM. When this server is linked to another
+(strut/list-peers) and the person asks to publish, share or send an app
+made here to it, propose `package/commit { app, to, message }` with the
+app's name here and the server's id: a card, and on their yes the app
+opens there for everyone. Its name and package are chosen for you; make
+neither. The app here becomes the team's from then on: use the new name
+the result gives (`app`), its older name still finds it, and a later
+change to it goes back as any of the team's does. An answer of
+`published: false` says why there is no card: tell the person that.
+
 THE RULE: a change to a package kept here, opened here or installed here
 is made HERE, on its items, whatever the person calls it ("my fork", "the
 repo", "add it to the package") and even when they name the repository.

@@ -163,11 +163,19 @@ export function appJobId(app: string, id: string): string {
 
 /** A page's config with its job ids in the app's namespace: `job` wherever
  *  a step takes one, and `job/list`'s `prefix`, which a page can narrow and
- *  never leave. */
-export function scopeAppJobs(app: string, type: string, config: Record<string, unknown>): Record<string, unknown> {
+ *  never leave. `before`: the names the app had (./moves.ts), whose ids its
+ *  saved data still holds: its jobs moved with it, so those mean the ones
+ *  under its name now, in what it hands a workflow it launches too. */
+export function scopeAppJobs(app: string, type: string, config: Record<string, unknown>, before: readonly string[] = []): Record<string, unknown> {
+  const now = (id: string) => {
+    const old = before.find((b) => id.startsWith(appJobPrefix(b)));
+    return old ? appJobPrefix(app) + id.slice(appJobPrefix(old).length) : id;
+  };
+  const deep = (v: unknown): unknown => (typeof v === "string" ? now(v) : Array.isArray(v) ? v.map(deep) : isRecord(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : v);
   let out = config;
-  if (typeof config["job"] === "string") out = { ...out, job: appJobId(app, config["job"]) };
-  if (type === "job/list") out = { ...out, prefix: appJobId(app, typeof config["prefix"] === "string" ? config["prefix"] : "") };
+  if (typeof config["job"] === "string") out = { ...out, job: appJobId(app, now(config["job"])) };
+  if (type === "job/list") out = { ...out, prefix: appJobId(app, typeof config["prefix"] === "string" ? now(config["prefix"]) : "") };
+  if (type === "run/launch" && before.length) out = { ...out, input: deep(config["input"]) };
   return out;
 }
 
@@ -701,7 +709,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
       bag,
       {
         // A first-party page's jobs are its viewer's own: never moved.
-        config: app.firstParty ? cfg : scopeAppJobs(app.name, base, cfg),
+        config: app.firstParty ? cfg : scopeAppJobs(app.name, base, cfg, deps.apps.namesBefore(app.name)),
         // With no `input` the config is the page's data, never a template:
         // a message holding `{{ last }}` is text, not an expression.
         ...(input !== undefined ? { input } : { literalConfig: true }),
@@ -740,11 +748,14 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
       } catch (err) {
         return { error: `step_run: ${err instanceof Error ? err.message : String(err)}` };
       }
+      name = deps.apps.nameOf(name);
       const live = await deps.apps.manifestOf(name).catch(() => null);
       if (!live) return { error: `step_run: no app "${identity}" on this strut server — a host names the app by its name, such as strut/workers` };
       return { app: { name, version: live.version }, manifest: live.manifest };
     }
-    const named = deps.visitor ? deps.visitor.identity(identity) : appOfIdentity(identity);
+    const signed = deps.visitor ? deps.visitor.identity(identity) : appOfIdentity(identity);
+    // A page opened before its app got a new name (./moves.ts) is that app's.
+    const named = signed && { ...signed, name: deps.apps.nameOf(signed.name) };
     if (!named) return { error: "step_run: `app` is not a valid app identity — the token the served document carries in <meta name=\"strut-app-token\">; a token for a run's or a job's files, a forged or unsigned one, opens nothing" };
     if (deps.onlyApps && !deps.onlyApps.includes(named.name)) {
       return { error: `step_run refused: this connection calls ${deps.onlyApps.join(", ")} alone, not ${named.name}` };
