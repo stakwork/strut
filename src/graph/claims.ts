@@ -1697,6 +1697,7 @@ export interface PersonRow {
   knows?: string;
   turns?: number;
   secrets?: Record<string, string>;
+  approves?: boolean | string[];
 }
 
 /** A case's `case_start`, read: what its fresh strut holds; undefined when
@@ -1727,15 +1728,17 @@ function startIn(json: unknown): StartRow | undefined {
 function personIn(json: unknown): PersonRow | undefined {
   if (typeof json !== "string" || !json) return undefined;
   try {
-    const v = JSON.parse(json) as { knows?: unknown; turns?: unknown; secrets?: unknown } | null;
+    const v = JSON.parse(json) as { knows?: unknown; turns?: unknown; secrets?: unknown; approves?: unknown } | null;
     if (!v || typeof v !== "object") return undefined;
     const knows = typeof v.knows === "string" && v.knows ? v.knows : undefined;
     const secrets = z.record(z.string(), z.string()).safeParse(v.secrets);
-    if (!knows && !secrets.success) return undefined;
+    const approves = z.union([z.boolean(), z.array(z.string().min(1)).min(1)]).safeParse(v.approves);
+    if (!knows && !secrets.success && !approves.success) return undefined;
     return {
       ...(knows ? { knows } : {}),
       ...(typeof v.turns === "number" && Number.isInteger(v.turns) ? { turns: v.turns } : {}),
       ...(v.secrets !== undefined && secrets.success ? { secrets: secrets.data } : {}),
+      ...(v.approves !== undefined && approves.success ? { approves: approves.data } : {}),
     };
   } catch {
     return undefined;

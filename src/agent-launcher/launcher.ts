@@ -15,6 +15,7 @@ import { AGENTS_MANIFEST, agentsSet } from "./agents.js";
 import {
   AGENTS,
   HOME,
+  HOMES_LABEL,
   LABEL,
   SANDBOX_USER,
   agentsVolumeName,
@@ -57,6 +58,9 @@ export interface Launcher {
    *  volume no container uses. Before the first sandbox: a resumed run
    *  makes one by the same name. Returns those runs. */
   sweep(): Promise<string[]>;
+  /** Removes this strut's own homes (`LauncherSettings.homes`), once its
+   *  sandboxes are gone; nothing without them. Returns how many. */
+  removeHomes(): Promise<number>;
 }
 
 export function createLauncher(s: LauncherSettings): Launcher {
@@ -238,6 +242,13 @@ export function createLauncher(s: LauncherSettings): Launcher {
       }
       return runs;
     },
+    async removeHomes() {
+      if (!s.homes) return 0;
+      const labelled = encodeURIComponent(JSON.stringify({ label: [`${HOMES_LABEL}=${s.homes}`] }));
+      const { Volumes } = await api.call<{ Volumes: { Name: string }[] | null }>("GET", `/volumes?filters=${labelled}`);
+      for (const v of Volumes ?? []) await removeVolume(v.Name);
+      return Volumes?.length ?? 0;
+    },
     async sandbox(req) {
       const create = sandboxCreate(req, s);
       const problems = sandboxProblems(create, s);
@@ -245,7 +256,7 @@ export function createLauncher(s: LauncherSettings): Launcher {
 
       const f = sandboxFolders(req, s);
       const throwaway = req.person === undefined;
-      const home = throwaway ? throwawayHome(req.run) : homeVolume(req.person!);
+      const home = throwaway ? throwawayHome(req.run) : homeVolume(req.person!, s.homes);
       let removing = false;
       const remove = async () => {
         removing = true;
@@ -259,7 +270,7 @@ export function createLauncher(s: LauncherSettings): Launcher {
         await mkdir(f.run, { recursive: true });
         await mkdir(f.sockets, { recursive: true });
         // A person's home outlives every sandbox, so it carries no sandbox's label.
-        await ensureHome(home, throwaway ? { [LABEL]: req.run } : { "strut.home": "1" }, throwaway);
+        await ensureHome(home, throwaway ? { [LABEL]: req.run } : { "strut.home": "1", ...(s.homes ? { [HOMES_LABEL]: s.homes } : {}) }, throwaway);
         await api.call("POST", `/containers/create?name=${create.name}`, create.body);
         await api.call("POST", `/containers/${create.name}/start`);
       } catch (e) {

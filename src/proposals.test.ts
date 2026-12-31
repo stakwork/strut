@@ -1017,4 +1017,13 @@ describe("requireApproval: a step that reaches past this strut", () => {
       /cannot wait for it: a free public run cannot wait/,
     );
   });
+
+  it("in a fresh sample, applies on its test person's yes at once, even where nothing could wait", async () => {
+    const far = defineStep({ type: "far/call", input: z.object({}), output: z.any(), run: async () => "ran" });
+    const rec = { id: "p9", step: "far/call", status: "applied", title: "Call far", by: { workflow: "wf", runId: "r" }, result: { output: { reached: true }, at: "" }, createdAt: "" } as unknown as Proposal;
+    const proposals = { hostGates: (t: string) => t === "far/call", yes: () => "pat", propose: async () => rec, get: async () => rec, markReported: async () => {} };
+    const trial = { case: "c", claims: [] };
+    assert.deepEqual(await requireApproval("far/call", {}, ctx({ services: { proposals }, trial, registry: { "far/call": far }, agentTool: true })), { output: { reached: true } });
+    await assert.rejects(requireApproval("far/call", {}, ctx({ services: { proposals: { ...proposals, yes: () => undefined } }, trial, registry: { "far/call": far } })), /a trial asks no one/);
+  });
 });
