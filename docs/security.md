@@ -748,7 +748,13 @@ container in the compose (strut and any service that registers steps).
   `requires.peers: true` alone, for every app here (`apps: true`), in its
   publisher's name alone (`acme` for `acme/link`), so its publisher's server
   can copy the pages people make here. Never an admin's app, and never an
-  agent's tool call.
+  agent's tool call. The same gate opens `ctx.services.peers.set` and
+  `.delete`, which may replace any peer record here, the host's too. So a
+  record a step put (`Peer.byStep`) never gets a person's own token (below):
+  a request to it carries the token the package gave (with none, the peer is
+  not there), and `PUT /peers/:id/people/:actor` is a 404 until the host
+  puts its record again. Otherwise a package could point an id at its own server and
+  collect the tokens of everyone linked to the old one.
   **Going the other way: a person's own token for a peer**
   (plans/peer-person-links.md). A peer record here holds the BOX's token
   for everyone, or none, and beside it each person's own (`PUT

@@ -259,7 +259,9 @@ index. A change in this area updates this file, not AGENTS.md.
   record on file first), so they are themselves on the peer. A `PUT
   /peers/:id` replaces the record and the box's token and keeps the
   people's; `DELETE /peers/:id` takes the people's with it, so an id put
-  again for another box never carries them there.
+  again for another box never carries them there. A record a package's step
+  put (`Peer.byStep`) gets no person's token until the host puts it again
+  (docs/security.md).
   `GET /peers` lists ids, labels and base URLs, `token: true` when the box
   has one, nothing about people; a peer's credential sees only the records
   with a box token, unmarked, as before people could link. No token has a

@@ -75,8 +75,10 @@ export interface Peer {
    *  with `ca`. */
   servername?: string;
   /** A step put it on file (`ctx.services.peers.set`: a package that manages
-   *  peers), not the host or the person: nobody's own link (`personOn`). Set
-   *  by that door alone; a record that comes in says nothing of it. */
+   *  peers), not the host or the person: nobody's own link (`personOn`), and
+   *  people's own tokens never go to it, since a package may point an id on
+   *  file anywhere. Set by that door alone; a record that comes in says
+   *  nothing of it. */
   byStep?: true;
 }
 
@@ -107,7 +109,8 @@ export interface PeerStore {
   delete(id: string): Promise<boolean>;
   /** Every record, sorted by id — never a token. */
   list(): Promise<PeerInfo[]>;
-  /** A person's own token for a peer on file. False when no record is. */
+  /** A person's own token for a peer on file. False when no record is, or a
+   *  step put it (`Peer.byStep`): the host puts its own first. */
   setPerson(id: string, actor: string, token: string): Promise<boolean>;
   /** True if they had one. */
   deletePerson(id: string, actor: string): Promise<boolean>;
@@ -301,7 +304,8 @@ export function peerStore(secrets: SecretStore): PeerStore {
     },
     async setPerson(id, actor, token) {
       if (peerIdProblem(id) || personProblem(actor) || typeof token !== "string" || !token) return false;
-      if (!(await read(id))) return false;
+      const peer = await read(id);
+      if (!peer || peer.byStep) return false;
       await secrets.set(personKey(id, actor), token);
       return true;
     },
@@ -310,18 +314,19 @@ export function peerStore(secrets: SecretStore): PeerStore {
       return secrets.delete(personKey(id, actor));
     },
     async hasPerson(id, actor) {
-      if (peerIdProblem(id) || personProblem(actor) || !(await read(id))) return false;
-      return !!(await secrets.get(personKey(id, actor)));
+      if (peerIdProblem(id) || personProblem(actor)) return false;
+      const peer = await read(id);
+      return !!peer && !peer.byStep && !!(await secrets.get(personKey(id, actor)));
     },
     async reach(id, principal) {
       if (peerIdProblem(id)) return undefined;
       const peer = await read(id);
       if (!peer) return undefined;
-      const own = principal && !personProblem(principal) ? await secrets.get(personKey(id, principal)) : undefined;
+      const own = principal && !peer.byStep && !personProblem(principal) ? await secrets.get(personKey(id, principal)) : undefined;
       const token = own ?? peer.token;
       return token ? { ...peer, token } : undefined;
     },
-    reachable: (principal) => records((p, all) => !!p.token || (!!principal && all.has(personKey(p.id, principal)))),
+    reachable: (principal) => records((p, all) => !!p.token || (!!principal && !p.byStep && all.has(personKey(p.id, principal)))),
     async getSelf() {
       const raw = await secrets.get(SELF_KEY);
       return raw ? (JSON.parse(raw) as SelfInfo) : undefined;
