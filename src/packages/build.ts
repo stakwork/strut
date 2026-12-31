@@ -1043,13 +1043,18 @@ async function wholeFiles(deps: WholeDeps): Promise<PackageFiles> {
     for (const k of m.keys()) if (!keys.has(k)) m.delete(k);
   };
 
+  // Nothing kept yet (a boot's first snapshot): every source in one read, never one each.
+  const workflowSources: Awaited<ReturnType<WorkspaceStore["listWorkflowSources"]>> = memo.workflows.size ? {} : await deps.workspace.listWorkflowSources();
+  const stepSources: Awaited<ReturnType<WorkspaceStore["listStepSources"]>> = memo.steps.size ? {} : await deps.workspace.listStepSources();
+
   const wfKeys = new Set<string>();
   for (const w of await deps.workspace.listWorkflows()) {
     const key = `${w.name}@${w.activeVersion}`;
     wfKeys.add(key);
     let text = memo.workflows.get(key);
     if (text === undefined) {
-      text = await deps.workspace.getWorkflowSource(w.name, w.activeVersion).catch(() => undefined);
+      const read = workflowSources[w.name];
+      text = read?.version === w.activeVersion ? read.yaml : await deps.workspace.getWorkflowSource(w.name, w.activeVersion).catch(() => undefined);
       if (text === undefined) {
         warnings.push(`the workflow ${w.name} ${w.activeVersion} could not be read`);
         continue;
@@ -1067,7 +1072,8 @@ async function wholeFiles(deps: WholeDeps): Promise<PackageFiles> {
     stepKeys.add(key);
     let code = memo.steps.get(key);
     if (code === undefined) {
-      const src = await deps.workspace.getStepSource(type).catch(() => null);
+      const read = stepSources[type];
+      const src = read?.hash === hash ? { code: read.code, origin: "custom" } : await deps.workspace.getStepSource(type).catch(() => null);
       if (!src || src.origin !== "custom") {
         warnings.push(`the step ${type} could not be read`);
         continue;

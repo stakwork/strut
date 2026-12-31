@@ -111,6 +111,7 @@ import {
 import { runStep, runSingleStep, cassettePath, RUN_STEP_FLOW } from "./run-step.js";
 import { applyScreenshots, screenshotsProblem, type ScreenshotEntry } from "./apps/screenshots.js";
 import { shotProblem } from "./steps/lib/app/look.js";
+import { tagArtifacts } from "./steps/lib/strut/run-workflow.js";
 import { buildProvenance } from "./provenance.js";
 import { RUN_GET_MAX_WAIT_MS, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, hiddenFrom, launchedAt, leftOutTrial, listEntryOf, matchesRunFilter, ofSample, runSeen, runsAsOf, runsPage, runsPageWhere, sinceMs, type RunCaller, type RunLaunchBy, type RunListEntry, type RunTranscript, type RunsCapability } from "./runs.js";
 import { blankSecrets, launchedBy, runSecrets, secretsReader } from "./run-secrets.js";
@@ -118,6 +119,7 @@ import type { AppManifest } from "./apps/manifest.js";
 import type { GraphReader } from "./graph/search.js";
 import { isFirstParty, knowsActor, type AppRef, type PublicVia, type PreparedJob, type StartedBy, type WakeMark } from "./core.js";
 import { WAKE_MAX, artifactsOf, createWakes, parseWakeDoor, replyOf, unmarked, type WakeEnd, type WakeOutcome } from "./wake.js";
+import { createPeerJobs, readPeerJob } from "./peer-jobs.js";
 import { createConversations, isAppConversation, isConversationFlow, outsideConversations, type ConversationStart, type ConversationViewer } from "./conversations.js";
 import { graphLingoMatcher } from "./steps/lib/dictation/_graph.js";
 import { createVerifier, type Verifier, type VerifyResult } from "./verify.js";
@@ -285,6 +287,7 @@ import type { PullRequestStatus as PrStatus } from "./steps/lib/git/_forge.js";
 import { createFollowUps } from "./follow-ups.js";
 import { createJobIndex, holdUrls } from "./job-index.js";
 import { transcriptUrl } from "./job-threads.js";
+import { bootTiming } from "./boot-timing.js";
 import { ARCHIVE_LOCAL_WINDOW, createRetention, fleetRetentionFromEnv, formatRetention, type Retainer } from "./retention.js";
 import { resolveArtifactRefs, type ArtifactRef } from "./artifact-refs.js";
 import { searchWorkflows } from "./search.js";
@@ -1290,6 +1293,8 @@ function parsePromoteTarget(to: string): { workflow: string; param: string } | n
 export async function createStrut<TServices = unknown>(
   opts: StrutOptions<TServices> = {},
 ): Promise<Strut<TServices>> {
+  // Where the boot's time goes (src/boot-timing.ts): logged once it is done.
+  const timing = bootTiming();
   // The packages to install at first boot (src/packages/boot.ts): checked
   // first, so a bad value fails the boot before anything opens; installed
   // once the boot is done.
@@ -1720,7 +1725,39 @@ export async function createStrut<TServices = unknown>(
   if (selfSeed) await peerRecords.setSelf(selfSeed);
   // The box's view, for what strut reaches for nobody; `peersFor` a person's
   // (their own token for a peer, else the box's — plans/peer-person-links.md).
-  const peersCap = peersCapability(peerRecords);
+  const peersCap = peersCapability(peerRecords, undefined, {
+    async mintAppToken(input) {
+      const actor = typeof input?.actor === "string" ? input.actor.trim() : "";
+      if (!actor || actor.length > 120 || /[\r\n]/.test(actor)) {
+        throw new Error("actor is required: a short string, the person the token stands for");
+      }
+      const days = input.days ?? PERSON_TOKEN_DAYS;
+      if (typeof days !== "number" || !Number.isFinite(days) || !(days > 0) || days > 365) {
+        throw new Error("days must be a positive number, at most 365");
+      }
+      const rawApps = (input as { apps?: unknown }).apps;
+      if (rawApps !== true) {
+        if (!Array.isArray(rawApps) || !rawApps.length) {
+          throw new Error("apps: name at least one non-admin app, or true for all of them");
+        }
+        if (rawApps.length > PERSON_TOKEN_APPS_MAX) {
+          throw new Error(`apps: at most ${PERSON_TOKEN_APPS_MAX} apps`);
+        }
+        for (const name of rawApps) {
+          if (typeof name !== "string") throw new Error("apps: each is an app's name, a string");
+          validateAppName(name);
+          if ((await apps.manifestOf(name).catch(() => null))?.manifest.admin === true) {
+            throw new Error(`apps: ${name} is an admin's app, which no person token opens`);
+          }
+        }
+      }
+      const forApps: true | string[] = rawApps === true ? true : [...new Set(rawApps as string[])];
+      const minted = personToken(actor, days * 86_400_000, { apps: forApps });
+      if (!minted) throw new Error("nothing to sign a person token with: set STRUT_API_KEY or STRUT_SECRET_KEY");
+      return { token: minted.token, actor, exp: minted.exp, apps: forApps };
+    },
+    publicUrl: () => (opts.publicUrl ? opts.publicUrl.replace(/\/+$/, "") : undefined) ?? lastBase,
+  });
   const peersFor = (actor: string | undefined) => (actor ? peersCap.forPrincipal!(actor) : peersCap);
   // Automation callbacks (plans/automations.md): each URL is a host's
   // credential, kept in a fifth encrypted file beside the deployment's
@@ -2972,20 +3009,38 @@ export async function createStrut<TServices = unknown>(
       fences: await workspaceFences(workspace, graphTypesOf),
       ...(sandboxedCustomSteps ? { sandboxed: sandboxedCustomSteps } : {}),
     });
-  async function rebuildRegistry(): Promise<void> {
-    if (registryWasInjected) return; // consumer owns the registry
+  /** The steps the registry in force was built from (`stepsStamp`). */
+  let builtFrom: string | undefined;
+  /** The registry with every write so far in it. Building one reads and
+   *  hashes every step's file, so the one in force stays while no step has
+   *  changed: a boot, an install and each builder tool ask many times. One
+   *  at a time: a build must not read a step's file another is writing. */
+  let rebuilding: Promise<void> = Promise.resolve();
+  function rebuildRegistry(): Promise<void> {
+    if (registryWasInjected) return Promise.resolve(); // consumer owns the registry
+    const next = rebuilding.then(buildIfChanged);
+    rebuilding = next.catch(() => {});
+    return next;
+  }
+  async function buildIfChanged(): Promise<void> {
+    // Read before the build: a step published during it is a new stamp next time.
+    const stamp = await workspace.stepsStamp?.();
+    if (stamp !== undefined && stamp === builtFrom) return;
     const bundle = await workspaceRegistry();
+    builtFrom = bundle.unanswered ? undefined : stamp;
     // `ownSteps`: the workspace's steps over the ones it was handed.
     registry = opts.ownSteps && opts.registry ? { ...opts.registry, ...bundle.registry } : bundle.registry;
     stepSources = bundle.sources;
   }
 
+  timing.part("open");
   if (!registryWasInjected) {
     await rebuildRegistry();
   } else {
     // A strut handed its registry still knows which of its steps are strut's own.
     stepSources = await strutSources(registry);
   }
+  timing.part("steps");
   // A graph workspace's node for each built-in step type, before the seeded
   // workflows below, so their steps link to their types (`STEP_TYPE`).
   if (baseWorkspace instanceof GraphWorkspaceStore) {
@@ -3006,6 +3061,7 @@ export async function createStrut<TServices = unknown>(
       .catch((err) => console.warn(`[workspace] could not backfill workflow builder models:`, err instanceof Error ? err.message : err));
   }
 
+  timing.part("built-in step nodes");
   // The workflows strut ships: `job` (plans/jobs.md §5; src/job-seed.ts),
   // `orchestrator` (src/orchestrator-seed.ts) and `builder`
   // (src/builder-seed.ts; plans/builder-job.md).
@@ -3073,6 +3129,7 @@ export async function createStrut<TServices = unknown>(
     }
   }
 
+  timing.part("workflows");
   // `strut/views` (src/apps/views-seed.ts): strut's components as an app
   // other apps import. By tree hash; skipped without a built kit.
   if (opts.views !== false) {
@@ -3124,6 +3181,7 @@ export async function createStrut<TServices = unknown>(
       console.warn(`[earnings] could not seed strut/selling:`, err instanceof Error ? err.message : err);
     }
   }
+  timing.part("seeded apps");
   // `strut/workers`, strut's own Workers app until 2026-12: strut ships none
   // now (src/apps/workers-app.ts: an installed package's app is the box's).
   // One a box still has goes: its record alone (`workspace.deleteApp`, not
@@ -3184,6 +3242,7 @@ export async function createStrut<TServices = unknown>(
     }
   }
 
+  timing.part("app migrations");
   // Apps' history (src/apps/objects.ts): versions published before it get
   // their sources recorded once per file, and the directories no longer
   // kept (the active version and the newest few are) go.
@@ -3195,6 +3254,7 @@ export async function createStrut<TServices = unknown>(
     console.warn(`[apps] could not compact app versions:`, err instanceof Error ? err.message : err);
   }
 
+  timing.part("app versions");
   // The claims and cases those pages' files carry (plans/claim-trials.md
   // §3): recorded once the claims layer is up (`trials.seed`, below).
   const seededClaims: Array<{ name: string; claims: PageClaim[] }> = [];
@@ -3216,6 +3276,7 @@ export async function createStrut<TServices = unknown>(
     }
   }
 
+  timing.part("concepts");
   // The browser workflows strut ships beside the browser/* steps
   // (src/browser/seed.ts): browser-capture, browser-explore, browser-watch.
   // Seeded like `job`, by content hash; one that will not take is a warning.
@@ -3277,6 +3338,7 @@ export async function createStrut<TServices = unknown>(
     }
   }
 
+  timing.part("workflows");
   // The claims layer (plans/claims.md) — decided HERE and nowhere else. It
   // needs the subjects' graph nodes, so a filesystem workspace never has it;
   // on a graph workspace it is on unless `claims: false` / `STRUT_CLAIMS=0`.
@@ -3323,6 +3385,7 @@ export async function createStrut<TServices = unknown>(
     }
   }
 
+  timing.part("claims");
   // The verify pass (plans/claims.md §4) — only where the claims layer exists.
   // Triggered where `services.onRunEnd` fires — `runWorkflow`'s `finally`,
   // once per TOP-LEVEL run — and NOT at the launch sites: a candidate that a
@@ -3566,8 +3629,10 @@ export async function createStrut<TServices = unknown>(
       store,
       causeBackend: claimsGraph,
     };
+  timing.part("other setup");
     // The pages strut ships carry their claims and cases; a test branch a restart left goes.
     await trials.seed(seededClaims, SEED_SPEAKER).catch((err) => console.warn(`[trials] the seeded pages' claims were not recorded:`, err instanceof Error ? err.message : err));
+    timing.part("page claims");
     void trials.sweep().catch(() => {});
   }
   // A job's ledger rides on the jobs capability (plans/job-claims.md §6), so
@@ -11834,6 +11899,15 @@ export async function createStrut<TServices = unknown>(
       ),
   });
 
+  // The jobs a peer's assistant started for a conversation here, waited for
+  // (src/peer-jobs.ts).
+  const peerJobs = createPeerJobs({
+    dataDir,
+    read: (j) =>
+      readPeerJob((j.principal && peersCap.forPrincipal?.(j.principal)) || peersCap, j, (output) => artifactRefs(j.runId, tagArtifacts(output, j.peer, j.job), undefined)),
+    ended: (session, end) => wakes.jobEnded(session, end),
+  });
+
   // Sequenced live artifact edits (src/artifact-edit-queue.ts): routes edits
   // through `orchestrator` when opened beside a conversation, or directly to
   // the artifact's job when opened standalone, draining pending edits in `seq`
@@ -12059,7 +12133,7 @@ export async function createStrut<TServices = unknown>(
     const root = rootRunOf(runId);
     if (!root) return {};
     const start = (await store.getRunEvents(root.workflow, root.runId).catch(() => [])).find((e) => e.type === "run.start");
-    const session = threadOfRun(start);
+    const session = (start?.startedBy?.session ?? start?.conversation ?? threadOfRun(start)) || undefined;
     const model = start?.params?.["model"];
     const useWorkflowBuilderModel = start?.params?.["useWorkflowBuilderModel"] === true;
     return {
@@ -12111,6 +12185,15 @@ export async function createStrut<TServices = unknown>(
     return (start?.startedBy ? start.startedBy.session : (start?.conversation ?? threadOfRun(start))) || undefined;
   }
   if (launchCap) {
+    launchCap.followOnPeer = async ({ by, peer, jobs, principal }) => {
+      const root = rootRunOf(by.runId) ?? by;
+      const start = (await store.getRunEvents(root.workflow, root.runId).catch(() => [])).find((e) => e.type === "run.start");
+      const session = threadOfRun(start);
+      if (!session || !(await wakes.wants(session, { workflow: root.workflow, runId: root.runId, session }))) return false;
+      const since = new Date().toISOString();
+      await peerJobs.follow(jobs.map((j) => ({ session, peer, workflow: j.workflow ?? JOB_WORKFLOW, runId: j.runId, job: j.job, ...(principal ? { principal } : {}), since })));
+      return true;
+    };
     launchCap.launch = async ({ job, title, input, from, actor, principal, mcp, attachments, workflow: wanted, budgetUsd, model: turnModel }) => {
       // A trial starts no job (src/trials.ts): job/start and job/continue
       // answer that it was held before they get here; this is the backstop.
@@ -12204,6 +12287,12 @@ export async function createStrut<TServices = unknown>(
       // only when its detached run reaches `run.start`, which can come after
       // the turn's end has found a work of one run, done, and judged it.
       if (verifier && startedBy) await recordCaused(dataDir, flow.name, { runId, startedBy }).catch((err) => console.error(`[work] ${flow.name}/${runId} was not recorded under the turn that started it:`, err));
+      // Link the job to its originating conversation immediately, including
+      // child jobs launched from inside another job, so the sidebar, thread,
+      // and PR merge-wave planner see it even before a wake turn settles.
+      if (startedBy?.session && !outsideConversations(startedBy.session) && !idProblem(startedBy.session) && !branch) {
+        await conversations.noteJob(startedBy.session, job).catch((err) => console.error(`[conversations] ${startedBy.session}: noteJob ${job}:`, err));
+      }
       return { runId, callback: !!url, workflow };
     };
     // Stop the job's run in flight (`job/cancel`): its live top-level run,
@@ -12885,6 +12974,7 @@ export async function createStrut<TServices = unknown>(
       console.warn("[automations] could not sync the packages' schedules:", err instanceof Error ? err.message : err);
     }
   };
+  timing.part("other setup");
   await syncSchedules();
   // WORKFLOWS ON GRAPH WRITES (src/packages/on.ts, plans/package-seams.md
   // §2): the `on:` entries installed packages ship, read at boot and after
@@ -12902,6 +12992,7 @@ export async function createStrut<TServices = unknown>(
     }
   };
   await syncOn();
+  timing.part("package schedules");
   const launchOn = async (t: InstalledTrigger, mark: OnNodeMark, { actor, unknownActor, job }: WriteBy, node: NodeValues | undefined): Promise<void> => {
     const what = `${mark.op} ${mark.type} ${mark.ref_id}`;
     try {
@@ -15403,6 +15494,7 @@ export async function createStrut<TServices = unknown>(
     // Structured ready line for a host that spawned us (desktop app): one
     // JSON object on its own stdout line, after the human ones.
     const readyKey = bootEnv()["STRUT_READY_KEY"] ? bootEnv()["STRUT_API_KEY"] : undefined;
+    console.log(timing.line());
     console.log(JSON.stringify({ event: "ready", port: bound, host: hostname ?? "0.0.0.0", ...(readyKey ? { key: readyKey } : {}) }));
     // Dictation's fixer loads now, in its worker, so the first transcript is fixed too.
     void stt?.fixer.warm();
@@ -15484,6 +15576,7 @@ export async function createStrut<TServices = unknown>(
     packageImages.close();
     // What the history still has waiting is committed before the stores go.
     await history?.close();
+    peerJobs.stop();
     automations.stop();
     retention.stop();
     await usagePass?.stop();
@@ -15573,6 +15666,7 @@ export async function createStrut<TServices = unknown>(
     // The wakes a dead process left: after the scan, so a wake turn it
     // resumed is live and waited on (src/wake.ts).
     await wakes.reconcile().catch((err) => console.error(`[wake] boot reconcile failed:`, err));
+    await peerJobs.start().catch((err) => console.error(`[peer-jobs] boot failed:`, err));
     await reconcilePublicRuns();
     try {
       await mkdir(dataDir, { recursive: true });
@@ -15581,9 +15675,11 @@ export async function createStrut<TServices = unknown>(
       console.warn(`[auto-resume] could not record this boot in ${file}:`, err);
     }
   };
+  timing.part("other setup");
   // The history's first snapshot, cause `boot`: every seed is in. Awaited,
   // so a strut that answers has its boot commit (a failed one is a warning).
   await history?.start();
+  timing.part("history");
   // The follow-ups a dead process left (src/follow-ups.ts): looked at again now.
   followUps.start();
   // The pages behind an app this boot's seeds moved (strut/views).

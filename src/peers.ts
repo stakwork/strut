@@ -44,6 +44,7 @@
  */
 
 import { Agent, fetch as undiciFetch } from "undici";
+import { personNamedBy } from "./auth.js";
 import { coerceJsonArg, type RunEvent, type RunResult } from "./core.js";
 import { UnreadableSecretError, type SecretStore } from "./secret-store.js";
 
@@ -73,11 +74,15 @@ export interface Peer {
    *  valid while its address changes): checked in place of the host. Only
    *  with `ca`. */
   servername?: string;
+  /** A step put it on file (`ctx.services.peers.set`: a package that manages
+   *  peers), not the host or the person: nobody's own link (`personOn`). Set
+   *  by that door alone; a record that comes in says nothing of it. */
+  byStep?: true;
 }
 
 /** A peer as listed: no token, only whether the box has one, and only
  *  whether it has a CA. */
-export type PeerInfo = Omit<Peer, "token" | "ca"> & { token?: true; ca?: true };
+export type PeerInfo = Omit<Peer, "token" | "ca" | "byStep"> & { token?: true; ca?: true };
 
 /** A peer as one person reaches it: the record, `token` the one their
  *  requests carry — their own, else the box's. */
@@ -95,8 +100,9 @@ export interface SelfInfo {
 export interface PeerStore {
   /** The record, with the box's token — never a person's. */
   get(id: string): Promise<Peer | undefined>;
-  /** Replaces the record and the box's token; the people's are kept. */
-  set(peer: Peer): Promise<void>;
+  /** Replaces the record and the box's token; the people's are kept.
+   *  `by.step`: a step puts it (`Peer.byStep`). */
+  set(peer: Peer, by?: { step?: boolean }): Promise<void>;
   /** The record and every person's token on it. True if the record existed. */
   delete(id: string): Promise<boolean>;
   /** Every record, sorted by id — never a token. */
@@ -219,7 +225,7 @@ export function parseSelfEnv(raw: string | undefined): SelfInfo | undefined {
 }
 
 /** A record as anything may see it: everything but the token. */
-export function peerInfo({ token, ca, ...info }: Peer): PeerInfo {
+export function peerInfo({ token, ca, byStep: _byStep, ...info }: Peer): PeerInfo {
   return { ...info, ...(token ? { token: true } : {}), ...(ca ? { ca: true } : {}) };
 }
 
@@ -281,10 +287,9 @@ export function peerStore(secrets: SecretStore): PeerStore {
   };
   return {
     get: read,
-    async set(peer) {
-      const checked = checkPeer(peer);
-      const { id, ...rest } = checked;
-      await secrets.set(keyFor(id), JSON.stringify(rest));
+    async set(peer, by) {
+      const { id, ...rest } = checkPeer(peer);
+      await secrets.set(keyFor(id), JSON.stringify({ ...rest, ...(by?.step ? { byStep: true } : {}) }));
     },
     async delete(id) {
       if (peerIdProblem(id)) return false;
@@ -342,6 +347,36 @@ export interface PeerFetchInit {
 
 export type PeerFetch = (url: string, init?: PeerFetchInit) => Promise<Response>;
 
+/** Input to `ctx.services.peers.mintAppToken`: mint a person token for one
+ *  or more named non-admin apps, or for every app that is not an admin's. */
+export interface MintAppTokenInput {
+  /** The person or peer identity the token stands for (≤ 120 chars, no newlines). */
+  actor: string;
+  /** Non-empty list of non-admin app names, or `true`: every one, as
+   *  `POST /peers/tokens { apps: true }`. On a package step, every app named
+   *  must belong to the calling package, and `true` is for its publisher's
+   *  own account alone (src/packages/fence.ts). */
+  apps: true | readonly string[];
+  /** Lifetime in days (default `PERSON_TOKEN_DAYS`, at most 365). */
+  days?: number;
+}
+
+/** What `ctx.services.peers.mintAppToken` returns. */
+export interface MintedAppToken {
+  token: string;
+  actor: string;
+  exp: number;
+  apps: true | string[];
+}
+
+export interface PeersCapabilityOpts {
+  /** Mint a person token for the named non-admin apps, or for all of them. */
+  mintAppToken?: (input: MintAppTokenInput) => Promise<MintedAppToken>;
+  /** This box's configured public base URL (`STRUT_PUBLIC_URL` or last
+   *  external request base), without a trailing slash. */
+  publicUrl?: () => string | undefined;
+}
+
 /** `ctx.services.peers`: name a peer, make a request; the token stays inside. */
 export interface PeersCapability {
   /** The peers this view reaches: bound to a person, the box's and their own. */
@@ -352,10 +387,30 @@ export interface PeersCapability {
    *  `peer_unknown:` for an id this view does not reach. The response is the
    *  peer's, unread — a stream for the SSE tail, JSON for the rest. */
   fetch(id: string, path: string, init?: PeerFetchInit): Promise<Response>;
+  /** Who this view's requests are on the peer, when its token there is a
+   *  PERSON's (a server someone linked). Undefined on a strut's own key. */
+  personOn?(id: string): Promise<string | undefined>;
   /** The view a run gets (runner.ts `bindPrincipal`): the person's own token
    *  for a peer if they have one, else the box's. Re-binding replaces the
    *  person. Unbound, a view is the box's alone. */
   forPrincipal?(principal: string): PeersCapability;
+  /** Mint a person token for the named non-admin apps, or for all of them.
+   *  On a package step, gated to `requires.peers: true` or an admin's call
+   *  from one of the package's own apps, and restricted to that package's
+   *  own non-admin apps; all of the box's (`apps: true`) only with
+   *  `requires.peers: true`, for the package's publisher (`acme` of
+   *  `acme/link`). */
+  mintAppToken?(input: MintAppTokenInput): Promise<MintedAppToken>;
+  /** Write or update a box peer record in `peers.json`. On a package step,
+   *  gated to `requires.peers: true` or an admin's call from one of the
+   *  package's own apps. */
+  set?(peer: Peer): Promise<PeerInfo>;
+  /** Remove a box peer record (and its per-person tokens) from `peers.json`.
+   *  Same gate as `set`. Returns true if the record existed. */
+  delete?(id: string): Promise<boolean>;
+  /** This box's configured public base URL (`STRUT_PUBLIC_URL`, or the last
+   *  external request's base URL), without a trailing slash. */
+  publicUrl?(): string | undefined;
 }
 
 /** One agent per CA and name: the CA the only one trusted, the name (when
@@ -371,7 +426,11 @@ function agentFor(ca: string, servername?: string): Agent {
   return agent;
 }
 
-export function peersCapability(store: PeerStore, fetchImpl: PeerFetch = (u, i) => fetch(u, i)): PeersCapability {
+export function peersCapability(
+  store: PeerStore,
+  fetchImpl: PeerFetch = (u, i) => fetch(u, i),
+  opts: PeersCapabilityOpts = {},
+): PeersCapability {
   const view = (principal?: string): PeersCapability => ({
     // Which token a request carries is nobody's business here.
     list: async () => (await store.reachable(principal)).map(({ token: _box, ...info }) => info),
@@ -390,7 +449,23 @@ export function peersCapability(store: PeerStore, fetchImpl: PeerFetch = (u, i) 
       if (peer.ca) return (await undiciFetch(`${peer.baseUrl}${path}`, { ...request, dispatcher: agentFor(peer.ca, peer.servername) })) as unknown as Response;
       return fetchImpl(`${peer.baseUrl}${path}`, request);
     },
+    async personOn(id) {
+      const peer = await store.reach(id, principal);
+      return peer && !peer.byStep ? personNamedBy(peer.token) : undefined;
+    },
     forPrincipal: (p) => view(p),
+    ...(opts.mintAppToken ? { mintAppToken: opts.mintAppToken } : {}),
+    async set(peer) {
+      const checked = checkPeer(peer);
+      await store.set(checked, { step: true });
+      return peerInfo(checked);
+    },
+    async delete(id) {
+      const problem = peerIdProblem(id);
+      if (problem) throw new Error(`peer id ${problem}`);
+      return store.delete(id);
+    },
+    ...(opts.publicUrl ? { publicUrl: opts.publicUrl } : {}),
   });
   return view();
 }

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import type { ConversationsCapability, ConversationViewer } from "../../../conversations.js";
+import type { JobsCapability } from "../../../jobs.js";
 import { pullRequestAt } from "../../../git-hosts.js";
 import { formatPrMergePlanContext, planPrMergeWaves, type PrMergeGroup, type PrMergeInput } from "../../../pr-merge-plan.js";
 import { callForgeStep, forgeStepFor, pullRequestStatusOutput, type PullRequestStatus } from "./_forge.js";
@@ -54,8 +55,8 @@ function artifactPrUrl(a: unknown): string | null {
   return null;
 }
 
-/** Extract deduplicated PR candidates from a conversation's turns. */
-async function collectSessionPrs(session: string, ctx: StepContext<StrutCapabilities>): Promise<PrCandidate[]> {
+/** Extract deduplicated PR candidates from a conversation's turns and linked jobs. */
+export async function collectSessionPrs(session: string, ctx: StepContext<StrutCapabilities>): Promise<PrCandidate[]> {
   const conversations = (ctx?.services as { conversations?: ConversationsCapability } | undefined)?.conversations;
   if (!conversations || !session.trim()) return [];
   const viewer: ConversationViewer = ctx.actor ? { actor: ctx.actor } : {};
@@ -76,14 +77,25 @@ async function collectSessionPrs(session: string, ctx: StepContext<StrutCapabili
     byKey.set(key, { url: parsed.url, repo: parsed.repo, number: parsed.number, ...(job ? { job } : {}) });
   };
 
+  const jobIds = new Set<string>(view.jobs ?? []);
   for (const turn of view.turns) {
     const turnJob = turn.jobs?.length === 1 ? turn.jobs[0]?.job : undefined;
+    for (const j of turn.jobs ?? []) jobIds.add(j.job);
     for (const d of turn.delivered ?? []) {
+      jobIds.add(d.job);
       for (const a of d.artifacts ?? []) add(artifactPrUrl(a), d.job);
     }
     for (const a of turn.artifacts ?? []) {
       const job = (a as { job?: string }).job ?? turnJob;
       add(artifactPrUrl(a), job);
+    }
+  }
+  const jobs = (ctx?.services as { jobs?: Pick<JobsCapability, "get"> } | undefined)?.jobs;
+  if (jobs?.get && jobIds.size > 0) {
+    const views = await Promise.all([...jobIds].map((job) => jobs.get!(job).catch(() => null)));
+    for (const jv of views) {
+      if (!jv) continue;
+      for (const a of jv.artifacts ?? []) add(artifactPrUrl(a), jv.job);
     }
   }
   return [...byKey.values()];

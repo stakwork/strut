@@ -1,9 +1,12 @@
 import { z } from "zod";
-import { defineStep, foldAccessedNodes, withAccessedNodes, TRIAL_HELD, type AccessedNode, type RunEvent, type StepContext } from "../../../core.js";
+import { defineStep, foldAccessedNodes, isFirstParty, withAccessedNodes, workflowOf, TRIAL_HELD, type AccessedNode, type RunEvent, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { cancelOnPeer, launchOnPeer, tailPeerRun, type PeerRunHandle, type PeersCapability } from "../../../peers.js";
 import { requireApproval } from "../../../proposals.js";
 import { artifactEntriesOf } from "../../../artifact-refs.js";
+import { ORCHESTRATOR_WORKFLOW } from "../../../orchestrator-seed.js";
+import { turnJobs } from "../../../conversations.js";
+import type { JobsCapability } from "../../../jobs.js";
 import { runInput } from "../run/_shared.js";
 import { STATUS_STEP_TYPES, statusUpdate } from "../job/status.js";
 
@@ -45,6 +48,36 @@ export function tagArtifacts(output: unknown, peer: string, job: string | undefi
   return { ...(output as Record<string, unknown>), artifacts: tagged };
 }
 
+/** What a call may hold to be the assistant's question and nothing else. */
+const ASK_INPUT = new Set(["prompt", "session"]);
+
+/**
+ * The person, in the turn of a message they sent from strut's own page (the
+ * Jamie app), having their assistant here ask their OWN assistant on a
+ * server they linked, in their own thread there. It needs no yes where the
+ * host gates this step: they are there and asked for it, and the assistant
+ * there asks before it changes anything.
+ *
+ * Any other turn asks as before, since nobody is there to have asked: a WAKE
+ * (what came back from a job, the web's words in it, would have the word), a
+ * job, a turn a host launched (a wake of its own looks the same), a workflow's
+ * step, a package's agent, a trial. So does any other call: `orchestrator`
+ * also takes an `agent` to run, and a session that is not theirs opens under
+ * `peer/`, which anyone's strut can name.
+ */
+async function asksOwnAssistant(
+  cfg: { peer: string; workflow: string; input?: Record<string, unknown>; params?: unknown; version?: string; job?: string },
+  ctx: StepContext<StrutCapabilities>,
+): Promise<boolean> {
+  if (!ctx.agentTool || ctx.wake || ctx.trial || ctx.nested || !isFirstParty(ctx.app)) return false;
+  if (workflowOf(ctx) !== ORCHESTRATOR_WORKFLOW || ctx.frame?.workflow !== ORCHESTRATOR_WORKFLOW) return false;
+  if (cfg.workflow !== ORCHESTRATOR_WORKFLOW || cfg.params || cfg.version || cfg.job) return false;
+  if (!Object.keys(cfg.input ?? {}).every((k) => ASK_INPUT.has(k))) return false;
+  const me = await ctx.services?.peers?.personOn?.(cfg.peer);
+  const session = cfg.input?.["session"];
+  return !!me && typeof session === "string" && (session === me || session.startsWith(`${me}/`));
+}
+
 const OUTPUT = z.object({
   peer: z.string(),
   workflow: z.string(),
@@ -53,7 +86,12 @@ const OUTPUT = z.object({
   output: z.any().optional(),
   error: z.object({ message: z.string() }).optional(),
   durationMs: z.number().optional(),
+  note: z.string().optional(),
 });
+
+/** What the assistant is told of a job the other one started, once this
+ *  strut waits for it (src/peer-jobs.ts). */
+const FOLLOWED = "The job started there is still running. When it ends, its result comes to this conversation by itself: say it is under way, and do not ask for it again unless the person does.";
 
 /**
  * Dispatch-through (plans/federation.md §2.2): run a workflow on ANOTHER
@@ -74,6 +112,10 @@ const OUTPUT = z.object({
  * card here shows the build as it goes. And the handle is journaled right
  * after the launch, so a resume of this run (the caller restarted)
  * reattaches instead of relaunching.
+ *
+ * Asked by the assistant of a conversation, the peer's assistant may answer
+ * that it started a job. That job's end wakes nobody there, so it is waited
+ * for here (`jobs.followOnPeer`, src/peer-jobs.ts) and wakes the conversation.
  */
 const EXAMPLE = `- id: ask
   type: strut/run-workflow
@@ -83,7 +125,7 @@ const EXAMPLE = `- id: ask
     input:
       question: "{{ input.question }}"`;
 
-export default defineStep({
+const step = defineStep({
   type: "strut/run-workflow",
   example: EXAMPLE,
   description:
@@ -118,6 +160,9 @@ export default defineStep({
       ...(prompt ? { summary: prompt.length > 120 ? `${prompt.slice(0, 119).trimEnd()}…` : prompt } : {}),
     };
   },
+  async answerGated(cfg, ctx: StepContext<StrutCapabilities>): Promise<unknown> {
+    return (await asksOwnAssistant(cfg, ctx)) ? step.run(cfg, ctx) : undefined;
+  },
   async run(cfg, ctx: StepContext<StrutCapabilities & { peers?: PeersCapability }>) {
     const peers = ctx.services?.peers;
     if (!peers) {
@@ -126,9 +171,10 @@ export default defineStep({
       );
     }
     // Another org's strut: when the host gates this step, only a person's
-    // yes reaches it. In a workflow the step asks and waits; their yes ran
-    // it, and this is what that gave.
-    const approved = await requireApproval("strut/run-workflow", cfg, ctx);
+    // yes reaches it, but for their own message asking their own there. In a
+    // workflow the step asks and waits; their yes ran it, and this is what
+    // that gave.
+    const approved = (await asksOwnAssistant(cfg, ctx)) ? undefined : await requireApproval("strut/run-workflow", cfg, ctx);
     if (approved) return approved.output as z.infer<typeof OUTPUT>;
     // A trial reaches no other strut (src/trials.ts): the run there is held.
     if (ctx.trial) throw new Error(`${TRIAL_HELD} — the workflow on "${cfg.peer}" was not run`);
@@ -216,7 +262,9 @@ export default defineStep({
     // one (one per run), so a restart neither loses nor repeats it. Only
     // what the peer's job showed: nothing when the run there has no job.
     const notify = ctx.job ? ctx.services?.jobs?.notify : undefined;
+    const steps: RunEvent[] = [];
     const onEvent = (e: RunEvent) => {
+      if (cfg.workflow === ORCHESTRATOR_WORKFLOW && (e.type === "step.start" || e.type === "step.end")) steps.push(e);
       if (e.type === "run.start" && typeof e.job === "string") peerJob = e.job;
       foldAccessedNodes(touched, e, cfg.peer);
       if (notify && peerJob && e.type === "step.start" && e.stepType && STATUS_STEP_TYPES.has(e.stepType)) {
@@ -228,6 +276,14 @@ export default defineStep({
     try {
       const result = await tailPeerRun(peers, handle, { signal: ac.signal, onEvent });
       settled = true;
+      const by = ctx.proposal?.by ?? (ctx.frame && { workflow: ctx.frame.workflow, runId: ctx.runId });
+      const jobs = turnJobs(steps).filter((j) => j.runId);
+      const followed =
+        !!by && jobs.length > 0 &&
+        // The answer is here either way: a failure to wait for more never costs it.
+        (await (ctx.services?.jobs as JobsCapability | undefined)
+          ?.followOnPeer?.({ by, peer: cfg.peer, jobs, ...(ctx.principal ? { principal: ctx.principal } : {}) })
+          .catch((err) => (console.error(`[peer-jobs] ${cfg.peer}/${handle.runId}:`, err), false)));
       return withAccessedNodes(
         {
           ...handle,
@@ -235,6 +291,7 @@ export default defineStep({
           ...(result.output !== undefined ? { output: tagArtifacts(result.output, cfg.peer, peerJob ?? cfg.job) } : {}),
           ...(result.error ? { error: { message: result.error.message } } : {}),
           durationMs: Date.now() - launchedAt,
+          ...(followed ? { note: FOLLOWED } : {}),
         },
         [...touched.values()],
       );
@@ -249,3 +306,5 @@ export default defineStep({
     }
   },
 });
+
+export default step;

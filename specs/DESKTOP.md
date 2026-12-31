@@ -206,7 +206,9 @@ write a wake prompt of your own.
   `run.end` as it came. The local strut wakes the conversation, its Continue
   handing the go-ahead to `@<org>`'s assistant, and answers `{ wake }` as
   above. Strut keeps each job run to one wake, so forwarding an end twice
-  (a reconnect's catch-up) is harmless.
+  (a reconnect's catch-up) is harmless. A job the org's assistant started
+  because the assistant HERE asked it (`strut/run-workflow`), on a turn sent
+  with `"wake": true`, needs no forwarding: the local strut waits for it.
 
 A `run.end` with no `startedBy` is a job the person started another way;
 show it under no conversation. Hide a reply of exactly `[silent]`. Send

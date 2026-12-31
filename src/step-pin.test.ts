@@ -326,6 +326,26 @@ for (const s of STORES) {
       await strut.close();
     });
 
+    it("the registry stays while no step changes, where the store can say so, and asks at once share one build", async () => {
+      await ws.publishStep("a/_top", `export const t = 7;`);
+      await ws.publishStep("a/b/_h", `export const g = 1;`);
+      await ws.publishStep("a/b/s", HELPED("one"));
+      const strut = await boot(new MemoryRunStore());
+      const first = strut.getRegistry();
+      await strut.rebuildRegistry();
+      assert.equal(strut.getRegistry() === first, !!ws.stepsStamp);
+
+      await ws.publishStep("a/b/other", HELPED("other").replace("a/b/s", "a/b/other"));
+      const seen = new Set<unknown>();
+      await Promise.all([1, 2, 3].map(() => strut.rebuildRegistry().then(() => seen.add(strut.getRegistry()))));
+      assert.ok(strut.getRegistry()["a/b/other"], "a new step is there when the rebuild returns");
+      if (ws.stepsStamp) assert.equal(seen.size, 1);
+      await ws.deleteStep("a/b/other");
+      await strut.rebuildRegistry();
+      assert.ok(!strut.getRegistry()["a/b/other"], "and a deleted one is gone");
+      await strut.close();
+    });
+
     it("a label reused after a delete runs its own code, never the deleted version's", async () => {
       await ws.publishStep("a/_top", `export const t = 7;`);
       await ws.publishStep("a/b/_h", `export const g = 1;`);
@@ -337,6 +357,15 @@ for (const s of STORES) {
       assert.equal((await ws.publishStep("a/b/s", HELPED("new"))).version, "v1", "labels start over");
       await strut.rebuildRegistry();
       assert.equal((await strut.run("w", {})).output, "new:1:7");
+      // Again, with the code that was active active once more: v1 is still another's.
+      await ws.publishStep("a/b/s", HELPED("last"));
+      await strut.rebuildRegistry();
+      assert.equal((await strut.run("w", {})).output, "new:1:7");
+      await ws.deleteStep("a/b/s");
+      await ws.publishStep("a/b/s", HELPED("newest"));
+      await ws.publishStep("a/b/s", HELPED("last"));
+      await strut.rebuildRegistry();
+      assert.equal((await strut.run("w", {})).output, "newest:1:7");
       await strut.close();
     });
   });

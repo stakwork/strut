@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ArtifactRef } from "./artifact-refs.js";
 import type { InputBlock } from "./input-block.js";
 import type { TokenUsage } from "./pricing.js";
 import type { Retention } from "./retention.js";
@@ -107,7 +108,8 @@ export interface StepDef<
    *  of the proposal, or undefined to propose it as usual. For a call there
    *  is nothing for a person to decide on here: `knowledge/edit-page` answers
    *  a page whose text comes from git itself (its own proposal into a
-   *  checkout, or skipped), whatever the review says. */
+   *  checkout, or skipped), whatever the review says; `strut/run-workflow`
+   *  runs the person's assistant asking their own on a linked server. */
   answerGated?: (cfg: z.infer<TInput>, ctx: StepContext<TServices>) => Promise<unknown>;
   /** For a gated step: who may ACCEPT a proposal of it (src/proposals.ts).
    *  `admin`: only an ADMIN of this strut server (plans/member-rights.md) —
@@ -786,6 +788,9 @@ export interface WakeOn {
   job?: string;
   runId: string;
   peer?: string;
+  /** With `peer`: what the job delivered, which only that strut holds
+   *  (src/peer-jobs.ts). */
+  artifacts?: ArtifactRef[];
   proposal?: string;
 }
 

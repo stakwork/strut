@@ -211,8 +211,8 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
   // Oldest first, as a thread reads.
   const turns = useMemo(() => [...conv.turns].reverse(), [conv.turns]);
   // Each job's view, for its artifacts and whether it still runs.
-  const convJobs = useConversationJobs(turns, !draft && turns.length > 0);
-  const jobIds = useMemo(() => conversationJobIds(turns), [turns]);
+  const convJobs = useConversationJobs(turns, !draft && turns.length > 0, conv.view?.jobs);
+  const jobIds = useMemo(() => conversationJobIds(turns, conv.view?.jobs), [turns, conv.view?.jobs]);
   // The nodes it is linked to, then its jobs'.
   const threadNodes = useMemo(
     () => (draft ? [] : nodesOnce(conv.view?.about, ...jobIds.map((j) => convJobs.jobsById.get(j)?.about))),
@@ -224,8 +224,8 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
     [turns, convJobs.jobsById],
   );
   // Every run it made, its jobs' included: the panel's trace.
-  const traceRuns = useMemo(() => conversationRuns(turns, convJobs.jobsById), [turns, convJobs.jobsById]);
-  const traceTree = useMemo(() => conversationTraceTree(turns, convJobs.jobsById), [turns, convJobs.jobsById]);
+  const traceRuns = useMemo(() => conversationRuns(turns, convJobs.jobsById, conv.view?.jobs), [turns, convJobs.jobsById, conv.view?.jobs]);
+  const traceTree = useMemo(() => conversationTraceTree(turns, convJobs.jobsById, conv.view?.jobs), [turns, convJobs.jobsById, conv.view?.jobs]);
   // One card per pull request, and per Requirements card: the newest turn that names it shows it.
   const cards = useMemo(() => threadCards(turns), [turns]);
   // Each job's newest card in the thread (it follows the job's newer turns),

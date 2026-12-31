@@ -110,8 +110,9 @@ import type { PeerPagesCapability, PeerPagesDoor } from "../apps/peer-pages.js";
 import type { GraphBackend } from "../graph/backend.js";
 import { ownedBy } from "../graph/scope.js";
 import { checkedGraph } from "../graph/raw-writes.js";
+import { packagePrefixOf } from "../package-lookup.js";
 
-export type Fence = Pick<Upstream, "package" | "secrets" | "git" | "pay" | "invites" | "sphinx" | "provides" | "graphTypes">;
+export type Fence = Pick<Upstream, "package" | "secrets" | "git" | "pay" | "invites" | "sphinx" | "peers" | "provides" | "graphTypes">;
 
 /** The fence of every custom step whose ACTIVE version came from a package,
  *  by type — what `buildRegistry` wraps. */
@@ -122,7 +123,7 @@ export async function workspaceFences(
   const out: Record<string, Fence> = {};
   for (const s of await workspace.listSteps()) {
     if (s.upstream) {
-      const { package: pkg, secrets, git, pay, invites, sphinx, provides } = s.upstream;
+      const { package: pkg, secrets, git, pay, invites, sphinx, peers, provides } = s.upstream;
       const graphTypes = graphTypesOf ? await graphTypesOf(s.upstream) : s.upstream.graphTypes;
       out[s.type] = {
         package: pkg,
@@ -131,6 +132,7 @@ export async function workspaceFences(
         ...(pay ? { pay } : {}),
         ...(invites ? { invites } : {}),
         ...(sphinx ? { sphinx } : {}),
+        ...(peers ? { peers } : {}),
         ...(provides ? { provides } : {}),
         ...(graphTypes?.length ? { graphTypes } : {}),
       };
@@ -237,15 +239,17 @@ function heldContext(ctx: StepContext<any> | undefined): StepContext<any> {
     !ctx ||
     !services ||
     typeof services !== "object" ||
-    (!("trials" in services) && !("nodeClaims" in services) && !services["graph"] && !("payDoor" in services) && !("invitesDoor" in services) && !("peerPagesDoor" in services))
+    (!("trials" in services) && !("nodeClaims" in services) && !services["graph"] && !services["peers"] && !("payDoor" in services) && !("invitesDoor" in services) && !("peerPagesDoor" in services))
   )
     return ctx as StepContext<any>;
   const { trials: _trials, nodeClaims, payDoor: _payDoor, invitesDoor: _invitesDoor, peerPagesDoor: _peerPagesDoor, ...rest } = services;
-  const held = { ...ctx, frame: undefined, app: undefined, agentTool: true } as StepContext<any>;
+  const heldCtx = { ...ctx, frame: undefined, app: undefined, agentTool: true } as StepContext<any>;
+  const peers = services["peers"] as PeersCapability | undefined;
   const view = {
     ...rest,
-    ...(nodeClaims ? { nodeClaims: boundNodeClaims(nodeClaims as NodeClaimsCapability, held) } : {}),
+    ...(nodeClaims ? { nodeClaims: boundNodeClaims(nodeClaims as NodeClaimsCapability, heldCtx) } : {}),
     ...(services["graph"] ? { graph: checkedGraph(services["graph"] as GraphBackend, ctx) } : {}),
+    ...(peers ? { peers: held(peers, { mintAppToken: undefined, set: undefined, delete: undefined }) } : {}),
   };
   UNFENCED.set(view, unfencedServicesOf(services));
   return { ...ctx, services: view };
@@ -525,11 +529,12 @@ function heldToItsRun(services: Record<string, unknown>, ctx: StepContext<any>, 
     });
   }
   const jobs = services["jobs"] as JobsCapability | undefined;
-  if (jobs?.launch || jobs?.cancel || jobs?.followUp) {
+  if (jobs?.launch || jobs?.cancel || jobs?.followUp || jobs?.followOnPeer) {
     const launch = jobs.launch?.bind(jobs);
     const cancel = jobs.cancel?.bind(jobs);
     const followUp = jobs.followUp?.bind(jobs);
     out["jobs"] = held(jobs, {
+      followOnPeer: undefined,
       ...(launch
         ? {
             launch: (opts: Parameters<typeof launch>[0]) => {
@@ -575,15 +580,74 @@ function heldToItsRun(services: Record<string, unknown>, ctx: StepContext<any>, 
     });
   }
   const peers = services["peers"] as PeersCapability | undefined;
-  if (peers?.fetch) {
+  if (peers) {
+    const mayManagePeers =
+      ctx.agentTool !== true &&
+      (fence.peers === true || (ctx.app?.admin === true && ctx.app.name.startsWith(`${fence.package}/`)));
+    const denyPeers = (what: string): never => {
+      throw new Error(
+        `peers_fenced: ${type} came from the package ${fence.package}, which may ${what} only with requires.peers: true or on an admin's call from one of its own apps`,
+      );
+    };
     out["peers"] = held(peers, {
-      fetch: (...[id, path, init]: Parameters<PeersCapability["fetch"]>) => {
-        const headers = Object.fromEntries(Object.entries(init?.headers ?? {}).filter(([k]) => k.toLowerCase() !== "x-strut-actor"));
-        return peers.fetch(id, path, { ...init, headers: { ...headers, ...(principal ? { "x-strut-actor": principal } : {}) } });
-      },
+      ...(peers.fetch
+        ? {
+            fetch: (...[id, path, init]: Parameters<PeersCapability["fetch"]>) => {
+              const headers = Object.fromEntries(Object.entries(init?.headers ?? {}).filter(([k]) => k.toLowerCase() !== "x-strut-actor"));
+              return peers.fetch(id, path, { ...init, headers: { ...headers, ...(principal ? { "x-strut-actor": principal } : {}) } });
+            },
+          }
+        : {}),
       // Bound to the run's person already; re-bound, it would send another
       // person's own token.
       forPrincipal: undefined,
+      ...(peers.set
+        ? {
+            set: (peer: Parameters<NonNullable<PeersCapability["set"]>>[0]) => {
+              if (!mayManagePeers) denyPeers("manage peers");
+              return peers.set!(peer);
+            },
+          }
+        : {}),
+      ...(peers.delete
+        ? {
+            delete: (id: string) => {
+              if (!mayManagePeers) denyPeers("manage peers");
+              return peers.delete!(id);
+            },
+          }
+        : {}),
+      ...(peers.mintAppToken
+        ? {
+            mintAppToken: (input: Parameters<NonNullable<PeersCapability["mintAppToken"]>>[0]) => {
+              if (!mayManagePeers) denyPeers("mint app tokens");
+              const rawApps = (input as { apps?: unknown } | undefined)?.apps;
+              // Every app that is not an admin's: what a box that does this
+              // one's work needs, to copy the pages people here make. Only as
+              // the install ask says it (`requires.peers`), and only for the
+              // publisher's own account, never in a person's name.
+              if (rawApps === true) {
+                const publisher = fence.package.split("/")[0]!;
+                if (fence.peers !== true) throw new Error(`peers_fenced: ${type} came from the package ${fence.package}, which may open every app here only with requires.peers: true`);
+                if (input.actor !== publisher) throw new Error(`peers_fenced: ${type} came from the package ${fence.package}, which may open every app here only to ${publisher}, not ${String(input.actor)}`);
+                return peers.mintAppToken!(input);
+              }
+              if (!Array.isArray(rawApps) || !rawApps.length) {
+                throw new Error(
+                  `peers_fenced: ${type} must name at least one of ${fence.package}'s own non-admin apps in apps, or say apps: true for its publisher`,
+                );
+              }
+              for (const appName of rawApps) {
+                if (typeof appName !== "string" || packagePrefixOf(appName) !== fence.package) {
+                  throw new Error(
+                    `peers_fenced: ${type} came from the package ${fence.package}, which may mint tokens only for its own apps, not ${String(appName)}`,
+                  );
+                }
+              }
+              return peers.mintAppToken!(input);
+            },
+          }
+        : {}),
     });
   }
   // Posts in places (plans/place-posts.md): as its run's person alone.

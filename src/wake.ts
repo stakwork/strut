@@ -53,6 +53,7 @@
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isFirstParty, type AppRef, type Flow, type RunEvent, type StartedBy, type WakeMark } from "./core.js";
+import type { ArtifactRef } from "./artifact-refs.js";
 import { JOB_WORKFLOWS, withLock } from "./jobs.js";
 import { peerIdProblem } from "./peers.js";
 import { encodeId, idProblem, replyOf, type SessionStore, type SessionTurn } from "./session-store.js";
@@ -91,8 +92,10 @@ export interface WakeEnd {
    *  when it has them (a package's `on: job.ended` reads them; the prompt
    *  names titles and kinds). */
   artifacts: Array<{ title: string; kind?: string; url?: string; summary?: string }>;
-  /** The strut it ran on, when not this one (the door). */
+  /** The strut it ran on, when not this one (the door, src/peer-jobs.ts). */
   source?: string;
+  /** With `source`: what it delivered there, for the wake's mark. */
+  delivered?: ArtifactRef[];
   /** The turn of this conversation that started it (job/start). */
   startedBy?: StartedBy;
   /** The host's own launch of this job asked for the wake (`wake: true`
@@ -254,6 +257,7 @@ export function wakeMarkOf(ends: readonly WakeEnd[]): WakeMark {
     ...(e.job ? { job: e.job } : {}),
     runId: e.runId,
     ...(e.source ? { peer: e.source } : {}),
+    ...(e.delivered?.length ? { artifacts: e.delivered } : {}),
     ...(e.proposal ? { proposal: e.proposal.id } : {}),
   });
   const [first, ...rest] = [...ends.filter((e) => !e.proposal), ...ends.filter((e) => e.proposal)];
@@ -353,6 +357,9 @@ export interface Wakes {
   /** A job turn ended naming `session`, or a proposal made in it was
    *  decided (`end.proposal`): what strut does about it. */
   jobEnded(session: string, end: WakeEnd): Promise<WakeOutcome>;
+  /** Whether a job the turn `by` had started on ANOTHER strut is to wake
+   *  `session` when it ends: asked for as a job here is (`jobEnded`). */
+  wants(session: string, by: StartedBy): Promise<boolean>;
   /** A wake turn's run ended. `error` is its error's message, if it failed. */
   turnEnded(session: string, runId: string, error?: string): Promise<void>;
   /** A run launched on `session` ended: a waiting wake may go. */
@@ -479,7 +486,7 @@ export function createWakes(deps: WakeDeps): Wakes {
       // The turn runs on the conversation's Concept branch: its first
       // turn's, else (none committed yet) the job's starting turn's.
       const branch = anchor.turns.length ? anchor.turns[0]!.branch : launching?.branch;
-      const app = appOf(launching ?? anchor.start);
+      const app = appOf(launching) ?? appOf(anchor.start);
       const runId = deps.launch(flow, {
         input: { prompt: wakePrompt(template, ends), session, context: wakeContext(ctx, now()), ...(typeof agent === "string" && agent ? { agent, ...(typeof agentModel === "string" && agentModel ? { model: agentModel } : {}) } : {}) },
         ...(typeof model === "string" && model ? { params: { model } } : {}),
@@ -507,6 +514,14 @@ export function createWakes(deps: WakeDeps): Wakes {
 
   return {
     enabled: deps.enabled,
+    async wants(session, by) {
+      if (!deps.enabled || idProblem(session)) return false;
+      const [anchor, launching] = await Promise.all([anchorOf(session, by), startOf(by.workflow, by.runId)]);
+      if (relay(launching) || relay(anchor.start)) return false;
+      const person = launching && !launching.wake ? launching : anchor.start;
+      if (!person?.wakeAsked) return false;
+      return typeof (await deps.getWorkflow(by.workflow).catch(() => null))?.params?.["wake"] === "string";
+    },
     async jobEnded(session, end) {
       if (!deps.enabled || idProblem(session)) return "none";
       const local = end.source ? undefined : end.startedBy;
@@ -520,11 +535,18 @@ export function createWakes(deps: WakeDeps): Wakes {
       // one the host started itself (`asked`); for a decision, the person's
       // latest turn. A host that still wakes on its own never gets two. An
       // end handed in through the door is a host asking.
+      // A child job spawned inside a parent job carries `startedBy.workflow`
+      // as a job workflow (e.g. "job"), not the conversation's workflow —
+      // check `wakeAsked` and pick the wake workflow from the conversation's
+      // own anchor turn in that case.
+      const localIsJob = !!local && (JOB_WORKFLOWS as readonly string[]).includes(local.workflow);
       if (!end.source) {
-        const person = end.startedBy ? (launching && !launching.wake ? launching : anchor.start) : end.proposal ? anchor.start : undefined;
+        const person = end.startedBy
+          ? (launching && !launching.wake && !localIsJob ? launching : anchor.start)
+          : end.proposal ? anchor.start : undefined;
         if (!end.asked && !person?.wakeAsked) return "none";
       }
-      const workflow = local?.workflow ?? anchor.turns.at(-1)?.workflow ?? "orchestrator";
+      const workflow = (!localIsJob ? local?.workflow : undefined) ?? anchor.turns.at(-1)?.workflow ?? "orchestrator";
       const flow = await deps.getWorkflow(workflow).catch(() => null);
       if (!flow || typeof flow.params?.["wake"] !== "string") return "none";
       const key = end.proposal ? `proposal/${end.proposal.id}/${end.proposal.status}` : end.source ? `${end.source}/${end.runId}` : end.runId;

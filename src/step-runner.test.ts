@@ -168,9 +168,10 @@ describe("custom steps in the sandbox: the runner (offline, a local child)", () 
   it("a step that doesn't load: its import error, kept by hash; nothing is read again for files met before", async () => {
     await rm(cache, { recursive: true, force: true });
     sandboxes = [];
-    const { registry } = await buildRegistry(steps, { sandboxed: sandboxedSteps({ sandboxFor, cacheDir: cache, root: ROOT }) });
+    const { registry, unanswered } = await buildRegistry(steps, { sandboxed: sandboxedSteps({ sandboxFor, cacheDir: cache, root: ROOT }) });
     assert.equal(registry["broken"], undefined);
     assert.match(loadErrorOf(registry, "broken")!, /broken on purpose/);
+    assert.equal(unanswered, undefined, "its own code's error: building again would say the same");
     assert.equal(loadErrorOf(registry, "echo"), "it did not appear in the registry: check it imports only 'strut' and has a valid defineStep default export");
     assert.equal(sandboxes.length, 1, "one throwaway sandbox for every file met");
     assert.equal((await readdir(cache)).length, 3, "echo, fails and broken, each by its hash");
@@ -193,7 +194,8 @@ describe("custom steps in the sandbox: the runner (offline, a local child)", () 
   it("a sandbox that can't start keeps nothing: the next build tries again", async () => {
     const fresh = join(dir, "steps", "_definitions-2");
     failNext = true;
-    const { registry } = await buildRegistry(steps, { sandboxed: sandboxedSteps({ sandboxFor, cacheDir: fresh, root: ROOT }) });
+    const { registry, unanswered } = await buildRegistry(steps, { sandboxed: sandboxedSteps({ sandboxFor, cacheDir: fresh, root: ROOT }) });
+    assert.equal(unanswered, true, "which a strut asks again for (createStrut `rebuildRegistry`)");
     assert.equal(registry["echo"], undefined);
     assert.match(loadErrorOf(registry, "echo")!, /no_sandbox: the daemon is down/);
     assert.deepEqual(existsSync(fresh) ? await readdir(fresh) : [], []);

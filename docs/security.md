@@ -741,6 +741,14 @@ container in the compose (strut and any service that registers steps).
   that should reach one app of another's: a customer's box holds one for
   the door app of the box that does its work, not for its Jamie, Knowledge
   or the rest.
+  **Minted by a package's step** (`ctx.services.peers.mintAppToken`,
+  src/packages/fence.ts), where the package says `requires.peers: true`
+  (**Manages peers: yes** on the install card) or an admin calls from its own
+  page: a token for its own apps by name, in any account's name; or, with
+  `requires.peers: true` alone, for every app here (`apps: true`), in its
+  publisher's name alone (`acme` for `acme/link`), so its publisher's server
+  can copy the pages people make here. Never an admin's app, and never an
+  agent's tool call.
   **Going the other way: a person's own token for a peer**
   (plans/peer-person-links.md). A peer record here holds the BOX's token
   for everyone, or none, and beside it each person's own (`PUT
