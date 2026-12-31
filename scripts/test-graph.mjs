@@ -12,19 +12,46 @@ import { spawn } from "node:child_process";
 import { globSync, linkSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GRAPH_OTHER, GRAPH_SECONDS, deal } from "./test-shards.mjs";
+import { GRAPH_OTHER, GRAPH_SECONDS, GRAPH_TEST_GLOBS, deal, parseShard, parseTestFiles } from "./test-shards.mjs";
 
-// `npm run test:graph -- src/graph/claims.test.ts` runs just that file, under the same lock.
-let files = process.argv.length > 2 ? process.argv.slice(2) : ["src/graph/*.test.ts", "src/steps/lib/graph/*.test.ts", "src/concept-seed.test.ts", "src/packages/install.test.ts", "src/packages/build.test.ts", "src/packages/graph-types.test.ts", "src/packages/repo-types.test.ts", "src/apps/graph-types.test.ts", "src/history.test.ts", "src/usage.test.ts", "src/node-files.test.ts", "src/steps/lib/dictation/dictation-vocabulary.test.ts", "src/steps/lib/lingo/lingo.test.ts"];
+// `npm run test:graph -- src/graph/claims.test.ts` or `STRUT_TEST_FILES=...` runs just those files, under the same lock.
+const cliFiles = process.argv.slice(2);
+const envFiles = cliFiles.length === 0 ? parseTestFiles(process.env.STRUT_TEST_FILES) : null;
+const explicit = cliFiles.length > 0 || envFiles !== null;
+let files = cliFiles.length > 0 ? cliFiles : (envFiles ?? GRAPH_TEST_GLOBS);
+
+if (explicit && files.length === 0) {
+  console.log("[test:graph] no test files selected; skipping");
+  process.exit(0);
+}
+
 // `STRUT_TEST_SHARD=2/6` runs one shard of the files, dealt by the time each
 // takes (test-shards.mjs): CI's graph job runs its shards in parallel, each
 // against a Neo4j of its own.
 const shard = process.env.STRUT_TEST_SHARD;
 if (shard) {
-  const [, index, total] = /^([1-9]\d*)\/([1-9]\d*)$/.exec(shard) ?? [];
-  files = total && deal(globSync(files), Number(total), GRAPH_SECONDS, GRAPH_OTHER)[index - 1];
+  const parsed = parseShard(shard);
+  if (!parsed) throw new Error(`STRUT_TEST_SHARD must be <index>/<total> and name a shard with files, got ${shard}`);
+  const expanded = [];
+  const seen = new Set();
+  for (const entry of files) {
+    const matches = /[*?[\]{}]/.test(entry) ? globSync(entry) : [entry];
+    for (const m of matches) {
+      if (!seen.has(m)) {
+        seen.add(m);
+        expanded.push(m);
+      }
+    }
+  }
+  files = deal(expanded, parsed.total, GRAPH_SECONDS, GRAPH_OTHER)[parsed.index - 1];
   // Never on to the runner with no file: it would look for tests itself.
-  if (!files?.length) throw new Error(`STRUT_TEST_SHARD must be <index>/<total> and name a shard with files, got ${shard}`);
+  if (!files?.length) {
+    if (explicit) {
+      console.log(`[test:graph] no test files selected for shard ${parsed.index}/${parsed.total}; skipping`);
+      process.exit(0);
+    }
+    throw new Error(`STRUT_TEST_SHARD must be <index>/<total> and name a shard with files, got ${shard}`);
+  }
 }
 
 const uri = process.env.STRUT_TEST_NEO4J_URI ?? "";
