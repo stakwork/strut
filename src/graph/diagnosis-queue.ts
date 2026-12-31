@@ -41,6 +41,28 @@ import { typeLabelOf } from "./strut-schemas.js";
 export const DIAGNOSIS_SIGNAL_KINDS = ["evidence", "error", "human_correction"] as const;
 export type DiagnosisSignalKind = (typeof DIAGNOSIS_SIGNAL_KINDS)[number];
 
+/**
+ * Hard recursion depth cap on feedback-triggered re-diagnosis chains.
+ * Depth 1 and depth 2 feedback signals trigger re-diagnosis; depth > 2
+ * stops cleanly and is never queued for re-diagnosis.
+ */
+export const MAX_FEEDBACK_DEPTH = 2;
+
+/** `Cause.cause_type` values for recorded Cause review learning signals. */
+export const CAUSE_FEEDBACK_ALL_TYPES = [
+  "review_approve",
+  "review_feedback",
+  "review_reject",
+  "review_rollback",
+] as const;
+
+/** `Cause.cause_type` values that can trigger re-diagnosis when `signal_depth <= MAX_FEEDBACK_DEPTH`. */
+export const CAUSE_FEEDBACK_REDIAGNOSE_TYPES = [
+  "review_feedback",
+  "review_reject",
+  "review_rollback",
+] as const;
+
 /** Explicit human correction captured from a Jamie / Peel conversation turn or review. */
 export interface HumanCorrectionInput {
   /** Optional graph `ref_id` of the corrected node (`StrutAgentSession`, `StrutTurn`, `StrutRun`, `StrutProposal`, …). */
@@ -69,12 +91,15 @@ export interface HumanCorrectionInput {
 
 /** Normalized human correction signal stored in the diagnosis queue. */
 export interface HumanCorrectionSignal {
-  /** `"proposal_rejection"` for graph `StrutProposal` rejections, `"turn_correction"` for Jamie/Peel turns. */
-  origin: "proposal_rejection" | "turn_correction";
+  /** `"proposal_rejection"` for graph `StrutProposal` rejections, `"turn_correction"` for Jamie/Peel turns, `"cause_feedback"` for Cause review decisions. */
+  origin: "proposal_rejection" | "turn_correction" | "cause_feedback";
   /** Graph `ref_id` of the corrected node, when backed by a live non-sealed graph node. */
   target_ref_id?: string;
   target_type?: string;
   proposal_id?: string;
+  cause_id?: string;
+  decision?: "approve" | "feedback" | "reject" | "rollback";
+  rung?: { ref_id?: string; why_level?: number; name?: string };
   step?: string;
   title?: string;
   session_id?: string;
@@ -142,6 +167,7 @@ export interface DiagnosisQueueCounts {
   human_correction: number;
   skipped_diagnosed: number;
   skipped_sealed: number;
+  skipped_depth_capped: number;
 }
 
 export interface DiagnosisQueueResult {
@@ -396,6 +422,33 @@ export async function listOpenHumanCorrections(
     signals = signals.filter((s) => s.observed_at >= since);
   }
 
+  // Cause-driven rejected proposals that already have a structured Cause
+  // feedback learning signal (`(:Cause { cause_type: 'review_*' })-[:HAS_SOURCE]->(p)`)
+  // are surfaced exclusively by `listOpenCauseFeedbackCorrections` so their
+  // `signal_depth` cap is enforced and they are never duplicated.
+  const causeProposalRefs = signals
+    .filter((s) => s.target_ref_id && typeof s.step === "string" && s.step.startsWith("cause/"))
+    .map((s) => s.target_ref_id!);
+  if (causeProposalRefs.length > 0) {
+    const trackedRows = await b.query(
+      `MATCH ${d.node("f", CAUSE_TYPE)}-[r:\`${CAUSE_EDGES.HAS_SOURCE}\`]->${d.node("p", PROPOSAL_TYPE)}
+       WHERE p.ref_id IN $refs
+         AND f.cause_type IN $types
+         AND f.namespace <> $sealed AND p.namespace <> $sealed
+         AND ${d.live("f")} AND ${d.edgeLive("r")} AND ${d.live("p")}
+       RETURN DISTINCT p.ref_id AS ref`,
+      {
+        refs: [...new Set(causeProposalRefs)],
+        types: [...CAUSE_FEEDBACK_ALL_TYPES],
+        sealed: SEALED_CLAIMS_NAMESPACE,
+      },
+    );
+    const tracked = new Set(trackedRows.map((r) => String(r["ref"])));
+    if (tracked.size > 0) {
+      signals = signals.filter((s) => !s.target_ref_id || !tracked.has(s.target_ref_id));
+    }
+  }
+
   signals.sort(
     (a, bItem) =>
       bItem.observed_at - a.observed_at || (a.target_ref_id ?? "").localeCompare(bItem.target_ref_id ?? ""),
@@ -413,6 +466,127 @@ export async function listOpenHumanCorrections(
   }
 
   return { items: signals.slice(0, limit), skipped_diagnosed: skippedDiagnosed };
+}
+
+/**
+ * Safe diagnosis read: fetches recorded Cause review feedback learning signals
+ * (`review_feedback`, `review_reject`, `review_rollback`) in the active
+ * non-sealed namespace whose `signal_depth <= MAX_FEEDBACK_DEPTH` and
+ * `re_diagnose === true`, excluding any already linked by an incoming live
+ * `(:Cause)-[:CAUSED]->(feedback)`.
+ */
+async function listOpenCauseFeedbackCorrections(
+  b: DiagnosisQueueBackend,
+  opts: { since?: number; limit?: number; excludeDiagnosed?: boolean } = {},
+): Promise<{ items: HumanCorrectionSignal[]; skipped_diagnosed: number; skipped_depth_capped: number }> {
+  if (isSealedNamespace(b.namespace)) return { items: [], skipped_diagnosed: 0, skipped_depth_capped: 0 };
+  const d = b.dialect;
+  const limit = clampLimit(opts.limit);
+  const excludeDiagnosed = opts.excludeDiagnosed ?? true;
+
+  const rows = await b.query(
+    `MATCH ${d.node("c", CAUSE_TYPE)}
+     WHERE c.namespace = $ns AND c.namespace <> $sealed
+       AND ${d.live("c")}
+       AND c.cause_type IN $types
+     RETURN ${d.project("c", ["ref_id", "name", "description", "mechanism", "cause_type", "created_at"])} AS c`,
+    {
+      ns: b.namespace,
+      sealed: SEALED_CLAIMS_NAMESPACE,
+      types: [...CAUSE_FEEDBACK_REDIAGNOSE_TYPES],
+    },
+  );
+
+  let skippedDepthCapped = 0;
+  let signals: HumanCorrectionSignal[] = [];
+
+  for (const row of rows) {
+    const c = compact<Record<string, unknown>>(row["c"] as Record<string, unknown>);
+    const mechRaw = typeof c["mechanism"] === "string" ? c["mechanism"] : "";
+    let payload: Record<string, unknown> | null = null;
+    try {
+      const parsed: unknown = JSON.parse(mechRaw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        payload = parsed as Record<string, unknown>;
+      }
+    } catch {
+      payload = null;
+    }
+    if (!payload || payload["kind"] !== "cause_feedback") continue;
+
+    const signalDepth =
+      typeof payload["signal_depth"] === "number" && Number.isFinite(payload["signal_depth"])
+        ? Math.max(0, Math.trunc(payload["signal_depth"]))
+        : 0;
+    const reDiagnose = payload["re_diagnose"] === true;
+    const capped = payload["capped"] === true || signalDepth > MAX_FEEDBACK_DEPTH;
+
+    if (capped || !reDiagnose) {
+      if (capped) skippedDepthCapped++;
+      continue;
+    }
+
+    const decidedAt =
+      typeof payload["decided_at"] === "number" && Number.isFinite(payload["decided_at"])
+        ? Math.trunc(payload["decided_at"])
+        : typeof c["created_at"] === "number"
+          ? Math.floor(c["created_at"] / 1000)
+          : 0;
+    if (opts.since !== undefined && decidedAt < opts.since) continue;
+
+    const decision = payload["decision"] as "feedback" | "reject" | "rollback" | undefined;
+    const note = typeof payload["note"] === "string" && payload["note"].trim() ? payload["note"].trim() : undefined;
+    const desc = typeof c["description"] === "string" && c["description"].trim() ? c["description"].trim() : undefined;
+    const name = typeof c["name"] === "string" && c["name"].trim() ? c["name"].trim() : undefined;
+    const rungRaw =
+      payload["rung"] && typeof payload["rung"] === "object" && !Array.isArray(payload["rung"])
+        ? (payload["rung"] as Record<string, unknown>)
+        : undefined;
+    const rung = rungRaw
+      ? {
+          ...(typeof rungRaw["ref_id"] === "string" ? { ref_id: rungRaw["ref_id"] } : {}),
+          ...(typeof rungRaw["why_level"] === "number" ? { why_level: rungRaw["why_level"] } : {}),
+          ...(typeof rungRaw["name"] === "string" ? { name: rungRaw["name"] } : {}),
+        }
+      : undefined;
+
+    signals.push({
+      origin: "cause_feedback",
+      target_ref_id: String(c["ref_id"]),
+      target_type: CAUSE_TYPE,
+      ...(typeof payload["proposal_id"] === "string" ? { proposal_id: payload["proposal_id"] } : {}),
+      ...(typeof payload["cause_id"] === "string" ? { cause_id: payload["cause_id"] } : {}),
+      ...(decision ? { decision } : {}),
+      ...(rung && Object.keys(rung).length > 0 ? { rung } : {}),
+      channel: "cause_review",
+      ...(typeof payload["decided_by"] === "string" ? { corrected_by: payload["decided_by"] } : {}),
+      correction_text: note ?? desc ?? name ?? `Cause review ${decision ?? "feedback"}`,
+      observed_at: decidedAt,
+      signal_depth: signalDepth,
+    });
+  }
+
+  signals.sort(
+    (a, bItem) =>
+      bItem.observed_at - a.observed_at || (a.target_ref_id ?? "").localeCompare(bItem.target_ref_id ?? ""),
+  );
+
+  let skippedDiagnosed = 0;
+  if (excludeDiagnosed && signals.length > 0) {
+    const diagnosed = await findCauseDiagnosedTargets(
+      b,
+      signals.flatMap((s) => (s.target_ref_id ? [s.target_ref_id] : [])),
+    );
+    const before = signals.length;
+    signals = signals.filter((s) => !s.target_ref_id || !diagnosed.has(s.target_ref_id));
+    skippedDiagnosed = before - signals.length;
+  }
+
+  return {
+    items: signals.slice(0, limit),
+    skipped_diagnosed: skippedDiagnosed,
+    skipped_depth_capped: skippedDepthCapped,
+  };
 }
 
 // ── Queue Item Formatters ───────────────────────────────────────────────────
@@ -499,6 +673,7 @@ export async function pollDiagnosisQueue(
         human_correction: 0,
         skipped_diagnosed: 0,
         skipped_sealed: 0,
+        skipped_depth_capped: 0,
       },
     };
   }
@@ -511,10 +686,12 @@ export async function pollDiagnosisQueue(
 
   let skippedDiagnosed = 0;
   let skippedSealed = 0;
+  let skippedDepthCapped = 0;
   const merged: DiagnosisQueueItem[] = [];
 
-  // 1. Open refuted Evidence + 2. Unresolved Errors (via causes.ts sealed-safe readers).
-  const [evList, errList, rejectedProposals] = await Promise.all([
+  // 1. Open refuted Evidence + 2. Unresolved Errors (via causes.ts sealed-safe readers)
+  // + 3a. Rejected StrutProposals + 3b. Open Cause review feedback signals (depth <= 2).
+  const [evList, errList, rejectedProposals, causeFeedback] = await Promise.all([
     kindSet.has("evidence")
       ? listOpenRefutedEvidence(b, {
           ...(opts.since !== undefined ? { since: opts.since } : {}),
@@ -538,12 +715,21 @@ export async function pollDiagnosisQueue(
           excludeDiagnosed,
         })
       : Promise.resolve({ items: [], skipped_diagnosed: 0 }),
+    kindSet.has("human_correction")
+      ? listOpenCauseFeedbackCorrections(b, {
+          ...(opts.since !== undefined ? { since: opts.since } : {}),
+          limit: perSourceLimit,
+          excludeDiagnosed,
+        })
+      : Promise.resolve({ items: [], skipped_diagnosed: 0, skipped_depth_capped: 0 }),
   ]);
 
-  skippedDiagnosed += rejectedProposals.skipped_diagnosed;
+  skippedDiagnosed += rejectedProposals.skipped_diagnosed + causeFeedback.skipped_diagnosed;
+  skippedDepthCapped += causeFeedback.skipped_depth_capped;
   for (const ev of evList) merged.push(evidenceToQueueItem(ev));
   for (const err of errList) merged.push(errorToQueueItem(err));
   for (const prop of rejectedProposals.items) merged.push(correctionToQueueItem(prop));
+  for (const fb of causeFeedback.items) merged.push(correctionToQueueItem(fb));
 
   // 3. Explicit human corrections from Jamie / Peel turns.
   if (kindSet.has("human_correction") && opts.humanCorrections?.length) {
@@ -553,6 +739,15 @@ export async function pollDiagnosisQueue(
 
     const normalized: HumanCorrectionSignal[] = [];
     for (const input of validInputs) {
+      const signalDepth =
+        typeof input.signal_depth === "number" && Number.isFinite(input.signal_depth)
+          ? Math.max(0, Math.trunc(input.signal_depth))
+          : 0;
+      if (signalDepth > MAX_FEEDBACK_DEPTH) {
+        skippedDepthCapped++;
+        continue;
+      }
+
       const observedAt = input.observed_at ?? nowSeconds();
       if (opts.since !== undefined && observedAt < opts.since) continue;
 
@@ -591,7 +786,7 @@ export async function pollDiagnosisQueue(
         correction_text: normalizeText(input.correction_text),
         ...(input.assistant_reply?.trim() ? { assistant_reply: normalizeText(input.assistant_reply) } : {}),
         observed_at: observedAt,
-        signal_depth: input.signal_depth ?? 0,
+        signal_depth: signalDepth,
       });
     }
 
@@ -638,6 +833,7 @@ export async function pollDiagnosisQueue(
       human_correction: correctionCount,
       skipped_diagnosed: skippedDiagnosed,
       skipped_sealed: skippedSealed,
+      skipped_depth_capped: skippedDepthCapped,
     },
   };
 }
