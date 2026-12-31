@@ -1280,8 +1280,9 @@ index. A change in this area updates this file, not AGENTS.md.
   not judged: a check could not run (`missed` on the sample, each claim's and
   why, since such a check writes no evidence), the pass did not finish, or
   nothing judged it. A check its policy skipped changes nothing, nor does one
-  that ran and left `supports` out, its claim not about this work
-  (`lastVerify.silent`, src/verify.ts). A claim's own row goes by its own
+  that ran and left `supports` out or null, its claim not about this work
+  (`answersNothing`, src/claim-templates.ts: `lastVerify.silent`), nor a
+  template's later stage. A claim's own row goes by its own
   checks; with no word from them, a run's error fails it too. Lost and not run
   samples stay out of every count. A trial kept before this has neither `error`
   nor `missed`: it reads by the verdicts it kept, so a crash its check could
