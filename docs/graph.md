@@ -85,6 +85,13 @@ Epistemic Graph Wave 2 Root Cause deduplication and Wave 3 read entry points ove
 - **Per-run safety cap:** `upsertDeduplicatedCauseChain` and `deduplicateCauseRun` enforce a configurable per-run cap on newly created `Cause` nodes (`DEFAULT_MAX_NEW_CAUSES_PER_RUN = 20`) before writing, counting reused Root Causes as 0 and preserving `diagnosis_run_id` stamps for `revertCauseRun`.
 - **Wave 3 routing & clustering reads + lib steps:** `listDeduplicatedRootCauses`, `readRootCauseForRouting`, and `summarizeRootCauseSubgraph` compute dynamic `PARENT_OF* -> CAUSED` frequency counts, `first_seen_at`/`last_seen_at`, symptom provenance, and `ABOUT` target artifacts; exposed to workflows via `knowledge/upsert-cause` and `knowledge/list-root-causes`. Tests: `cause-dedup.test.ts` (both engines).
 
+### `src/graph/cause-cluster.ts`
+
+Epistemic Graph Wave 3 cross-project and cross-domain Root Cause clustering over `src/graph/cause-dedup.ts` and `src/graph/causes.ts`:
+- **Systemic pattern detection:** `detectSystemicCauseClusters` and `runCauseClusteringPass` inspect non-sealed Root Causes across different projects, workspaces, repos, workflows, apps, and Concepts to surface recurring systemic patterns (e.g. timezone assumptions, missing pre-read checks) spanning multiple distinct targets/domains.
+- **Hierarchy bridging without mutating `ABOUT` targets:** `linkRootCausesToCluster` groups related Root Causes under higher-level taxonomy `Cause` nodes (`cause_type = "cluster"`, no `root_kind` or `ABOUT`) using existing `PARENT_OF` edges while preserving individual Root Cause `ABOUT` targets, rejecting `sealed` nodes, preventing `PARENT_OF` cycles (`wouldCreateCauseCycle`), enforcing per-run safety caps, and stamping `diagnosis_run_id` so `revertCauseRun(runId)` removes bad clustering runs without harming underlying Root Causes.
+- **Dynamic cross-project impact & lib steps:** `listCauseClusters`, `readCauseCluster`, and `summarizeCauseClusterSubgraph` aggregate `PARENT_OF* -> CAUSED` impact counts, spanned targets/domains/levers, and `first_seen_at`/`last_seen_at` dynamically at query time; exposed via `knowledge/cluster-causes` and `knowledge/list-cause-clusters`. Tests: `cause-cluster.test.ts` (both engines).
+
 ### `src/graph/diagnosis-queue.ts`
 
 Passive, read-only diagnosis intake queue over Neo4j and LadybugDB (`pollDiagnosisQueue`, `listOpenHumanCorrections`, `findCauseDiagnosedTargets`, `humanCorrectionSignalId`):

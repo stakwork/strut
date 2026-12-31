@@ -1170,15 +1170,33 @@ export async function revertCauseRun(b: CauseBackend, runId: string): Promise<Re
   }
 
   // 3. Seed candidate Causes created by this run + Causes whose edges were removed.
+  //    For cluster/taxonomy Causes (`cause_type = 'cluster'`) created by this run,
+  //    unlink their outgoing PARENT_OF edges without touching child Root Causes so
+  //    the cluster node itself becomes orphaned and is pruned cleanly below.
   const runCauseRows = await b.query(
     `MATCH ${d.node("c", CAUSE_TYPE)}
      WHERE c.namespace = $ns AND c.namespace <> $sealed
        AND ${d.live("c")} AND c.diagnosis_run_id = $run_id
-     RETURN c.ref_id AS ref_id`,
+     RETURN c.ref_id AS ref_id, c.cause_type AS cause_type`,
     { ns: b.namespace, sealed: SEALED_CLAIMS_NAMESPACE, run_id: id },
   );
   const candidates = new Set<string>(touchedCauseRefs);
-  for (const row of runCauseRows) candidates.add(String(row["ref_id"]));
+  for (const row of runCauseRows) {
+    const refId = String(row["ref_id"]);
+    candidates.add(refId);
+    if (row["cause_type"] === "cluster") {
+      const clusterChildEdges = await b.query(
+        `MATCH ${d.node("c", CAUSE_TYPE, { ref_id: "$ref" })}-[r:\`${CAUSE_EDGES.PARENT_OF}\`]->${d.node("child", CAUSE_TYPE)}
+         WHERE ${d.live("c")} AND ${d.edgeLive("r")} AND ${d.live("child")}
+         RETURN r.ref_id AS edge_ref`,
+        { ref: refId },
+      );
+      for (const edgeRow of clusterChildEdges) {
+        const removed = await b.edges.delete({ ref_id: String(edgeRow["edge_ref"]), edge: CAUSE_EDGES.PARENT_OF });
+        if (removed) deletedEdges++;
+      }
+    }
+  }
 
   const deletedCauses: string[] = [];
   const deletedSet = new Set<string>();
