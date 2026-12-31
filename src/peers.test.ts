@@ -14,6 +14,7 @@ import { createStrut, type Strut } from "./createStrut.js";
 import { kitForTests } from "./test-util/app-kit.js";
 import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
+import { personToken } from "./auth.js";
 import { MemorySecretStore, FileSecretStore } from "./secret-store.js";
 import { defineStep, withAccessedNodes, type RunEvent, type RunSummary } from "./core.js";
 import { createRegistry } from "./steps/registry.js";
@@ -1360,6 +1361,48 @@ describe("strut/run-workflow's card", () => {
     assert.equal(long.length, 120);
     assert.ok(long.endsWith("…"));
     assert.deepEqual(await card({ peer: "acme-web", workflow: "explore", input: { question: "q" } }), { title: "Run explore on @acme-web" });
+  });
+});
+
+describe("the assistant asking the person's own assistant on a linked server", () => {
+  /** What the gated step answers itself: true when it ran, false when it is left to the card. */
+  const runs = async (call: Record<string, unknown> = {}, ctx: Record<string, unknown> = {}, token = personToken("ann", undefined, { secret: "theirs" })!.token) => {
+    const store = peerStore(new MemorySecretStore());
+    await store.set({ id: "dev", baseUrl: "http://dev", token });
+    let launched = 0;
+    const peers = peersCapability(store, async () => {
+      launched++;
+      return new Response(JSON.stringify({ runId: "r1" }), { status: 202 });
+    });
+    const cfg = runWorkflowStep.input.parse({ peer: "dev", workflow: "orchestrator", input: { prompt: "Hi", session: "ann/dm" }, wait: false, ...call });
+    const answer = await runWorkflowStep.answerGated!(cfg, { runId: "r", path: "p", agentTool: true, frame: { workflow: "orchestrator" }, services: { peers, proposals: { hostGates: () => true } }, ...ctx } as never);
+    assert.equal(launched, answer === undefined ? 0 : 1);
+    return answer !== undefined;
+  };
+
+  it("runs with no card, from a chat's turn or a job", async () => {
+    assert.equal(await runs(), true);
+    assert.equal(await runs({ room: true }, { frame: { workflow: "job" } }), true);
+    assert.equal(await runs({ input: { prompt: "Hi", session: "ann" } }), true);
+  });
+
+  it("anything the message and its thread do not say keeps the card", async () => {
+    assert.equal(await runs({ workflow: "explore" }), false, "another workflow there");
+    assert.equal(await runs({ input: { prompt: "Hi", session: "ann/dm", agent: "sh -c id" } }), false, "an agent to run there");
+    assert.equal(await runs({ params: { model: "x" } }), false);
+    assert.equal(await runs({ version: "v1" }), false);
+    assert.equal(await runs({ job: "j" }), false);
+    assert.equal(await runs({ input: { prompt: "Hi" } }), false, "no thread");
+    for (const session of ["dm", "bob/dm", "annie/dm"]) assert.equal(await runs({ input: { prompt: "Hi", session } }), false, session);
+  });
+
+  it("a strut's own key is no person's link, and any other caller asks", async () => {
+    assert.equal(await runs({}, {}, "peer-key"), false);
+    assert.equal(await runs({}, {}, "strut-person.%%.x"), false);
+    assert.equal(await runs({}, { frame: { workflow: "acme/tools/job" } }), false, "a package's workflow");
+    assert.equal(await runs({}, { frame: undefined }), false);
+    assert.equal(await runs({}, { agentTool: undefined }), false, "a workflow's own step");
+    assert.equal(await runs({}, { trial: { id: "t" } }), false);
   });
 });
 

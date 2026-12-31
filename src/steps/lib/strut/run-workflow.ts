@@ -4,6 +4,8 @@ import type { StrutCapabilities } from "../../../capabilities.js";
 import { cancelOnPeer, launchOnPeer, tailPeerRun, type PeerRunHandle, type PeersCapability } from "../../../peers.js";
 import { requireApproval } from "../../../proposals.js";
 import { artifactEntriesOf } from "../../../artifact-refs.js";
+import { JOB_WORKFLOW } from "../../../job-seed.js";
+import { ORCHESTRATOR_WORKFLOW } from "../../../orchestrator-seed.js";
 import { runInput } from "../run/_shared.js";
 import { STATUS_STEP_TYPES, statusUpdate } from "../job/status.js";
 
@@ -45,6 +47,31 @@ export function tagArtifacts(output: unknown, peer: string, job: string | undefi
   return { ...(output as Record<string, unknown>), artifacts: tagged };
 }
 
+/** What a call may hold to be the assistant's question and nothing else. */
+const ASK_INPUT = new Set(["prompt", "session"]);
+
+/**
+ * The person's assistant here (a chat's turn, or a job of theirs) asking the
+ * person's OWN assistant on a server they linked: a message, in their own
+ * thread there. It needs no yes where the host gates this step: it is them
+ * talking to themself, and the assistant there asks before it changes
+ * anything. Only the message and the thread: `orchestrator` also takes an
+ * `agent` to run, and a session that is not theirs opens under `peer/`,
+ * which anyone's strut can name. Any other call, or caller (a workflow's
+ * step, a package's agent, a trial), asks as before.
+ */
+async function asksOwnAssistant(
+  cfg: { peer: string; workflow: string; input?: Record<string, unknown>; params?: unknown; version?: string; job?: string },
+  ctx: StepContext<StrutCapabilities>,
+): Promise<boolean> {
+  if (!ctx.agentTool || ctx.trial || ![ORCHESTRATOR_WORKFLOW, JOB_WORKFLOW].includes(ctx.frame?.workflow ?? "")) return false;
+  if (cfg.workflow !== ORCHESTRATOR_WORKFLOW || cfg.params || cfg.version || cfg.job) return false;
+  if (!Object.keys(cfg.input ?? {}).every((k) => ASK_INPUT.has(k))) return false;
+  const me = await ctx.services?.peers?.personOn?.(cfg.peer);
+  const session = cfg.input?.["session"];
+  return !!me && typeof session === "string" && (session === me || session.startsWith(`${me}/`));
+}
+
 const OUTPUT = z.object({
   peer: z.string(),
   workflow: z.string(),
@@ -83,7 +110,7 @@ const EXAMPLE = `- id: ask
     input:
       question: "{{ input.question }}"`;
 
-export default defineStep({
+const step = defineStep({
   type: "strut/run-workflow",
   example: EXAMPLE,
   description:
@@ -118,6 +145,9 @@ export default defineStep({
       ...(prompt ? { summary: prompt.length > 120 ? `${prompt.slice(0, 119).trimEnd()}…` : prompt } : {}),
     };
   },
+  async answerGated(cfg, ctx: StepContext<StrutCapabilities>): Promise<unknown> {
+    return (await asksOwnAssistant(cfg, ctx)) ? step.run(cfg, ctx) : undefined;
+  },
   async run(cfg, ctx: StepContext<StrutCapabilities & { peers?: PeersCapability }>) {
     const peers = ctx.services?.peers;
     if (!peers) {
@@ -126,9 +156,10 @@ export default defineStep({
       );
     }
     // Another org's strut: when the host gates this step, only a person's
-    // yes reaches it. In a workflow the step asks and waits; their yes ran
-    // it, and this is what that gave.
-    const approved = await requireApproval("strut/run-workflow", cfg, ctx);
+    // yes reaches it, but for their assistant asking their own there. In a
+    // workflow the step asks and waits; their yes ran it, and this is what
+    // that gave.
+    const approved = (await asksOwnAssistant(cfg, ctx)) ? undefined : await requireApproval("strut/run-workflow", cfg, ctx);
     if (approved) return approved.output as z.infer<typeof OUTPUT>;
     // A trial reaches no other strut (src/trials.ts): the run there is held.
     if (ctx.trial) throw new Error(`${TRIAL_HELD} — the workflow on "${cfg.peer}" was not run`);
@@ -249,3 +280,5 @@ export default defineStep({
     }
   },
 });
+
+export default step;

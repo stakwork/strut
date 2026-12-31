@@ -595,6 +595,9 @@ export function proposalsOf(services: unknown): ProposalsCapability | undefined 
 export const GATE_NOTE =
   " [PROPOSED, not run: it records a proposal the person accepts or rejects. Say what you proposed and why; don't call it again for the same change or wait for the decision, which comes on a later turn.]";
 
+/** What it gains beside that when the step answers some calls itself (`StepDef.answerGated`). */
+export const ANSWERS_NOTE = " A result that is no proposal is the call's own answer: go on from it.";
+
 const RATIONALE = z.string().optional().describe("Why this change, in the person's terms.");
 
 /** The step's schema with `rationale` beside its fields, when it is an object. */

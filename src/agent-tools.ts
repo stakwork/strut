@@ -3,7 +3,7 @@ import type { ToolResultOutput } from "@ai-sdk/provider-utils";
 import type { SecretsCapability } from "./capabilities.js";
 import { applyToolWrappers } from "./extensions.js";
 import { accessedNodesOf, isFirstParty, mediaOf, messagesOf, stopOf, takeUsage, usageOf, type McpServer, type StepContext, type StepRegistry, withAccessedNodes, withMedia, withMessages, withUsage, workflowOf } from "./core.js";
-import { GATE_NOTE, gatedSchema, proposalsOf, proposeCall } from "./proposals.js";
+import { ANSWERS_NOTE, GATE_NOTE, gatedSchema, proposalsOf, proposeCall } from "./proposals.js";
 import { globToRegExp } from "./closure.js";
 import { parseStepRef } from "./step-ref.js";
 import { nameInsidePackage, stepInPackage } from "./package-lookup.js";
@@ -155,7 +155,7 @@ export function buildRegistryTools(
       description:
         ((ladybug && def.graphNotes?.ladybugDescription) || def.description || `Run the "${stepType}" step.`) +
         (ladybug && def.graphNotes?.ladybug ? ` ${def.graphNotes.ladybug}` : "") +
-        (gated ? GATE_NOTE : ""),
+        (gated ? GATE_NOTE + (def.answerGated ? ANSWERS_NOTE : "") : ""),
       inputSchema: gated ? gatedSchema(schema) : schema,
       execute: async (input: unknown, options?: { strutToolPath?: string }) => {
         let rationale: string | undefined;

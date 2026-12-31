@@ -18,6 +18,7 @@ import { validateWorkflowYaml } from "./validate.js";
 import { WorkspaceManager, flowFromYaml } from "./workspace.js";
 import { createStrut } from "./createStrut.js";
 import { MemoryRunStore } from "./store.js";
+import { personToken } from "./auth.js";
 import { hostConfigFromEnv } from "./server.js";
 import { JOB_WORKFLOW } from "./job-seed.js";
 import { ORCHESTRATOR_PAGE, ORCHESTRATOR_WORKFLOW, orchestratorRules, orchestratorWorkflowYaml, personalOrchestratorSystem, seedOrchestratorWorkflow } from "./orchestrator-seed.js";
@@ -503,6 +504,7 @@ describe("the orchestrator, end to end", () => {
     orchReply: (n: number, body: any) => string,
     peers?: { id: string; baseUrl: string; token: string; label?: string }[],
     self?: { id: string; label?: string },
+    approve?: string[],
   ) => {
     const seen = { orch: [] as any[], job: [] as string[] };
     process.env["ANTHROPIC_BASE_URL"] = await listen((body, raw) => {
@@ -524,7 +526,7 @@ describe("the orchestrator, end to end", () => {
       job: false,
       builder: false,
       // The wake (src/wake.ts) is its own test's: these count every request.
-      orchestrator: { system: "HOSTSECTION: the person's chats are on their Mac.", wake: false },
+      orchestrator: { system: "HOSTSECTION: the person's chats are on their Mac.", wake: false, ...(approve ? { approve } : {}) },
       ...(peers ? { peers } : {}),
       ...(self ? { self } : {}),
     });
@@ -763,6 +765,34 @@ describe("the orchestrator, end to end", () => {
       lastUser(seen.orch[0]).includes("Fri 23 Oct 18:52, GMT+1. Servers you can ask: @hive (Stakwork), @senza-backend. ask stakwork how the app works"),
       lastUser(seen.orch[0]),
     );
+  });
+  it("a host that gates strut/run-workflow (Peel): the assistant asks the person's own assistant on a linked server with no card, and has its answer in the turn; another workflow there is a card", async () => {
+    const thereDir = await mkdtemp(join(tmpdir(), "orch-there-"));
+    const there = await createStrut({ workspace: new WorkspaceManager(thereDir), store: new MemoryRunStore(), serveUi: false, enableChat: false, scheduler: false, job: false, orchestrator: false, builder: false });
+    try {
+      await there.workspace.publishWorkflow("orchestrator", "v1", { peer: "person", steps: [{ id: "result", type: "pack", config: { text: "Two alerts are open, {{ input.session }}." } }] });
+      await there.workspace.publishWorkflow("explore", "v1", { peer: true, steps: [{ id: "result", type: "pack", config: { text: "explored" } }] });
+      const baseUrl = `http://127.0.0.1:${await there.listen(0, "127.0.0.1")}`;
+      const token = personToken("ann", undefined, { secret: "theirs, never ours" })!.token;
+      const replies = [
+        toolUse("toolu_a", "strut_run_workflow", { peer: "dev", workflow: "orchestrator", input: { prompt: "How are the alerts?", session: "ann/dm" } }),
+        toolUse("toolu_b", "strut_run_workflow", { peer: "dev", workflow: "explore", input: { question: "q" } }),
+        toolUse("toolu_c", "final_answer", { text: "Two are open.", artifacts: [] }),
+      ];
+      const { strut, seen, turn } = await boot((n) => replies[n - 1] ?? assert.fail(`unexpected request #${n}`), [{ id: "dev", baseUrl, token, label: "dev" }], undefined, ["strut/run-workflow"]);
+      const ended = await turn({ prompt: "ask @dev how the alerts are going", session: "peel/agent-1/dm-ask" });
+      assert.equal(ended.status, "success", JSON.stringify(ended));
+      const answers = (body: any) => JSON.stringify(body.messages.at(-1));
+      assert.match(answers(seen.orch[1]), /Two alerts are open, ann\/dm\./, "the answer is the call's result, in the same turn");
+      assert.match(answers(seen.orch[2]), /\\"status\\":\\"pending\\"/);
+      const { proposals } = (await (await strut.app.request("/proposals")).json()) as { proposals: Array<{ title: string }> };
+      assert.deepEqual(proposals.map((p) => p.title), ["Run explore on @dev"], "the question made no card");
+      assert.equal((await there.store.listRuns("orchestrator")).length, 1);
+      assert.equal((await there.store.listRuns("explore")).length, 0, "nothing else reached the server");
+    } finally {
+      await there.close();
+      await rm(thereDir, { recursive: true, force: true });
+    }
   });
   it("with a self record, this server is named first and the list is the others, so a host's own `@<slug>` before the message reads as this one", async () => {
     const { seen, turn } = await boot(

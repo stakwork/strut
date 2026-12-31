@@ -1245,6 +1245,19 @@ export function verifyPersonToken(token: string, now = Date.now()): PersonToken 
   };
 }
 
+/** Who a person token names, UNCHECKED: for the strut that HOLDS one for
+ *  another strut (its peer record), whose secret cannot verify it. Good for
+ *  knowing who we are there, never for letting anyone in. */
+export function personNamedBy(token: string): string | undefined {
+  if (!token.startsWith(PERSON_PREFIX)) return undefined;
+  try {
+    const claims = JSON.parse(Buffer.from(token.slice(PERSON_PREFIX.length).split(".")[0]!, "base64url").toString("utf8")) as { actor?: unknown } | null;
+    return typeof claims?.actor === "string" && claims.actor ? claims.actor : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The person token this request carries as `Authorization: Bearer`,
  *  verified — never `?key=`. */
 export function personOf(c: Context): PersonToken | undefined {
