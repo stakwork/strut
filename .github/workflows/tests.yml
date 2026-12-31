@@ -27,18 +27,25 @@ name: tests
 # another took 6 (12-24). The even share was 11. Same install. The STT
 # suite needs a model download and stays opt-in (see docs/running.md).
 #
-# Pull requests that only touch seeded Concepts (`src/concepts/**` and
-# `src/concept-seed.test.ts`) take a fast path: `changes` detects them and
-# skips the 6 `test` + 6 `graph` shards in favor of the single `concepts` job
-# (targeted Concept-seeding suites on LadybugDB and Neo4j plus
-# `npm run build:engine`). Pushes to `main`, `workflow_dispatch`, and any PR
-# touching files outside seeded Concepts still run the full 12-shard matrix.
+# On pull requests, `changes` runs `scripts/select-tests.mjs` against the PR's
+# changed files to choose between:
+# - `mode: full` — pushes to `main`, `workflow_dispatch`, PRs with the
+#   `run-full-ci` label, or PRs touching core/shared modules, build/dependency
+#   configs, CI workflows, unresolved dynamic imports, or >50% of either suite
+#   (runs the full 6 `test` + 6 `graph` shard matrices).
+# - `mode: targeted` — skips the 6+6 full matrices and runs only the affected
+#   unit tests in `test-targeted` (and Neo4j graph tests in `graph-targeted`
+#   only when `graphTests` is non-empty, skipping Neo4j entirely otherwise).
+#   Seeded-Concept PRs (`src/concepts/**`) are subsumed here.
+# - `mode: none` — docs-only PRs that affect no tests or builds skip test jobs.
+#
 # No `paths:` filter is placed on `pull_request` so the workflow always runs;
 # `all-tests` provides a single non-matrix check for branch protection because
 # GitHub skips a matrix job before expanding its shards.
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
   workflow_dispatch:
@@ -56,56 +63,160 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      concepts_only: ${{ steps.filter.outputs.concepts_only }}
+      mode: ${{ steps.select.outputs.mode }}
+      reason: ${{ steps.select.outputs.reason }}
+      has_unit_tests: ${{ steps.select.outputs.has_unit_tests }}
+      has_graph_tests: ${{ steps.select.outputs.has_graph_tests }}
+      unit_tests: ${{ steps.select.outputs.unit_tests }}
+      graph_tests: ${{ steps.select.outputs.graph_tests }}
+      run_aieo_build: ${{ steps.select.outputs.run_aieo_build }}
+      run_jamie_typecheck: ${{ steps.select.outputs.run_jamie_typecheck }}
     steps:
-      - name: Detect seeded-Concepts-only PR
-        id: filter
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'run-full-ci')
+
+      - uses: actions/setup-node@v4
+        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'run-full-ci')
+        with:
+          node-version: "24.22.1"
+
+      - name: Select affected tests
+        id: select
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          HAS_FULL_CI_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'run-full-ci') }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+
+          emit_full() {
+            local reason="$1"
+            {
+              echo "mode=full"
+              echo "reason=${reason}"
+              echo "has_unit_tests=false"
+              echo "has_graph_tests=false"
+              echo "unit_tests=[]"
+              echo "graph_tests=[]"
+              echo "run_aieo_build=true"
+              echo "run_jamie_typecheck=true"
+            } >> "$GITHUB_OUTPUT"
+            echo "Selected mode=full (${reason})"
+          }
+
           if [ "$EVENT_NAME" != "pull_request" ]; then
-            echo "concepts_only=false" >> "$GITHUB_OUTPUT"
+            emit_full "non-PR event (${EVENT_NAME})"
             exit 0
           fi
+
+          if [ "$HAS_FULL_CI_LABEL" = "true" ]; then
+            emit_full "PR carries run-full-ci label"
+            exit 0
+          fi
+
           if [ -z "$CHANGED_FILES" ] || [ "$CHANGED_FILES" -eq 0 ] || [ "$CHANGED_FILES" -gt 3000 ]; then
-            echo "concepts_only=false" >> "$GITHUB_OUTPUT"
+            emit_full "changed_files count unavailable or exceeds API limit (${CHANGED_FILES:-0})"
             exit 0
           fi
+
           files=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files" \
             --jq '.[] | .filename, (.previous_filename // empty)')
-          count=0
-          concepts_only=true
-          while IFS= read -r f; do
-            [ -z "$f" ] && continue
-            count=$((count + 1))
-            case "$f" in
-              src/concepts/* | src/concept-seed.test.ts) ;;
-              *) concepts_only=false; break ;;
-            esac
-          done <<< "$files"
-          if [ "$count" -eq 0 ]; then
-            concepts_only=false
-          fi
-          echo "concepts_only=${concepts_only}" >> "$GITHUB_OUTPUT"
 
-  # One job per database, side by side. In one job, one after the other, they
-  # took 10.6 min on 2026-12-17 and ran out of the 15 on 2026-12-27 with every
-  # finished test passing. The limit stays: it is what catches a hang.
-  concepts:
-    name: concepts (${{ matrix.db }})
+          if [ -z "$files" ]; then
+            emit_full "no files returned by PR files API"
+            exit 0
+          fi
+
+          printf '%s\n' "$files" | node scripts/select-tests.mjs --stdin | node -e '
+            const fs = require("node:fs");
+            const sel = JSON.parse(fs.readFileSync(0, "utf8"));
+            const mode = sel.mode;
+            if (mode !== "full" && mode !== "targeted" && mode !== "none") {
+              throw new Error(`Unexpected selector mode: ${mode}`);
+            }
+            const reason = String(sel.reason ?? "").replace(/[\r\n]+/g, " ");
+            const unitTests = mode === "targeted" ? (sel.unitTests ?? []) : [];
+            const graphTests = mode === "targeted" ? (sel.graphTests ?? []) : [];
+            const lines = [
+              `mode=${mode}`,
+              `reason=${reason}`,
+              `has_unit_tests=${unitTests.length > 0 ? "true" : "false"}`,
+              `has_graph_tests=${graphTests.length > 0 ? "true" : "false"}`,
+              `unit_tests=${JSON.stringify(unitTests)}`,
+              `graph_tests=${JSON.stringify(graphTests)}`,
+              `run_aieo_build=${sel.runAieoBuild ? "true" : "false"}`,
+              `run_jamie_typecheck=${sel.runJamieTypecheck ? "true" : "false"}`,
+            ];
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
+            console.log(`Selected mode=${mode} (${reason})`);
+            if (mode === "targeted") {
+              console.log(`Unit tests (${unitTests.length}):`, unitTests.join(", ") || "(none)");
+              console.log(`Graph tests (${graphTests.length}):`, graphTests.join(", ") || "(none)");
+              console.log(`aieo build: ${Boolean(sel.runAieoBuild)}, jamie typecheck: ${Boolean(sel.runJamieTypecheck)}`);
+            }
+          '
+
+  test-targeted:
+    name: test (targeted)
     needs: changes
-    if: needs.changes.outputs.concepts_only == 'true'
+    if: >-
+      needs.changes.outputs.mode == 'targeted' &&
+      (needs.changes.outputs.has_unit_tests == 'true' ||
+       needs.changes.outputs.run_aieo_build == 'true' ||
+       needs.changes.outputs.run_jamie_typecheck == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        db: [LadybugDB, Neo4j]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.1"
+          cache: yarn
+          cache-dependency-path: |
+            yarn.lock
+            kit/yarn.lock
+
+      - name: Install
+        run: yarn install --frozen-lockfile --ignore-scripts
+
+      - name: Install the kit
+        run: yarn --cwd kit install --frozen-lockfile --ignore-scripts
+
+      - name: Test (targeted)
+        if: needs.changes.outputs.has_unit_tests == 'true'
+        run: npm test
+        env:
+          STRUT_TEST_FILES: ${{ needs.changes.outputs.unit_tests }}
+
+      # The npm package `aieo` (aieo/, built from src/aieo for Hive and
+      # staklink; published by hand): built and imported once, so a release
+      # never finds a broken build.
+      - name: Build the aieo package
+        if: needs.changes.outputs.run_aieo_build == 'true'
+        run: |
+          npm run build:aieo
+          node --input-type=module -e "const m = await import('./aieo/dist/index.js'); if (m.canonicalModelName('sonnet').provider !== 'anthropic') process.exit(1)"
+
+      # strut/jamie and the strut/views sources it imports, on the kit's own
+      # TypeScript: the app build (esbuild) checks no types, so nothing else
+      # would catch an error there (#1425 landed 24). Under a second.
+      - name: Type-check the Jamie app
+        if: needs.changes.outputs.run_jamie_typecheck == 'true'
+        working-directory: kit
+        run: npx tsc -p tsconfig.jamie.json
+
+  graph-targeted:
+    name: graph (targeted)
+    needs: changes
+    if: >-
+      needs.changes.outputs.mode == 'targeted' &&
+      needs.changes.outputs.has_graph_tests == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     services:
       neo4j:
         image: neo4j:5.19.0
@@ -136,39 +247,13 @@ jobs:
       - name: Install the kit
         run: yarn --cwd kit install --frozen-lockfile --ignore-scripts
 
-      - name: Test seeded Concepts (LadybugDB)
-        if: matrix.db == 'LadybugDB'
-        run: >-
-          ./node_modules/.bin/tsx --test --test-timeout=120000 --test-force-exit
-          src/concept-seed.test.ts
-          src/graph/seed-types.test.ts
-          src/packages/install.test.ts
-          src/graph/dream.test.ts
-          src/graph/dream-readers.test.ts
-          src/graph/branch-merge.test.ts
-          src/job-seed.test.ts
-          src/ai/prompts.test.ts
-        env:
-          STRUT_PACKAGE_INDEXES: "[]"
-
-      - name: Test seeded Concepts (Neo4j)
-        if: matrix.db == 'Neo4j'
-        run: >-
-          npm run test:graph --
-          src/concept-seed.test.ts
-          src/graph/seed-types.test.ts
-          src/packages/install.test.ts
-          src/graph/dream.test.ts
-          src/graph/branch-merge.test.ts
+      - name: Test against Neo4j (targeted)
+        run: npm run test:graph
         env:
           STRUT_TEST_NEO4J_URI: bolt://localhost:7687
           STRUT_TEST_NEO4J_PASSWORD: struttest
           STRUT_TEST_LADYBUG: "off"
-
-      # Once is enough.
-      - name: Build engine
-        if: matrix.db == 'Neo4j'
-        run: npm run build:engine
+          STRUT_TEST_FILES: ${{ needs.changes.outputs.graph_tests }}
 
   # Six shards (`STRUT_TEST_SHARD`, read by scripts/test.mjs), their files
   # dealt by the time each takes and the longest started first. By turns, as
@@ -181,7 +266,7 @@ jobs:
   test:
     name: test (${{ matrix.shard }}/6)
     needs: changes
-    if: needs.changes.outputs.concepts_only != 'true'
+    if: needs.changes.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -230,7 +315,7 @@ jobs:
   graph:
     name: graph (${{ matrix.shard }}/6)
     needs: changes
-    if: needs.changes.outputs.concepts_only != 'true'
+    if: needs.changes.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -276,12 +361,13 @@ jobs:
           STRUT_TEST_SHARD: ${{ matrix.shard }}/6
 
   # Single non-matrix check for GitHub branch protection. Skipping a matrix job
-  # (`test`, `graph`, `concepts`) via top-level `if:` skips it before matrix expansion, so
+  # (`test`, `graph`) via top-level `if:` skips it before matrix expansion, so
   # requiring an individual shard check like `test (1/6)` would stay pending on
-  # Concept-only PRs. Require `all-tests` instead if branch protection is enabled.
+  # targeted or docs-only PRs. Require `all-tests` instead if branch protection
+  # is enabled.
   all-tests:
     name: all-tests
-    needs: [changes, test, graph, concepts]
+    needs: [changes, test, graph, test-targeted, graph-targeted]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -289,19 +375,40 @@ jobs:
       - name: Check results
         env:
           CHANGES: ${{ needs.changes.result }}
+          MODE: ${{ needs.changes.outputs.mode }}
+          REASON: ${{ needs.changes.outputs.reason }}
+          HAS_UNIT_TESTS: ${{ needs.changes.outputs.has_unit_tests }}
+          HAS_GRAPH_TESTS: ${{ needs.changes.outputs.has_graph_tests }}
+          RUN_AIEO_BUILD: ${{ needs.changes.outputs.run_aieo_build }}
+          RUN_JAMIE_TYPECHECK: ${{ needs.changes.outputs.run_jamie_typecheck }}
           TEST: ${{ needs.test.result }}
           GRAPH: ${{ needs.graph.result }}
-          CONCEPTS: ${{ needs.concepts.result }}
-          CONCEPTS_ONLY: ${{ needs.changes.outputs.concepts_only }}
+          TEST_TARGETED: ${{ needs.test-targeted.result }}
+          GRAPH_TARGETED: ${{ needs.graph-targeted.result }}
         run: |
           set -euo pipefail
           if [ "$CHANGES" != "success" ]; then
-            echo "changes job failed ($CHANGES)"
+            echo "changes job did not succeed ($CHANGES)"
             exit 1
           fi
-          if [ "$CONCEPTS_ONLY" = "true" ]; then
-            [ "$CONCEPTS" = "success" ] || { echo "concepts job did not succeed ($CONCEPTS)"; exit 1; }
-          else
-            [ "$TEST" = "success" ] || { echo "test job did not succeed ($TEST)"; exit 1; }
-            [ "$GRAPH" = "success" ] || { echo "graph job did not succeed ($GRAPH)"; exit 1; }
-          fi
+          case "$MODE" in
+            full)
+              [ "$TEST" = "success" ] || { echo "test job did not succeed ($TEST)"; exit 1; }
+              [ "$GRAPH" = "success" ] || { echo "graph job did not succeed ($GRAPH)"; exit 1; }
+              ;;
+            targeted)
+              if [ "$HAS_UNIT_TESTS" = "true" ] || [ "$RUN_AIEO_BUILD" = "true" ] || [ "$RUN_JAMIE_TYPECHECK" = "true" ]; then
+                [ "$TEST_TARGETED" = "success" ] || { echo "test-targeted job did not succeed ($TEST_TARGETED)"; exit 1; }
+              fi
+              if [ "$HAS_GRAPH_TESTS" = "true" ]; then
+                [ "$GRAPH_TARGETED" = "success" ] || { echo "graph-targeted job did not succeed ($GRAPH_TARGETED)"; exit 1; }
+              fi
+              ;;
+            none)
+              echo "No tests affected (${REASON})"
+              ;;
+            *)
+              echo "unexpected mode from changes job: '${MODE}'"
+              exit 1
+              ;;
+          esac
