@@ -681,6 +681,7 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.deepEqual([out.own, out.read], ["person-token-7", "person-token-7"], "a run of theirs reads their own value first, and a package step holds it as `own`");
     assert.match(JSON.stringify(out.boats), /Kestrel/);
     assert.equal(turns, 0, "a person with no `knows` says nothing between turns");
+    assert.ok(!(await backend.schemas.schema("Boat")), "the package's graph type is the sample's, not this server's");
 
     // Here, with no web of its own, the same site is the real one: the check never reaches the fixtures.
     const { runSingleStep } = await import("../run-step.js");
