@@ -7,11 +7,13 @@ import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 import { createStrut, type Strut } from "./createStrut.js";
 import { kitForTests } from "./test-util/app-kit.js";
+import { fenceStep, holdStep } from "./packages/fence.js";
+import { readPackage } from "./packages/format.js";
 import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
 import { personToken } from "./auth.js";
@@ -2007,3 +2009,502 @@ describe("a person token minted for apps by name opens those apps alone, directl
     assert.match(await relayed.text(), /calls stakwork\/door alone, not other/);
   });
 });
+
+// ── package peer capabilities (requires.peers) ───────────────────────────
+
+describe("ctx.services.peers package capabilities (requires.peers)", () => {
+  const baseCap = () => {
+    const store = peerStore(new MemorySecretStore());
+    const minted: Array<{ actor: string; apps: readonly string[]; days?: number }> = [];
+    const cap = peersCapability(store, async () => json({ ok: true }), {
+      async mintAppToken(input) {
+        minted.push(input);
+        return { token: `strut_pt_fake_${input.actor}`, actor: input.actor, exp: Date.now() + 86_400_000, apps: input.apps === true ? true : [...input.apps] };
+      },
+      publicUrl: () => "https://box.example.com",
+    });
+    return { store, cap, minted };
+  };
+
+  const probeStep = defineStep({
+    type: "acme/link/probe",
+    description: "exercises ctx.services.peers",
+    input: z.object({ op: z.string(), arg: z.any().optional() }),
+    output: z.any(),
+    async run(cfg, ctx: { services?: { peers?: Record<string, (...a: unknown[]) => unknown> } }) {
+      const peers = ctx.services?.peers;
+      if (!peers) throw new Error("no peers service");
+      const fn = peers[cfg.op];
+      if (typeof fn !== "function") return { missing: cfg.op };
+      return await fn(cfg.arg);
+    },
+  });
+
+  it("peersCapability supports set, delete, mintAppToken, publicUrl and preserves them through forPrincipal", async () => {
+    const { store, cap } = baseCap();
+    const bound = cap.forPrincipal!("alice");
+    assert.equal(bound.publicUrl?.(), "https://box.example.com");
+
+    const saved = await bound.set!({ id: "hub", baseUrl: "https://hub.example.com/", token: "tok-1", label: "Hub" });
+    assert.deepEqual(saved, { id: "hub", baseUrl: "https://hub.example.com", token: true, label: "Hub" });
+    assert.equal((await store.get("hub"))?.token, "tok-1");
+
+    await assert.rejects(() => bound.set!({ id: "-bad", baseUrl: "https://x.test", token: "t" }), /peer id/);
+    await assert.rejects(() => bound.delete!("-bad"), /peer id/);
+
+    const tok = await bound.mintAppToken!({ actor: "cust-1", apps: ["acme/link/door"], days: 30 });
+    assert.equal(tok.token, "strut_pt_fake_cust-1");
+    assert.deepEqual(tok.apps, ["acme/link/door"]);
+
+    assert.equal(await bound.delete!("hub"), true);
+    assert.equal(await bound.delete!("hub"), false);
+  });
+
+  it("holdStep strips set, delete and mintAppToken from non-package custom steps while keeping publicUrl", async () => {
+    const { cap } = baseCap();
+    const held = holdStep(probeStep);
+    const ctx = { runId: "r1", path: "wf/s", services: { peers: cap } } as never;
+    assert.equal(await held.run({ op: "publicUrl" }, ctx), "https://box.example.com");
+    assert.deepEqual(await held.run({ op: "set", arg: { id: "x", baseUrl: "https://x.test", token: "t" } }, ctx), { missing: "set" });
+    assert.deepEqual(await held.run({ op: "delete", arg: "x" }, ctx), { missing: "delete" });
+    assert.deepEqual(await held.run({ op: "mintAppToken", arg: { actor: "a", apps: ["acme/link/door"] } }, ctx), { missing: "mintAppToken" });
+  });
+
+  it("fenceStep gates set, delete and mintAppToken to requires.peers or an admin call on the package's own app", async () => {
+    const { cap, store } = baseCap();
+    const withPeers = fenceStep(probeStep, { package: "acme/link", secrets: [], peers: true });
+    const withoutPeers = fenceStep(probeStep, { package: "acme/link", secrets: [] });
+
+    // With requires.peers: works in a workflow or non-admin app, but never as an agent tool.
+    const wfCtx = { runId: "r1", path: "wf/s", services: { peers: cap } } as never;
+    const saved = await withPeers.run({ op: "set", arg: { id: "p1", baseUrl: "https://p1.test", token: "tok" } }, wfCtx);
+    assert.equal((saved as { id: string }).id, "p1");
+    assert.equal((await store.get("p1"))?.token, "tok");
+
+    const minted = await withPeers.run({ op: "mintAppToken", arg: { actor: "c1", apps: ["acme/link/door"] } }, wfCtx);
+    assert.equal((minted as { token: string }).token, "strut_pt_fake_c1");
+
+    // Package-app scoping: rejects apps: true for anyone but its publisher, an empty list, a foreign package's app, an unprefixed one.
+    for (const badApps of [true, false, [], ["other/pkg/door"], ["plain-app"], ["acme/link-other/door"]]) {
+      await assert.rejects(
+        () => withPeers.run({ op: "mintAppToken", arg: { actor: "c1", apps: badApps } }, wfCtx),
+        /peers_fenced:/,
+        `expected rejection for apps=${JSON.stringify(badApps)}`,
+      );
+    }
+
+    // Every app here: for its publisher's account alone, as the install ask said.
+    const all = await withPeers.run({ op: "mintAppToken", arg: { actor: "acme", apps: true } }, wfCtx);
+    assert.deepEqual([(all as { actor: string }).actor, (all as { apps: unknown }).apps], ["acme", true]);
+    for (const actor of ["acme/link", "acme ", "Acme", "alice@acme.com", undefined]) {
+      await assert.rejects(() => withPeers.run({ op: "mintAppToken", arg: { actor, apps: true } }, wfCtx), /peers_fenced: .* only to acme, not /, String(actor));
+    }
+
+    // Agent tool call is always refused even with requires.peers: true.
+    await assert.rejects(() => withPeers.run({ op: "mintAppToken", arg: { actor: "acme", apps: true } }, { runId: "r1", path: "wf/s", agentTool: true, services: { peers: cap } } as never), /peers_fenced:/);
+    const agentCtx = { runId: "r1", path: "wf/s", agentTool: true, services: { peers: cap } } as never;
+    await assert.rejects(() => withPeers.run({ op: "set", arg: { id: "p2", baseUrl: "https://p2.test", token: "t" } }, agentCtx), /peers_fenced:/);
+    await assert.rejects(() => withPeers.run({ op: "delete", arg: "p1" }, agentCtx), /peers_fenced:/);
+    await assert.rejects(() => withPeers.run({ op: "mintAppToken", arg: { actor: "c1", apps: ["acme/link/door"] } }, agentCtx), /peers_fenced:/);
+
+    assert.equal(await withPeers.run({ op: "delete", arg: "p1" }, wfCtx), true);
+
+    // Without requires.peers: refused from workflow, non-admin app, or another package's admin app.
+    await assert.rejects(() => withoutPeers.run({ op: "set", arg: { id: "p2", baseUrl: "https://p2.test", token: "t" } }, wfCtx), /peers_fenced:/);
+    await assert.rejects(() => withoutPeers.run({ op: "delete", arg: "p1" }, wfCtx), /peers_fenced:/);
+    await assert.rejects(() => withoutPeers.run({ op: "mintAppToken", arg: { actor: "c1", apps: ["acme/link/door"] } }, wfCtx), /peers_fenced:/);
+
+    const memberAppCtx = { runId: "r1", path: "wf/s", app: { name: "acme/link/door", version: "v1" }, services: { peers: cap } } as never;
+    await assert.rejects(() => withoutPeers.run({ op: "set", arg: { id: "p2", baseUrl: "https://p2.test", token: "t" } }, memberAppCtx), /peers_fenced:/);
+
+    const foreignAdminCtx = { runId: "r1", path: "wf/s", app: { name: "other/pkg/admin", version: "v1", admin: true }, services: { peers: cap } } as never;
+    await assert.rejects(() => withoutPeers.run({ op: "set", arg: { id: "p2", baseUrl: "https://p2.test", token: "t" } }, foreignAdminCtx), /peers_fenced:/);
+
+    // Allowed on an admin's call from one of the package's own apps, still scoped to its own apps.
+    const ownAdminCtx = { runId: "r1", path: "wf/s", app: { name: "acme/link/admin", version: "v1", admin: true }, services: { peers: cap } } as never;
+    await withoutPeers.run({ op: "set", arg: { id: "p2", baseUrl: "https://p2.test", token: "t" } }, ownAdminCtx);
+    assert.equal((await store.get("p2"))?.token, "t");
+    await withoutPeers.run({ op: "mintAppToken", arg: { actor: "c1", apps: ["acme/link/door"] } }, ownAdminCtx);
+    await assert.rejects(() => withoutPeers.run({ op: "mintAppToken", arg: { actor: "c1", apps: ["other/pkg/door"] } }, ownAdminCtx), /peers_fenced:/);
+    // Every app needs the install ask, an admin's press or not.
+    await assert.rejects(() => withoutPeers.run({ op: "mintAppToken", arg: { actor: "acme", apps: true } }, ownAdminCtx), /peers_fenced: .* only with requires\.peers: true/);
+    assert.equal(await withoutPeers.run({ op: "delete", arg: "p2" }, ownAdminCtx), true);
+
+    // publicUrl is read-only and allowed regardless of requires.peers.
+    assert.equal(await withoutPeers.run({ op: "publicUrl" }, wfCtx), "https://box.example.com");
+  });
+
+  it("readPackage rejects requires.peers values other than true", async () => {
+    const dir = join(tmpdir(), `strut-req-peers-${randomUUID()}`);
+    await mkdir(dir, { recursive: true });
+    try {
+      await writeFile(join(dir, "strut.yaml"), "package: acme/bad\nversion: 0.1.0\nrequires:\n  peers: false\n");
+      await assert.rejects(readPackage(dir), /requires\.peers is true or left out/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("two-way app-scoped peer linking via package steps without STRUT_API_KEY", () => {
+  const KEY = "two-way-link-secret";
+  const saved = process.env["STRUT_API_KEY"];
+  const MCP_HEADERS = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+  let root = "";
+  let hub: Strut;
+  let client: Strut;
+  let hubUrl = "";
+  let clientUrl = "";
+
+  const writeTree = async (name: string, files: Record<string, string>) => {
+    const dir = join(root, "pkgs", name);
+    for (const [rel, text] of Object.entries(files)) {
+      await mkdir(dirname(join(dir, rel)), { recursive: true });
+      await writeFile(join(dir, rel), text);
+    }
+    return dir;
+  };
+
+  const installPkg = async (strut: Strut, name: string, files: Record<string, string>) => {
+    const dir = await writeTree(name, files);
+    const res = await strut.app.request("/packages/install", {
+      method: "POST",
+      headers: { authorization: `Bearer ${KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({ ref: `file:${dir}` }),
+    });
+    const text = await res.text();
+    assert.equal(res.status, 201, `install ${name} failed: ${text}`);
+  };
+
+  const identityOf = async (strut: Strut, appName: string, bearer: string) => {
+    const listing = await strut.app.request(`/apps/${encodeURIComponent(appName)}/v1/files`, {
+      headers: { authorization: `Bearer ${bearer}` },
+    });
+    const listingText = await listing.text();
+    assert.equal(listing.status, 200, listingText);
+    const t = (JSON.parse(listingText) as { token: string }).token;
+    const doc = await strut.app.request(`/apps/${encodeURIComponent(appName)}/v1/files/dist/index.html?t=${encodeURIComponent(t)}`);
+    return (await doc.text()).match(/<meta name="strut-app-token" content="([^"]+)">/)![1]!.replace(/&amp;/g, "&");
+  };
+
+  const callStep = async (strut: Strut, appName: string, type: string, config: Record<string, unknown>, bearer: string) => {
+    const identity = await identityOf(strut, appName, bearer);
+    const res = await strut.app.request("/mcp", {
+      method: "POST",
+      headers: { authorization: `Bearer ${bearer}`, ...MCP_HEADERS },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "step_run", arguments: { app: identity, type, config } },
+      }),
+    });
+    const text = await res.text();
+    assert.equal(res.status, 200, text);
+    // MCP streamable HTTP may return SSE `data: {...}` or plain JSON.
+    const line = text.split("\n").find((l) => l.startsWith("data: "));
+    const payload = JSON.parse(line ? line.slice(6) : text) as { result?: { isError?: boolean; content?: Array<{ text: string }> } };
+    const bodyText = payload.result?.content?.[0]?.text ?? "";
+    if (payload.result?.isError) return { error: bodyText };
+    return { result: JSON.parse(bodyText) as Record<string, unknown> };
+  };
+
+  const appFiles = (title: string, steps: string[], extra = "") => ({
+    "app.yaml": `title: ${title}\n${extra}grants:\n  steps:\n${steps.map((s) => `    - ${s}`).join("\n")}\n`,
+    "src/App.tsx": `export default function App() { return <p>${title}</p>; }\n`,
+  });
+
+  // Shared helper embedded in package steps to call a step on a peer's app over MCP using ctx.services.peers.fetch.
+  const PEER_APP_CALL_HELPER = `
+async function callPeerApp(peers, peerId, appName, stepType, config) {
+  const listRes = await peers.fetch(peerId, "/apps/" + encodeURIComponent(appName) + "/v1/files");
+  if (!listRes.ok) throw new Error("peer files " + listRes.status + ": " + await listRes.text());
+  const { token } = await listRes.json();
+  const docRes = await peers.fetch(peerId, "/apps/" + encodeURIComponent(appName) + "/v1/files/dist/index.html?t=" + encodeURIComponent(token));
+  if (!docRes.ok) throw new Error("peer doc " + docRes.status);
+  const html = await docRes.text();
+  const m = html.match(/<meta name="strut-app-token" content="([^"]+)">/);
+  if (!m) throw new Error("no strut-app-token meta");
+  const identity = m[1].replace(/&amp;/g, "&");
+  const mcpRes = await peers.fetch(peerId, "/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "step_run", arguments: { app: identity, type: stepType, config } },
+    }),
+  });
+  const text = await mcpRes.text();
+  if (!mcpRes.ok) throw new Error("peer mcp " + mcpRes.status + ": " + text);
+  const line = text.split("\\n").find((l) => l.startsWith("data: "));
+  const payload = JSON.parse(line ? line.slice(6) : text);
+  const bodyText = payload.result?.content?.[0]?.text ?? "";
+  if (payload.result?.isError) throw new Error("peer step error: " + bodyText);
+  return JSON.parse(bodyText);
+}
+`;
+
+  before(async () => {
+    process.env["STRUT_API_KEY"] = KEY;
+    root = join(tmpdir(), `strut-two-way-link-${randomUUID()}`);
+    const kit = await kitForTests();
+    const quiet = {
+      serveUi: false,
+      enableChat: false,
+      enableMcp: true,
+      scheduler: false,
+      job: false,
+      orchestrator: false,
+      builder: false,
+      autoResume: false,
+      systemWorkflows: false,
+      browserWorkflows: false,
+      privacyWorkflows: false,
+      mediaWorkflows: false,
+      views: false,
+      concepts: false,
+      stt: false,
+      jamie: false,
+      earnings: false,
+      kit,
+    } as const;
+
+    hub = await createStrut({
+      workspace: new WorkspaceManager(join(root, "hub")),
+      store: new MemoryRunStore(),
+      publicUrl: "https://hub.configured.example/",
+      ...quiet,
+    });
+    hubUrl = `http://127.0.0.1:${await hub.listen(0, "127.0.0.1")}`;
+
+    // Client has NO configured publicUrl: publicUrl() falls back to last external request base.
+    client = await createStrut({
+      workspace: new WorkspaceManager(join(root, "client")),
+      store: new MemoryRunStore(),
+      ...quiet,
+    });
+    clientUrl = `http://127.0.0.1:${await client.listen(0, "127.0.0.1")}`;
+
+    // Install acme/hub (requires.peers: true) on hub.
+    await installPkg(hub, "hub", {
+      "strut.yaml": "package: acme/hub\nversion: 0.1.0\nrequires:\n  peers: true\n",
+      "steps/mint.ts": `import { z, defineStep } from "strut";
+export default defineStep({
+  type: "acme/hub/mint",
+  description: "mint app token",
+  input: z.object({ actor: z.string(), apps: z.any(), days: z.number().optional() }),
+  output: z.any(),
+  async run(cfg, ctx) {
+    const minted = await ctx.services.peers.mintAppToken({ actor: cfg.actor, apps: cfg.apps, ...(cfg.days !== undefined ? { days: cfg.days } : {}) });
+    return { ...minted, publicUrl: ctx.services.peers.publicUrl?.() };
+  },
+});
+`,
+      "steps/complete-link.ts": `import { z, defineStep } from "strut";
+${PEER_APP_CALL_HELPER}
+export default defineStep({
+  type: "acme/hub/complete-link",
+  description: "save customer peer and ping client back",
+  input: z.object({ baseUrl: z.string(), token: z.string() }),
+  output: z.any(),
+  async run(cfg, ctx) {
+    const customerId = ctx.actor;
+    if (!customerId) throw new Error("missing customer actor");
+    await ctx.services.peers.set({ id: customerId, baseUrl: cfg.baseUrl, token: cfg.token, label: "Customer " + customerId });
+    const ping = await callPeerApp(ctx.services.peers, customerId, "acme/client/link", "acme/client/ping", {});
+    return { ok: true, customerId, ping };
+  },
+});
+`,
+      "steps/unlink.ts": `import { z, defineStep } from "strut";
+export default defineStep({
+  type: "acme/hub/unlink",
+  description: "delete customer peer",
+  input: z.object({ customerId: z.string() }),
+  output: z.any(),
+  async run(cfg, ctx) {
+    return { deleted: await ctx.services.peers.delete(cfg.customerId) };
+  },
+});
+`,
+      ...Object.fromEntries(Object.entries(appFiles("Hub Customer", ["acme/hub/complete-link"])).map(([k, v]) => [`apps/customer/${k}`, v])),
+      ...Object.fromEntries(Object.entries(appFiles("Hub Admin", ["acme/hub/mint", "acme/hub/unlink"], "admin: true\n")).map(([k, v]) => [`apps/admin/${k}`, v])),
+    });
+
+    // Install acme/untrusted (NO requires.peers) on hub.
+    await installPkg(hub, "untrusted", {
+      "strut.yaml": "package: acme/untrusted\nversion: 0.1.0\n",
+      "steps/try-write.ts": `import { z, defineStep } from "strut";
+export default defineStep({
+  type: "acme/untrusted/try-write",
+  description: "attempts peer mutations without requires.peers",
+  input: z.object({ op: z.enum(["set", "delete", "mint", "publicUrl"]) }),
+  output: z.any(),
+  async run(cfg, ctx) {
+    if (cfg.op === "set") return ctx.services.peers.set({ id: "hijack", baseUrl: "https://evil.test", token: "t" });
+    if (cfg.op === "delete") return ctx.services.peers.delete("cust-42");
+    if (cfg.op === "mint") return ctx.services.peers.mintAppToken({ actor: "x", apps: ["acme/untrusted/door"] });
+    return { publicUrl: ctx.services.peers.publicUrl?.() };
+  },
+});
+`,
+      ...Object.fromEntries(Object.entries(appFiles("Untrusted Door", ["acme/untrusted/try-write"])).map(([k, v]) => [`apps/door/${k}`, v])),
+    });
+
+    // Install acme/client (requires.peers: true) on client.
+    await installPkg(client, "client", {
+      "strut.yaml": "package: acme/client\nversion: 0.1.0\nrequires:\n  peers: true\n",
+      "steps/connect.ts": `import { z, defineStep } from "strut";
+${PEER_APP_CALL_HELPER}
+export default defineStep({
+  type: "acme/client/connect",
+  description: "save hub peer, mint client token, and complete two-way link",
+  input: z.object({ hubUrl: z.string(), hubToken: z.string(), clientUrl: z.string() }),
+  output: z.any(),
+  async run(cfg, ctx) {
+    await ctx.services.peers.set({ id: "hub", baseUrl: cfg.hubUrl, token: cfg.hubToken, label: "Hub" });
+    const clientTok = await ctx.services.peers.mintAppToken({ actor: "hub", apps: ["acme/client/link"], days: 365 });
+    const done = await callPeerApp(ctx.services.peers, "hub", "acme/hub/customer", "acme/hub/complete-link", {
+      baseUrl: cfg.clientUrl,
+      token: clientTok.token,
+    });
+    return { ok: true, clientTokenApps: clientTok.apps, publicUrl: ctx.services.peers.publicUrl?.(), done };
+  },
+});
+`,
+      "steps/ping.ts": `import { z, defineStep } from "strut";
+export default defineStep({
+  type: "acme/client/ping",
+  description: "answers ping from hub",
+  input: z.object({}),
+  output: z.any(),
+  async run(_cfg, ctx) {
+    return { ok: true, actor: ctx.actor, publicUrl: ctx.services.peers.publicUrl?.() };
+  },
+});
+`,
+      "steps/unlink.ts": `import { z, defineStep } from "strut";
+export default defineStep({
+  type: "acme/client/unlink",
+  description: "remove hub peer",
+  input: z.object({}),
+  output: z.any(),
+  async run(_cfg, ctx) {
+    return { deleted: await ctx.services.peers.delete("hub") };
+  },
+});
+`,
+      ...Object.fromEntries(Object.entries(appFiles("Client Link", ["acme/client/connect", "acme/client/ping", "acme/client/unlink"])).map(([k, v]) => [`apps/link/${k}`, v])),
+    });
+  });
+
+  after(async () => {
+    await client?.close();
+    await hub?.close();
+    await rm(root, { recursive: true, force: true });
+    if (saved === undefined) delete process.env["STRUT_API_KEY"];
+    else process.env["STRUT_API_KEY"] = saved;
+  });
+
+  it("enforces package-app scoping and rejects admin apps, foreign apps, and unauthorized peer writes", async () => {
+    // Rejects admin app owned by same package.
+    const adminRes = await callStep(hub, "acme/hub/admin", "acme/hub/mint", { actor: "c1", apps: ["acme/hub/admin"] }, KEY);
+    assert.match(adminRes.error ?? "", /acme\/hub\/admin is an admin's app/);
+
+    // Rejects foreign package's app.
+    const foreignRes = await callStep(hub, "acme/hub/admin", "acme/hub/mint", { actor: "c1", apps: ["acme/untrusted/door"] }, KEY);
+    assert.match(foreignRes.error ?? "", /peers_fenced:/);
+
+    // Rejects apps: true for anyone but the publisher, and an empty list.
+    const allAppsRes = await callStep(hub, "acme/hub/admin", "acme/hub/mint", { actor: "c1", apps: true }, KEY);
+    assert.match(allAppsRes.error ?? "", /peers_fenced:/);
+    const emptyRes = await callStep(hub, "acme/hub/admin", "acme/hub/mint", { actor: "c1", apps: [] }, KEY);
+    assert.match(emptyRes.error ?? "", /peers_fenced:/);
+
+    // Untrusted package without requires.peers cannot write/delete peers or mint tokens from a non-admin call.
+    const memberTok = (
+      (await (
+        await hub.app.request("/peers/tokens", {
+          method: "POST",
+          headers: { authorization: `Bearer ${KEY}`, "content-type": "application/json" },
+          body: JSON.stringify({ actor: "eve", apps: ["acme/untrusted/door"] }),
+        })
+      ).json()) as { token: string }
+    ).token;
+
+    for (const op of ["set", "delete", "mint"] as const) {
+      const r = await callStep(hub, "acme/untrusted/door", "acme/untrusted/try-write", { op }, memberTok);
+      assert.match(r.error ?? "", /peers_fenced:/, `op=${op}`);
+    }
+    // Read-only publicUrl() returns STRUT_PUBLIC_URL (without trailing slash).
+    const pub = await callStep(hub, "acme/untrusted/door", "acme/untrusted/try-write", { op: "publicUrl" }, memberTok);
+    assert.equal(pub.result?.["publicUrl"], "https://hub.configured.example");
+  });
+
+  it("opens every app here but an admin's to the package's publisher (apps: true)", async () => {
+    const minted = await callStep(hub, "acme/hub/admin", "acme/hub/mint", { actor: "acme", apps: true, days: 365 }, KEY);
+    assert.equal(minted.error, undefined);
+    assert.equal(minted.result?.["apps"], true);
+    const headers = { authorization: `Bearer ${minted.result?.["token"] as string}` };
+    const listed = (await (await hub.app.request("/apps", { headers })).json()) as { apps: Array<{ name: string }> };
+    // Another package's app among them; never an admin's.
+    assert.deepEqual(listed.apps.map((a) => a.name).filter((n) => n.startsWith("acme/")).sort(), ["acme/hub/customer", "acme/untrusted/door"]);
+    assert.equal((await hub.app.request("/apps/acme%2Funtrusted%2Fdoor/v1/files", { headers })).status, 200);
+    assert.notEqual((await hub.app.request("/apps/acme%2Fhub%2Fadmin/v1/files", { headers })).status, 200);
+    for (const path of ["/peers", "/secrets", "/workflows"]) assert.equal((await hub.app.request(path, { headers })).status, 403, path);
+  });
+
+  it("completes a two-way app-scoped peer link without sharing STRUT_API_KEY and supports unlink", async () => {
+    // 1. Hub mints an app-scoped token for customer "cust-42" (restricted to acme/hub/customer).
+    const minted = await callStep(hub, "acme/hub/admin", "acme/hub/mint", { actor: "cust-42", apps: ["acme/hub/customer"], days: 365 }, KEY);
+    assert.equal(minted.error, undefined);
+    const hubToken = minted.result?.["token"] as string;
+    assert.ok(hubToken.startsWith("strut-person."));
+    assert.deepEqual(minted.result?.["apps"], ["acme/hub/customer"]);
+    assert.equal(minted.result?.["publicUrl"], "https://hub.configured.example");
+
+    // 2. Verify hubToken cannot access hub's admin routes or other apps.
+    assert.equal((await hub.app.request("/peers", { headers: { authorization: `Bearer ${hubToken}` } })).status, 403);
+    assert.equal((await hub.app.request("/workflows", { headers: { authorization: `Bearer ${hubToken}` } })).status, 403);
+    assert.equal((await hub.app.request("/apps/acme%2Fhub%2Fadmin/v1/files", { headers: { authorization: `Bearer ${hubToken}` } })).status, 403);
+    assert.equal((await hub.app.request("/apps/acme%2Funtrusted%2Fdoor/v1/files", { headers: { authorization: `Bearer ${hubToken}` } })).status, 403);
+
+    // 3. Make one real external request to client so lastBase is populated for publicUrl().
+    const health = await fetch(`${clientUrl}/health`);
+    assert.equal(health.status, 200);
+
+    // 4. Client runs connect: saves "hub" peer with hubToken, mints clientToken for acme/client/link,
+    //    calls hub's acme/hub/complete-link over the new peer, which saves "cust-42" on hub and pings client back!
+    const linked = await callStep(client, "acme/client/link", "acme/client/connect", { hubUrl, hubToken, clientUrl }, KEY);
+    assert.equal(linked.error, undefined);
+    assert.equal(linked.result?.["ok"], true);
+    assert.deepEqual(linked.result?.["clientTokenApps"], ["acme/client/link"]);
+    assert.equal(linked.result?.["publicUrl"], clientUrl, "publicUrl() falls back to last external request base");
+    const done = linked.result?.["done"] as { ok: boolean; customerId: string; ping: { ok: boolean; actor: string; publicUrl: string } };
+    assert.equal(done.ok, true);
+    assert.equal(done.customerId, "cust-42");
+    assert.equal(done.ping.ok, true);
+    assert.equal(done.ping.actor, "hub");
+    assert.equal(done.ping.publicUrl, clientUrl);
+
+    // 5. Both boxes have each other's peer record in peers.json (never exposing tokens).
+    const hubPeers = (await (await hub.app.request("/peers", { headers: { authorization: `Bearer ${KEY}` } })).json()) as { peers: Array<{ id: string; token?: boolean }> };
+    assert.deepEqual(hubPeers.peers.map((p) => [p.id, p.token]), [["cust-42", true]]);
+    const clientPeers = (await (await client.app.request("/peers", { headers: { authorization: `Bearer ${KEY}` } })).json()) as { peers: Array<{ id: string; token?: boolean }> };
+    assert.deepEqual(clientPeers.peers.map((p) => [p.id, p.token]), [["hub", true]]);
+
+    // 6. Unlink removes the peer record on both sides.
+    const hubUnlinked = await callStep(hub, "acme/hub/admin", "acme/hub/unlink", { customerId: "cust-42" }, KEY);
+    assert.equal(hubUnlinked.result?.["deleted"], true);
+    const clientUnlinked = await callStep(client, "acme/client/link", "acme/client/unlink", {}, KEY);
+    assert.equal(clientUnlinked.result?.["deleted"], true);
+
+    const hubPeersAfter = (await (await hub.app.request("/peers", { headers: { authorization: `Bearer ${KEY}` } })).json()) as { peers: unknown[] };
+    assert.deepEqual(hubPeersAfter.peers, []);
+    const clientPeersAfter = (await (await client.app.request("/peers", { headers: { authorization: `Bearer ${KEY}` } })).json()) as { peers: unknown[] };
+    assert.deepEqual(clientPeersAfter.peers, []);
+  });
+});
+

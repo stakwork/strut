@@ -252,6 +252,9 @@ export {
   type PeerInfo,
   type PeerStore,
   type PeersCapability,
+  type PeersCapabilityOpts,
+  type MintAppTokenInput,
+  type MintedAppToken,
   type PeerRunHandle,
   type PeerRunResult,
 } from "./peers.js";

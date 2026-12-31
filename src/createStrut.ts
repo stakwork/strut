@@ -1722,7 +1722,39 @@ export async function createStrut<TServices = unknown>(
   if (selfSeed) await peerRecords.setSelf(selfSeed);
   // The box's view, for what strut reaches for nobody; `peersFor` a person's
   // (their own token for a peer, else the box's — plans/peer-person-links.md).
-  const peersCap = peersCapability(peerRecords);
+  const peersCap = peersCapability(peerRecords, undefined, {
+    async mintAppToken(input) {
+      const actor = typeof input?.actor === "string" ? input.actor.trim() : "";
+      if (!actor || actor.length > 120 || /[\r\n]/.test(actor)) {
+        throw new Error("actor is required: a short string, the person the token stands for");
+      }
+      const days = input.days ?? PERSON_TOKEN_DAYS;
+      if (typeof days !== "number" || !Number.isFinite(days) || !(days > 0) || days > 365) {
+        throw new Error("days must be a positive number, at most 365");
+      }
+      const rawApps = (input as { apps?: unknown }).apps;
+      if (rawApps !== true) {
+        if (!Array.isArray(rawApps) || !rawApps.length) {
+          throw new Error("apps: name at least one non-admin app, or true for all of them");
+        }
+        if (rawApps.length > PERSON_TOKEN_APPS_MAX) {
+          throw new Error(`apps: at most ${PERSON_TOKEN_APPS_MAX} apps`);
+        }
+        for (const name of rawApps) {
+          if (typeof name !== "string") throw new Error("apps: each is an app's name, a string");
+          validateAppName(name);
+          if ((await apps.manifestOf(name).catch(() => null))?.manifest.admin === true) {
+            throw new Error(`apps: ${name} is an admin's app, which no person token opens`);
+          }
+        }
+      }
+      const forApps: true | string[] = rawApps === true ? true : [...new Set(rawApps as string[])];
+      const minted = personToken(actor, days * 86_400_000, { apps: forApps });
+      if (!minted) throw new Error("nothing to sign a person token with: set STRUT_API_KEY or STRUT_SECRET_KEY");
+      return { token: minted.token, actor, exp: minted.exp, apps: forApps };
+    },
+    publicUrl: () => (opts.publicUrl ? opts.publicUrl.replace(/\/+$/, "") : undefined) ?? lastBase,
+  });
   const peersFor = (actor: string | undefined) => (actor ? peersCap.forPrincipal!(actor) : peersCap);
   // Automation callbacks (plans/automations.md): each URL is a host's
   // credential, kept in a fifth encrypted file beside the deployment's

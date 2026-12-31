@@ -343,6 +343,36 @@ export interface PeerFetchInit {
 
 export type PeerFetch = (url: string, init?: PeerFetchInit) => Promise<Response>;
 
+/** Input to `ctx.services.peers.mintAppToken`: mint a person token for one
+ *  or more named non-admin apps, or for every app that is not an admin's. */
+export interface MintAppTokenInput {
+  /** The person or peer identity the token stands for (≤ 120 chars, no newlines). */
+  actor: string;
+  /** Non-empty list of non-admin app names, or `true`: every one, as
+   *  `POST /peers/tokens { apps: true }`. On a package step, every app named
+   *  must belong to the calling package, and `true` is for its publisher's
+   *  own account alone (src/packages/fence.ts). */
+  apps: true | readonly string[];
+  /** Lifetime in days (default `PERSON_TOKEN_DAYS`, at most 365). */
+  days?: number;
+}
+
+/** What `ctx.services.peers.mintAppToken` returns. */
+export interface MintedAppToken {
+  token: string;
+  actor: string;
+  exp: number;
+  apps: true | string[];
+}
+
+export interface PeersCapabilityOpts {
+  /** Mint a person token for the named non-admin apps, or for all of them. */
+  mintAppToken?: (input: MintAppTokenInput) => Promise<MintedAppToken>;
+  /** This box's configured public base URL (`STRUT_PUBLIC_URL` or last
+   *  external request base), without a trailing slash. */
+  publicUrl?: () => string | undefined;
+}
+
 /** `ctx.services.peers`: name a peer, make a request; the token stays inside. */
 export interface PeersCapability {
   /** The peers this view reaches: bound to a person, the box's and their own. */
@@ -360,6 +390,23 @@ export interface PeersCapability {
    *  for a peer if they have one, else the box's. Re-binding replaces the
    *  person. Unbound, a view is the box's alone. */
   forPrincipal?(principal: string): PeersCapability;
+  /** Mint a person token for the named non-admin apps, or for all of them.
+   *  On a package step, gated to `requires.peers: true` or an admin's call
+   *  from one of the package's own apps, and restricted to that package's
+   *  own non-admin apps; all of the box's (`apps: true`) only with
+   *  `requires.peers: true`, for the package's publisher (`acme` of
+   *  `acme/link`). */
+  mintAppToken?(input: MintAppTokenInput): Promise<MintedAppToken>;
+  /** Write or update a box peer record in `peers.json`. On a package step,
+   *  gated to `requires.peers: true` or an admin's call from one of the
+   *  package's own apps. */
+  set?(peer: Peer): Promise<PeerInfo>;
+  /** Remove a box peer record (and its per-person tokens) from `peers.json`.
+   *  Same gate as `set`. Returns true if the record existed. */
+  delete?(id: string): Promise<boolean>;
+  /** This box's configured public base URL (`STRUT_PUBLIC_URL`, or the last
+   *  external request's base URL), without a trailing slash. */
+  publicUrl?(): string | undefined;
 }
 
 /** One agent per CA and name: the CA the only one trusted, the name (when
@@ -375,7 +422,11 @@ function agentFor(ca: string, servername?: string): Agent {
   return agent;
 }
 
-export function peersCapability(store: PeerStore, fetchImpl: PeerFetch = (u, i) => fetch(u, i)): PeersCapability {
+export function peersCapability(
+  store: PeerStore,
+  fetchImpl: PeerFetch = (u, i) => fetch(u, i),
+  opts: PeersCapabilityOpts = {},
+): PeersCapability {
   const view = (principal?: string): PeersCapability => ({
     // Which token a request carries is nobody's business here.
     list: async () => (await store.reachable(principal)).map(({ token: _box, ...info }) => info),
@@ -399,6 +450,18 @@ export function peersCapability(store: PeerStore, fetchImpl: PeerFetch = (u, i) 
       return peer && personNamedBy(peer.token);
     },
     forPrincipal: (p) => view(p),
+    ...(opts.mintAppToken ? { mintAppToken: opts.mintAppToken } : {}),
+    async set(peer) {
+      const checked = checkPeer(peer);
+      await store.set(checked);
+      return peerInfo(checked);
+    },
+    async delete(id) {
+      const problem = peerIdProblem(id);
+      if (problem) throw new Error(`peer id ${problem}`);
+      return store.delete(id);
+    },
+    ...(opts.publicUrl ? { publicUrl: opts.publicUrl } : {}),
   });
   return view();
 }
