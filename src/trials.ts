@@ -1063,8 +1063,11 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     recordWrites.set(rec.id, done);
     return done;
   };
+  /** A trial's record. One that has just ended waits for its last write:
+   *  whoever is told "done" finds it done on disk too, with no write to come. */
   const readRecord = async (id: string): Promise<TrialRecord | null> => {
     const live = kept.get(id);
+    if (live?.status === "done") await recordWrites.get(id);
     if (live) return live;
     const file = fileOf(id);
     return file ? readJson<TrialRecord>(join(runsDir, file)) : null;

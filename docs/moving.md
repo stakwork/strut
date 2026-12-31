@@ -138,7 +138,7 @@ HTTP (plain, home network only, everything that matters sealed):
 |---|---|---|
 | `GET /move/info` | both | `{ mode: "receive" \| "send-back", format: 1, strut, graph, ready? }` |
 | `POST /move/check` | both | `{ salt: <32 hex>, token: <64 hex> }`, token = HKDF(code, salt, `strut move v1 check`): 200, or 401 |
-| `PUT /move` | receive | the sealed move: 200 once in place; 401 wrong code; 400 not a move, bad archive, sidecars that don't match; 409 busy or already here |
+| `PUT /move` | receive | the sealed move: 200 once in place; 401 wrong code; 400 not a move, bad archive, sidecars that don't match; 409 busy or already here. A refusal is answered once what came is cleared, so the sender may try again at once |
 | `GET /move` | send-back | the sealed move (`Range: bytes=a-[b]` resumes) |
 | `POST /move/received` | send-back | `Authorization: Bearer <HKDF(code, the move's salt, "strut move v1 received")>`: 200 and this host's copy is set aside |
 

@@ -252,6 +252,7 @@ for (const tb of testBackends()) describe(`kept trials of a task set, on ${tb.na
     // As a restart leaves it: still running, one sample in flight and nothing of it kept.
     const file = join(dir, "trials", "runs", `${id}.json`);
     const rec = JSON.parse(await readFile(file, "utf8")) as TrialRecord;
+    assert.equal(rec.status, "done", "a trial read as done is done on disk");
     const was = rec.samples[1]!.run;
     rec.status = "running";
     delete rec.ended;
