@@ -700,6 +700,23 @@ export {
   type ProposeCauseFixResult,
   type RollbackCauseFixOptions,
 } from "./cause-apply.js";
+// Epistemic Graph end-to-end automation orchestrator (Milestone 5).
+export {
+  DEFAULT_EPISTEMIC_BUDGET_USD,
+  MAX_EPISTEMIC_BUDGET_USD,
+  DEFAULT_EPISTEMIC_MAX_NEW_CAUSES,
+  DEFAULT_EPISTEMIC_MAX_SIGNALS,
+  MAX_EPISTEMIC_MAX_SIGNALS,
+  DEFAULT_EPISTEMIC_MAX_ROOTS,
+  MAX_EPISTEMIC_MAX_ROOTS,
+  runEpistemicLoop,
+  type EpistemicDiagnosisOutcome,
+  type EpistemicDiagnoser,
+  type EpistemicLoopDeps,
+  type EpistemicLoopOptions,
+  type EpistemicLoopProposalRef,
+  type EpistemicLoopResult,
+} from "./epistemic-loop.js";
 // Opt-in Glimmer dynamic prompt & toolset assembly from verified Epistemic Graph context.
 export {
   DEFAULT_GLIMMER_FRESHNESS_DAYS,

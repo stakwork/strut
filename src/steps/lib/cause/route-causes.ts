@@ -2,6 +2,7 @@ import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { candidateFixSchema, type CandidateFix } from "../../../candidate-fix.js";
+import type { CandidateTrialDeps } from "../../../candidate-trial.js";
 import { gitArtifactTargetSchema, type GitArtifactTarget } from "../../../cause-apply.js";
 import type { ConceptSources } from "../../../concept-sources.js";
 import { ROOT_KINDS } from "../../../graph/cause-dedup.js";
@@ -51,11 +52,35 @@ export default defineStep({
       .boolean()
       .default(false)
       .describe("Hand validated fixes to proposeCauseFix for human approval in cause-review (default false)."),
+    execute_trials: z
+      .boolean()
+      .default(false)
+      .describe("Run isolated budgeted before-and-after Branch trials via runCandidateTrial before proposing (default false)."),
     budget_usd: z
       .number()
       .min(0)
       .optional()
       .describe("Optional per-trial dollar budget cap."),
+    total_budget_usd: z
+      .number()
+      .min(0)
+      .optional()
+      .describe("Optional aggregate dollar budget cap across the batch of routed Root Causes."),
+    samples_per_case: z
+      .number()
+      .int()
+      .min(1)
+      .max(20)
+      .optional()
+      .describe("Paired samples per TestCase when execute_trials is true (default 4)."),
+    propose_flagged: z
+      .boolean()
+      .optional()
+      .describe("Also propose inconclusive non-regressing ('flag') trial outcomes (default false)."),
+    require_significance: z
+      .boolean()
+      .optional()
+      .describe("Require Fisher p < 0.05 to promote a fix in trials (default true)."),
   }),
   output: z.any(),
   async run(cfg, ctx?: StepContext<StrutCapabilities>) {
@@ -64,6 +89,7 @@ export default defineStep({
     const bag = (ctx?.services ?? {}) as Record<string, unknown>;
     const conceptSources = bag["conceptSources"] as Pick<ConceptSources, "fromGit" | "fromGitByRef"> | undefined;
     const proposals = bag["proposals"] as ProposalsCapability | undefined;
+    const candidateTrialDeps = bag["candidateTrialDeps"] as CandidateTrialDeps | undefined;
 
     const { routeRootCause, routeRootCauses } = await import("../../../graph/cause-router.js");
 
@@ -100,17 +126,30 @@ export default defineStep({
           }
         : undefined;
 
+    const canRunTrials = cfg.execute_trials && !!candidateTrialDeps;
+
     const deps = {
       causeBackend: b,
       ...(conceptSources ? { conceptSources } : {}),
       ...(drafter ? { drafter } : {}),
+      ...(canRunTrials ? { trialDeps: candidateTrialDeps } : {}),
       ...(cfg.propose && proposals ? { proposals } : {}),
     };
 
     const opts = {
-      executeTrials: false,
+      executeTrials: canRunTrials,
       propose: cfg.propose,
       ...(cfg.budget_usd !== undefined ? { budgetUsd: cfg.budget_usd } : {}),
+      ...(cfg.total_budget_usd !== undefined ? { totalBudgetUsd: cfg.total_budget_usd } : {}),
+      ...(cfg.propose_flagged !== undefined ? { proposeFlagged: cfg.propose_flagged } : {}),
+      ...(cfg.samples_per_case !== undefined || cfg.require_significance !== undefined
+        ? {
+            trialOpts: {
+              ...(cfg.samples_per_case !== undefined ? { samplesPerCase: cfg.samples_per_case } : {}),
+              ...(cfg.require_significance !== undefined ? { requireSignificance: cfg.require_significance } : {}),
+            },
+          }
+        : {}),
       ...(ctx?.actor || ctx?.runId
         ? {
             proposalOpts: {

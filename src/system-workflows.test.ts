@@ -48,6 +48,22 @@ describe("system workflows", () => {
     assert.ok(isSystemWorkflow("prd-choice-points"));
   });
 
+  it("epistemic-loop is a valid sealed system workflow installed off by default with no live-edit tools", async () => {
+    const text = await readFile(join(SYSTEM_DIR, "epistemic-loop", "workflow.yaml"), "utf-8");
+    const v = validateWorkflowYaml(text, { registry: await createRegistry([]) });
+    assert.equal(v.ok, true, JSON.stringify(v.errors, null, 2));
+    const flow = flowFromYaml("epistemic-loop", "v1", text);
+    assert.equal(flow.sealed, true);
+    assert.ok(isSystemWorkflow("epistemic-loop"));
+    const agentStep = flow.steps.find((s) => s.type === "agent");
+    assert.ok(agentStep, "epistemic-loop has a diagnosis agent step");
+    const tools = (flow.params?.["tools"] ?? []) as string[];
+    assert.ok(tools.includes("knowledge/upsert-cause"));
+    assert.ok(tools.includes("cause/route-causes"));
+    assert.equal(tools.includes("knowledge/edit-page"), false, "must not bypass Cause Review App approval gate");
+    assert.equal(tools.includes("meta/publish-workflow"), false, "must not bypass Cause Review App approval gate");
+  });
+
   it("stand-in is a valid sealed workflow: one llm step answering { say? } over what the person knows and the thread, no model", async () => {
     const text = await readFile(join(SYSTEM_DIR, "stand-in", "workflow.yaml"), "utf-8");
     const v = validateWorkflowYaml(text, { registry: await createRegistry([]) });
