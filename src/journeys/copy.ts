@@ -13,8 +13,9 @@
  *   ../apps/releases.ts `takeLock`), and the server's steps as they are now.
  * - The PACKAGES it reaches (an app's steps or workers, a workflow's steps,
  *   one of a package's apps), each installed from the server's own release
- *   of it, and a graph of its own (a LadybugDB file) when one of them keeps
- *   graph types: the server's graph is never the copy's.
+ *   of it, and a graph of its own (a LadybugDB file) when one of them, or
+ *   an app it publishes, keeps graph types: the server's graph is never the
+ *   copy's.
  * - The SEED: each package's own setup, by its `provides.journey` steps
  *   (./package-seed.ts), with the kinds of work the journey names handed to
  *   the package that answers `human`; files and app state.
@@ -133,7 +134,7 @@ export async function openCopy(
     {
       registry: { ...live, ...o.recorder.wrap(live) },
       admin,
-      graph: closure.packages.some((p) => p.graphTypes) || !!o.journey.seed?.graph,
+      graph: closure.graphTypes || closure.packages.some((p) => p.graphTypes) || !!o.journey.seed?.graph,
       ...(source.kit ? { kit: source.kit } : {}),
       ...(source.webDist ? { webDist: source.webDist } : {}),
       label: "journey copy",
@@ -211,6 +212,9 @@ export async function openCopy(
 interface CopyClosure {
   /** Apps to publish in the copy, from these files. */
   apps: Array<{ name: string; from: string; upstream?: Upstream }>;
+  /** One of them declares graph types (`data.graph`): it builds only on a
+   *  strut with a graph, so the copy has one of its own. */
+  graphTypes: boolean;
   /** Workflows at the versions the server runs (the release lock). */
   workflows: Map<string, string>;
   /** Custom steps the workflows reach: the server's, run as they are now. */
@@ -227,7 +231,7 @@ interface CopyClosure {
 }
 
 async function closureOf(source: JourneySource, apps: CopiedApp[], journey: Journey, fixtures: string): Promise<CopyClosure> {
-  const out: CopyClosure = { apps: [], workflows: new Map(), steps: new Set(), seedWorkflows: new Map(), packages: [], setups: new Map() };
+  const out: CopyClosure = { apps: [], graphTypes: false, workflows: new Map(), steps: new Set(), seedWorkflows: new Map(), packages: [], setups: new Map() };
   /** The packages an app's work is (`worker:`). */
   const workers = new Set<string>();
   for (const [name, file] of Object.entries(journey.seed?.workflows ?? {})) {
@@ -258,6 +262,7 @@ async function closureOf(source: JourneySource, apps: CopiedApp[], journey: Jour
     // The steps its page calls, and the package its work is: what it reaches besides its workflows.
     for (const type of manifest?.grants?.steps ?? []) out.steps.add(baseType(type));
     if (manifest?.worker) workers.add(manifest.worker);
+    if (manifest?.data?.graph) out.graphTypes = true;
     // What it compiles in, every level down: as built when it was published,
     // or, for a directory behind its sources, built first as app/build would.
     const built = dir?.stale ? await source.apps.build(dir.dir, { name: app.name }) : null;

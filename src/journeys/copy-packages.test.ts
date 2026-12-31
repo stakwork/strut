@@ -176,6 +176,29 @@ for (const tb of testBackends()) {
       assert.deepEqual(((await run("acme/notes/list", {}, "acme/notes")) as { notes: string[] }).notes, ["hello", "private"]);
     });
 
+    it("has a graph of its own for an app that declares graph types itself, with no package's", async () => {
+      const own = await writeTree(join(root, "src", "tally-app"), {
+        "app.yaml": "title: Tally\nicon: book\ngrants:\n  steps: [graph/create-node, graph/find]\ndata:\n  graph:\n    types:\n      TallyMark: { name: string, points: number }\n",
+        "src/App.tsx": "export default function App() { return <main>Tally</main>; }\n",
+      });
+      const published = await strut.apps.publish(own, "tally-app", { surface: "person" });
+      assert.ok(published.ok, published.ok ? "" : published.errors.join("\n"));
+      const copy = await openCopy(source, {
+        journey: parseJourney("claim: A tally shows\nsteps:\n  - open: .\n", "tally"),
+        apps: [{ name: "tally-app" }],
+        fixtures: join(root, "fixtures"),
+        recorder: await Recorder.open(join(root, "rec", "tally.json"), "free"),
+      });
+      try {
+        assert.equal((await copy.request("/apps/tally-app")).status, 200, "the app built there");
+        await copy.check({ step: "graph/create-node", config: { node_type: "TallyMark", node_data: { name: "first", points: 3 } } });
+        const found = (await copy.check({ step: "graph/find", config: { node_type: "TallyMark" } })) as { nodes: unknown[] };
+        assert.equal(found.nodes.length, 1, "its type is in the copy's own graph");
+      } finally {
+        await copy.close();
+      }
+    });
+
     it("refuses a setup for a package nothing the journey opens reaches", async () => {
       await assert.rejects(
         openCopy(source, {
