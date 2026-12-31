@@ -63,6 +63,7 @@ import { runConcepts } from "./run-concepts.js";
 import { pathInside } from "./links.js";
 import { isAdminPage, sealedCaller } from "./sealed.js";
 import { listProposals, proposalsRoot, type Proposal } from "./proposals.js";
+import { hiddenRun } from "./runs.js";
 import type { RunStore } from "./store.js";
 import { membersOf, type RunRef } from "./work.js";
 
@@ -166,8 +167,10 @@ export interface TrialCompare {
 
 /** A kept trial, read: each arm's tally, time and cost, the compare of each
  *  arm with the first (over samples, and claim by claim), each case by arm,
- *  and the samples left out. A sealed claim's text only for a caller who
- *  may read it. */
+ *  the samples that failed and those left out. A sealed claim's text and
+ *  what its check said only for a caller who may read them. A HIDDEN task,
+ *  one that sealed claims alone test (`sealed`), is its counts and nothing
+ *  else to any other caller. */
 export interface TrialView {
   id: string;
   at: string;
@@ -195,13 +198,36 @@ export interface TrialView {
     }
   >;
   claims: Array<{ id: string; text?: string; sealed?: true; arms: Array<TrialTally & { compare?: TrialCompare }> }>;
-  cases: Array<{ id: string; request: string; arms: Array<TrialTally & { lost: number }> }>;
+  cases: Array<{ id: string; request?: string; sealed?: true; arms: Array<TrialTally & { lost: number }> }>;
+  /** The samples a check failed: the run (`sample` opens it), and what each check that failed it said. */
+  failed: Array<{ arm: string; case: string; workflow: string; run: string; said: TrialSaid[] }>;
   /** Samples left out, a line each: lost to what they run on, or not run. */
   left: Array<{ arm: string; case: string; state: "lost" | "unrun"; run?: string; why?: string }>;
   /** Its samples keep their model calls, and the dataset last built from them. */
   record?: true;
   dataset?: DatasetInfo;
 }
+
+/** What a claim's check said of a sample it failed. */
+export interface TrialSaid {
+  claim: string;
+  content: string;
+}
+
+/** What a kept trial's view is read with, beside its record. */
+export interface TrialReads {
+  /** Each claim's sentence, and whether it is sealed, as the caller may read it. */
+  texts?: ReadonlyMap<string, { text?: string; sealed?: boolean }>;
+  /** The hidden tasks among its cases; `open`: the caller may read them. */
+  hidden?: ReadonlySet<string>;
+  open?: boolean;
+  /** What the checks that failed a sample said, by its run, as the caller may read it. */
+  said?: ReadonlyMap<string, TrialSaid[]>;
+  budget?: JobBudget & { job: string };
+}
+
+/** A sample some check failed. */
+const failedSample = (x: TrialSampleRecord): x is TrialSampleRecord & { run: string } => x.state === "done" && !!x.run && Object.values(x.verdicts ?? {}).includes(false);
 
 /** A kept trial in a line, for a list. */
 export interface TrialSummary {
@@ -241,9 +267,9 @@ export function lostOf(res: Pick<RunResult, "status" | "error">): SampleOutcome 
   return undefined;
 }
 
-/** Pure: a kept trial read (`TrialView`). `texts`: each claim's sentence
- *  and whether it is sealed, as the caller may read it. */
-export function trialView(rec: TrialRecord, texts: ReadonlyMap<string, { text?: string; sealed?: boolean }>, budget?: JobBudget & { job: string }): TrialView {
+/** Pure: a kept trial read (`TrialView`), with what its reader may see (`TrialReads`). */
+export function trialView(rec: TrialRecord, { texts = new Map(), hidden = new Set(), open = false, said = new Map(), budget }: TrialReads = {}): TrialView {
+  const shown = (x: { case: string }) => open || !hidden.has(x.case);
   const tally = (list: readonly TrialSampleRecord[], claim?: string): TrialTally => {
     let passed = 0;
     let judged = 0;
@@ -290,14 +316,19 @@ export function trialView(rec: TrialRecord, texts: ReadonlyMap<string, { text?: 
   });
   const cases = Object.entries(rec.cases).map(([id, c]) => ({
     id,
-    request: c.request,
+    ...(shown({ case: id }) ? { request: c.request } : {}),
+    ...(hidden.has(id) ? { sealed: true as const } : {}),
     arms: byArm.map((list) => {
       const mine = list.filter((x) => x.case === id);
       return { ...tally(mine), lost: mine.filter((x) => x.state === "lost").length };
     }),
   }));
+  const failed = rec.samples
+    .filter(failedSample)
+    .filter(shown)
+    .map((x) => ({ arm: rec.arms[x.arm]!, case: x.case, workflow: rec.cases[x.case]?.workflow ?? "", run: x.run, said: said.get(x.run) ?? [] }));
   const left = rec.samples.flatMap((x) =>
-    x.state === "lost" || x.state === "unrun" ? [{ arm: rec.arms[x.arm]!, case: x.case, state: x.state, ...(x.run ? { run: x.run } : {}), ...(x.why ? { why: x.why } : {}) }] : [],
+    x.state === "lost" || x.state === "unrun" ? [{ arm: rec.arms[x.arm]!, case: x.case, state: x.state, ...(x.run && shown(x) ? { run: x.run } : {}), ...(x.why && shown(x) ? { why: x.why } : {}) }] : [],
   );
   return {
     id: rec.id,
@@ -314,6 +345,7 @@ export function trialView(rec: TrialRecord, texts: ReadonlyMap<string, { text?: 
     arms,
     claims,
     cases,
+    failed,
     left,
   };
 }
@@ -406,7 +438,8 @@ export type SideSnapshot = { docs: string; description?: string; parent?: string
 /** A case a test runs, in a line: what the test step answers with. */
 export interface TestCaseRun {
   id: string;
-  request: string;
+  /** Absent for a hidden task (`TrialView`), but to who may read it. */
+  request?: string;
 }
 
 /** One wording (or tree state) of a test, with each claim's verdicts on it. */
@@ -442,6 +475,9 @@ export interface TestView {
    *  drawn in that order. */
   tried: "page" | "change";
 }
+
+/** A batch's error line for a hidden task's sample (`TrialView`), whose own words only who may read it sees. */
+const HIDDEN_FAILED = "a hidden task's run failed";
 
 /** What is running: samples started and not yet judged. */
 export interface Batch {
@@ -559,8 +595,9 @@ export interface TrialsCapability {
    *  `pages`: on how many checks of each the case now is. */
   keepJob(input: { job: string; concepts: string[]; rule?: { concept: string; text: string } }, caller: StepContext): Promise<{ ok: true; case: string; pages: Array<{ concept: string; checks: number }>; rule?: string } | Fail>;
   /** `cases` replaces the claim's cases whole (absent: it keeps its own);
-   *  `fromJobs`: past jobs, each made a case and added (src/job-case.ts). */
-  setCases(input: { claim: string; cases?: Case[]; fromJobs?: string[]; budgetJob?: string }): Promise<{ ok: true; cases: TestCase[] } | Fail>;
+   *  `fromJobs`: past jobs, each made a case and added (src/job-case.ts).
+   *  `openOnly`: the caller reads no sealed claim, and one is refused. */
+  setCases(input: { claim: string; cases?: Case[]; fromJobs?: string[]; budgetJob?: string; openOnly?: boolean }): Promise<{ ok: true; cases: TestCase[] } | Fail>;
   /** Generate deduplicated, read-only time-cut `TestCase`s automatically from
    *  open refuted `Evidence` via typed `ClaimsReader` (`includeSealed: false`). */
   generateCases(opts?: GenerateRefutedCasesOptions): Promise<{ ok: true; result: GenerateRefutedCasesResult } | Fail>;
@@ -621,14 +658,17 @@ export interface TrialsCapability {
     n: number;
     by?: string;
     budgetJob?: string;
+    /** The caller reads no hidden task: one it runs is answered by its id alone. */
+    openOnly?: boolean;
   }): Promise<{ ok: true; test: string; batch: Batch; cases: TestCaseRun[]; skipped?: number } | Fail>;
   /** Apply a test's other side onto main. For a multi-Concept test: the
    *  graph's Concepts change in one transaction (all or none); a Concept from
    *  git becomes a proposal into its checkout, made first — and the whole
    *  call is refused before any write when one has no writable checkout. */
   use(input: { test: string; by?: string; proposer?: Proposal["by"] }): Promise<{ ok: true; landed?: true; proposed?: ProposedCheckout; proposals?: ProposedCheckout[] } | Fail>;
-  /** A trial run's message, reply, and retained artifact files (if any); null when the run was no trial. */
-  sample(input: { workflow: string; run: string }): Promise<{ status: string; input: unknown; output?: unknown; error?: string; files?: string[] } | null>;
+  /** A trial run's message, reply, and retained artifact files (if any); null when the run was no trial.
+   *  One of a hidden task (`hiddenRun`, src/runs.ts) only with `includeSealed`: refused without. */
+  sample(input: { workflow: string; run: string }, opts?: { includeSealed?: boolean }): Promise<{ status: string; input: unknown; output?: unknown; error?: string; files?: string[] } | null>;
   /** The runs of `workflow` the checks judged, newest first, a row each
    *  (`SampleRow`): `limit` runs a page (1–200, default 50; `next` pages past
    *  the last), only those on `branch` (`main`: on none) when given, sealed
@@ -1098,6 +1138,28 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       if (spend.cost !== undefined) slot.cost = spend.cost;
     }
     await saveRecord(rec);
+  };
+
+  /** What the checks that failed each of a trial's samples said, by run: a
+   *  claim's newest word against that run. A sealed claim's only with `includeSealed`. */
+  const saidOf = async (rec: TrialRecord, includeSealed?: boolean): Promise<Map<string, TrialSaid[]>> => {
+    const runs = new Map<string, string[]>();
+    for (const x of rec.samples.filter(failedSample)) {
+      const workflow = rec.cases[x.case]?.workflow;
+      if (workflow) runs.set(workflow, [...(runs.get(workflow) ?? []), x.run]);
+    }
+    const out = new Map<string, TrialSaid[]>();
+    for (const [workflow, runIds] of runs) {
+      const rows = await reader.evidenceForRuns(workflow, { runIds, limit: runIds.length, ...(includeSealed ? { includeSealed: true } : {}) });
+      const at = (e: { observed_at?: number; created_at?: number }) => e.observed_at ?? e.created_at ?? 0;
+      for (const e of rows.sort((a, b) => at(b) - at(a))) {
+        const run = e.source?.run_id;
+        if (!run || !e.content || typeof e.strength !== "number" || e.strength >= 0) continue;
+        const said = out.get(run) ?? [];
+        if (!said.some((x) => x.claim === e.claim_id)) out.set(run, [...said, { claim: e.claim_id, content: e.content }]);
+      }
+    }
+    return out;
   };
 
   /** The cases a claim is tested by, first written first, with their `TESTS` edges. */
@@ -1594,10 +1656,18 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     }
     return out;
   };
-  const casesAnswer = (cases: Map<string, TestCase>, skipped: number) => ({
-    cases: [...cases.values()].map((c) => ({ id: c.id, request: labelOf(c) })),
-    ...(skipped ? { skipped } : {}),
-  });
+  /** The hidden tasks among these cases (`TrialView`). */
+  const hiddenOf = async (ids: readonly string[]): Promise<Set<string>> => {
+    const open = await reader.openTestCases(ids);
+    return new Set(ids.filter((id) => !open.has(id)));
+  };
+  const casesAnswer = async (cases: Map<string, TestCase>, skipped: number, openOnly?: boolean) => {
+    const hidden = openOnly ? await hiddenOf([...cases.keys()]) : new Set<string>();
+    return {
+      cases: [...cases.values()].map((c) => ({ id: c.id, ...(hidden.has(c.id) ? {} : { request: labelOf(c) }) })),
+      ...(skipped ? { skipped } : {}),
+    };
+  };
   /** A test's picked cases, kept on its record so running it again runs them. */
   const keepPicked = async (rec: TestRecord, picked: readonly string[] | undefined) => {
     if (!picked?.length || JSON.stringify(rec.cases) === JSON.stringify(picked)) return;
@@ -1713,7 +1783,9 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   const touches = new Map<string, SubjectRef[]>();
   /** What the last batch on a page left unjudged, in a line, and the runs of each case that
    *  never opened the page (`ChecksView.problem`, `unopened`). */
-  const problems = new Map<string, { line: string; unopened?: Record<string, number> }>();
+  const problems = new Map<string, { line: string; sealedLine: string; unopened?: Record<string, number> }>();
+  /** What a batch's hidden tasks' errors said, by batch: its `errors`, which a job reads too, say HIDDEN_FAILED. */
+  const hiddenErrors = new Map<string, string[]>();
   /** The deliverables' bytes each batch's samples kept (`sampleRun`). */
   const retained = new Map<string, number>();
 
@@ -1748,8 +1820,13 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     // A batch on a job's budget starts nothing once that budget is spent:
     // the runner would refuse each sample, and still leave a run of it.
     const budgetJob = budgets.get(batch.id);
+    let hidden = false;
+    const note = (why: string) => {
+      if (hidden) hiddenErrors.set(batch.id, [...(hiddenErrors.get(batch.id) ?? []), why]);
+      batch.errors.push(hidden ? HIDDEN_FAILED : why);
+    };
     const notRun = (why: string): SampleOutcome => {
-      if (!batch.errors.includes(why)) batch.errors.push(why);
+      if (!(hidden ? (hiddenErrors.get(batch.id) ?? []) : batch.errors).includes(why)) note(why);
       batch.done++;
       return { state: "unrun", why };
     };
@@ -1766,6 +1843,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       // finds those from the case, src/verify.ts `trialClaimsOf`).
       const known = new Set(await reader.claimsOfTestCase(s.c.id));
       open = s.claims.filter((c) => known.has(c));
+      hidden = !open.length;
       if (s.c.cut) {
         // Its instructions are today's: the pages the test is about, and those
         // the job's own turn read. Without one of those it would run with no
@@ -1808,7 +1886,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const res = await turn(s.c.input);
       runId = res.runId;
       output = res.output;
-      if (res.status !== "success") batch.errors.push(res.error?.message ?? `the run ended ${res.status}`);
+      if (res.status !== "success") note(res.error?.message ?? `the run ended ${res.status}`);
       // A run the provider or the budget cut off says nothing of the work:
       // it is left out, never judged as a failure.
       let cut = lostOf(res);
@@ -1827,7 +1905,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           turns.at(-1)!.said = said;
           last = await turn({ ...s.c.input, prompt: said }, last.runId);
           turns.push({ reply: last.output, ...(last.status !== "success" ? { error: last.error?.message ?? last.status } : {}) });
-          if (last.status !== "success") batch.errors.push(last.error?.message ?? `the run ended ${last.status}`);
+          if (last.status !== "success") note(last.error?.message ?? `the run ended ${last.status}`);
           cut = lostOf(last);
         }
         output = last.output;
@@ -1846,7 +1924,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const wanted: SubjectRef[] = batch.concept ? [{ kind: "concept", name: batch.concept }] : (touches.get(batch.id) ?? []);
       if (res.status === "success" && !pass.skipped && pass.subjects) sample.opened = pass.subjects.some((x) => wanted.some((w) => w.kind === x.kind && subjectName(w) === subjectName(x)));
     } catch (err) {
-      batch.errors.push(errorText(err));
+      note(errorText(err));
       // Nothing ran: the server is draining (a restart runs it), or what it
       // runs on failed (a fresh strut that would not start), not the work.
       if (!runId) outcome = errorText(err).includes(DRAINING) ? { state: "queued", why: errorText(err) } : { state: "lost", why: `it never ran: ${errorText(err)}` };
@@ -1939,6 +2017,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         ran.delete(batch.id);
         retained.delete(batch.id);
         touches.delete(batch.id);
+        hiddenErrors.delete(batch.id);
       });
   };
 
@@ -1958,15 +2037,18 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     for (const r of runs) if (r.opened === false && !judged.has(r.run)) unopened[r.case] = (unopened[r.case] ?? 0) + 1;
     const never = Object.values(unopened).reduce((n, k) => n + k, 0);
     const subjects = touches.get(batch.id);
-    const line = unjudgedLine({
-      total: batch.total,
-      missing,
-      unopened: never,
-      ...(batch.errors[0] ? { why: batch.errors[0] } : {}),
-      ...(!batch.concept && subjects?.length ? { touched: subjects.map((s) => `the ${s.kind} "${subjectName(s)}"`).join(" or ") } : {}),
-    });
-    if (batch.concept) problems.set(batch.concept, { line, ...(never ? { unopened } : {}) });
-    console.warn(`[trials] ${batch.concept ?? `claim ${batch.claim}`}: ${line}`);
+    const lineOf = (why: string | undefined) =>
+      unjudgedLine({
+        total: batch.total,
+        missing,
+        unopened: never,
+        ...(why ? { why } : {}),
+        ...(!batch.concept && subjects?.length ? { touched: subjects.map((s) => `the ${s.kind} "${subjectName(s)}"`).join(" or ") } : {}),
+      });
+    const why = batch.errors[0];
+    const sealedLine = lineOf(why === HIDDEN_FAILED ? (hiddenErrors.get(batch.id)?.[0] ?? why) : why);
+    if (batch.concept) problems.set(batch.concept, { line: lineOf(why), sealedLine, ...(never ? { unopened } : {}) });
+    console.warn(`[trials] ${batch.concept ?? `claim ${batch.claim}`}: ${sealedLine}`);
   };
 
   const dropBranch = async (name: string) => {
@@ -2006,7 +2088,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     async checks(concept, opts = {}) {
       // Snapshot running batches before reading verdicts so a batch that finishes
       // mid-read cannot report `running: []` alongside pre-completion verdicts.
-      const running = [...batches.values()].filter((b) => b.concept === concept).map((b) => ({ ...b, errors: [...b.errors] }));
+      const running = [...batches.values()].filter((b) => b.concept === concept).map((b) => ({ ...b, errors: opts.includeSealed ? [...b.errors.filter((e) => e !== HIDDEN_FAILED), ...(hiddenErrors.get(b.id) ?? [])] : [...b.errors] }));
       const page = await pageOf(concept);
       if (!page) return null;
       const sealed = opts.includeSealed ? { includeSealed: true } : {};
@@ -2119,7 +2201,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           };
         }),
         running,
-        ...(problem ? { problem: problem.line, ...(problem.unopened ? { unopened: problem.unopened } : {}) } : {}),
+        ...(problem ? { problem: opts.includeSealed ? problem.sealedLine : problem.line, ...(problem.unopened ? { unopened: problem.unopened } : {}) } : {}),
       };
     },
 
@@ -2184,7 +2266,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       return { ok: true, case: caseIdOf(made), pages, rule: added.id };
     },
 
-    async setCases({ claim, cases, fromJobs, budgetJob }) {
+    async setCases({ claim, cases, fromJobs, budgetJob, openOnly }) {
+      if (openOnly && (await reader.getClaim(claim, { includeSealed: true }))?.sealed) return { error: `claim "${claim}" is sealed: its cases are an admin's to set` };
       const testable = await caseSubjectsOf(claim);
       if ("error" in testable) return testable;
       const jobCases: Case[] = [];
@@ -2412,7 +2495,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         }
         const batch: Batch = { id: newId(), concept, test: rec.id, total: 0, done: 0, errors: [] };
         await start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => dropBranch(branch));
-        return { ok: true, test: rec.id, batch, ...casesAnswer(cases, skipped) };
+        return { ok: true, test: rec.id, batch, ...(await casesAnswer(cases, skipped, input.openOnly)) };
       }
 
       // ── Multi-Concept path (`root?`, `changes`, `from?`, or existing multi-Concept `test`) ──
@@ -2478,7 +2561,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         }
         const batch: Batch = { id: newId(), concept: root, test: rec.id, total: 0, done: 0, errors: [] };
         await start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => cleanup(createdBranches));
-        return { ok: true, test: rec.id, batch, ...casesAnswer(cases, skipped) };
+        return { ok: true, test: rec.id, batch, ...(await casesAnswer(cases, skipped, input.openOnly)) };
       }
 
       // New multi-Concept test (`changes` or single-Concept `{ concept, docs }` with `from`/`root`).
@@ -2697,7 +2780,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       }
       const batch: Batch = { id: newId(), concept: root, test: rec.id, total: 0, done: 0, errors: [] };
       await start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => cleanup(createdBranches));
-      return { ok: true, test: rec.id, batch, ...casesAnswer(cases, skipped) };
+      return { ok: true, test: rec.id, batch, ...(await casesAnswer(cases, skipped, input.openOnly)) };
     },
 
     async use({ test, by, proposer }) {
@@ -2826,9 +2909,10 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       };
     },
 
-    async sample({ workflow, run }) {
+    async sample({ workflow, run }, opts = {}) {
       const s = await deps.store.getRunSummary(workflow, run).catch(() => null);
       if (!s?.trial) return null;
+      if (hiddenRun(s) && !opts.includeSealed) throw new Error(`run ${run} of ${workflow} is a hidden task's: only its trial's counts are read here`);
       const files = await artifactsCap.list(run).catch(() => [] as string[]);
       return {
         status: s.status,
@@ -2998,7 +3082,13 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         if (row) texts.set(claim, { ...(!row.sealed || opts.includeSealed ? { text: row.claim_text } : {}), ...(row.sealed ? { sealed: true } : {}) });
       }
       const b = rec.budgetJob ? await deps.budget?.(rec.budgetJob).catch(() => undefined) : undefined;
-      return trialView(rec, texts, b && rec.budgetJob ? { ...b, job: rec.budgetJob } : undefined);
+      return trialView(rec, {
+        texts,
+        hidden: await hiddenOf(Object.keys(rec.cases)),
+        ...(opts.includeSealed ? { open: true } : {}),
+        said: await saidOf(rec, opts.includeSealed),
+        ...(b && rec.budgetJob ? { budget: { ...b, job: rec.budgetJob } } : {}),
+      });
     },
 
     async dataset(id, opts = {}) {

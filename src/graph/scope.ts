@@ -208,14 +208,15 @@ const hiddenDomains = (list: ReaderList): string[] => [...new Set([...(list.excl
  *  namespace, `"*"` as no namespace filter. Undefined reads everything. On
  *  a Concept branch (`branch`, its namespace) the Concepts are its: a list
  *  that reads the backend's own namespace reads the branch too. In a run
- *  with a cut, nothing made after it (`cut`), whatever the list.
+ *  with a cut, nothing made after it (`cut`), whatever the list; in a job's
+ *  or a trial's, no tests (`noTests`).
  *  `SEALED_NAMESPACE` is never included in any reader's list. */
-function readScope(list: ReaderList | undefined, own: string, branch?: string, cut?: GraphCut): ReadScope | undefined {
-  const run = { ...(branch ? { concepts: branch } : {}), ...(cut ? { cut } : {}) };
-  if (!list) return branch || cut ? run : undefined;
+function readScope(list: ReaderList | undefined, own: string, branch?: string, cut?: GraphCut, noTests?: boolean): ReadScope | undefined {
+  const run = { ...(branch ? { concepts: branch } : {}), ...(cut ? { cut } : {}), ...(noTests ? { noTests } : {}) };
+  if (!list) return branch || cut || noTests ? run : undefined;
   const all = list.namespaces.includes(ALL_NAMESPACES);
   const hide = hiddenDomains(list);
-  if (all && !hide.length && !branch && !cut) return undefined;
+  if (all && !hide.length && !branch && !cut && !noTests) return undefined;
   const namespaces = all ? undefined : [...new Set(list.namespaces.map((n) => (n === "default" ? own : n)).filter((n) => !isSealedNamespace(n)))];
   if (branch && namespaces?.includes(own)) namespaces.push(branch);
   return {
@@ -239,7 +240,9 @@ interface ScopeInfo {
   list?: ReaderList;
   /** A run on a Concept branch (src/branches.ts): its namespace. */
   branch?: string;
-  /** Whether the run is part of an eval now (`withEval`): raw queries off. */
+  /** A trial's run or a job's (`withEval`): no tests in what it reads
+   *  (`ReadScope.noTests`), and raw queries off while this says it is part of
+   *  an eval. */
   evalRun?: () => boolean;
   /** A run that replays a past job (`withCut`): nothing made after its cut. */
   cut?: GraphCut;
@@ -297,7 +300,7 @@ export function boundsOf(b: object): Bounds | undefined {
         return whole(cypher, params);
       }
     : whole;
-  return { list: info.list ?? EVERYTHING, query, cut: cutSql((b as GraphBackend).kind, info.cut), whole };
+  return { list: info.list ?? EVERYTHING, query, cut: cutSql((b as GraphBackend).kind, info.cut, !!info.evalRun), whole };
 }
 
 /** The cut a view is held to (`withCut`), if any. */
@@ -531,7 +534,7 @@ export function scopedBackend<B extends GraphBackend>(b: B, list: ReaderList | u
   const evalRun = info?.evalRun;
   const cut = info?.cut;
   if (!list && !branch && !evalRun && !cut) return b;
-  const scope = readScope(list, b.namespace, branch, cut);
+  const scope = readScope(list, b.namespace, branch, cut, !!evalRun);
   if (scope && !reader.withScope) throw new ScopeRefused("this graph's reader cannot apply reader lists");
   const scoped: ScopeInfo = { readers: info?.readers, reader, query, ...(list ? { list } : {}), ...(info?.kind ? { kind: info.kind } : {}), ...(branch ? { branch } : {}), ...(evalRun ? { evalRun } : {}), ...carried(info) };
   const out = {
@@ -568,8 +571,10 @@ export function withBranch<B extends GraphBackend>(b: B, branch: string): B {
 /** The backend as a run that is part of an eval reads it: a trial's run (the
  *  solver), or a run of a job that runs trials (`evalRun` answers, at each
  *  query). Typed reads never show an eval's sealed claims (the default read
- *  scope); raw rows carry nothing to hold them back by, so raw queries are
- *  off while `evalRun` says so. No other run is touched. */
+ *  scope), nor its cases and its trials' runs (`ReadScope.noTests`: in every
+ *  run of a job, which may start its first trial at any step); raw rows carry
+ *  nothing to hold them back by, so raw queries are off while `evalRun` says
+ *  so. No other run is touched. */
 export function withEval<B extends GraphBackend>(b: B, evalRun: () => boolean): B {
   const info = infoOf(b);
   const base = { ...b, [SCOPE]: { readers: info?.readers, reader: info?.reader ?? b.reader, query: info?.query ?? b.query.bind(b), ...(info?.kind ? { kind: info.kind } : {}), ...(info?.branch ? { branch: info.branch } : {}), evalRun, ...carried(info) } };

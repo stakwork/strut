@@ -1,5 +1,6 @@
 // The kept TRIALS as the Experiments view draws them — pure, no React
 // (src/trials.ts `TrialView`, `TrialSummary`; `knowledge/trials`).
+import type { Sample } from "./checks";
 
 export interface TrialCompare {
   outcome: "better" | "worse" | "same" | "unmeasured";
@@ -30,7 +31,10 @@ export interface TrialView {
   n: number;
   budget?: { usd: number; spentUsd: number; leftUsd: number; job: string };
   arms: TrialArm[];
-  cases: Array<{ id: string; request: string; arms: Array<{ passed: number; judged: number; lost: number }> }>;
+  /** `request` is absent for a hidden task's reader who may not read it. */
+  cases: Array<{ id: string; request?: string; arms: Array<{ passed: number; judged: number; lost: number }> }>;
+  /** The samples a check failed, and what each check said. */
+  failed: Array<{ arm: string; case: string; workflow: string; run: string; said: Array<{ claim: string; content: string }> }>;
 }
 
 export interface TrialSummary {
@@ -53,6 +57,12 @@ export interface TrialList {
   sets: Array<{ package: string; claims: number; cases: number }>;
   branches?: string[];
 }
+
+/** A case as a row names it. */
+export const caseName = (c: { request?: string } | undefined): string => c?.request ?? "Hidden task";
+
+/** A failed sample as `SamplePanel` opens it: its run, and all its checks said. */
+export const failedSample = (f: TrialView["failed"][number]): Sample => ({ run: f.run, workflow: f.workflow, supports: false, content: f.said.map((s) => s.content).join("\n"), trial: true });
 
 /** Dollars, to the cent below $10 and whole above. */
 export const money = (usd: number): string => (usd >= 10 ? `$${Math.round(usd)}` : `$${usd.toFixed(2)}`);

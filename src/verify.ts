@@ -98,6 +98,7 @@ import { budgetSpentMessage, jobRoot, type JobsCapability } from "./jobs.js";
 import { buildLedger, withoutSealed, type Ledger, type LedgerClaim } from "./ledger.js";
 import { runRef } from "./graph/projector.js";
 import { PREVIEW_MAX_CHARS } from "./graph/strut-schemas.js";
+import { hiddenRun, runDoorsAs, type RunsCapability } from "./runs.js";
 import { RUN_STEP_FLOW, persistRunUnder, runSingleStep, type RunStepResult } from "./run-step.js";
 import { RunLogUnreadableError, checkRunKey, generateRunId, localRuns, stepRunKey, stepTypeOfRunKey, type RunStore } from "./store.js";
 import type { WorkspaceStore } from "./workspace.js";
@@ -772,6 +773,8 @@ export function createVerifier(deps: VerifierDeps) {
       /** Paid checks run one at a time in a pass, in the order their turns
        *  were taken (`laneTurn`, `runCheck`). */
       paidLane: Promise.resolve() as Promise<unknown>,
+      /** The source run's `run.start`, when it is a hidden task's (`checkServices`). */
+      hidden: undefined as RunEvent | undefined,
       /** The claims a trial is judged by (`trialClaimsOf`), once a pass. */
       trialClaims: undefined as Promise<ReadonlySet<string>> | undefined,
       /** A NODE subject's check input (`verifyNode`): what its verify was given. */
@@ -1107,6 +1110,18 @@ export function createVerifier(deps: VerifierDeps) {
     }
   }
 
+  /** The bag a check runs with. One that judges a hidden task's run asks for
+   *  runs as that sample, whose run is there for it (src/runs.ts
+   *  `hiddenFrom`); a run it launches is its own, no trial's. */
+  function checkServices(pass: Pass): unknown {
+    const bag = pass.services ?? deps.services();
+    const start = pass.hidden;
+    if (!start || !bag || typeof bag !== "object") return bag;
+    const { runs } = bag as { runs?: RunsCapability };
+    const doors = runDoorsAs(bag, { trial: { case: start.trial!.case, claims: [] }, trialJob: start.job });
+    return { ...bag, ...doors, ...(runs ? { runs: { ...doors.runs, launch: runs.launch } } : {}) };
+  }
+
   /** A check's place in its pass's paid lane, taken when the check is
    *  queued (`verifySubject` takes them in the claims' order, before any
    *  check starts): `ahead` settles once every earlier turn is done, `done`
@@ -1150,7 +1165,7 @@ export function createVerifier(deps: VerifierDeps) {
 
     const activeStepHashes = await activeStepHashesOf(pass);
     const checkVersion = await resolveCheckVersion(check, config, activeStepHashes);
-    const run = await runSingleStep(type, registry, pass.services ?? deps.services(), {
+    const run = await runSingleStep(type, registry, checkServices(pass), {
       // A failed assertion is a result, not a crash: let `exec` return its exit code.
       config: type === "exec" && config["allowFailure"] === undefined ? { ...config, allowFailure: true } : config,
       input,
@@ -1422,6 +1437,7 @@ export function createVerifier(deps: VerifierDeps) {
     // A trial's run is judged by every claim its case tests, on the workflow
     // and the steps it ran as on the pages its work opened (`verifyWork`).
     if (launch.trial) pass.trial = launch.trial;
+    if (hiddenRun(launch)) pass.hidden = launch;
     if (!events.some((e) => e.type === "run.end" || e.type === "run.error" || e.type === "run.cancelled")) return { ...pass.result, skipped: "unfinished" };
 
     // A Concept is observed by the run's WORK, never by the run alone.
@@ -1526,6 +1542,7 @@ export function createVerifier(deps: VerifierDeps) {
         // The work is on its root's branch: every run it starts is (ruling 10).
         setBranch(pass, start.branch);
         if (start.trial) pass.trial = start.trial;
+        if (hiddenRun(start)) pass.hidden = start;
         rootCheck = observed.find((o) => o.subject.kind === "workflow" && o.path === start.path)?.check ?? {
           runId: root.runId,
           input: start.input,

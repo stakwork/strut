@@ -381,7 +381,7 @@ export function buildAssistantTools(deps: AssistantDeps): ToolSet {
           const s = await deps.store.getRunSummary(workflow, runId);
           const st = s?.status ?? "running";
           if (status && st !== status) continue;
-          if (leftOutTrial(s ?? (await deps.store.getRunStart(workflow, runId).catch(() => null)), undefined, trials)) continue;
+          if (leftOutTrial(s ?? (await deps.store.getRunStart(workflow, runId).catch(() => null)), { person: true }, trials)) continue;
           runs.push({
             runId,
             status: st,

@@ -26,6 +26,9 @@ import { createBranches } from "../branches.js";
 import { createTrials, lostOf, trialView, type TrialRecord, type TrialsCapability } from "../trials.js";
 import type { ClaimSet } from "../claims-schemas.js";
 import type { GraphBackend } from "./backend.js";
+import { findNodes } from "./find.js";
+import { trialJobId } from "../jobs.js";
+import { withEval } from "./scope.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
 import { seedConceptSchema, testBackends } from "./test-util.js";
 
@@ -130,7 +133,7 @@ describe("trialView: a kept trial read", () => {
       ],
       status: "done",
     };
-    const v = trialView(rec, new Map([["k", { text: "It is good" }]]));
+    const v = trialView(rec, { texts: new Map([["k", { text: "It is good" }]]) });
     assert.deepEqual([v.arms[0]!.passed, v.arms[0]!.judged, v.arms[1]!.passed, v.arms[1]!.judged, v.arms[1]!.lost], [0, 10, 9, 9, 1]);
     assert.equal(v.arms[1]!.compare!.outcome, "better");
     assert.ok(v.arms[1]!.compare!.p! < 0.001);
@@ -242,6 +245,58 @@ for (const tb of testBackends()) describe(`kept trials of a task set, on ${tb.na
     assert.deepEqual((await trials.records()).map((r) => [r.id, r.package, r.arms, r.samples, r.done, r.lost, r.left]), [[id, "acme/tasks", ["main", "better"], 8, 4, 4, 0]]);
   });
 
+  it("names each sample a check failed, with its run and what the check said; of a hidden task, a caller who may not read it has the counts alone", async () => {
+    const trials = trialsOf();
+    // One task only a sealed claim tests, one an open claim does, and one both do.
+    const set = (path: string, prompt: string, sealed?: true): ClaimSet => ({ ...SETS[0]!, path, sealed, cases: [{ input: { prompt } }], claims: [{ ...SETS[0]!.claims[0]!, text: `${path}: the reply is good` }] });
+    await trials.claimSets([set("hidden", "A secret question", true), set("open", "An open question"), set("both-sealed", "A shared question", true), set("both-open", "A shared question")], "acme/tasks");
+    const started = await trials.trial({ package: "acme/tasks", n: 2, budgetJob: "tuning" });
+    assert.ok("ok" in started, JSON.stringify(started));
+    const id = started.batch.id;
+
+    const all = await settled(trials, id);
+    const caseOf = (v: typeof all, request: string) => all.cases.find((c) => c.request === request) && v.cases.find((c) => c.id === all.cases.find((x) => x.request === request)!.id)!;
+    assert.equal(all.failed.length, 6, "an admin: every sample of the three tasks");
+    assert.ok(all.failed.every((f) => f.arm === "main" && f.workflow === "solve" && f.run && f.said.length && f.said.every((s) => s.content === "it said bad")), JSON.stringify(all.failed));
+    assert.deepEqual(all.cases.map((c) => [c.request, c.sealed ?? false]).sort(), [["A secret question", true], ["A shared question", false], ["An open question", false]]);
+
+    const job = (await trials.record(id))!;
+    const hidden = caseOf(job, "A secret question")!;
+    assert.deepEqual(hidden, { id: hidden.id, sealed: true, arms: [{ ...hidden.arms[0]!, passed: 0, judged: 2, lost: 0 }] }, "its counts, and nothing of what it asks");
+    assert.deepEqual(new Set(job.failed.map((f) => f.case)), new Set(["An open question", "A shared question"].map((r) => caseOf(job, r)!.id)));
+    assert.equal(job.failed.length, 4);
+    // Of the task both test, the open claim's words alone.
+    assert.deepEqual(job.failed.map((f) => f.said), Array(4).fill(0).map((_, i) => [{ claim: job.failed[i]!.said[0]!.claim, content: "it said bad" }]));
+    const secrets = all.failed.filter((f) => f.case === hidden.id).map((f) => f.run);
+    assert.equal(secrets.length, 2);
+    const text = JSON.stringify(job);
+    for (const s of ["A secret question", ...secrets]) assert.ok(!text.includes(s), s);
+
+    // One opened: a hidden task's only for who may read it.
+    await assert.rejects(trials.sample({ workflow: "solve", run: secrets[0]! }), /hidden task/);
+    assert.deepEqual((await trials.sample({ workflow: "solve", run: secrets[0]! }, { includeSealed: true }))!.input, { prompt: "A secret question" });
+    assert.deepEqual((await trials.sample({ workflow: "solve", run: job.failed[0]!.run }))!.output, { text: "bad" });
+
+    // The graph as a job's run reads it: no case, and nothing a trial left. Any other reader's is as it was.
+    for (const run of ["t-run", "own-run"]) {
+      await backend.nodes.write({ type: "StrutRun", data: { run_id: run, workflow_name: "solve", run_status: "success", started_at: 1_761_000_000, ...(run === "t-run" ? { trial: true } : {}) } }, "upsert");
+    }
+    const sampleJob = trialJobId("t0123456789");
+    for (const job_id of ["own-job", sampleJob]) await backend.nodes.write({ type: "StrutArtifact", data: { job_id, artifact_id: "a", title: "The memo" } }, "upsert");
+    const read = async (g: GraphBackend) => [
+      (await findNodes(g, { node_type: "TestCase" })).returned,
+      (await findNodes(g, { node_type: "StrutRun" })).nodes.map((n) => n.properties["run_id"]).sort(),
+      (await findNodes(g, { node_type: "StrutArtifact" })).nodes.map((n) => n.properties["job_id"]).sort(),
+    ];
+    // The six samples' own runs are there too, projected as they were judged.
+    assert.deepEqual(await read(backend), [3, [...all.failed.map((f) => f.run), "own-run", "t-run"].sort(), ["own-job", sampleJob]]);
+    const asJob = withEval(backend, () => false);
+    assert.deepEqual(await read(asJob), [0, ["own-run"], ["own-job"]]);
+    const refs = async (g: GraphBackend) => (await g.reader.search({ q: "secret question", types: ["TestCase", "StrutRun"], limit: 50 })).nodes.map((n) => String(n.node_type)).sort();
+    assert.ok((await refs(backend)).includes("TestCase"));
+    assert.ok(!(await refs(asJob)).includes("TestCase"));
+  });
+
   it("after a restart, runs again each sample it cut short", async () => {
     const first = trialsOf();
     await first.claimSets([SETS[0]!], "acme/tasks");
@@ -251,7 +306,10 @@ for (const tb of testBackends()) describe(`kept trials of a task set, on ${tb.na
     await settled(first, id);
     // As a restart leaves it: still running, one sample in flight and nothing of it kept.
     const file = join(dir, "trials", "runs", `${id}.json`);
-    const rec = JSON.parse(await readFile(file, "utf8")) as TrialRecord;
+    const saved = async () => JSON.parse(await readFile(file, "utf8")) as TrialRecord;
+    // It reads as done from memory a moment before its file says so.
+    for (let i = 0; i < 100 && (await saved()).status !== "done"; i++) await new Promise((r) => setTimeout(r, 20));
+    const rec = await saved();
     const was = rec.samples[1]!.run;
     rec.status = "running";
     delete rec.ended;

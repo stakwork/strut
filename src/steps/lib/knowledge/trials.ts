@@ -5,14 +5,15 @@ import { noteEvalJob, requireTrials, sealedCaller } from "./_shared.js";
 /**
  * The kept TRIALS (src/trials.ts `TrialRecord`): one by its id — each arm's
  * verdicts, time and cost, each arm against the first, each case by arm,
- * and the samples left out — or, with none, the newest and the task sets
- * installed here. A sealed claim's sentence only for who may read it.
+ * the samples that failed and those left out — or, with none, the newest and
+ * the task sets installed here. A sealed claim's sentence, and all but the
+ * counts of a hidden task, only for who may read them.
  */
 export default defineStep({
   type: "knowledge/trials",
   effect: "read",
   description:
-    "A trial's result by id: per arm, samples passed of judged (every check held), lost to the provider or sandbox (left out), time and cost, and against the first arm (Fisher p; better or worse only at p < 0.05); each case by arm; `status` done once all ended. " +
+    "A trial's result by id: per arm, samples passed of judged (every check held), lost to the provider or sandbox (left out), time and cost, and against the first arm (Fisher p; better or worse only at p < 0.05); each case by arm (`sealed`: a hidden task, its counts alone); `failed`: each sample a check failed, and what it said (knowledge/sample opens it); `status` done once all ended. " +
     "No id: the newest trials, and the task sets here.",
   input: z.object({
     trial: z.string().optional().describe("The trial's id; absent: the list."),

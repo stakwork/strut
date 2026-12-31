@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { JobsCapability } from "../../../jobs.js";
-import { requireAdminOrBudget, requireTrials } from "./_shared.js";
+import { requireAdminOrBudget, requireTrials, sealedCaller } from "./_shared.js";
 
 const conceptChangeSchema = z.object({
   concept: z.string().min(1).describe("The Concept's exact name."),
@@ -64,6 +64,7 @@ export default defineStep({
       ...(ctx.actor ? { by: ctx.actor } : {}),
       // The samples spend the asking job's budget (src/jobs.ts `budgetUsd`).
       ...(ctx.budgetJob ? { budgetJob: ctx.budgetJob } : {}),
+      ...(sealedCaller(ctx) ? {} : { openOnly: true }),
     });
     if (!("ok" in r)) throw new Error(r.error);
     const followUp = (ctx.services as { jobs?: JobsCapability } | undefined)?.jobs?.followUp;

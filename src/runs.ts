@@ -18,6 +18,7 @@
  */
 import type { AppRef, McpServer, PeerOpen, RunEvent, RunSummary, RunTrial } from "./core.js";
 import type { ArtifactRef } from "./artifact-refs.js";
+import type { AuthoringCapability } from "./authoring.js";
 import type { AttachmentInput } from "./ai/attachments.js";
 import { slimEvent } from "./run-step.js";
 import { localRuns, type PartialRunSummary, type RunStore } from "./store.js";
@@ -306,7 +307,12 @@ export function launchedAt(run: { runId: string; startedAt?: string | undefined 
 }
 
 /** The run that asks for others, when it is a trial's. */
-export type TrialCaller = Pick<RunCaller, "trial" | "trialJob">;
+export type TrialCaller = Pick<RunCaller, "trial" | "trialJob"> & {
+  /** A person's own door (their assistant, the run list over HTTP): a hidden
+   *  task's runs are theirs to read (`hiddenFrom`). Never a run's
+   *  (`runDoorsAs`). */
+  person?: true;
+};
 
 /** Whether a run is of the asking trial's own sample: the same case, under the
  *  same job. One that says no job is taken for its own, so a run another
@@ -315,16 +321,54 @@ export type TrialCaller = Pick<RunCaller, "trial" | "trialJob">;
 export const ofSample = (run: { trial?: RunTrial | undefined; job?: string | undefined } | null | undefined, by: TrialCaller): boolean =>
   !!by.trial && run?.trial?.case === by.trial.case && (run.job ?? by.trialJob) === by.trialJob;
 
+/** Whether a run is a HIDDEN task's: a trial's, of a case that sealed claims
+ *  alone test, so its stamp names no claim (`RunTrial.claims`). What it was
+ *  asked, did and left is its own sample's, its checks' (`runDoorsAs`) and a
+ *  person's. Any other asker is told it is not there (`hiddenFrom`): a job
+ *  that tunes a workflow on it has its trial's counts and nothing else. */
+export const hiddenRun = (run: { trial?: RunTrial | undefined } | null | undefined): boolean => !!run?.trial && !run.trial.claims?.length;
+
+export const hiddenFrom = (run: { trial?: RunTrial | undefined; job?: string | undefined } | null | undefined, by?: TrialCaller): boolean =>
+  hiddenRun(run) && !by?.person && !(by && ofSample(run, by));
+
 /** A TRIAL'S RUN (src/trials.ts) is a case run again to be judged, never work
  *  done here: every listing of runs leaves it out, but for one that asks for
- *  trials on purpose (`trials`: an admin looking at a trial's samples) and
- *  the asking trial's own sample's (`ofSample`), which its later turns read
- *  back. `run` is its summary or `run.start`; a run with neither says nothing. */
+ *  trials on purpose (`trials`: someone looking at a trial's samples), less a
+ *  hidden task's (`hiddenFrom`), and the asking trial's own sample's
+ *  (`ofSample`), which its later turns read back. `run` is its summary or
+ *  `run.start`; a run with neither says nothing. */
 export const leftOutTrial = (run: { trial?: RunTrial | undefined; job?: string | undefined } | null | undefined, by?: TrialCaller, trials?: boolean): boolean =>
-  !trials && !!run?.trial && !(by && ofSample(run, by));
+  trials ? hiddenFrom(run, by) : !!run?.trial && !(by && ofSample(run, by));
 
-/** The newest `limit` of `ids` that are no trial's (`leftOutTrial`), off
- *  each one's summary, else its `run.start`. */
+/** The doors to runs on a bag (`runs`, `authoring`) asked as `asks`, over
+ *  whatever a step passes: the trial the asking run is (none: no trial), or
+ *  for a check the one it judges. */
+export function runDoorsAs(bag: { runs?: RunsCapability; authoring?: AuthoringCapability }, asks: TrialCaller): { runs?: RunsCapability; authoring?: AuthoringCapability } {
+  const { runs, authoring } = bag;
+  return {
+    // Each of the runs capability's methods is asked `(what, by)`.
+    ...(runs
+      ? {
+          runs: Object.fromEntries(
+            Object.entries(runs as unknown as Record<string, (q: unknown, by?: object) => unknown>).map(([k, f]) => [k, typeof f === "function" ? (q: unknown, { person: _, ...given }: TrialCaller = {}) => f(q, { ...given, ...asks }) : f]),
+          ) as unknown as RunsCapability,
+        }
+      : {}),
+    ...(authoring
+      ? {
+          authoring: {
+            ...authoring,
+            listRuns: (name, limit, _by, trials) => authoring.listRuns(name, limit, asks, trials),
+            getRun: (name, runId, opts) => authoring.getRun(name, runId, opts, asks),
+            searchRuns: (name, pattern, opts) => authoring.searchRuns(name, pattern, opts, asks),
+          },
+        }
+      : {}),
+  };
+}
+
+/** The newest `limit` of `ids` that are no trial's, or with `trials` no
+ *  hidden task's (`leftOutTrial`), off each one's summary, else its `run.start`. */
 export async function workRuns(
   store: Pick<RunStore, "getRunSummary"> & Partial<Pick<RunStore, "getRunStart">>,
   workflow: string,
@@ -333,12 +377,11 @@ export async function workRuns(
   by?: TrialCaller,
   trials?: boolean,
 ): Promise<string[]> {
-  if (trials) return ids.slice(0, limit);
   const out: string[] = [];
   for (const runId of ids) {
     if (out.length >= limit) break;
     const run = (await store.getRunSummary(workflow, runId)) ?? (await store.getRunStart?.(workflow, runId).catch(() => null));
-    if (!leftOutTrial(run, by)) out.push(runId);
+    if (!leftOutTrial(run, by, trials)) out.push(runId);
   }
   return out;
 }

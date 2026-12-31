@@ -88,7 +88,7 @@ function Row({ label, concept, samples, at, picked, onPick }: { label: string; c
 }
 
 /** The sample a dot opened: the message, the reply, the job it would have started (held) and the judge's line. Only a trial's run is opened. */
-function SamplePanel({ sample, admin }: { sample: Sample; admin: boolean }) {
+export function SamplePanel({ sample, admin }: { sample: Sample; admin: boolean }) {
   const client = useStrutClient();
   const open = admin && sample.trial === true && !!sample.workflow;
   const q = useQuery({
@@ -140,7 +140,7 @@ function SamplePanel({ sample, admin }: { sample: Sample; admin: boolean }) {
       )}
       <p className={cn("flex items-start gap-1.5", sample.supports ? "text-emerald-700 dark:text-emerald-300" : "text-amber-700 dark:text-amber-300")}>
         {sample.supports ? <CheckIcon className="mt-0.5 size-3.5 shrink-0" /> : <X className="mt-0.5 size-3.5 shrink-0" />}
-        <span className="break-words">{sample.content || (sample.supports ? "Holds to the rule." : "Breaks the rule.")}</span>
+        <span className="whitespace-pre-wrap break-words">{sample.content || (sample.supports ? "Holds to the rule." : "Breaks the rule.")}</span>
       </p>
     </div>
   );
