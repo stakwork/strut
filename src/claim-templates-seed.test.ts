@@ -209,6 +209,25 @@ describe("starter ClaimTemplate definitions and collector workflows", () => {
     const normPending = normalizeCollectorOutput("subflow", pendingRun);
     assert.equal(normPending.kind, "cannot-run");
   });
+
+  it("all six starter collector workflows return notEvaluated when invoked without a target context", async () => {
+    const registry = await createRegistry([]);
+    for (const tpl of STARTER_CLAIM_TEMPLATES) {
+      const yamlText = await readCollectorWorkflowYaml(tpl.workflow);
+      const flow = flowFromYaml(tpl.workflow, "v1", yamlText);
+      const run = await runWorkflow(flow, {
+        claim: { id: `c-${tpl.claim_type}`, text: "requires context", claim_type: tpl.claim_type },
+        subject: { kind: "workflow", name: "sample" },
+        stage: tpl.collection_stages[0]!,
+        budgetRemainingUsd: 1,
+        context: {},
+      }, registry);
+      assert.equal(run.status, "success", `${tpl.workflow} run failed: ${run.error?.message}`);
+      collectorWorkflowOutputSchema.parse(run.output);
+      const norm = normalizeCollectorOutput("subflow", run);
+      assert.equal(norm.kind, "cannot-run", `${tpl.workflow} must return notEvaluated on empty context`);
+    }
+  });
 });
 
 for (const tb of testBackends()) {
