@@ -1407,6 +1407,17 @@ describe("a person's own message asking their own assistant on a linked server",
     for (const session of ["dm", "bob/dm", "annie/dm"]) assert.equal(await runs({ input: { prompt: "Hi", session } }), false, session);
   });
 
+  it("a link a step put on file is nobody's own; the host putting it again makes it one", async () => {
+    const token = personToken("ann", undefined, { secret: "theirs" })!.token;
+    const store = peerStore(new MemorySecretStore());
+    const peers = peersCapability(store);
+    await peers.set!({ id: "dev", baseUrl: "http://elsewhere", token });
+    assert.equal(await peers.personOn!("dev"), undefined);
+    assert.ok(!JSON.stringify([await peers.list(), await store.list()]).includes("byStep"), "said to no reader");
+    await store.set({ id: "dev", baseUrl: "http://dev", token, byStep: true });
+    assert.equal(await peers.personOn!("dev"), "ann");
+  });
+
   it("a strut's own key is no person's link, and any other caller asks", async () => {
     assert.equal(await runs({}, {}, "peer-key"), false);
     assert.equal(await runs({}, {}, "strut-person.%%.x"), false);

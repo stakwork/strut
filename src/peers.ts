@@ -74,11 +74,15 @@ export interface Peer {
    *  valid while its address changes): checked in place of the host. Only
    *  with `ca`. */
   servername?: string;
+  /** A step put it on file (`ctx.services.peers.set`: a package that manages
+   *  peers), not the host or the person: nobody's own link (`personOn`). Set
+   *  by that door alone; a record that comes in says nothing of it. */
+  byStep?: true;
 }
 
 /** A peer as listed: no token, only whether the box has one, and only
  *  whether it has a CA. */
-export type PeerInfo = Omit<Peer, "token" | "ca"> & { token?: true; ca?: true };
+export type PeerInfo = Omit<Peer, "token" | "ca" | "byStep"> & { token?: true; ca?: true };
 
 /** A peer as one person reaches it: the record, `token` the one their
  *  requests carry — their own, else the box's. */
@@ -96,8 +100,9 @@ export interface SelfInfo {
 export interface PeerStore {
   /** The record, with the box's token — never a person's. */
   get(id: string): Promise<Peer | undefined>;
-  /** Replaces the record and the box's token; the people's are kept. */
-  set(peer: Peer): Promise<void>;
+  /** Replaces the record and the box's token; the people's are kept.
+   *  `by.step`: a step puts it (`Peer.byStep`). */
+  set(peer: Peer, by?: { step?: boolean }): Promise<void>;
   /** The record and every person's token on it. True if the record existed. */
   delete(id: string): Promise<boolean>;
   /** Every record, sorted by id — never a token. */
@@ -220,7 +225,7 @@ export function parseSelfEnv(raw: string | undefined): SelfInfo | undefined {
 }
 
 /** A record as anything may see it: everything but the token. */
-export function peerInfo({ token, ca, ...info }: Peer): PeerInfo {
+export function peerInfo({ token, ca, byStep: _byStep, ...info }: Peer): PeerInfo {
   return { ...info, ...(token ? { token: true } : {}), ...(ca ? { ca: true } : {}) };
 }
 
@@ -282,10 +287,9 @@ export function peerStore(secrets: SecretStore): PeerStore {
   };
   return {
     get: read,
-    async set(peer) {
-      const checked = checkPeer(peer);
-      const { id, ...rest } = checked;
-      await secrets.set(keyFor(id), JSON.stringify(rest));
+    async set(peer, by) {
+      const { id, ...rest } = checkPeer(peer);
+      await secrets.set(keyFor(id), JSON.stringify({ ...rest, ...(by?.step ? { byStep: true } : {}) }));
     },
     async delete(id) {
       if (peerIdProblem(id)) return false;
@@ -447,13 +451,13 @@ export function peersCapability(
     },
     async personOn(id) {
       const peer = await store.reach(id, principal);
-      return peer && personNamedBy(peer.token);
+      return peer && !peer.byStep ? personNamedBy(peer.token) : undefined;
     },
     forPrincipal: (p) => view(p),
     ...(opts.mintAppToken ? { mintAppToken: opts.mintAppToken } : {}),
     async set(peer) {
       const checked = checkPeer(peer);
-      await store.set(checked);
+      await store.set(checked, { step: true });
       return peerInfo(checked);
     },
     async delete(id) {
