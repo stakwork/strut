@@ -24,3 +24,47 @@ describe("what a throwaway strut's model calls may read", () => {
     for (const name of ["STRUT_API_KEY", "GITHUB_TOKEN", "STRUT_PROVIDERS_X", "X_STRUT_PROVIDERS"]) assert.ok(!MODEL_SECRET.test(name), name);
   });
 });
+
+describe("a throwaway strut handed its registry", () => {
+  it("installs a package that grants strut's own steps to the job, and a person's own secrets are theirs in its runs", async () => {
+    const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { openThrowaway } = await import("./throwaway.js");
+    const { createRegistry } = await import("./steps/registry.js");
+    const dir = await mkdtemp(join(tmpdir(), "strut-throwaway-test-"));
+    const pkg = join(dir, "pkg");
+    await mkdir(join(pkg, "steps"), { recursive: true });
+    await writeFile(join(pkg, "strut.yaml"), "package: test/grants\nversion: 0.1.0\nrequires:\n  optional: [OWN_TOKEN]\nprovides:\n  secrets: [OWN_TOKEN]\njob:\n  tools: [git/push]\n");
+    await writeFile(
+      join(pkg, "steps", "token.ts"),
+      'import { z, defineStep } from "strut";\nexport default defineStep({ type: "test/grants/token", input: z.object({}), output: z.any(), async run(_c, ctx) { return { own: (await ctx.services.secrets.own?.get("OWN_TOKEN")) ?? null }; } });\n',
+    );
+    // As a journey copy opens one, the registry as handed: a package that grants the job strut's git/push.
+    const grants = join(dir, "grants");
+    await mkdir(grants, { recursive: true });
+    await writeFile(join(grants, "strut.yaml"), "package: test/grants-only\nversion: 0.1.0\njob:\n  tools: [git/push]\n");
+    await mkdir(join(grants, "workflows"), { recursive: true });
+    await writeFile(join(grants, "workflows", "noop.yaml"), "name: test/grants-only/noop\nsteps:\n  - id: n\n    type: pack\n    config: { ok: true }\n");
+    const copy = await openThrowaway({ registry: await createRegistry([]), admin: "pat", label: "test copy" }, { packages: [{ ref: `file:${grants}` }] }).catch((err) => {
+      throw new Error(`a package granting git/push was refused: ${err instanceof Error ? err.message : err}`);
+    });
+    await copy.close();
+    const t = await openThrowaway(
+      { registry: await createRegistry([]), admin: "pat", ownSecrets: { OWN_TOKEN: "pat-token" }, ownSteps: true, label: "test strut" },
+      { packages: [{ ref: `file:${pkg}` }] },
+    ).catch((err) => {
+      throw new Error(`it did not open: ${err instanceof Error ? err.message : err}`);
+    });
+    try {
+      await t.strut.workspace.publishWorkflowByContent("own", ["name: own", "steps:", "  - id: t", "    type: test/grants/token", "    config: {}", ""].join("\n"));
+      const r = await t.strut.run("own", {}, { actor: "pat", principal: "pat" });
+      assert.deepEqual(r.output, { own: "pat-token" }, "a run whose principal is its admin holds the admin's own secret");
+      const nobody = await t.strut.run("own", {}, {});
+      assert.deepEqual(nobody.output, { own: null }, "a run that is nobody's holds none");
+    } finally {
+      await t.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -34,7 +34,7 @@ import { CHAT_RETAIN, cachedSystem, compactAtFromEnv, compactionMessage, overMar
 import { createDrain, DrainingError, parseDrainBody } from "./drain.js";
 import { assertWorkflowEnabled, workflowDisabled, FileWorkspaceStore, claimsBlockOf, provenance, publishedBy, readClaimsBlock, versionLabelOrder, workflowProvenance, type PublishedBy, type PublishOptions, type WorkspaceStore } from "./workspace.js";
 import type { InputBlock } from "./input-block.js";
-import { buildRegistry, resolveStep } from "./steps/registry.js";
+import { buildRegistry, resolveStep, strutSources } from "./steps/registry.js";
 import { GraphWorkspaceStore } from "./graph/workspace-store.js";
 import { resolveTemplate } from "./expr.js";
 import { parseStepRef } from "./step-ref.js";
@@ -2959,6 +2959,9 @@ export async function createStrut<TServices = unknown>(
 
   if (!registryWasInjected) {
     await rebuildRegistry();
+  } else {
+    // A strut handed its registry still knows which of its steps are strut's own.
+    stepSources = await strutSources(registry);
   }
   // A graph workspace's node for each built-in step type, before the seeded
   // workflows below, so their steps link to their types (`STEP_TYPE`).

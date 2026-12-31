@@ -492,6 +492,15 @@ async function loadSandboxed(
 /**
  * Get the core-only registry (no workspace steps). Useful for testing.
  */
+/** Which of `registry`'s steps are strut's own, core or lib, by name: what a
+ *  strut handed its registry (a journey copy's, src/throwaway.ts) knows of
+ *  them, so a package granting one of strut's steps (`job.tools`) installs
+ *  there as on a server (src/job-seed.ts `strutGrantProblem`). */
+export async function strutSources(registry: StepRegistry): Promise<StepSources> {
+  const { sources } = await buildRegistry();
+  return Object.fromEntries(Object.entries(sources).filter(([type, source]) => (source === "core" || source === "lib") && registry[type]));
+}
+
 export function coreRegistry(): StepRegistry {
   return { ...CORE_STEPS };
 }
