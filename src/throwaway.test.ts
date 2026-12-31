@@ -16,6 +16,21 @@ describe("a branch's pages over the ones strut ships", () => {
     assert.equal(await over.get("Nowhere"), undefined);
     assert.equal((await pagesOver(shipped, []).get("Job"))?.docs, "Shipped wording.");
   });
+
+  it("on a graph of its own, a branch's wording is the page a read finds there: the one strut seeded rewritten, a new one made", async () => {
+    const { openThrowaway } = await import("./throwaway.js");
+    const { createRegistry } = await import("./steps/registry.js");
+    const t = await openThrowaway({ registry: await createRegistry([]), admin: "strut", label: "branch pages", graph: true, pages: [{ name: "Job", docs: "Branch wording." }, { name: "Brand New", docs: "Only here." }] });
+    try {
+      // graph/find reads the graph alone: never the files a read falls back to.
+      const docs = async (name: string) => ((await t.step("graph/find", { node_type: "Concept", where: { name }, limit: 1 })) as { nodes: Array<{ properties: { docs?: string } }> }).nodes[0]?.properties.docs;
+      assert.equal(await docs("Job"), "Branch wording.");
+      assert.equal(await docs("Brand New"), "Only here.");
+      assert.ok(await docs("Workflow Builder"), "the other pages strut ships are seeded as they are");
+    } finally {
+      await t.close();
+    }
+  });
 });
 
 describe("what a throwaway strut's model calls may read", () => {

@@ -862,7 +862,10 @@ index. A change in this area updates this file, not AGENTS.md.
   dropped once the sample is judged. ON A BRANCH (a trial's `branch`): the fresh strut has no
   branches, so it holds the branch's wording as its pages — those whose text
   is not main's (`branches.changes`), laid over the pages strut ships
-  (src/throwaway.ts `pagesOver`) — its runs take the branch's params
+  (src/throwaway.ts `pagesOver`), and, since a fresh sample's strut is on
+  a graph where a read finds the graph's page before the files, each
+  changed page is also written into its graph after boot (an upsert by
+  name, as the seed writes one) — its runs take the branch's params
   (`overridesOn`), and `runKept` stamps the branch on each kept run's
   `run.start` and summary, so its verdicts count on the branch. A fresh
   strut's main pages are those strut ships, not this server's. A case whose work writes apps, workflows or packages
