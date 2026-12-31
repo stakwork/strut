@@ -852,7 +852,13 @@ index. A change in this area updates this file, not AGENTS.md.
   `person.secrets` as their own, so a run reads that value first and a
   package step gets it as `secrets.own` (the throwaway's `secrets` is
   strut's own capability over its own values: the model keys, the case's
-  `start.secrets`, the person's, and no git token). The strut is
+  `start.secrets`, the person's, and no git token). A sample's checks are
+  about the VERSION IT RAN: a fresh strut seeds its own `job` with its start
+  packages' grants, so when `runKept` brings a run home, the version of
+  its workflow it ran is recorded here too, not active (`source: trial`),
+  where this server has the workflow but not that version (before, every
+  check of such a sample was skipped as `unknown-version`); a workflow only
+  the throwaway has, the work's own, stays there. The strut is
   dropped once the sample is judged. ON A BRANCH (a trial's `branch`): the fresh strut has no
   branches, so it holds the branch's wording as its pages — those whose text
   is not main's (`branches.changes`), laid over the pages strut ships
