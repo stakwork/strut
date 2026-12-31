@@ -1,10 +1,9 @@
 import { z } from "zod";
-import { defineStep, foldAccessedNodes, withAccessedNodes, TRIAL_HELD, type AccessedNode, type RunEvent, type StepContext } from "../../../core.js";
+import { defineStep, foldAccessedNodes, isFirstParty, withAccessedNodes, workflowOf, TRIAL_HELD, type AccessedNode, type RunEvent, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { cancelOnPeer, launchOnPeer, tailPeerRun, type PeerRunHandle, type PeersCapability } from "../../../peers.js";
 import { requireApproval } from "../../../proposals.js";
 import { artifactEntriesOf } from "../../../artifact-refs.js";
-import { JOB_WORKFLOW } from "../../../job-seed.js";
 import { ORCHESTRATOR_WORKFLOW } from "../../../orchestrator-seed.js";
 import { turnJobs } from "../../../conversations.js";
 import type { JobsCapability } from "../../../jobs.js";
@@ -53,20 +52,25 @@ export function tagArtifacts(output: unknown, peer: string, job: string | undefi
 const ASK_INPUT = new Set(["prompt", "session"]);
 
 /**
- * The person's assistant here (a chat's turn, or a job of theirs) asking the
- * person's OWN assistant on a server they linked: a message, in their own
- * thread there. It needs no yes where the host gates this step: it is them
- * talking to themself, and the assistant there asks before it changes
- * anything. Only the message and the thread: `orchestrator` also takes an
- * `agent` to run, and a session that is not theirs opens under `peer/`,
- * which anyone's strut can name. Any other call, or caller (a workflow's
- * step, a package's agent, a trial), asks as before.
+ * The person, in the turn of a message they sent from strut's own page (the
+ * Jamie app), having their assistant here ask their OWN assistant on a
+ * server they linked, in their own thread there. It needs no yes where the
+ * host gates this step: they are there and asked for it, and the assistant
+ * there asks before it changes anything.
+ *
+ * Any other turn asks as before, since nobody is there to have asked: a WAKE
+ * (what came back from a job, the web's words in it, would have the word), a
+ * job, a turn a host launched (a wake of its own looks the same), a workflow's
+ * step, a package's agent, a trial. So does any other call: `orchestrator`
+ * also takes an `agent` to run, and a session that is not theirs opens under
+ * `peer/`, which anyone's strut can name.
  */
 async function asksOwnAssistant(
   cfg: { peer: string; workflow: string; input?: Record<string, unknown>; params?: unknown; version?: string; job?: string },
   ctx: StepContext<StrutCapabilities>,
 ): Promise<boolean> {
-  if (!ctx.agentTool || ctx.trial || ![ORCHESTRATOR_WORKFLOW, JOB_WORKFLOW].includes(ctx.frame?.workflow ?? "")) return false;
+  if (!ctx.agentTool || ctx.wake || ctx.trial || ctx.nested || !isFirstParty(ctx.app)) return false;
+  if (workflowOf(ctx) !== ORCHESTRATOR_WORKFLOW || ctx.frame?.workflow !== ORCHESTRATOR_WORKFLOW) return false;
   if (cfg.workflow !== ORCHESTRATOR_WORKFLOW || cfg.params || cfg.version || cfg.job) return false;
   if (!Object.keys(cfg.input ?? {}).every((k) => ASK_INPUT.has(k))) return false;
   const me = await ctx.services?.peers?.personOn?.(cfg.peer);
@@ -167,7 +171,7 @@ const step = defineStep({
       );
     }
     // Another org's strut: when the host gates this step, only a person's
-    // yes reaches it, but for their assistant asking their own there. In a
+    // yes reaches it, but for their own message asking their own there. In a
     // workflow the step asks and waits; their yes ran it, and this is what
     // that gave.
     const approved = (await asksOwnAssistant(cfg, ctx)) ? undefined : await requireApproval("strut/run-workflow", cfg, ctx);

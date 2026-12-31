@@ -1364,7 +1364,7 @@ describe("strut/run-workflow's card", () => {
   });
 });
 
-describe("the assistant asking the person's own assistant on a linked server", () => {
+describe("a person's own message asking their own assistant on a linked server", () => {
   /** What the gated step answers itself: true when it ran, false when it is left to the card. */
   const runs = async (call: Record<string, unknown> = {}, ctx: Record<string, unknown> = {}, token = personToken("ann", undefined, { secret: "theirs" })!.token) => {
     const store = peerStore(new MemorySecretStore());
@@ -1375,15 +1375,24 @@ describe("the assistant asking the person's own assistant on a linked server", (
       return new Response(JSON.stringify({ runId: "r1" }), { status: 202 });
     });
     const cfg = runWorkflowStep.input.parse({ peer: "dev", workflow: "orchestrator", input: { prompt: "Hi", session: "ann/dm" }, wait: false, ...call });
-    const answer = await runWorkflowStep.answerGated!(cfg, { runId: "r", path: "p", agentTool: true, frame: { workflow: "orchestrator" }, services: { peers, proposals: { hostGates: () => true } }, ...ctx } as never);
+    const answer = await runWorkflowStep.answerGated!(cfg, { runId: "r", path: "p", agentTool: true, workflow: "orchestrator", frame: { workflow: "orchestrator" }, app: { name: "strut/jamie", version: "v1", firstParty: true }, services: { peers, proposals: { hostGates: () => true } }, ...ctx } as never);
     assert.equal(launched, answer === undefined ? 0 : 1);
     return answer !== undefined;
   };
 
-  it("runs with no card, from a chat's turn or a job", async () => {
+  it("runs with no card, in the turn of a message sent from strut's own page", async () => {
     assert.equal(await runs(), true);
-    assert.equal(await runs({ room: true }, { frame: { workflow: "job" } }), true);
+    assert.equal(await runs({ room: true }), true);
     assert.equal(await runs({ input: { prompt: "Hi", session: "ann" } }), true);
+  });
+
+  it("a turn nobody sent there and then keeps the card", async () => {
+    assert.equal(await runs({}, { wake: { job: "j", runId: "r0" } }), false, "a wake: a finished job's text would be asking");
+    assert.equal(await runs({}, { workflow: "job", frame: { workflow: "job" } }), false, "a job");
+    assert.equal(await runs({}, { app: undefined }), false, "a host's launch: its own wakes look the same");
+    assert.equal(await runs({}, { app: { name: "acme/chat", version: "v1" } }), false, "another app's page");
+    assert.equal(await runs({}, { nested: true }), false, "started from inside another run");
+    assert.equal(await runs({}, { workflow: "acme/flow" }), false, "another workflow's subflow");
   });
 
   it("anything the message and its thread do not say keeps the card", async () => {
