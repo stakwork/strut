@@ -267,16 +267,38 @@ for (const tb of testBackends()) describe(`a branch's versions, on ${tb.name}`, 
     }
   });
 
-  it("a seal is read off the version that would run: one only the branch's version has holds there", async () => {
-    await twoSteps("grade/word", saying("grade/word", "plain"), saying("grade/word", "LOUD").replace("description:", "sealed: true, description:"));
-    await twoFlows("graded", one("say/word"), ["sealed: true", ...one("say/word")]);
-    await branch("graders", { workflows: { graded: "v2" }, steps: { "grade/word": "v2" } });
-    for (const [name, type, config] of [["tries-step", "meta/run-step", { type: "grade/word" }], ["tries-flow", "meta/run-workflow", { name: "graded" }]] as const) {
-      await publishFlow(name, one(type, config));
-      assert.match(JSON.stringify((await launch(name)).output), /plain/);
-      const { runId } = await json(`/workflows/${name}/run`, send("POST", { input: {}, branch: "graders" }));
-      const { output, error } = await ended(name, runId);
-      assert.match(JSON.stringify([output, error?.message]), /is sealed/, name);
+  it("sealed on either side is sealed on the branch: the live version's seal holds where the branch names an open one, and the branch's own seal holds there", async () => {
+    const seal = (code: string) => code.replace("description:", "sealed: true, description:");
+    const [open, shut] = [one("say/word"), ["sealed: true", ...one("say/word")]];
+    for (const [kind, sealed] of [["live", "v1"], ["next", "v2"]] as const) {
+      const [step, flow] = [`grade/${kind}`, `graded-${kind}`];
+      const code = (v: string) => (v === sealed ? seal(saying(step, v)) : saying(step, v));
+      await twoSteps(step, code("v1"), code("v2"));
+      await twoFlows(flow, sealed === "v1" ? shut : open, sealed === "v2" ? shut : open);
+      await branch(`seals-${kind}`, { workflows: { [flow]: "v2" }, steps: { [step]: "v2" } });
+      // A run of the live version, as a person starts one: what a sealed workflow's log keeps from a model.
+      const { runId } = await launch(flow);
+      const doors: Array<[string, object]> = [
+        ["run/list", { workflow: flow }],
+        ["run/get", { workflow: flow, runId }],
+        ["run/events", { workflow: flow, runId }],
+        ["run/workflow", { workflow: flow }],
+        ["run/launch", { workflow: flow, input: {} }],
+        ["meta/run-workflow", { name: flow }],
+        ["meta/run-step", { type: step }],
+      ];
+      const opened: string[] = [];
+      for (const [type, config] of doors) {
+        const name = `tries-${kind}-${type.replace("/", "-")}`;
+        await publishFlow(name, one(type, config));
+        for (const side of [undefined, `seals-${kind}`]) {
+          const { runId } = await json(`/workflows/${name}/run`, send("POST", { input: {}, ...(side ? { branch: side } : {}) }));
+          const { output, error } = await ended(name, runId);
+          if (!/is sealed/.test(JSON.stringify([output, error?.message]))) opened.push(`${type} on ${side ?? "main"}`);
+        }
+      }
+      // On main only the live version's seal counts, as before.
+      assert.deepEqual(opened, sealed === "v1" ? [] : doors.map(([type]) => `${type} on main`), kind);
     }
   });
 

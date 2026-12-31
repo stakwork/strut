@@ -604,7 +604,10 @@ index. A change in this area updates this file, not AGENTS.md.
   keeps its version. Checks run on main, so the live versions judge. A
   version gone since fails the run, `branch_version:`: a step's at the
   start of every run on the branch, a workflow's when it is reached. A
-  step's helper module is the live one, as a pin's is. The Knowledge
+  step's helper module is the live one, as a pin's is. A workflow or a
+  step is sealed on the branch if its live version or the branch's is
+  (`run/*`, `meta/run-workflow`, `meta/run-step`): what a door opens is
+  every run of it, the live version's too. The Knowledge
   door's and the builder's reads (`meta/get-workflow`, `meta/get-step`)
   show what is live.
   Main never sees a branch: while one exists, a Ladybug search that names

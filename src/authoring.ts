@@ -922,15 +922,16 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
       // FRESH registry: a step authored earlier in this same run must be
       // runnable here — the run's own `ctx.registry` is a start-of-run
       // snapshot and would not contain it (EVOLVE_SPEC §5.3.1).
-      let registry = await deps.getRegistry();
+      const live = await deps.getRegistry();
+      let registry = live;
       try {
-        // On a branch, the version it names: what runs is what the seal is read off.
-        registry = await registryAt(registry, await branchRecord(deps.services, args.branch));
+        registry = await registryAt(live, await branchRecord(deps.services, args.branch));
         if (!(await resolveStep(registry, type))) return { error: `Step type "${type}" not found` };
       } catch (e) {
         return { error: (e as Error).message };
       }
-      if (isSealedStep(baseType(type), registry)) return { error: sealedStep(type, "run it") };
+      // On a branch that names another version, sealed if either is.
+      if ([live, registry].some((r) => isSealedStep(baseType(type), r))) return { error: sealedStep(type, "run it") };
       // With a reach, a test run is held to it as a publish is: the model
       // wrote the config (src/reach.ts).
       if (deps.reach && !stepInReach(baseType(type), deps.reach)) {

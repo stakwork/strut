@@ -12547,15 +12547,19 @@ export async function createStrut<TServices = unknown>(
    *  needs no grant: it opens the viewer's own runs, whoever launched them.
    *  A PAIRED DEVICE (src/devices.ts) is scoped on every workflow, sealed or
    *  not: it reaches only the runs it launched, so one robot's token never
-   *  reads or cancels another robot's session, or a person's run. */
-  const openFlow = async (name: string, by?: RunCaller): Promise<{ flow: Flow; scoped: boolean }> => {
-    const flow = await (await workspaceOn(by?.branch)).getWorkflow(name);
-    if (!flow.sealed) return { flow, scoped: by?.host === DEVICE_HOST };
-    if (isFirstParty(by?.app) && by?.actor) return { flow, scoped: true };
+   *  reads or cancels another robot's session, or a person's run.
+   *  On a branch that names another version (src/branch-versions.ts), sealed
+   *  if either is: what opens is every run of the workflow, the live one's too. */
+  const openFlow = async (name: string, by?: RunCaller): Promise<{ flow: Flow; sealed: boolean; scoped: boolean }> => {
+    const at = await workspaceOn(by?.branch);
+    const flow = await at.getWorkflow(name);
+    const sealed = !!flow.sealed || (at !== workspace && !!(await workspace.getWorkflow(name)).sealed);
+    if (!sealed) return { flow, sealed, scoped: by?.host === DEVICE_HOST };
+    if (isFirstParty(by?.app) && by?.actor) return { flow, sealed, scoped: true };
     // Granted by its name, or by the one the app's page has for it: a
     // workflow of the app's own package, bare (src/packages/publish-app.ts).
     const own = by?.app && packagePrefixOf(by.app.name);
-    if (by?.app && ((await appGrants.has(by.app.name, name)) || (own && name.startsWith(`${own}/`) && (await appGrants.has(by.app.name, name.slice(own.length + 1)))))) return { flow, scoped: true };
+    if (by?.app && ((await appGrants.has(by.app.name, name)) || (own && name.startsWith(`${own}/`) && (await appGrants.has(by.app.name, name.slice(own.length + 1)))))) return { flow, sealed, scoped: true };
     throw new Error(
       by?.app
         ? `workflow "${name}" is sealed — a person grants it to an app (app/grant, approved by them); ${by.app.name} holds no grant of it`
@@ -12809,7 +12813,7 @@ export async function createStrut<TServices = unknown>(
       return r.ok ? { ok: true, runId: r.runId, state: r.state } : { ok: false, error: r.error };
     },
     async workflow(q, by) {
-      const [meta, { flow }] = await Promise.all([(await workspaceOn(by?.branch)).getWorkflowMetadata(q.workflow), openFlow(q.workflow, by)]);
+      const [meta, { flow, sealed }] = await Promise.all([(await workspaceOn(by?.branch)).getWorkflowMetadata(q.workflow), openFlow(q.workflow, by)]);
       const description = meta?.versions[meta.active]?.description;
       return {
         name: q.workflow,
@@ -12818,7 +12822,7 @@ export async function createStrut<TServices = unknown>(
         ...(meta?.active ? { activeVersion: meta.active } : {}),
         ...(flow.inputBlock != null ? { input: flow.inputBlock as Record<string, unknown> } : {}),
         ...(flow.params != null ? { params: flow.params } : {}),
-        ...(flow.sealed ? { sealed: true as const } : {}),
+        ...(sealed ? { sealed: true as const } : {}),
         ...(flow.peer ? { peer: flow.peer } : {}),
       };
     },
