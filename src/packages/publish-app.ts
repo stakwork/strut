@@ -46,6 +46,9 @@ export interface AppPublisherDeps {
   peers(actor?: string): PeersCapability;
   automations: Pick<Automations, "move">;
   runs: Pick<RunStore, "moveRuns">;
+  /** Is the app at work here: a run of it going on or waiting, or a job of
+   *  its own that has to stay where it is? It keeps its name until then. */
+  busy(app: string): Promise<boolean>;
   /** Is a workflow in use here under its own name, by a run in flight, a key
    *  or the public view? It stays. */
   held(workflow: string): Promise<boolean>;
@@ -154,6 +157,11 @@ export function createAppPublisher(deps: AppPublisherDeps): AppPublisher {
     return undefined;
   };
 
+  /** Why an app does not get its new name now: what it is doing would write
+   *  its files and data under the old one. */
+  const atWork = async (app: { name: string; title: string }) =>
+    (await deps.busy(app.name)) ? { code: "app_busy", message: `${app.title} is still working on something: publish it once that is done` } : undefined;
+
   const titleKey = (t: string) => t.trim().toLowerCase();
 
   const plan: AppPublisher["plan"] = async (named, to, actor) => {
@@ -165,10 +173,12 @@ export function createAppPublisher(deps: AppPublisherDeps): AppPublisher {
       const state = changes.length ? await sentAs(app, server) : "same";
       return state ? { ...base, state } : { ...base, state: "changed", changes };
     }
-    const there = server.refused ? undefined : await server.json<{ apps?: Array<{ title?: string }> }>("/apps");
+    const refused = server.refused ?? (await atWork(app));
+    const there = refused ? undefined : await server.json<{ apps?: Array<{ title?: string }> }>("/apps");
     return {
       ...base,
       state: "new",
+      ...(refused ? { refused } : {}),
       ...(there?.apps?.some((a) => a.title && titleKey(a.title) === titleKey(app.title)) ? { another: true as const } : {}),
       ...(app.shared ? { startsEmpty: true as const } : {}),
     };
@@ -195,7 +205,8 @@ export function createAppPublisher(deps: AppPublisherDeps): AppPublisher {
     async publish(named, to, opts = {}) {
       const app = await appOf(named, to);
       const server = await serverOf(to, opts.actor);
-      if (server.refused) throw new PushRefusal(server.refused.code, server.refused.message, undefined, 409);
+      const refused = server.refused ?? (app.package ? undefined : await atWork(app));
+      if (refused) throw new PushRefusal(refused.code, refused.message, undefined, 409);
       const send = { peer: to, run: true, ...(opts.message ? { message: opts.message } : {}), ...(opts.actor ? { actor: opts.actor } : {}) };
       // The team's app: what changed here, onto their latest.
       if (app.package) return { ...(await deps.sender.send({ ...send, package: app.package })), app: app.name, title: app.title };
@@ -279,6 +290,7 @@ async function moveWorkflow(deps: AppPublisherDeps, from: string, to: string, se
   if (live) await workspace.setActiveVersion(to, live);
   if (meta.owner) await workspace.setWorkflowOwner(to, meta.owner);
   if (meta.maxRunCostUsd !== undefined) await workspace.setWorkflowRunCap(to, meta.maxRunCostUsd);
+  if (meta.disabled) await workspace.setWorkflowDisabled(to, true);
   await deps.automations.move(from, to);
   await deps.runs.moveRuns?.(from, to);
   await workspace.deleteWorkflow(from);

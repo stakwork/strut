@@ -60,9 +60,10 @@ export function blankSecrets<T>(value: T, secrets: ReadonlySet<string>): T {
 }
 
 /** Did `by` start this run? Its `run.start` names the same actor, and the
- *  same app when it was launched from one. What reads a run's secrets. */
-export function launchedBy(events: readonly RunEvent[], by: { actor?: string; app?: { name: string } } | undefined): boolean {
+ *  same app when it was launched from one, by the name `nameOf` says it goes
+ *  by now (src/apps/moves.ts). What reads a run's secrets. */
+export function launchedBy(events: readonly RunEvent[], by: { actor?: string; app?: { name: string } } | undefined, nameOf: (app: string) => string = (app) => app): boolean {
   const start = events.find((e) => e.type === "run.start");
   if (!start) return false;
-  return (start.actor ?? "") === (by?.actor ?? "") && (start.app?.name ?? "") === (by?.app?.name ?? "");
+  return (start.actor ?? "") === (by?.actor ?? "") && (start.app ? nameOf(start.app.name) : "") === (by?.app?.name ?? "");
 }

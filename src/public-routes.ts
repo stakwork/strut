@@ -99,6 +99,8 @@ export interface PublicRouteDeps {
     info(name: string): Promise<PublicAppInfo | null>;
     /** The document with the PUBLIC identity written in (`publicAppIdentity`). */
     document(name: string): Promise<{ version: string; html: string } | null>;
+    /** The name an app goes by now (src/apps/moves.ts). */
+    nameOf?(name: string): string;
   };
   /** The headers an app's document is served with (it runs: it is the app). */
   documentHeaders?: (path: string) => Record<string, string>;
@@ -649,11 +651,12 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   });
 
   /** The app a name opens: its new name when it was renamed
-   *  (src/apps/renamed.ts), and for one out of the public view, the app that
+   *  (src/apps/renamed.ts) or published to a team (src/apps/moves.ts), and for one out of the public view, the app that
    *  stands in for it (`standIn`: Tasks, the box's worker page). The
    *  answer's `name` is the app's own, which the visitor's host hosts. */
   const opened = async (asked: string): Promise<string> => {
-    const name = renamedApp(asked);
+    const now = renamedApp(asked);
+    const name = deps.apps?.nameOf?.(now) ?? now;
     if (!deps.standIn || (await surface.get()).apps.some((a) => a.name === name)) return name;
     return (await deps.standIn(name).catch(() => null)) ?? name;
   };

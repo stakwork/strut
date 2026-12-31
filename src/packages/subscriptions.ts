@@ -351,6 +351,8 @@ export interface Subscriptions {
   /** Note a release this strut pushed to what `id` follows (`pushed`), and
    *  that its person saw what was set aside (`setAside` cleared). */
   markPushed(id: string, digest: string): Promise<void>;
+  /** Do `work` while nothing syncs `id`. */
+  hold(id: string, work: () => Promise<void>): Promise<void>;
   /** Lock an item of a team's package here, or unlock it (`locked`). */
   lock(id: string, item: string, locked: boolean): Promise<void>;
   /** This box's own subscription to `pkg` (`here`), if it has one: its id.
@@ -868,11 +870,12 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
   };
   /** One change to a subscription's state, in line with its syncs, so
    *  neither write loses the other's. */
-  const amend = async (id: string, change: (state: SubscriptionState) => SubscriptionState): Promise<void> => {
-    const run = (tail.get(id) ?? Promise.resolve()).catch(() => undefined).then(async () => writeState(id, change(await readState(id))));
+  const hold = async (id: string, work: () => Promise<void>): Promise<void> => {
+    const run = (tail.get(id) ?? Promise.resolve()).catch(() => undefined).then(work);
     tail.set(id, run);
     await run;
   };
+  const amend = (id: string, change: (state: SubscriptionState) => SubscriptionState): Promise<void> => hold(id, async () => writeState(id, change(await readState(id))));
 
   const syncOnce = async (id: string, by?: SyncedBy): Promise<SyncOutcome> => {
     const sub = await read(id);
@@ -1027,6 +1030,7 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
       const here = await Promise.all((await deps.installed()).map((p) => (p.digest ? deps.cache.get(p.digest) : undefined)));
       return !here.some((p) => p?.manifest.requires?.packages?.some((r) => r.package === pkg));
     },
+    hold,
     markPushed: (id, digest) => amend(id, ({ setAside: _seen, ...state }) => ({ ...state, pushed: [...(state.pushed ?? []).filter((d) => d !== digest), digest].slice(-10) })),
     lock: (id, item, locked) =>
       amend(id, (state) => {

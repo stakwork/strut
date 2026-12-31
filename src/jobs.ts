@@ -424,8 +424,8 @@ export function recordingJobSessions(store: SessionStore, dataDir: string): Sess
 /**
  * Jobs under a new id (an app that got a new name, src/apps/moves.ts):
  * `moves` answers a job's, or undefined to leave it. Its folder and its
- * record move, and it keeps its place in the listing. A job that holds
- * something or has a repository checked out stays: both name its folder.
+ * record move, with the repositories checked out in it, and it keeps its
+ * place in the listing. One that cannot move (`jobStays`) is left.
  */
 export async function moveJobs(dataDir: string, moves: (id: string) => string | undefined): Promise<void> {
   const base = join(dataDir, "jobs");
@@ -441,17 +441,43 @@ export async function moveJobs(dataDir: string, moves: (id: string) => string | 
     const [src, dst] = [join(base, entry), jobRoot(dataDir, to)];
     await withLock(`${src}.json`, async () => {
       const rec = await readJobRecord(src);
-      if (rec?.holds?.length || Object.keys(rec?.repos ?? {}).length || (await readJobRecord(dst))) return;
+      if ((rec && jobStays(src, rec)) || (await readJobRecord(dst))) return;
       await rename(src, dst).catch((err: any) => {
         if (err?.code !== "ENOENT") throw err; // a record with no folder
       });
       if (!rec) return;
-      const moved = { ...rec, name: to };
+      const repos: JobRecord["repos"] = {};
+      for (const [dir, repo] of Object.entries(rec.repos)) {
+        const now = join(dst, relative(src, dir));
+        repos[now] = repo;
+        await withLock(repo.cache, () => worktreeMoved(now));
+      }
+      const moved = { ...rec, name: to, repos };
       await writeJobRecord(dst, moved);
       await indexJob(dst, moved, undefined);
       await rm(`${src}.json`, { force: true });
     });
   }
+}
+
+/** Does a job's folder have to stay where it is? A run is in it, what the job
+ *  keeps alive names it, or (container mode) it has the git cache its
+ *  repositories are of. */
+const jobStays = (root: string, rec: JobRecord): boolean =>
+  !!jobHolder(root) || !!rec.holds?.length || Object.values(rec.repos).some((r) => r.cache.startsWith(root + sep));
+
+/** Is there a job under `prefix` that cannot take a new id now (`moveJobs`)? */
+export async function jobsStay(dataDir: string, prefix: string): Promise<boolean> {
+  for await (const rec of jobsByUse(dataDir, (job) => job.startsWith(prefix))) if (jobStays(jobRoot(dataDir, rec.name), rec)) return true;
+  return false;
+}
+
+/** Tell a working copy's cache where it is now, as `git worktree repair`
+ *  does: its `.git` file names its entry there, which names it back. */
+async function worktreeMoved(dir: string): Promise<void> {
+  const link = join(dir, ".git");
+  const entry = /^gitdir: (.+)$/m.exec(await readFile(link, "utf8").catch(() => ""))?.[1]; // a clone of its own has a folder
+  if (entry && existsSync(join(entry, "gitdir"))) await writeFile(join(entry, "gitdir"), `${link}\n`);
 }
 
 /** Every write to a record: under its lock, the record (created now when

@@ -92,6 +92,7 @@ import {
   PEER_NAMESPACE,
   HOST_NAMESPACE,
   hostOfSession,
+  APP_NAMESPACE,
   appSessionId,
   idProblem,
   peerSessionId,
@@ -278,7 +279,7 @@ import { shellCapability, type ShellCapability } from "./capabilities.js";
 import { launcherMode, launcherSettings, sandboxRule } from "./agent-launcher/runs.js";
 import { sandboxedSteps, type SandboxedSteps } from "./step-runner.js";
 import { inOwnSandbox, type RunSandbox, type SandboxFor } from "./shell.js";
-import { CARRIED_INPUTS, JOB_WORKFLOWS, archiveIdleJobs, deleteJob, isWorkflowBuilderJob, jobBudgetOf, jobBudgetProblem, jobFileExists, jobFilePath, jobRoot, jobsCapability, listJobFiles, openJobFiles, useJobArchive, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, settleJobChecklist, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobRun, type JobsCapability } from "./jobs.js";
+import { CARRIED_INPUTS, JOB_WORKFLOWS, archiveIdleJobs, deleteJob, isWorkflowBuilderJob, jobBudgetOf, jobBudgetProblem, jobFileExists, jobFilePath, jobRoot, jobsCapability, jobsStay, listJobFiles, openJobFiles, useJobArchive, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, settleJobChecklist, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobRun, type JobsCapability } from "./jobs.js";
 import { createPrChecks, type Reporter } from "./pr-checks.js";
 import type { PullRequestStatus as PrStatus } from "./steps/lib/git/_forge.js";
 import { createFollowUps } from "./follow-ups.js";
@@ -3141,6 +3142,8 @@ export async function createStrut<TServices = unknown>(
   } catch (err) {
     console.warn(`[apps] a renamed app was not carried over:`, err instanceof Error ? err.message : err);
   }
+  /** The apps a person token was minted for, by the names they go by now. */
+  const tokenApps = (person: Parameters<typeof namedAppsOf>[0]) => namedAppsOf(person)?.map((name) => apps.nameOf(name));
   // An app whose move to a new name (src/apps/moves.ts) a restart cut short.
   for (const { name } of await workspace.listApps().catch(() => [])) {
     if (appMoved.now(name) === name) continue;
@@ -3960,10 +3963,10 @@ export async function createStrut<TServices = unknown>(
     // alone — every route that names one (its versions, its files and
     // document, its channel ticket); `GET /apps` lists them alone and the
     // app door takes their identities alone (`namedAppsOf`).
-    const named = namedAppsOf(person);
+    const named = tokenApps(person);
     if (named) {
       const app = appNamedBy(path);
-      if (app !== undefined && !named.includes(app)) {
+      if (app !== undefined && !named.includes(apps.nameOf(app))) {
         return c.json({ error: `forbidden: this person token opens ${named.join(", ")} here and nothing else` }, 403);
       }
     }
@@ -4482,7 +4485,7 @@ export async function createStrut<TServices = unknown>(
   const asReadBy = async <T>(workflow: string, runId: string, by: { actor?: string; app?: { name: string } } | undefined, value: T, events?: RunEvent[]): Promise<T> => {
     const log = events ?? (await store.getRunEvents(workflow, runId).catch(() => [] as RunEvent[]));
     const secrets = runSecrets(log, registry);
-    return secrets.size && !launchedBy(log, by) ? blankSecrets(value, secrets) : value;
+    return secrets.size && !launchedBy(log, by, apps.nameOf) ? blankSecrets(value, secrets) : value;
   };
   /** Who reads a run over HTTP, for its secrets: undefined for the
    *  deployment key's equal, who reads them all; else the request's actor,
@@ -4661,7 +4664,7 @@ export async function createStrut<TServices = unknown>(
     const before = reader ? await store.getRunEvents(name, runId).catch(() => [] as RunEvent[]) : [];
     const secrets = secretsReader(registry);
     for (const e of before) secrets.see(e);
-    let launcher = !reader || launchedBy(before, reader);
+    let launcher = !reader || launchedBy(before, reader, apps.nameOf);
     const blank = <T>(v: T): T => (launcher ? v : blankSecrets(v, secrets.secrets));
     return streamSSE(c, async (stream) => {
       const ac = new AbortController();
@@ -4680,7 +4683,7 @@ export async function createStrut<TServices = unknown>(
         // the controller before the 202 that names the run.
         live: () => controllers.has(`${name}/${runId}`),
       })) {
-        if (reader && event.type === "run.start") launcher = launchedBy([event], reader);
+        if (reader && event.type === "run.start") launcher = launchedBy([event], reader, apps.nameOf);
         secrets.see(event);
         await stream.writeSSE({ data: JSON.stringify(blank(withTranscriptLink(name, event))) });
       }
@@ -5902,6 +5905,7 @@ export async function createStrut<TServices = unknown>(
       if (!nobodysUse(c, visitorOf(c)?.actor)) appMonitor.opened({ app: name, from: "visitor" });
     },
     apps: {
+      nameOf: (name) => apps.nameOf(name),
       info: publicAppInfo,
       async document(name) {
         const dir = await apps.versionDir(name);
@@ -6151,7 +6155,7 @@ export async function createStrut<TServices = unknown>(
     const box = await workersApp().catch(() => null);
     const listed = (await apps.list()).map((a) => (full && a.name === box ? { ...a, workers: true as const } : a));
     // A person token minted for apps by name lists those alone.
-    const named = namedAppsOf(personOf(c));
+    const named = tokenApps(personOf(c));
     // No Cache-Control: the UI reads the list again right after a publish,
     // set-live or pin, and a cached copy would hide the change.
     const shown = full ? listed : listed.filter((a) => !a.admin && (!named || named.includes(a.name)));
@@ -8767,6 +8771,16 @@ export async function createStrut<TServices = unknown>(
     peers: (actor) => (actor && peersCap.forPrincipal ? peersCap.forPrincipal(actor) : peersCap),
     automations: { move: (from, to) => automations.move(from, to) },
     runs: store,
+    busy: async (app) => {
+      const jobs = `${APP_NAMESPACE}${app}/`;
+      const waiting = (await waitingRuns.list()).map((r) => `${r.workflow}/${r.runId}`);
+      for (const key of new Set([...controllers.keys(), ...waiting])) {
+        const at = key.lastIndexOf("/");
+        const run = (await store.getRunStart(key.slice(0, at), key.slice(at + 1))) ?? launchedAs.get(controllers.get(key)!);
+        if (run?.app?.name === app || (run as { job?: string } | undefined)?.job?.startsWith(jobs)) return true;
+      }
+      return jobsStay(dataDir, jobs);
+    },
     held: async (workflow) => {
       const open = await publicSurface.get();
       return busyWorkflow(workflow) || open.workflows.some((w) => w.name === workflow) || open.runnable.some((r) => r.name === workflow) || (await keys.list(workflow)).length > 0;
@@ -12396,7 +12410,10 @@ export async function createStrut<TServices = unknown>(
     const flow = await workspace.getWorkflow(name);
     if (!flow.sealed) return { flow, scoped: by?.host === DEVICE_HOST };
     if (isFirstParty(by?.app) && by?.actor) return { flow, scoped: true };
-    if (by?.app && (await appGrants.has(by.app.name, name))) return { flow, scoped: true };
+    // Granted by its name, or by the one the app's page has for it: a
+    // workflow of the app's own package, bare (src/packages/publish-app.ts).
+    const own = by?.app && packagePrefixOf(by.app.name);
+    if (by?.app && ((await appGrants.has(by.app.name, name)) || (own && name.startsWith(`${own}/`) && (await appGrants.has(by.app.name, name.slice(own.length + 1)))))) return { flow, scoped: true };
     throw new Error(
       by?.app
         ? `workflow "${name}" is sealed — a person grants it to an app (app/grant, approved by them); ${by.app.name} holds no grant of it`
@@ -12416,14 +12433,14 @@ export async function createStrut<TServices = unknown>(
     const anyApp = isFirstParty(by?.app);
     const key = `${workflow}/${runId}`;
     const launched = scopedLaunches.get(key);
-    if (launched && (anyApp || launched.app === by?.app?.name) && launched.actor === (by?.actor ?? "")) return true;
+    if (launched && (anyApp || apps.nameOf(launched.app) === by?.app?.name) && launched.actor === (by?.actor ?? "")) return true;
     const live = controllers.get(key);
     const stamp: { app?: AppRef; actor?: string; input?: unknown } | null =
       (summary === undefined ? await store.getRunSummary(workflow, runId) : summary) ??
       (await store.getRunStart(workflow, runId)) ??
       (live ? launchedAs.get(live) : undefined) ??
       null;
-    if (!launched && stamp && (anyApp || stamp.app?.name === by?.app?.name) && (stamp.actor ?? "") === (by?.actor ?? "")) return true;
+    if (!launched && stamp && (anyApp || (stamp.app && apps.nameOf(stamp.app.name)) === by?.app?.name) && (stamp.actor ?? "") === (by?.actor ?? "")) return true;
     // A first-party page also reads a turn of a conversation its viewer
     // may read (one they are in, or a shared one: plans/jamie-app.md §5.2;
     // shown to an admin, any one: §2.3), whoever took the turn — its files,
@@ -14665,7 +14682,7 @@ export async function createStrut<TServices = unknown>(
     const appDoor = async (c: Context, actor: string | undefined, scope: Scope) => {
       const { buildAppTools, APP_TOOL_META } = await import("./apps/tools.js");
       // A person token minted for apps by name calls those apps alone.
-      const named = namedAppsOf(personOf(c));
+      const named = tokenApps(personOf(c));
       const appTools = buildAppTools({
         apps,
         registry,

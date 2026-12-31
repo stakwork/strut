@@ -7,14 +7,15 @@
  */
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { linkChallenge } from "../auth.js";
 import { createStrut, type Strut } from "../createStrut.js";
-import { jobRoot } from "../jobs.js";
+import { jobRoot, jobsCapability, touchJob } from "../jobs.js";
 import { FileRunStore } from "../store.js";
 import { kitForTests } from "../test-util/app-kit.js";
 import { lnSign } from "../test-util/public-door.js";
@@ -284,6 +285,77 @@ describe("an app published to a linked server", () => {
     await edit(bo, "list", "List", { "app.yaml": "title: List\n" });
     assert.match((await ask(bo, "bo", { app: "list", to: "acme", message: "A list" })).reason, /takes no apps from its members/);
     assert.match(await ask(bo, "bo", { app: "list", message: "A list" }), /^Error: invalid input.*go together/s);
+  });
+
+  it("waits for the app's own work, then takes its repositories, links, grants and switches along", async () => {
+    const ws = ann.workspace;
+    const data = join(root, "ann", "data");
+    await ws.publishWorkflowByContent("studio-digest", "name: studio-digest\nsteps:\n  - { id: w, type: wait, config: { seconds: 1 } }\n");
+    await ws.publishWorkflowByContent("studio-chat", "name: studio-chat\nsealed: true\nsteps:\n  - { id: a, type: log, config: { message: hi } }\n");
+    await edit(ann, "studio", "Studio", { "app.yaml": "title: Studio\ngrants:\n  workflows: [studio-digest, studio-chat]\n  steps: [run/launch, run/list, job/list]\n" });
+    assert.equal((await ann.app.request("/public-view", json({ apps: [{ name: "studio" }] }, "PUT"))).status, 200);
+    const { token } = (await (await ann.app.request("/peers/tokens", json({ actor: "cy", apps: ["studio"] }))).json()) as { token: string };
+    const cy = { headers: { authorization: `Bearer ${token}` } };
+    const studio = await open(ann, "ann", "studio");
+    await studio("run/launch", { workflow: "studio-chat", input: {} });
+    const chats = async () => (await studio("run/list", { workflow: "studio-chat" })).map((r: { status: string }) => r.status);
+    await until("the chat ends", async () => (await chats())[0] === "success");
+
+    // While a run of it goes on, and while a job of it keeps something alive.
+    const refused = async (why: string) => {
+      const sent = await publish(ann, "ann", "studio");
+      assert.deepEqual([sent.status, sent.body.error, (await plan(ann, "ann", "studio")).refused?.code], [409, "app_busy: Studio is still working on something: publish it once that is done", "app_busy"], why);
+    };
+    await studio("run/launch", { workflow: "studio-digest", input: {} });
+    await refused("a run");
+    await until("the digest ends", async () => (await studio("run/list", { workflow: "studio-digest" }))[0]?.status === "success");
+    const jobs = jobsCapability(data);
+    await jobs.hold("app/studio/code", { id: "pod", kind: "pod", release: { type: "log", input: {} } });
+    await refused("a hold");
+    await jobs.release("app/studio/code", "pod");
+
+    // A repository checked out in the job, with a change nobody committed.
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8" }).trim();
+    const [cache, was] = [join(root, "cache.git"), join(jobRoot(data, "app/studio/code"), "repo")];
+    await mkdir(cache);
+    git(cache, "init", "-q", "--bare");
+    git(cache, "update-ref", "refs/heads/main", git(cache, "commit-tree", "-m", "one", git(cache, "mktree", "--missing")));
+    git(cache, "worktree", "add", "-q", "--detach", was, "main");
+    await writeFile(join(was, "new.txt"), "mine");
+    await touchJob(jobRoot(data, "app/studio/code"), "app/studio/code", { dir: was, cache, ref: "main" });
+    await ws.setWorkflowDisabled("studio-digest", true);
+
+    const sent = await publish(ann, "ann", "studio");
+    assert.equal(sent.status, 201, JSON.stringify(sent.body));
+    const name = "acme/studio/studio";
+    const now = join(jobRoot(data, `app/${name}/code`), "repo");
+    git(cache, "worktree", "prune");
+    assert.equal(git(now, "status", "--porcelain"), "?? new.txt");
+    assert.ok(git(cache, "worktree", "list").includes(`${now} `));
+    assert.deepEqual((await studio("job/list", {})).jobs.map((j: { job: string }) => j.job), [`app/${name}/code`]);
+    assert.deepEqual(await chats(), ["success"], "the runs of a workflow a person granted it are still its own");
+    assert.equal((await ws.getWorkflowMetadata("acme/studio/studio-digest"))?.disabled, true);
+    assert.equal(((await (await ann.app.request("/public/apps/studio")).json()) as { name: string }).name, name);
+    assert.deepEqual(((await (await ann.app.request("/apps", cy)).json()) as { apps: Array<{ name: string }> }).apps.map((a) => a.name), [name]);
+    for (const as of ["studio", name]) assert.equal((await ann.app.request(`/apps/${encodeURIComponent(as)}/v1/files`, cy)).status, 200, as);
+  });
+
+  it("what fails here once the server took it leaves one app, which still knows its server", async () => {
+    assert.equal((await stadeum.app.request("/publisher", json({ name: "acme", membersPush: "on" }, "PUT"))).status, 200);
+    const own = bo.workspace.deleteApp;
+    bo.workspace.deleteApp = async () => {
+      throw new Error("disk full");
+    };
+    assert.ok((await publish(bo, "bo", "list")).status >= 400);
+    bo.workspace.deleteApp = own;
+    await bo.close();
+    bo = await boot("bo");
+    await bo.subscriptions.syncAll();
+    const mine = (await names(bo)).filter((n) => /list/.test(n));
+    assert.deepEqual([mine, (await plan(bo, "bo", "list")).state], [["acme/list/list"], "same"]);
+    await edit(bo, "acme/list/list", "List two", { "app.yaml": "title: List\n" });
+    const sent = await publish(bo, "bo", "list");
+    assert.deepEqual([sent.status, sent.body.app, sent.body.version], [201, "acme/list/list", "1.0.1"], JSON.stringify(sent.body));
   });
 
   it("a move a restart cut short is finished at the next boot", async () => {

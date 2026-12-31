@@ -408,8 +408,8 @@ export interface PushSender {
    *  the team made since (`PackageChange.replaces`): refused unless named.
    *  No `peer`: Commit… here, onto this box's own latest (`deps.box`), held
    *  for review with `waiting`, its `message` kept on the box's record.
-   *  `run`: ask the peer to run it too. `sent`: called once the peer took it,
-   *  before the subscription that follows it syncs (./publish-app.ts). */
+   *  `run`: ask the peer to run it too. `sent`: called once the peer took it
+   *  and it is followed here, before that syncs (./publish-app.ts). */
   send(input: SendInput): Promise<SendOutcome>;
   /** What Commit… here would release: the release it builds on, the version
    *  it counts to, and what changed. Undefined when this box is not the
@@ -676,17 +676,20 @@ export function createPushSender(deps: PushSenderDeps): PushSender {
           throw new PushRefusal(code, (body.error ?? `the peer ${input.peer} answered ${status}`).replace(/^[a-z_]+: /, ""), body.current, status);
         }
         const state = body.state === "waiting" ? "waiting" : "main";
-        await input.sent?.(built);
-        let id = sub?.id;
-        if (!id) {
-          id = subscriptionIdFor(home ? "here" : input.peer!, pkg, new Set(subs.map((s) => s.id)));
-          await deps.subscriptions.set(
-            home
-              ? { id, here: true, package: pkg, ...(input.actor ? { actor: input.actor } : {}) }
-              : { id, peer: input.peer!, channel: PUSH_CHANNEL, package: pkg, ...(input.actor ? { actor: input.actor } : {}) },
-          );
-        }
+        const id = sub?.id ?? subscriptionIdFor(home ? "here" : input.peer!, pkg, new Set(subs.map((s) => s.id)));
         await deps.subscriptions.markPushed(id, built.digest);
+        // Followed before anything here changes for it (`sent`), so what goes
+        // wrong in between leaves an app that still knows its server.
+        await deps.subscriptions.hold(id, async () => {
+          if (!sub) {
+            await deps.subscriptions.set(
+              home
+                ? { id, here: true, package: pkg, ...(input.actor ? { actor: input.actor } : {}) }
+                : { id, peer: input.peer!, channel: PUSH_CHANNEL, package: pkg, ...(input.actor ? { actor: input.actor } : {}) },
+            );
+          }
+          await input.sent?.(built);
+        });
         const sync = state === "main" ? await deps.subscriptions.sync(id) : undefined;
         return {
           package: pkg,
