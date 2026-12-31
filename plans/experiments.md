@@ -1,10 +1,20 @@
 # Experiments: a goal and a budget, and Jamie does the rest
 
-> **Status (2026-11-27): a plan, one part built.** Strut tests a change
-> to one page today, from an admin's Knowledge app. A budget on a job is
-> built, and Jamie's reply carries one to the job it starts
-> (stakwork/strut#872). A change that spans pages, the form that starts
-> one, and Jamie doing it all are not built. "First" says what is next.
+> **Status (2026-12-31): much of it built, the loop not closed.** Built
+> since the first draft: a budget on a job, a test of several pages, the
+> test steps and trials as the tools of a job with a budget, a job told
+> when its page test ends, task sets, a trial on several branches, cases
+> that start fresh, and an Experiments view in the Knowledge app. Not
+> built: the six items of "What is left", in the order the owner agreed.
+>
+> **The best surface for this (owner, 2026-12-31),** after two benchmarks
+> on one box were each built with their own runner, records, improvement
+> loop and app: *"i want to plan out how to make strut the best possible
+> surface for this kind of work. It needs to be simple and powerful and
+> intuitive and flexible. Whats missing?"* To the six items and their
+> order: *"ok yes"*. And on what a climb may change: *"Are we missing
+> anything here? Like building tools, or creating ontology ?"* ("What an
+> experiment can change").
 >
 > **The goal (owner, 2026-11-23):** *"an Experiments tab in the Knowledge
 > app that generates a bunch of cases for you and runs them all the way
@@ -61,23 +71,26 @@
 >
 > Only the quoted words are the owner's. The rest is proposed. Read
 > against strut `main` @07101d4b and stakwork/pods `main` @95d6c37, and
-> strut checked again @20fca3ee and, the whole plan, @9369a905.
+> strut checked again @20fca3ee and, the whole plan, @9369a905. The
+> status, "What an experiment can change", "What it can never change",
+> "A benchmark" and "What is left" were written against @e4667768.
 > Earlier drafts had kinds of case, rounds, a rule for keeping a change,
 > and the budget in the prompt. This file's history has them.
 
 ## The design
 
 An **experiment** is a goal and a budget. A person gives both. Jamie
-does the rest: makes up the cases, runs them, changes the pages, runs
-them again, and stops when it stops improving or the money is spent.
+does the rest: makes up the cases, runs them, changes what they ran on,
+runs them again, and stops when it stops improving or the money is
+spent.
 
 Strut knows two things about one:
 
 - **Its budget.** A cap on its model calls, kept in code at the gateway,
   where the money is spent. A prompt can ask Jamie to be careful. It
   can't stop a run.
-- **Its tests.** What was tried. A test is one change to the pages, run
-  on some cases, with what the claims said with it and without it.
+- **Its tests.** What was tried. A test is one change, run on some
+  cases, with what the claims said with it and without it.
 
 The parts of a test are strut's already:
 
@@ -85,7 +98,7 @@ The parts of a test are strut's already:
 | --- | --- |
 | A **case** | Something to run: an input to a workflow |
 | A **claim** | A sentence the result must make true, with a check that judges it |
-| A **change** | A diff of the pages: any number edited, added or removed |
+| A **change** | A branch: other pages, and settings that pick other models, prompts and workflows ("What an experiment can change") |
 
 Strut knows nothing more:
 
@@ -121,11 +134,144 @@ home, and nobody types it twice.
 is the same record drawn the same way. The record says who made each
 case, claim and change.
 
+## What an experiment can change
+
+**One rule: write the new one beside the old one, and let a setting pick.**
+A branch is a copy of the pages with overrides of workflows' settings
+(`params`). That is enough for most changes. A new workflow or step is
+published under a new name, where nothing uses it, and the branch points
+at it:
+
+```yaml
+name: my-benchmark
+params:
+  solver: solve                 # main runs this one
+steps:
+  - id: work
+    type: subflow
+    config: { workflow: "{{ params.solver }}", input: "{{ input }}" }
+  - id: grade
+    ...
+```
+
+The branch `try-2` is `{ my-benchmark: { solver: solve-2 } }`. Tried on
+2026-12-31 on strut as it is: `solve-2`, a new workflow running a new
+step, passed 6 of 6 where main passed 0 of 6 (p = 0.002), in one trial,
+with nothing live changed. Keeping it is changing one setting.
+
+| What | For example | Tried on a branch today |
+| --- | --- | --- |
+| **Pages** | What the model is told | Yes |
+| **Settings** | The model, a prompt, how long it thinks. A trained model is a model's name | Yes, but only an admin's `POST /branches` makes such a branch, and a merge lands its pages alone |
+| **Workflows** | A second pass, a checker, another order | Yes, by a setting |
+| **Steps** | One that recalculates a sheet, one that reads a kind of file | Yes, in a new workflow that runs it |
+| **Ontology** (graph types and their edges) | `Clause` and `Party` in place of one `Document` | No: a type a run on a branch writes is the live graph's |
+| **Apps** | A screen's layout | No. Waits for the first use |
+| **Programs** on the server | LibreOffice | No, and not by a branch (below) |
+
+- **Changes travel together.** A new step does nothing until a workflow
+  runs it, or grants it to an agent and a page says when to use it. So a
+  branch is tried and used whole, and one card shows all of it. One kind
+  of change also makes the next one needed (specs/EVOLVE_SPEC.md §8).
+- **It gives a job no new power.** A job publishes workflows and steps
+  already, with no card. What an agent in a new workflow may reach is
+  that workflow's own, so the card that keeps it says so:
+  `grantWidenedBy` reads a branch's tool lists, not a workflow it picks.
+- **What lost is left behind.** `solve-2` to `solve-9` stay on the server
+  until someone deletes them. Proposed: strut deletes the ones a climb
+  made and did not keep when its job closes.
+- **A case that starts fresh needs one more thing.** Its strut is handed
+  the case's workflow and those it names, never one a setting picks
+  (`takeLock`), nor this server's own steps. So the branch's settings are
+  read too. Until then a climb's cases run here.
+- **The sandbox is not required** (owner, 2026-12-31: *"i want to keep
+  this lean. We can build it generically so we could add the sandbox
+  later"*). Container mode puts a step's code in its run's own sandbox
+  (docs/engine.md, "Custom steps in the sandbox"), on a laptop today and
+  on a Stadeum box once `plans/agent-containers.md` item 5 is built.
+  Nothing here changes when a server turns it on.
+- **One runner.** `src/candidate-trial.ts` and the throwaway half of
+  `src/candidate-fix.ts` try workflows and steps beside the trials here.
+  They go, and the epistemic loop calls `knowledge/trial`
+  (specs/EVAL_SPEC.md §10, "One loop").
+
+**Ontology is the one that needs a strut of its own.** A type written to
+the live graph stays there, so a branch with new types runs every sample
+in a fresh strut, with a graph that goes with it. It has two costs.
+
+- **A sample builds its graph from nothing.** The case is the documents
+  and a question, the work fills the graph and answers, and the check
+  reads the answer. So the types, what fills them and what reads them are
+  measured as one. Where filling is the dear part, a case can start with
+  the graph filled (`start.graph`), but only in types both sides have.
+- **Using it fills nothing.** The live graph gains the types. What is
+  already in it keeps its old shape until the workflow that fills it runs
+  again. The card says so, and what a sample's filling cost. A change
+  only adds types and fields: taking one away stays an admin's, since it
+  takes the nodes with it (`knowledge/delete-schema`).
+
+**Programs are asked for, not tried.** A new step can't help where the
+program it calls is not on the server. On the first GAIA batch, missing
+programs were the largest single lever (specs/EVOLVE_SPEC.md §1), so a
+climb has to be able to see that wall. But one server has one set of
+programs, and a run may never install its own (§4.1). So a job says "9 of
+12 failures need LibreOffice", a person adds it, and the climb goes on.
+
+How one is added, checked 2026-12-31:
+
+- **Most are there.** Strut's image has `ffmpeg`, `pdftotext`, `pandoc`
+  and `tesseract`, and a script brings its own Python libraries
+  (`uv run`).
+- **LibreOffice goes in the image.** `specs/ENV_SPEC.md`, the manifest of
+  programs a server adds without a rebuild, installs from conda-forge,
+  and conda-forge does not have it. The spec's own answer for such a
+  program is the image. On strut's image it added 316 MB (25.2.3, from
+  Debian's backports), and the grading tests of a benchmark of
+  spreadsheet models passed with it.
+- **So the manifest is not needed for this plan.** It stays proposed,
+  for the first program a server needs that conda-forge has and the
+  image lacks.
+
+## What it can never change
+
+What measures it: the cases, the claims, their checks, which tasks are
+hidden, the budget, and what needs a person's yes. A job that thinks a
+check is wrong says so to the person. Most of this holds today. Two holes
+strut closes in code, since a prompt can't:
+
+- **A job may not change what grades it.** Once it has run a trial, the
+  workflow the cases run, and the steps and workflows its checks use, are
+  closed to its edits. Today a job can edit any of them that is not
+  sealed, with no card, and pass by changing its grader.
+- **A hidden task's runs are closed to the job.** `knowledge/sample`
+  opens any trial's run by its id, with no look at whether hidden claims
+  judged it, so a job can read a hidden task's request and answer today.
+  It gets that task's counts and nothing else.
+
+## A benchmark
+
+Not a feature: a package, with nothing in strut that knows the word.
+
+- **Its workflow** starts what the task needs, does the work, and grades
+  or hands over the result. A server a command leaves in the background
+  stays up until the run ends (docs/engine.md), so a task whose world is
+  a live program holds it in one run, with no pod. Tried on 2026-12-31
+  with a 47-app office simulation in strut's image: ready in 13 seconds,
+  its state kept across steps, gone after the run.
+- **What is under test is a workflow that one calls,** picked by a
+  setting, so a branch changes the work and never the world or the grade.
+- **Its tasks are two claim sets:** those to learn from, open, and the
+  hidden ones, `sealed`. Today a package may not say one sentence both
+  open and sealed (`src/packages/format.ts`), so "passes its task" needs
+  two wordings. Proposed: sealed or not is part of what tells two claims
+  apart, as it is once recorded.
+- **Its check** reads the grade, and gives the score (item 5).
+
 ## The box is the lab
 
 An experiment runs on the server it is asked on. Its cases are runs of
-workflows there, and a change is tried on a copy of the pages (a Concept
-branch). It needs no repository and no pod.
+workflows there, and a change is tried on a branch. It needs no
+repository and no pod.
 
 Most experiments are this kind (owner, 2026-11-25): *"The core purpose
 of strut apps is to make generative-AI-powered apps (text, image, etc),
@@ -152,8 +298,8 @@ What an app's model is told goes on a page, as everywhere in strut
 (`context/concept`), and its YAML holds no instructions. Then a claim on
 the page, cases that are inputs to the app's workflow, a test of a new
 wording and Use it all work on it as built: by an admin in the Knowledge
-app today, and by Jamie once the test steps are his ("What strut
-needs").
+app today, and by Jamie once the test steps are his ("What is
+left").
 
 - **The `App` page says so,** where it tells how an app's workflows are
   written, so an app Jamie builds can be tested from its first version.
@@ -165,8 +311,8 @@ needs").
   it. Later an app could ship its pages in its own directory, as a
   package does.
 - **What is kept in `params` instead** (a model's name, a temperature, a
-  tool list) is tried with a case that carries `params` ("What strut
-  needs").
+  tool list) is tried on a branch that carries `params`, or by a case that
+  does.
 
 ## Starting one
 
@@ -189,7 +335,7 @@ Experiments
 - **Start** opens a Jamie chat with the experiment already running,
   through the seam Set up uses (`conversation/start`): no model turn
   decides it, and there is no second click. The seam takes no budget
-  yet ("What strut needs").
+  yet ("What is left").
 - **It starts a job of kind `Experiment`.** Jamie opens the page under
   it that fits, as any job does with its kind.
 - **From a page,** the same form starts one about that page. From a
@@ -239,15 +385,15 @@ row opens its chat and the pages it is about.
 
 ## Where it shows
 
-In the trials UI the Knowledge app has, on each page's card. Nothing
-new is drawn for an experiment. Its trials show as each is judged, and
-stay after it ends.
+In the Knowledge app: a page's card shows the tests of its wording, and
+the Experiments view shows every trial (item 6 of "What is left"). An
+app never draws its own. Trials show as each is judged, and stay after
+the experiment ends.
 
 - **Every run Jamie makes is a trial.** Its verdict is a dot on the
   page's check, beside its case, with what the run took and cost. A dot
   opens its sample, as today: the message, the reply and the judge's
-  line. Once a sample's files are kept ("What strut needs"), it also
-  opens what the run left: a recording, a page it wrote.
+  line, and the names of the files the run left.
 - **Every change he tries is a test.** The diff, a row of dots with it
   and a row without, each side's time and cost, and which did better. A
   change that spans pages shows on each page it touches.
@@ -258,54 +404,63 @@ stay after it ends.
   about the page (`conversation/start`'s `about`), as a workspace's chat
   is in Code.
 
-## What strut needs
+## What is left
 
-| What | Today |
-| --- | --- |
-| **A test of a change that spans pages,** either side able to start from an earlier test's change ("A test of several pages") | `test` takes one page's new wording against the page as it is |
-| **A case with a history:** launches that run first, in order, before the one that is judged, and a judge that reads all of it ("A case with a history") | A case is one launch: a workflow and its input. "A case of more than one message" is not built (docs/knowledge.md) |
-| **The test steps as Jamie's tools:** `knowledge/checks`, `add-check`, `cases`, `trial`, `test` and `sample`, for a job with a budget, which is told when a test's last sample is judged | They answer only strut's own page shown to an admin: "a trial spends, and a page's words are an agent's rules" (question 1, ruled: a job with a budget holds them). A trial's end wakes nothing |
-| **The form and the list** in the Knowledge app, and a page's experiments on its card | A page's card has its checks and tests |
-| **The form's budget reaches the job:** `conversation/start`'s `job` takes `budgetUsd`, from a page's call only, where the viewer typed it | Its `job` is a title, a brief, a kind and repositories (`PreparedJob` in `src/core.ts`). Only Jamie's own reply starts a job with a budget |
-| **A sample's files kept with its verdict:** what its run left, for whoever opens the dot | A sample that ran as a job loses them. Strut closes the job once it is judged, and that deletes its directory |
-| **As many cases as a benchmark has,** and samples of each: for a job with a budget, the budget is the limit | At most 20 cases on a claim, and 20 samples of each (`CASES_MAX`, `TRIAL_N_MAX` in `src/trials.ts`) |
-| **The `Experiment` page,** under `Job`, and the list reading the kinds under it | Not there. A kind under a kind works already |
-| **A case carries `params`:** a model's name, a tool list, a prompt that is not on a page. Narrower only, where they grant tools (`plans/tools-as-pages.md`) | A case is a workflow and its input. A launch already takes `params`, and refuses ones that widen a grant (`grantWidenedBy`, `src/closure.ts`) |
-| **A build leaves nothing behind:** what a trial's job published (workflows, steps, apps) goes when the job closes, and two samples of one case never run at once | Closing a job removes its directory, its record and what it held. What it published stays, and the next sample builds on it |
-| **A real run as a case:** a run a person's app already made, kept as a case with its input | A case is typed in. `knowledge/sample` opens a trial's run and no other |
-| **A judge that hears and watches,** for an app that makes sound or video | The standard judge reads text and is shown images (`context/work-file`) |
+Six items, in the order the owner agreed: the loop closed in a chat (1
+to 4), then scores (5), then the screen (6). The two rules of "What it
+can never change" come with the first four: without them a climb's
+numbers can't be trusted.
 
-That is all. No new kind of node, no workflow of its own, and nothing in
-stadeum: the Knowledge app is strut's, framed as any app is (rule 1).
+| | What | Today |
+| --- | --- | --- |
+| **1** | **Why it failed.** A trial's result names each failed sample's run and what the check said, and the job or a person opens it. Hidden tasks give counts alone ("What it can never change") | `knowledge/trials` gives counts by arm and by case. It names a run only for a sample that was lost |
+| **2** | **Try any change.** A job with a budget makes a branch, runs a trial on it, and hands over one card that uses it ("What an experiment can change") | `knowledge/test` tries pages. No step makes a branch. A merge lands pages |
+| **3** | **Keep going.** The job is told when a trial ends, as it is for a page test (`followUp`), and a person can stop one | "Not built" (docs/knowledge.md): the job reads `knowledge/trials` on its next turn |
+| **4** | **Know how.** The `Experiment` page, under `Job` | `Testing a Page Change` covers one change to pages. Nothing says how to climb, or how to bring in a benchmark |
+| **5** | **Scores.** A check may answer a `score`, 0 to 1, beside `supports`. A trial shows each arm's mean, and each case's | A check's answer is kept as `supports`, `content` and `locator` (`src/verify.ts`), so 40 to 80 of 100 is two failures |
+| **6** | **One screen.** The Experiments view shows tasks down the side, versions across, score and cost in each cell, and opens a cell's runs. It starts one from a goal and a budget | It shows counts, opens no run, and starts only from an installed task set and branches that exist |
 
-Already built, and used as it is:
+**The test of all six:** one of the two benchmarks, run again this way.
+If it still needs an app or a loop of its own, something is missing here.
 
-- claims on a page, cases, trials, and a test of one page's wording;
-- a case that runs as a job of its own, closed once it is judged;
-- each run's time and cost beside its verdicts;
-- a check that is any step, so it can look at the world;
-- Concept branches, which a test's changed side runs on;
-- a package's pages carrying their claims and checks;
-- a cap on one run, kept at the gateway;
-- a budget on a job and everything it starts, and Jamie's reply
-  carrying one to the job ("The budget");
-- `conversation/start`, and the chat about a node.
+**What the `Experiment` page says:** use the tasks the person names, make
+up the rest and hide some. Read every failure before changing anything,
+and say which kind of thing each one calls for: a page, a setting, the
+workflow, a step, a type, a program. Make every change the reading
+supports, each general enough for a task it has not seen. Never reword a
+claim to pass it. Watch cost beside score, since more agents nearly
+always score higher. Stop when it stops improving. And how to bring in an
+outside benchmark ("A benchmark").
 
-### First
+**Item 2 in parts,** each of use alone:
 
-Three rows give a person an experiment in a Jamie chat, on one page's
-wording:
+1. A job with a budget makes a branch of pages and settings, and keeping
+   it lands both. That covers workflows and steps too.
+2. A case that starts fresh gets what the branch's settings pick.
+3. A branch holds graph types, run fresh.
 
-1. the `Experiment` page;
-2. the test steps as the tools of a job with a budget, and
-   `knowledge/use` as a card the person accepts in the chat (questions
-   1 and 2, ruled);
-3. that job told when a test's last sample is judged.
+specs/EVAL_SPEC.md §4 ("Not branched") changes with the third.
 
-The budget is built, and so is the reply that carries it. The form is
-then one call to `conversation/start`, once that takes a budget. A test
-of several pages is next: the owner's first use changes `Pod` and
-`Pod Setup` together. Each other row waits for the use that needs it.
+**Later, each when a use needs it:**
+
+- **LibreOffice in strut's image,** with the first climb on
+  spreadsheets.
+- **A case with a history** (below).
+- **The form's budget reaches the job:** `conversation/start`'s `job`
+  takes `budgetUsd`, from a page's call only, where the viewer typed it.
+  Item 6 needs it.
+- **A judge that hears and watches,** for an app that makes sound or
+  video. The standard judge reads text and is shown images.
+- **`from` on a trial:** a branch made from another branch, so a climb
+  builds on its best so far. `knowledge/test` has it for pages.
+
+**Already built, and used as it is:** claims, cases and trials on a page,
+a workflow or a step; a trial on up to eight branches, kept, that a
+restart picks up; task sets, hidden or open, of up to 1,000 cases; a case
+that starts fresh, with its own web, secrets, graph and person; a past
+job as a case; a case with `params`; time and cost beside the verdicts;
+a budget on a job and everything it starts; and a sample's run, opened
+with its files' names (`knowledge/sample`).
 
 ### The budget
 
@@ -340,7 +495,7 @@ Not yet:
 
 ### A test of several pages
 
-`knowledge/test` takes `changes`, each a page by name and its whole new
+Built. `knowledge/test` takes `changes`, each a page by name and its whole new
 text: `null` takes the page out, and a name that is not there adds it,
 under `parent`. `from`, a test's id, starts both sides from that test's
 changed side, so a climb builds on its best so far. A Concept branch is
@@ -355,7 +510,7 @@ ruled).
 
 ### A case with a history
 
-A case gains `before`: launches that run first, in order, each a
+Not built. A case gains `before`: launches that run first, in order, each a
 workflow and its input. The case's own launch then runs, and it alone is
 judged. So a case can say: this work was done, then this was asked.
 
@@ -429,7 +584,7 @@ Jamie would make up.
 | **Web design** | A brief for a page | A model looking at the page in a browser |
 | **Making a video** | A brief | A model watching the result |
 | **Writing concepts** | Conversations to learn from | A model reading the pages that were written |
-| **A benchmark** | One of its tasks | Its grader |
+| **A benchmark** ("A benchmark") | One of its tasks | Its grader |
 | **Knowing what a person means** | Work done, then a new message that names it loosely ("A case with a history") | A model reading what the turn would start against the history |
 
 The answer to a case is a claim's sentence, or something its check
@@ -557,3 +712,13 @@ Each is the same steps, used by something else:
    change by, or when the person says a change did not work. Otherwise
    the change is a card ("Starting one"). He never starts one unasked:
    the budget is the person's yes.
+10. **Does a score decide?** Proposed: no. Pass or fail stays the
+    verdict and what `better` means, and the mean is shown beside it. A
+    compare over scores comes when a climb shows pass or fail is too
+    coarse to steer by.
+11. **A past job as a case for a change that runs fresh.** It is run
+    again as this server was then (`cut`), and a fresh strut has no past.
+    Only a branch with graph types runs fresh. Proposed: it runs only
+    cases with `start`, and the trial says which it left out.
+12. **How many tasks are hidden.** Proposed: a line on the `Experiment`
+    page, a quarter of them, picked before the first run.
