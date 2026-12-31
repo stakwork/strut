@@ -35,6 +35,8 @@ export type ArtifactPlace =
   | { show: "captcha"; job: string; path: string; run?: FileRun }
   /** A Requirements card a person answers (`prd.json`, plans/requirements-card.md). */
   | { show: "prd"; job: string; path: string; run?: FileRun }
+  /** An Action Required card for human-required steps (`kind: "action_required"`). */
+  | { show: "action_required"; job?: string; path?: string; run?: FileRun; content?: unknown }
   /** An app's claims, its journeys (plans/journey-claims.md), or a node's
    *  that a package keeps, a workspace's (`<Type>/<name>`,
    *  plans/workspace-journey-claims.md): drawn by AppClaims. */
@@ -70,7 +72,7 @@ export function servedFile(url: string): { job: string; rel: string } | { runId:
  *  text goes there too: in place it would be a stripped copy (no styles, no
  *  scripts) cut at `run/files`' 2 MB. */
 export function inlineKind(path: string, kind?: string): Exclude<InlineKind, "html"> | null {
-  if (kind === "captcha" || kind === "prd") return null;
+  if (kind === "captcha" || kind === "prd" || kind === "action_required") return null;
   if (/\.(csv|tsv)$/i.test(path)) return "table";
   if (kind === "table") return /\.json$/i.test(path) ? "table" : null;
   if (kind === "walkthrough") return "walkthrough";
@@ -122,7 +124,7 @@ export function cardWord(ref: Pick<ArtifactRef, "kind" | "label">, path = ""): s
 const KIND_WORDS: Record<string, string> = {
   markdown: "", text: "", html: "page", image: "image", video: "video", audio: "audio", pdf: "PDF",
   walkthrough: "recording", table: "table", sheet: "sheet", docx: "document", redline: "redline", claims: "tests", test: "test",
-  code: "code", diff: "diff", log: "log", json: "JSON", app: "app", captcha: "captcha", pull_request: "pull request", prd: "requirements",
+  code: "code", diff: "diff", log: "log", json: "JSON", app: "app", captcha: "captcha", pull_request: "pull request", prd: "requirements", action_required: "action required",
 };
 
 /** Two app entries targeting the same app with the same deep-link input. */
@@ -149,7 +151,9 @@ function same(a: ArtifactRef, b: ArtifactRef): boolean {
 export function threadCardKey(ref: ArtifactRef): string | null {
   const pr = prOf(ref);
   if (pr) return prKey(pr);
-  return ref.kind === "prd" && ref.url && servedFile(ref.url) ? `prd:${pathOf(ref.url)}` : null;
+  if (ref.kind === "prd" && ref.url && servedFile(ref.url)) return `prd:${pathOf(ref.url)}`;
+  if (ref.kind === "action_required" && ref.url && servedFile(ref.url)) return `action_required:${pathOf(ref.url)}`;
+  return null;
 }
 
 /** Each thread card's turn (its newest mention) and how many turns named
@@ -247,7 +251,7 @@ export const artifactDownloadLink = (servedPath: string) =>
 /** The served file path to download for `ref`, or null for non-file artifacts
  *  (apps, links out, claims, tests, PRs, inline-only words, folders, recordings). */
 export function downloadableFile(ref: ArtifactRef): string | null {
-  if (ref.kind === "app" || ref.app || ref.kind === "claims" || ref.kind === "test" || ref.kind === "captcha" || ref.kind === "prd" || ref.kind === "directory" || ref.kind === "walkthrough" || prOf(ref)) return null;
+  if (ref.kind === "app" || ref.app || ref.kind === "claims" || ref.kind === "test" || ref.kind === "captcha" || ref.kind === "prd" || ref.kind === "action_required" || ref.kind === "directory" || ref.kind === "walkthrough" || prOf(ref)) return null;
   if (ref.peer) {
     const through = peerArtifactPath(ref);
     return through && !through.endsWith("/") && artifactKind(through) !== "walkthrough" ? through : null;
@@ -277,7 +281,7 @@ function soloArtifactUrl(uiBase: string | undefined, servedPath: string, title?:
  *  an external http(s) URL; null when `ref` has no standalone URL or `uiBase`
  *  is absent for strut-served items. */
 export function artifactShareUrl(ref: ArtifactRef, uiBase?: string): string | null {
-  if (ref.kind === "claims" || ref.kind === "test" || ref.kind === "captcha" || ref.kind === "prd" || prOf(ref)) return null;
+  if (ref.kind === "claims" || ref.kind === "test" || ref.kind === "captcha" || ref.kind === "prd" || ref.kind === "action_required" || prOf(ref)) return null;
   if (ref.kind === "app" || ref.app) {
     const key = appKey(ref);
     if (!key || !uiBase) return null;
@@ -338,6 +342,7 @@ export function placeArtifact(
   }
   if (ref.error && !ref.url && ref.content === undefined) return { show: "missing", text: ref.error };
   if (ref.content !== undefined && ref.url === undefined) {
+    if (ref.kind === "action_required") return { show: "action_required", content: ref.content };
     const text = typeof ref.content === "string" ? ref.content : JSON.stringify(ref.content, null, 2);
     // Words are markdown unless their kind is plain text: a diff's `-`/`+`
     // lines are not a list.
@@ -353,6 +358,7 @@ export function placeArtifact(
   const job = "job" in served ? served.job : undefined;
   if (ref.kind === "captcha" && job) return { show: "captcha", job, path: served.rel, ...(run ? { run } : {}) };
   if (ref.kind === "prd" && job) return { show: "prd", job, path: served.rel, ...(run ? { run } : {}) };
+  if (ref.kind === "action_required" && (job || run)) return { show: "action_required", ...(job ? { job } : {}), path: served.rel, ...(run ? { run } : {}) };
   // A document's rendition (`render`: the HTML strut made of a docx or a
   // redline) is what draws inline; the file itself still opens beside.
   const rendition = ref.render ? servedFile(ref.render) : null;

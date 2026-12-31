@@ -134,6 +134,7 @@ function deliverableKindLabel(d: ConversationDeliverable): string {
   if (d.kind === "walkthrough") return "Walkthrough";
   if (d.kind === "image") return "Screenshot";
   if (d.kind === "prd") return "Requirements";
+  if (d.kind === "action_required") return "Action required";
   if (d.kind === "captcha") return "Verification";
   const w = cardWord({ kind: d.kind }, d.path ?? d.url ?? "");
   return w ? w[0]!.toUpperCase() + w.slice(1) : "File";
@@ -281,9 +282,16 @@ export function buildForYouItems(opts: {
 
     if (!c.host && !c.running && c.deliverable && c.unread && !(c.deliverable.job && runningJobs.has(c.deliverable.job))) {
       const d = c.deliverable;
-      if (!c.seenAt || d.at >= c.seenAt || d.kind === "prd" || d.kind === "captcha") {
+      if (!c.seenAt || d.at >= c.seenAt || d.kind === "prd" || d.kind === "action_required" || d.kind === "captcha") {
         const kindLabel = deliverableKindLabel(d);
-        const hint = d.kind === "prd" ? "Ready for review" : d.kind === "captcha" ? "Waiting on verification" : "Ready to review";
+        const hint =
+          d.kind === "prd"
+            ? "Ready for review"
+            : d.kind === "action_required"
+              ? "Action required"
+              : d.kind === "captcha"
+                ? "Waiting on verification"
+                : "Ready to review";
         items.push({
           id: `deliverable:${c.id}:${d.id}`,
           kind: "deliverable",
