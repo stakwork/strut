@@ -835,7 +835,22 @@ index. A change in this area updates this file, not AGENTS.md.
   by name; the model keys stay the server's. Both are the throwaway's
   (`ThrowawayOptions.web` / `secrets`), its `services.http` and `secrets`,
   which the checks run with too. `run/verify` is that check for a workflow
-  the work built (docs/engine.md, `src/steps/lib/run/`). The strut is
+  the work built (docs/engine.md, `src/steps/lib/run/`). Its GRAPH is its
+  own (2026-12-30): every fresh sample gets a LadybugDB file in its folder,
+  whatever this server's backend (`graph: true`), so a package that keeps
+  graph types installs there and its steps and apps read and write it;
+  closed and deleted with the throwaway. `start.graph: { nodes: [{ id,
+  type, data }], edges: [{ from, to, type, data? }] }` is its STARTING
+  DATA (src/graph-seed.ts), written once its packages are in, through
+  `graph/create-node` and `graph/create-batch-triplet`, so a type it
+  doesn't hold or values its schema refuses fail the sample's start; a
+  journey's `seed.graph` takes the same shape into its copy's graph
+  (refused before). Its runs act as the case's PERSON (below): their
+  actor and principal are the throwaway's admin, who holds
+  `person.secrets` as their own, so a run reads that value first and a
+  package step gets it as `secrets.own` (the throwaway's `secrets` is
+  strut's own capability over its own values: the model keys, the case's
+  `start.secrets`, the person's, and no git token). The strut is
   dropped once the sample is judged. ON A BRANCH (a trial's `branch`): the fresh strut has no
   branches, so it holds the branch's wording as its pages — those whose text
   is not main's (`branches.changes`), laid over the pages strut ships
@@ -845,9 +860,11 @@ index. A change in this area updates this file, not AGENTS.md.
   strut's main pages are those strut ships, not this server's. A case whose work writes apps, workflows or packages
   needs this: samples side by side here would collide, and leave their
   writes behind.
-  A CASE WITH A PERSON (specs/EVAL_SPEC.md §3): `person: { knows, turns? }`
-  on a case (`TestCase` `case_person`, JSON, and in its id) has someone the
-  work is for, played by a stand-in. After each turn of a sample, the sealed
+  A CASE WITH A PERSON (specs/EVAL_SPEC.md §3): `person: { knows?, turns?,
+  secrets? }` on a case (`TestCase` `case_person`, JSON, and in its id) has
+  someone the work is for: its runs act as them with their own `secrets`
+  (above), and with `knows` a stand-in plays them. A person with only
+  secrets says nothing between turns. After each turn of a sample, the sealed
   `stand-in` system workflow (src/workflows/system/stand-in, one `llm` call,
   `TrialsDeps.person`) reads what the person knows and the conversation so
   far (`personThread`: what was asked, each reply — a job's `text` and its
