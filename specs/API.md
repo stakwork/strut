@@ -904,13 +904,13 @@ done, lost, left, cost, budget? }`, newest first.
 The same, as steps: `knowledge/trial` (`package`, `branches`, `record`, and
 `budgetUsd` from strut's own admin page), `knowledge/trials` (`{ trial? }`:
 one, or the list with the task sets and branches) and `knowledge/dataset`
-(`{ trial, arms?, cases?, holdOut? }`, answering `DatasetInfo`), for the
+(`{ trial, arms?, cases?, holdOut?, into?, split? }`, answering `DatasetInfo`), for the
 Knowledge app's Experiments and a job with a budget, which reads a sealed
-claim's sentence never. `knowledge/dataset-file` (`{ trial, path? }`,
-answering `{ path, lines, train, test, bytes }`) copies the built dataset
-whole into the run's own folder, `path` relative inside it
-(`dataset.jsonl` by default), for a program the run starts next: a
-package's trainer (stadeum/tinker). The same gate as the build.
+claim's sentence never. With `into` (a path relative inside the run's
+own folder) and `split?`, `knowledge/dataset` also writes the file it
+built, or that split's lines alone, there, for a program the run starts
+next (a package's trainer, stadeum/tinker), and answers `file: { path,
+split?, lines, bytes }` beside `DatasetInfo`.
 
 ### 5.8 An app's claims (`src/journeys/claims.ts`; `plans/journey-claims.md`)
 

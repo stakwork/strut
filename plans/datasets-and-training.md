@@ -12,7 +12,7 @@
 > TRIAL'S MODEL CALLS AND A DATASET", docs/models.md "Recorded calls";
 > `POST /trials { record }`, `knowledge/dataset`). A package trains a
 > model on a dataset with the org's own Tinker key and answers its name
-> (stadeum/tinker, `knowledge/dataset-file`). Items 7–8 are not
+> (stadeum/tinker, `knowledge/dataset { into }`). Items 7–8 are not
 > built. It extends
 > `specs/EVAL_SPEC.md` (one loop of claims, cases, branches, trials and
 > compares) and `plans/experiments.md` (a goal and a budget, and Jamie
@@ -176,13 +176,15 @@ The rules stay as they are:
    own trainer key as a secret the package requires. The next
    experiment names the checkpoint as an arm's model. **Built
    (2026-12-30):** the package stadeum/tinker, whose workflow `train`
-   takes `{ trial, name?, dryRun? }` and the trainer's settings as
+   takes `{ trial, holdOut?, name?, dryRun? }` and the trainer's settings as
    `params` (base model Inkling 2 Small, epochs, batch, maxSteps, lr,
-   rank, maxLength, the context in the model's name by default). Its
-   first step, strut's `knowledge/dataset-file`, copies the trial's
-   dataset into the run's folder, with the build's gate: the one piece
-   of strut it needed, since a package's steps hold no `trials` and a
-   sandboxed `exec` sees only the run's folder. Then `exec` runs the
+   rank, maxLength, the context in the model's name by default). It
+   builds the trial's dataset as it was last built (its arms, cases and
+   held-out samples, read with `knowledge/trials`) with strut's
+   `knowledge/dataset { into }`, which also writes it into the run's
+   folder: the one piece of strut it needed, since a package's steps
+   hold no `trials` and a sandboxed `exec` sees only the run's folder.
+   Then `exec` runs the
    trainer, Python inline with a PEP 723 header, under `uv run`, the
    key through `secretsEnv`. It trains the `split: train` lines, reads
    the held-out loss on the `split: test` lines, saves the weights,

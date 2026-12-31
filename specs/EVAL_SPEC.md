@@ -214,8 +214,8 @@ needs no training code for it:
   conversations in the OpenAI chat format: nothing before a person's last
   message trained, whole samples held out, secrets masked
   (docs/knowledge.md, plans/datasets-and-training.md items 4 and 5).
-- **Training is a package.** Its workflow copies a trial's dataset into
-  its run (`knowledge/dataset-file`) and trains with the org's own key
+- **Training is a package.** Its workflow writes a trial's dataset into
+  its run (`knowledge/dataset { into }`) and trains with the org's own key
   (stadeum/tinker, for Tinker). Its answer is the trained model's name,
   which a branch's `params` name as the model.
 - **Exact tokens.** Strut's own agent loop calls an OpenAI-compatible
