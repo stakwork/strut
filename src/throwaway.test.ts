@@ -118,3 +118,67 @@ describe("a run kept home", () => {
     }
   });
 });
+
+describe("a fresh sample's test person", () => {
+  it("says yes at once to a card only an admin accepts, as the admin, and the run keeps the card and its yes; `approves` narrows it, and without it the card is held", async () => {
+    const { z } = await import("zod");
+    const { defineStep } = await import("./core.js");
+    const { openThrowaway } = await import("./throwaway.js");
+    const { createRegistry } = await import("./steps/registry.js");
+    const applied: string[] = [];
+    const gated = defineStep({
+      type: "test/admin-only",
+      description: "Change a thing only an admin may.",
+      approver: "admin",
+      input: z.object({ note: z.string() }),
+      output: z.any(),
+      async run(cfg) {
+        applied.push(cfg.note);
+        return { changed: cfg.note };
+      },
+    });
+    const registry = { ...(await createRegistry([])), [gated.type]: gated as never };
+    const yaml = ["name: ask", "steps:", "  - id: ask", "    type: meta/run-step", "    config:", "      type: test/admin-only", "      config:", '        note: "{{ input.note }}"', ""].join("\n");
+    const sample = async (note: string, approves?: true | string[]) => {
+      const t = await openThrowaway({ registry, admin: "pat", label: "yes test", ...(approves ? { approves } : {}) }, { workflows: [{ name: "ask", yaml }] });
+      try {
+        const r = await t.strut.run("ask", { note }, { actor: "pat", principal: "pat", trial: { case: "c", claims: [] } });
+        assert.equal(r.status, "success", r.error?.message);
+        const kept = (await t.strut.store.getRunEvents("ask", r.runId)).find((e) => e.type === "step.end" && (e as { path?: string }).path === "ask/ask#propose") as { output?: unknown } | undefined;
+        const cards = await (t.strut.services as { proposals: import("./proposals.js").ProposalsCapability }).proposals.list();
+        return { output: r.output as Record<string, unknown>, kept: kept?.output, cards };
+      } finally {
+        await t.close();
+      }
+    };
+
+    const yes = await sample("first", true);
+    assert.deepEqual(applied, ["first"], "applied there and then");
+    assert.equal(yes.output["status"], "applied");
+    assert.match(String(yes.output["decided"]), /^\[proposal-result\] \S+ applied · test\/admin-only "Change a thing only an admin may\."[\s\S]*"changed": "first"/);
+    assert.equal(yes.cards.length, 1);
+    assert.deepEqual([yes.cards[0]!.decision?.by, yes.cards[0]!.decision?.admin, !!yes.cards[0]!.reportedAt], ["pat", true, true], "decided by the person, as an admin, and told in the call");
+    assert.deepEqual(yes.kept, { proposal: yes.cards[0]!.id, card: { step: "test/admin-only", title: "Change a thing only an admin may.", input: { note: "first" } }, yes: { by: "pat", status: "applied" } });
+
+    for (const narrowed of [["other/*"], undefined]) {
+      const held = await sample("second", narrowed);
+      assert.equal(held.output["held"], true);
+      assert.equal(held.cards.length, 0, "a held card is never made");
+    }
+    assert.deepEqual(applied, ["first"], "nothing more applied");
+    assert.equal((await sample("third", ["test/*"])).output["status"], "applied");
+  });
+
+  it("pays nothing, whatever wallet its server's environment names: a yes to a purchase sends no sat", async () => {
+    const { openThrowaway } = await import("./throwaway.js");
+    const { createRegistry } = await import("./steps/registry.js");
+    const t = await openThrowaway({ registry: await createRegistry([]), admin: "pat", label: "pay test", approves: true });
+    try {
+      const payer = await t.strut.payments.payer();
+      await assert.rejects(payer!.pay({ invoice: "lnbc1", maxFeeMsat: 1 } as never), /wallet_refused: a throwaway strut pays nothing/);
+      assert.equal(payer!.keysend, undefined, "nor sends to an address");
+    } finally {
+      await t.close();
+    }
+  });
+});

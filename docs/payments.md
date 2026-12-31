@@ -26,6 +26,12 @@ have been paid. Nothing is ever sent to one. The payer
 
 When the test is deleted, their pay rows go too (`LedgerStore.forgetWorkers`).
 
+A throwaway strut (src/throwaway.ts: a fresh sample's, a journey copy)
+pays nothing at any door: its payer is `PAYS_NOTHING`, which refuses every
+payment (`wallet_refused`). It reads its server's environment, wallet
+included, and a fresh sample's person accepts every card, a purchase's too
+(docs/knowledge.md "The test person's YES").
+
 ## Files
 
 What each file and folder in this area is, in the order of the tree.

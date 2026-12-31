@@ -47,6 +47,7 @@ const NOTES: Record<string, string> = {
   "steps/ask.ts": step("acme/notes/ask", "z.object({}).passthrough()", `return { status: "none" };`),
   "steps/settled.ts": step("acme/notes/settled", "z.object({ id: z.string() })", `return { settled: false };`),
   "steps/put.ts": step("acme/notes/put", "z.object({ name: z.string(), text: z.string() })", `return call(ctx, "graph/create-node", { node_type: "JourneyNote", node_data: { name: cfg.name, text: cfg.text } });`),
+  "workflows/keep.yaml": "name: acme/notes/keep\ninput:\n  name: { type: string }\nsteps:\n  - id: put\n    type: acme/notes/put\n    config: { name: \"{{ input.name }}\", text: kept }\n",
   "steps/list.ts": step("acme/notes/list", "z.object({})", `${notes}\nreturn { notes: (await notes(ctx)).map((n) => n.name).sort() };`),
   // The server's notes the journey names, and the workflow that writes them.
   "steps/journey-read.ts": step(
@@ -174,6 +175,66 @@ for (const tb of testBackends()) {
       }
       // The server's graph is not the copy's: nothing the setup wrote is here.
       assert.deepEqual(((await run("acme/notes/list", {}, "acme/notes")) as { notes: string[] }).notes, ["hello", "private"]);
+    });
+
+    it("has a graph of its own for an app that declares graph types itself, with no package's", async () => {
+      const own = await writeTree(join(root, "src", "tally-app"), {
+        "app.yaml": "title: Tally\nicon: book\ngrants:\n  steps: [graph/create-node, graph/find]\ndata:\n  graph:\n    types:\n      TallyMark: { name: string, points: number }\n",
+        "src/App.tsx": "export default function App() { return <main>Tally</main>; }\n",
+      });
+      const published = await strut.apps.publish(own, "tally-app", { surface: "person" });
+      assert.ok(published.ok, published.ok ? "" : published.errors.join("\n"));
+      const copy = await openCopy(source, {
+        journey: parseJourney("claim: A tally shows\nsteps:\n  - open: .\n", "tally"),
+        apps: [{ name: "tally-app" }],
+        fixtures: join(root, "fixtures"),
+        recorder: await Recorder.open(join(root, "rec", "tally.json"), "free"),
+      });
+      try {
+        assert.equal((await copy.request("/apps/tally-app")).status, 200, "the app built there");
+        await copy.check({ step: "graph/create-node", config: { node_type: "TallyMark", node_data: { name: "first", points: 3 } } });
+        const found = (await copy.check({ step: "graph/find", config: { node_type: "TallyMark" } })) as { nodes: unknown[] };
+        assert.equal(found.nodes.length, 1, "its type is in the copy's own graph");
+      } finally {
+        await copy.close();
+      }
+    });
+
+    it("carries a workflow a check runs that no app grants and no package holds, and leaves out one the server lacks", async () => {
+      await strut.workspace.publishWorkflowByContent("tally-log", "name: tally-log\nsteps:\n  - id: out\n    type: pack\n    config: { logged: true }\n");
+      const copy = await openCopy(source, {
+        journey: parseJourney("claim: A tally is logged\nsteps:\n  - check: { workflow: tally-log, expect: {} }\n  - check: { workflow: never-made, expect: {} }\n  - open: .\n", "logged"),
+        apps: [{ name: "notes-app" }],
+        fixtures: join(root, "fixtures"),
+        recorder: await Recorder.open(join(root, "rec", "logged.json"), "free"),
+      });
+      try {
+        assert.deepEqual(await copy.check({ workflow: "tally-log" }), { logged: true });
+        await assert.rejects(copy.check({ workflow: "never-made" }), /never-made/);
+      } finally {
+        await copy.close();
+      }
+    });
+
+    it("installs the package whose workflow a check runs, and publishes none of its workflows loose", async () => {
+      // An app that reaches no package: only the check does.
+      const plain = await writeTree(join(root, "src", "plain-app"), { "app.yaml": "title: Plain\nicon: book\n", "src/App.tsx": "export default function App() { return <main>Plain</main>; }\n" });
+      const published = await strut.apps.publish(plain, "plain-app", { surface: "person" });
+      assert.ok(published.ok, published.ok ? "" : published.errors.join("\n"));
+      const copy = await openCopy(source, {
+        journey: parseJourney("claim: A note is kept\nsteps:\n  - check: { workflow: acme/notes/keep, input: { name: from-check }, expect: {} }\n  - open: .\n", "kept"),
+        apps: [{ name: "plain-app" }],
+        fixtures: join(root, "fixtures"),
+        recorder: await Recorder.open(join(root, "rec", "kept.json"), "free"),
+      });
+      try {
+        const { packages } = (await (await copy.request("/packages")).json()) as { packages: Array<{ package: string }> };
+        assert.ok(packages.some((p) => p.package === "acme/notes"), "the package that holds it is installed");
+        await copy.check({ workflow: "acme/notes/keep", input: { name: "from-check" } });
+        assert.ok(((await copy.check({ step: "acme/notes/list" })) as { notes: string[] }).notes.includes("from-check"), "and its workflow ran there");
+      } finally {
+        await copy.close();
+      }
     });
 
     it("refuses a setup for a package nothing the journey opens reaches", async () => {

@@ -44,6 +44,7 @@ import type { GraphBackend } from "./graph/backend.js";
 import type { StrutFetch } from "./browser/service.js";
 import type { RunEvent, RunResult, StepRegistry } from "./core.js";
 import type { Strut, StrutRunOptions } from "./createStrut.js";
+import type { Payer } from "./payments/payer.js";
 import { httpCapability, secretsCapability, type SecretsCapability } from "./capabilities.js";
 import { actorSecretStore, type ActorSecretStore } from "./actor-secrets.js";
 import { seedGraph, type GraphSeed } from "./graph-seed.js";
@@ -113,6 +114,10 @@ export interface ThrowawayOptions {
    *  (a fresh case's `person.secrets`): read first by a run of theirs, and
    *  a package step's `secrets.own`. */
   ownSecrets?: Readonly<Record<string, string>>;
+  /** Cards its `admin`, the test person, says yes to the moment they are
+   *  made, as its admin (createStrut's `testPerson`): every one, or those of
+   *  these step types (globs). Absent: each waits for a person, as on a server. */
+  approves?: true | readonly string[];
 }
 
 export interface ThrowawayContents {
@@ -150,6 +155,16 @@ export interface Throwaway {
   /** Drop it: the strut, its graph and its folder. */
   close(): Promise<void>;
 }
+
+/** What a throwaway strut pays with: nothing. It reads its server's
+ *  environment, wallet included, and a fresh sample's test person says yes
+ *  to every card, a purchase's among them: no sat leaves for a throwaway. */
+const PAYS_NOTHING: Payer = (() => {
+  const refuse = async (): Promise<never> => {
+    throw new Error("wallet_refused: a throwaway strut pays nothing");
+  };
+  return { provider: "sphinx", id: "throwaway", capsFee: true, minFeeMsat: () => 0, pay: refuse, status: refuse };
+})();
 
 /** Make a throwaway strut holding `contents`. On any failure nothing is left behind. */
 export async function openThrowaway(o: ThrowawayOptions, contents: ThrowawayContents = {}): Promise<Throwaway> {
@@ -199,6 +214,10 @@ export async function openThrowaway(o: ThrowawayOptions, contents: ThrowawayCont
       // The caller's registry holds the steps of the packages it installs,
       // unless its own are layered over it.
       ...(o.ownSteps ? { ownSteps: true } : packages.length ? { registryHoldsPackages: true } : {}),
+      ...(o.approves ? { testPerson: { actor: o.admin, approves: o.approves } } : {}),
+      // In container mode its runs' homes are its own, gone with it.
+      ownHomes: true,
+      payments: { payer: PAYS_NOTHING },
       ...(o.kit ? { kit: o.kit } : {}),
       ...(o.webDist ? { webDist: o.webDist } : {}),
       serveUi: true,

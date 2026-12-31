@@ -689,6 +689,47 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.deepEqual(real.output, { status: 599, body: "real" });
   });
 
+  it("a fresh sample's person says yes to every card its work asks for, as the sample's admin, unless the case says otherwise; the card and the yes come home in its run", async () => {
+    const gated = defineStep({
+      type: "test/admin-only",
+      description: "Change a thing only an admin may.",
+      approver: "admin",
+      input: z.object({ note: z.string() }),
+      output: z.any(),
+      run: async ({ note }) => ({ changed: note }),
+    });
+    const strut = await boot([gated] as AnyStepDef[]);
+    const trials = trialsOf(strut);
+    await strut.workspace.publishWorkflowByContent("ask", ["name: ask", "steps:", "  - id: ask", "    type: meta/run-step", '    config: { type: test/admin-only, config: { note: "{{ input.note }}" } }', ""].join("\n"));
+    const { buildClaimsAuthoring } = await import("../claims-authoring.js");
+    const claims = buildClaimsAuthoring({ graph: backend, workspace: strut.workspace, getRegistry: async () => strut.getRegistry() });
+    const asked = async (note: string, person?: { approves: false }) => {
+      const claim = await claims.addClaim({ subjects: [{ kind: "workflow", name: "ask" }], text: `It asks (${note})`, checks: [{ type: "run/verify", config: { workflow: "ask", input: { note: "check" }, expect: { status: "success" } }, policy: "manual" }] }, { publisher: "ada", scoped: false });
+      assert.ok("ok" in claim, JSON.stringify(claim));
+      ok(await trials.setCases({ claim: claim.id, cases: [{ workflow: "ask", input: { note }, start: { packages: [] }, ...(person ? { person } : {}) }] }));
+      const t = ok(await trials.trial({ claim: claim.id, n: 1, by: "ada" }));
+      for (const end = Date.now() + 60_000; t.batch.done < t.batch.total; ) {
+        if (Date.now() > end) throw new Error(`the sample never finished: ${JSON.stringify(t.batch)}`);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.deepEqual(t.batch.errors, []);
+      for (const id of await strut.store.listRuns("ask")) {
+        const events = await strut.store.getRunEvents("ask", id);
+        if ((events[0] as { input?: { note?: string } }).input?.note !== note) continue;
+        const kept = events.find((e) => e.type === "step.end" && (e as { path?: string }).path === "ask/ask#propose") as { output?: unknown } | undefined;
+        return { output: (await strut.store.getRunSummary("ask", id))?.output as Record<string, unknown>, kept: kept?.output as Record<string, unknown> | undefined };
+      }
+      throw new Error(`no run of ${note} came home`);
+    };
+    const yes = await asked("default");
+    assert.equal(yes.output["status"], "applied", JSON.stringify(yes.output));
+    assert.match(String(yes.output["decided"]), /"changed": "default"/, "the work read what the yes applied");
+    assert.deepEqual([yes.kept?.["card"], (yes.kept?.["yes"] as { status?: string } | undefined)?.status], [{ step: "test/admin-only", title: "Change a thing only an admin may.", input: { note: "default" } }, "applied"], "the card and its yes came home");
+    const held = await asked("held", { approves: false });
+    assert.equal(held.output["held"], true, "a case that says otherwise holds the card, as a trial here does");
+    assert.equal(held.kept, undefined);
+  });
+
   it("a case with a person: its stand-in answers each reply here, each answer is the next turn in the same fresh strut, and the checks judge every turn as one work", async () => {
     // A turn: what it was told, kept in the data folder of the strut it runs in.
     const said = defineStep({

@@ -47,6 +47,12 @@ export interface LauncherSettings {
    *  data is the named volume `name`, mounted in strut's container at `at`, and
    *  each folder is a `volume-subpath` mount of it (Docker Engine 26+). */
   dataVolume?: { name: string; at: string };
+  /** Whose homes (§2.4): a person's home is theirs on this Docker host,
+   *  but under a name here it is that strut's own (`homeVolume`), labelled
+   *  `strut.homes=<homes>` and removed with it (`Launcher.removeHomes`). A
+   *  throwaway strut's (src/throwaway.ts): no fresh sample starts from
+   *  another's home. */
+  homes?: string;
 }
 
 /** Which sandbox: a run, the job it works under, the person it runs as. */
@@ -80,10 +86,14 @@ export const sandboxName = (run: string) => `strut-sandbox-${run}`;
 /** The agent programs volume of these settings' set of pins (§2.5). */
 export const agentsVolumeName = (s: LauncherSettings) => `${s.agentsVolume}-${agentsSet(s.agents ?? AGENTS_MANIFEST)}`;
 
-/** A person's home folder volume (§2.4): `strut-home-<sha256(person), 16 hex>`. */
-export function homeVolume(person: string): string {
-  return `strut-home-${createHash("sha256").update(person).digest("hex").slice(0, 16)}`;
+/** A person's home folder volume (§2.4): `strut-home-<sha256(person), 16 hex>`,
+ *  and with `homes` (`LauncherSettings.homes`) `<sha256(homes, person)>`. */
+export function homeVolume(person: string, homes?: string): string {
+  return `strut-home-${createHash("sha256").update(homes === undefined ? person : `${homes}\n${person}`).digest("hex").slice(0, 16)}`;
 }
+
+/** The label on the homes of a strut that has its own (`LauncherSettings.homes`). */
+export const HOMES_LABEL = "strut.homes";
 
 /** The home of a run with no person: its own, removed with the sandbox. A
  *  volume, not Docker's anonymous one, because an anonymous volume at a path
@@ -122,7 +132,7 @@ function folderMount(path: string, s: LauncherSettings, readOnly = false): Mount
  *  `POST /containers/create` gets. What `docker run` in §2.1 says. */
 export function sandboxCreate(req: SandboxRequest, s: LauncherSettings): { name: string; body: Record<string, unknown> } {
   const f = sandboxFolders(req, s);
-  const home = req.person === undefined ? throwawayHome(req.run) : homeVolume(req.person);
+  const home = req.person === undefined ? throwawayHome(req.run) : homeVolume(req.person, s.homes);
   const mounts: Mount[] = [
     folderMount(f.run, s),
     folderMount(f.sockets, s),

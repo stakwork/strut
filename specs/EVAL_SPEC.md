@@ -91,6 +91,26 @@ the next turn of the same work, in the same fresh strut, up to `turns`.
 The checks then judge the whole work, and the sample records what the
 person said and what every turn cost.
 
+**Their yes.** A fresh sample's strut is its own world, and the person it
+is for says yes there to every card the work asks for: a proposal (a graph
+type), an approval card (moving an installed package to a repository), a
+step its host gates. The yes comes the moment the card is made, as the
+sample's admin, so a card only an admin accepts goes through too. The
+call that made the card reads what the yes applied, and the card and its
+yes stay in the sample's runs, so a grader sees what the work asked for.
+`person.approves` says otherwise: `false` holds every card, as a trial on
+the live strut does, and a list of step types (globs) lets only those
+through. A question a human step asks is not a card: what the person knows
+answers it. Every person a sample acts as is the same test person, the
+fresh strut's admin, with or without a `person` on the case.
+
+**Their home.** In container mode, where a sample's programs run in
+sandboxes, they start in a home folder of the sample's own: every run of
+the sample shares it, so a later turn finds what an earlier one left, and
+it is removed with the sample. Samples that
+shared a home could leave files for each other, and a sample must start
+from exactly what its case gives it.
+
 So a sample measures two things: the quality the work reached, and what
 it cost the person. Neither is a rule about asking. Work that builds the
 right thing unasked costs nothing. A question the person cares about costs
@@ -255,7 +275,9 @@ needs no training code for it:
   - The world a case's fresh strut gives the work: its packages' steps and
     its own, the stand-in web (`start.web`), test secrets (`start.secrets`),
     a graph of its own with its starting data (`start.graph`), and a test
-    person its runs act as, with their own secrets (`person.secrets`).
+    person its runs act as, with their own secrets (`person.secrets`) and a
+    home of their own that goes with the sample, who says yes to every card
+    unless the case says otherwise (`person.approves`).
 - **A package holds everything particular to a task**: what is checked,
   the expected answers, a rubric page, and any check composed as a
   workflow. A new task, or a new way to grade one, is never a change to

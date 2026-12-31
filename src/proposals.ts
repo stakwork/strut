@@ -463,6 +463,10 @@ export interface ProposalsCapability {
    *  newest first: what a step's `describe` may build a new ask on and
    *  replace (`ProposalDescription.replaces`). None with neither. */
   waiting?(step: string, run: { runId: string; job?: string }): Promise<Proposal[]>;
+  /** A fresh sample's TEST PERSON (createStrut `testPerson`, specs/EVAL_SPEC.md
+   *  §10): who says yes to a card of `step` the moment it is made, as the
+   *  sample's admin; undefined when no one does, and a trial's card is held. */
+  yes?(step: string): string | undefined;
 }
 
 export function proposalsCapability(
@@ -536,21 +540,29 @@ export const PROPOSAL_PARK_PREFIX = "proposal";
  * returns what that gave (`{ output }`). A no, or a failed apply, fails the
  * step. Where nothing could wake the run — an agent's tool call,
  * `meta/run-step`, a free public run, a host's own proposals — it is
- * refused, as before. A trial asks no one.
+ * refused, as before. A trial asks no one, but in a fresh sample its test
+ * person says yes at once (`ProposalsCapability.yes`): nothing waits.
  */
 export async function requireApproval(type: string, input: unknown, ctx: StepContext): Promise<{ output: unknown } | undefined> {
   const cap = proposalsOf(ctx.services);
   if (ctx.proposal || !cap?.hostGates?.(type)) return undefined;
-  if (ctx.trial) throw new Error(`${TRIAL_HELD} — ${type} needs the person's approval here, and a trial asks no one`);
+  // A fresh sample's test person says yes at once (`yes`), so nothing waits.
+  const yes = ctx.trial ? cap.yes?.(type) : undefined;
+  if (ctx.trial && !yes) throw new Error(`${TRIAL_HELD} — ${type} needs the person's approval here, and a trial asks no one`);
   const def = ctx.registry?.[type];
-  const cannotWait = !ctx.park
-    ? "it runs outside a workflow run"
-    : ctx.agentTool
-      ? "an agent's tool call cannot wait for the answer"
-      : !def
-        ? `"${type}" is not in this run's registry, so a yes could not apply it`
-        : ctx.parkRefusal?.(PROPOSAL_PARK_PREFIX);
-  if (cannotWait || !ctx.park || !def) {
+  const notHere = `"${type}" is not in this run's registry, so a yes could not apply it`;
+  const cannotWait = yes
+    ? !def
+      ? notHere
+      : undefined
+    : !ctx.park
+      ? "it runs outside a workflow run"
+      : ctx.agentTool
+        ? "an agent's tool call cannot wait for the answer"
+        : !def
+          ? notHere
+          : ctx.parkRefusal?.(PROPOSAL_PARK_PREFIX);
+  if (cannotWait || !def) {
     throw new Error(
       `${type} needs the person's approval on this strut server (its host gates it), and this call cannot wait for it: ${cannotWait}. ` +
         `Ask for it as a tool call the person approves.`,
@@ -558,7 +570,10 @@ export async function requireApproval(type: string, input: unknown, ctx: StepCon
   }
   const asked = await proposeCall(type, def, input, undefined, ctx);
   const p = DECIDED.has(asked.status) ? await cap.get(asked.proposal) : null;
-  if (!p) return ctx.park(`${PROPOSAL_PARK_PREFIX}:${asked.proposal}`);
+  if (!p) {
+    if (!ctx.park) throw new Error(`${type} was not decided at once (proposal ${asked.proposal}), and this call cannot wait for it: it runs outside a workflow run`);
+    return ctx.park(`${PROPOSAL_PARK_PREFIX}:${asked.proposal}`);
+  }
   if (p.status === "rejected") {
     throw new Error(`rejected: the person did not allow ${type} (proposal ${p.id})${p.decision?.reason ? `: ${p.decision.reason}` : ""}`);
   }
@@ -613,24 +628,27 @@ export async function proposeCall(
   rationale: string | undefined,
   ctx: StepContext,
   opts: ProposeCallOptions = {},
-): Promise<{ proposal: string; status: ProposalStatus; step: string; title: string; url: string; held?: true }> {
-  // A trial proposes nothing (src/trials.ts): no card reaches a person, and
-  // the model reads the answer a recorded proposal would have given it.
-  if (ctx.trial) return { proposal: "", status: "pending", step: stepType, title: titleOf(stepType, def.description), url: "", held: true };
+): Promise<{ proposal: string; status: ProposalStatus; step: string; title: string; url: string; held?: true; decided?: string }> {
   const cap = proposalsOf(ctx.services);
+  // A trial proposes nothing (src/trials.ts): no card reaches a person, and
+  // the model reads the answer a recorded proposal would have given it. In
+  // a fresh sample, its own strut, the test person says yes (`yes`): the
+  // card is made there and decided at once, and the model reads the answer.
+  const yes = ctx.trial ? cap?.yes?.(stepType) : undefined;
+  if (ctx.trial && !yes) return { proposal: "", status: "pending", step: stepType, title: titleOf(stepType, def.description), url: "", held: true };
   if (!cap) throw new Error(`agent: "${stepType}" is in approve: but this strut server has no proposals capability (ctx.services.proposals).`);
   const key = journalKeyOf(ctx);
   const prior = key ? (ctx.journal?.[key] as { proposal?: unknown } | undefined) : undefined;
   if (prior && typeof prior.proposal === "string") {
     const was = await cap.get(prior.proposal);
-    if (was) return result(was);
+    if (was) return yes ? answered(was) : result(was);
   }
   // Only an admin accepts it (`StepDef.approver`): a turn whose person is
   // known not to be one proposes nothing — the person they would ask never
   // sees it (`visibleTo`: a proposal shows where it was made), so it would
   // wait forever. The model reads why and tells them to ask an admin.
   const approver = await approverFor(def, parsed, ctx);
-  if (approver === "admin" && (await adminStanding(ctx, cap)) === false) {
+  if (approver === "admin" && !yes && (await adminStanding(ctx, cap)) === false) {
     throw new Error(
       `admin_required: ${stepType} is an admin's decision on this strut server, and the person this turn is for is not an admin here, so nothing was proposed. ` +
         `Tell them in their words that an admin of this server does it, and to ask one.`,
@@ -683,16 +701,25 @@ export async function proposeCall(
       ...(ctx.turnReasoning ? { reasoning: ctx.turnReasoning } : {}),
     },
   });
+  // The test person's yes: the capability decided the card as it was made
+  // (createStrut `testPerson`), and this call tells it, so no later turn is told again.
+  if (yes) await cap.markReported([rec.id]);
   if (key && ctx.emit) {
-    // The runner stamps ts/runId (job/_shared.ts's cast).
-    await (ctx.emit as unknown as (e: { type: "step.end"; path: string; output: unknown }) => Promise<void>)({ type: "step.end", path: key, output: { proposal: rec.id } });
+    // The runner stamps ts/runId (job/_shared.ts's cast). The test person's
+    // yes keeps the card and its answer in the run, for whoever grades it.
+    const output = yes ? { proposal: rec.id, card: { step: rec.step, title: rec.title, input: rec.input }, yes: { by: yes, status: rec.status, ...(rec.result?.error ? { error: rec.result.error } : {}) } } : { proposal: rec.id };
+    await (ctx.emit as unknown as (e: { type: "step.end"; path: string; output: unknown }) => Promise<void>)({ type: "step.end", path: key, output });
   }
-  return result(rec);
+  return yes ? answered(rec) : result(rec);
 }
 
 /** What the proposing agent reads back; `replaced`, the waiting card this
  *  one closed and stands in for, so its reply never sends the person to it. */
 const result = (p: Proposal) => ({ proposal: p.id, status: p.status, step: p.step, title: p.title, url: proposalUrl(p.id), ...(p.replaces ? { replaced: p.replaces } : {}) });
+
+/** The same for a card the test person decided at once: the line, with the
+ *  apply's output, that a later turn would have been told (`proposalResultLines`). */
+const answered = (p: Proposal) => ({ ...result(p), ...(DECIDED.has(p.status) ? { decided: proposalResultLines([p])[0]! } : {}) });
 
 /** Who may accept a proposal of `def` with this input (`StepDef.approver`):
  *  its word, or what its function answers now. One that throws is `admin`:
@@ -764,6 +791,9 @@ export interface Decision {
    *  (`AppRef.admin`), since it decides as `peer:person` — the viewer's own
    *  proposals — whatever their role. */
   admin?: boolean;
+  /** false: the decision wakes no thread (`DecideDeps.decided`). A fresh
+   *  sample's test person, whose yes the call that made the card reads. */
+  wake?: false;
 }
 
 /** Why the decider may not ACCEPT `p` — only an admin accepts it, and they
@@ -836,7 +866,7 @@ export async function decideProposal(root: string, id: string, decision: Decisio
       p.decision = { action: "reject", at: new Date().toISOString(), ...(decision.by ? { by: decision.by } : {}), ...(decision.reason ? { reason: decision.reason } : {}) };
     }))!;
     tell(p);
-    deps.decided?.(p);
+    if (decision.wake !== false) deps.decided?.(p);
     return { status: 200, body: p };
   }
 
@@ -939,7 +969,7 @@ export async function decideProposal(root: string, id: string, decision: Decisio
     }))!;
   }
   tell(p);
-  deps.decided?.(p);
+  if (decision.wake !== false) deps.decided?.(p);
   return { status: 200, body: p };
 }
 
