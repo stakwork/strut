@@ -44,6 +44,7 @@
  */
 
 import { Agent, fetch as undiciFetch } from "undici";
+import { personNamedBy } from "./auth.js";
 import { coerceJsonArg, type RunEvent, type RunResult } from "./core.js";
 import { UnreadableSecretError, type SecretStore } from "./secret-store.js";
 
@@ -73,11 +74,15 @@ export interface Peer {
    *  valid while its address changes): checked in place of the host. Only
    *  with `ca`. */
   servername?: string;
+  /** A step put it on file (`ctx.services.peers.set`: a package that manages
+   *  peers), not the host or the person: nobody's own link (`personOn`). Set
+   *  by that door alone; a record that comes in says nothing of it. */
+  byStep?: true;
 }
 
 /** A peer as listed: no token, only whether the box has one, and only
  *  whether it has a CA. */
-export type PeerInfo = Omit<Peer, "token" | "ca"> & { token?: true; ca?: true };
+export type PeerInfo = Omit<Peer, "token" | "ca" | "byStep"> & { token?: true; ca?: true };
 
 /** A peer as one person reaches it: the record, `token` the one their
  *  requests carry — their own, else the box's. */
@@ -95,8 +100,9 @@ export interface SelfInfo {
 export interface PeerStore {
   /** The record, with the box's token — never a person's. */
   get(id: string): Promise<Peer | undefined>;
-  /** Replaces the record and the box's token; the people's are kept. */
-  set(peer: Peer): Promise<void>;
+  /** Replaces the record and the box's token; the people's are kept.
+   *  `by.step`: a step puts it (`Peer.byStep`). */
+  set(peer: Peer, by?: { step?: boolean }): Promise<void>;
   /** The record and every person's token on it. True if the record existed. */
   delete(id: string): Promise<boolean>;
   /** Every record, sorted by id — never a token. */
@@ -219,7 +225,7 @@ export function parseSelfEnv(raw: string | undefined): SelfInfo | undefined {
 }
 
 /** A record as anything may see it: everything but the token. */
-export function peerInfo({ token, ca, ...info }: Peer): PeerInfo {
+export function peerInfo({ token, ca, byStep: _byStep, ...info }: Peer): PeerInfo {
   return { ...info, ...(token ? { token: true } : {}), ...(ca ? { ca: true } : {}) };
 }
 
@@ -281,10 +287,9 @@ export function peerStore(secrets: SecretStore): PeerStore {
   };
   return {
     get: read,
-    async set(peer) {
-      const checked = checkPeer(peer);
-      const { id, ...rest } = checked;
-      await secrets.set(keyFor(id), JSON.stringify(rest));
+    async set(peer, by) {
+      const { id, ...rest } = checkPeer(peer);
+      await secrets.set(keyFor(id), JSON.stringify({ ...rest, ...(by?.step ? { byStep: true } : {}) }));
     },
     async delete(id) {
       if (peerIdProblem(id)) return false;
@@ -382,6 +387,9 @@ export interface PeersCapability {
    *  `peer_unknown:` for an id this view does not reach. The response is the
    *  peer's, unread — a stream for the SSE tail, JSON for the rest. */
   fetch(id: string, path: string, init?: PeerFetchInit): Promise<Response>;
+  /** Who this view's requests are on the peer, when its token there is a
+   *  PERSON's (a server someone linked). Undefined on a strut's own key. */
+  personOn?(id: string): Promise<string | undefined>;
   /** The view a run gets (runner.ts `bindPrincipal`): the person's own token
    *  for a peer if they have one, else the box's. Re-binding replaces the
    *  person. Unbound, a view is the box's alone. */
@@ -441,11 +449,15 @@ export function peersCapability(
       if (peer.ca) return (await undiciFetch(`${peer.baseUrl}${path}`, { ...request, dispatcher: agentFor(peer.ca, peer.servername) })) as unknown as Response;
       return fetchImpl(`${peer.baseUrl}${path}`, request);
     },
+    async personOn(id) {
+      const peer = await store.reach(id, principal);
+      return peer && !peer.byStep ? personNamedBy(peer.token) : undefined;
+    },
     forPrincipal: (p) => view(p),
     ...(opts.mintAppToken ? { mintAppToken: opts.mintAppToken } : {}),
     async set(peer) {
       const checked = checkPeer(peer);
-      await store.set(checked);
+      await store.set(checked, { step: true });
       return peerInfo(checked);
     },
     async delete(id) {

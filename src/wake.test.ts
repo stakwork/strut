@@ -10,7 +10,8 @@ import { createStrut } from "./createStrut.js";
 import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
 import { ORCHESTRATOR_WORKFLOW } from "./orchestrator-seed.js";
-import type { Scope } from "./auth.js";
+import { personToken, type Scope } from "./auth.js";
+import { peerJobsPath } from "./peer-jobs.js";
 import type { SessionTurn } from "./session-store.js";
 import {
   WAKE_MAX,
@@ -236,12 +237,16 @@ describe("the wake through a whole strut", () => {
     return `http://127.0.0.1:${(server.address() as any).port}`;
   };
   const sse = (o: any) => `event: ${o.type}\ndata: ${JSON.stringify(o)}\n\n`;
-  const answer = (input: unknown) =>
+  const answer = (said: unknown) => {
+    const { $tool, ...input } = said as Record<string, unknown>;
+    return toolUse(($tool as string | undefined) ?? "final_answer", input);
+  };
+  const toolUse = (name: string, input: unknown) =>
     sse({
       type: "message_start",
       message: { id: "msg_1", type: "message", role: "assistant", model: "claude-sonnet-5-5", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 1 } },
     }) +
-    sse({ type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_1", name: "final_answer", input: {} } }) +
+    sse({ type: "content_block_start", index: 0, content_block: { type: "tool_use", id: `toolu_${name}`, name, input: {} } }) +
     sse({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(input) } }) +
     sse({ type: "content_block_stop", index: 0 }) +
     sse({ type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 20 } }) +
@@ -262,7 +267,7 @@ describe("the wake through a whole strut", () => {
    *  `{ text: "<prompt>: found 3", ask? }` with no model. `reply` answers a
    *  person's turn (by its request); a wake turn says "Summary." unless
    *  `wakeReply` says otherwise. `hold`, when set, holds a person's turn. */
-  const boot = async (o: { orchestrator?: Record<string, unknown>; reply?: (body: any) => unknown; hold?: () => Promise<void> } = {}) => {
+  const boot = async (o: { orchestrator?: Record<string, unknown>; peers?: { id: string; baseUrl: string; token: string }[]; reply?: (body: any) => unknown; hold?: () => Promise<void> } = {}) => {
     const seen = { person: [] as any[], wake: [] as any[] };
     process.env["ANTHROPIC_BASE_URL"] = await listen(async (body) => {
       if (isWake(body)) {
@@ -285,6 +290,7 @@ describe("the wake through a whole strut", () => {
       builder: false,
       autoResume: false,
       orchestrator: o.orchestrator ?? {},
+      ...(o.peers ? { peers: o.peers } : {}),
       resolveActor: (c) => c.req.header("x-test-actor"),
       resolveScope: (c) => c.req.header("x-test-scope") as Scope | undefined,
     });
@@ -587,6 +593,63 @@ describe("the wake through a whole strut", () => {
     assert.ok(prompt.includes("Make it the tab?"));
     assert.ok(prompt.includes("Bench (app)"));
     assert.deepEqual((await post("/conversations/wake", door)).body, { wake: "none" }, "the same run again: woken once");
+  });
+
+  it("a job the assistant on another strut started for a conversation here: its end there wakes the conversation, with the files it left there; a host that asks for no wake gets none", async () => {
+    const thereDir = await mkdtemp(join(tmpdir(), "wake-there-"));
+    const there = await createStrut({ workspace: new WorkspaceManager(thereDir), store: new MemoryRunStore(), serveUi: false, enableChat: false, scheduler: false, job: false, orchestrator: false, builder: false, views: false, jamie: false, knowledge: false, earnings: false });
+    try {
+      // The other assistant: "On it." and a job, still running when it answers.
+      await there.workspace.publishWorkflow("orchestrator", "v1", {
+        peer: "person",
+        steps: [
+          { id: "started", type: "job/start", config: { prompt: "{{ input.prompt }}", title: "Open alerts" } },
+          { id: "result", type: "pack", config: { text: "On it.", job: "{{ started.job }}" } },
+        ],
+      });
+      await there.workspace.publishWorkflow("job", "v1", {
+        steps: [
+          { id: "slow", type: "wait", config: { durationMs: 1000 } },
+          { id: "result", type: "pack", config: { text: "Two alerts are open.", artifacts: [{ title: "Alerts", path: "alerts.md" }] } },
+        ],
+      });
+      const baseUrl = `http://127.0.0.1:${await there.listen(0, "127.0.0.1")}`;
+      // Both behind their gate: the job is read there on ann's own token.
+      process.env["STRUT_API_KEY"] = "k-wake";
+      const me = { "x-test-actor": "alice", authorization: "Bearer k-wake" };
+      const token = personToken("ann")!.token;
+      // One turn: the ask, then the reply once the answer is in the thread.
+      const { strut, seen, say, endOf, wakeEnds } = await boot({
+        peers: [{ id: "dev", baseUrl, token }],
+        reply: (body) =>
+          JSON.stringify(body.messages.at(-1)).includes("tool_result")
+            ? { text: "They are on it.", artifacts: [] }
+            : { $tool: "strut_run_workflow", peer: "dev", workflow: "orchestrator", input: { prompt: "How are the alerts?", session: "ann/c-9" } },
+      });
+      assert.equal((await endOf((await say({ prompt: "ask @dev about the alerts", session: "c-9" }, {}, me)).body.runId)).output.text, "They are on it.");
+      const told = JSON.stringify(seen.person[1].messages.at(-1));
+      assert.ok(told.includes("On it.") && told.includes("its result comes to this conversation by itself"), told);
+
+      const woke = await until(() => wakeEnds()[0], "the wake");
+      const [theirs] = await there.store.listRuns("job");
+      const prompt = lastUser(seen.wake[0]);
+      assert.ok(prompt.includes("Two alerts are open."), "the job's own words");
+      assert.ok(prompt.includes("on @dev") && prompt.includes("Open alerts") && prompt.includes("Alerts (markdown)"), prompt);
+      assert.equal(woke.wake.peer, "dev");
+      assert.equal(woke.wake.runId, theirs);
+      const read = (await (await strut.app.request("/conversations/item?id=c-9", { headers: me })).json()) as any;
+      const shown = read.turns.find((t: any) => t.wake);
+      assert.deepEqual(shown.delivered.map((d: any) => d.artifacts.map((a: any) => [a.title, a.peer, a.path, a.job === d.job])), [[["Alerts", "dev", "alerts.md", true]]]);
+      await until(async () => (JSON.parse(await readFile(peerJobsPath(dir), "utf-8")).length ? undefined : true), "nothing left to wait for");
+
+      const quiet = await say({ prompt: "ask @dev again", session: "c-10" }, { wake: false }, me);
+      await endOf(quiet.body.runId);
+      assert.ok(!JSON.stringify(seen.person.at(-1).messages.at(-1)).includes("comes to this conversation by itself"), "no promise where nobody listens");
+      assert.deepEqual(JSON.parse(await readFile(peerJobsPath(dir), "utf-8")), []);
+    } finally {
+      await there.close();
+      await rm(thereDir, { recursive: true, force: true, maxRetries: 5 });
+    }
   });
 
   it("boot launches a wake a dead process left pending", async () => {

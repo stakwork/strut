@@ -598,8 +598,11 @@ accepted again is heard again. The same `wake: true` asks for it. Show the
 turn as a reply in the conversation; there is no job to show it under (the
 card itself already says what was decided).
 
-**A job that ran on another strut.** You heard its `run.end` on that
-strut's room (§8), not here. Hand it in, and the local conversation wakes on
+**A job that ran on another strut.** One that strut's assistant started
+because the assistant here asked it (`strut/run-workflow`) wakes the
+conversation by itself, under the same `wake: true`; the wake's mark carries
+its deliverables (`wake.artifacts`, tagged with the peer). For any other, you
+heard its `run.end` on that strut's room (§8), not here. Hand it in, and the local conversation wakes on
 it, its Continue handing the go-ahead to that strut's assistant:
 
 ```bash
