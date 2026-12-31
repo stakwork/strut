@@ -2016,28 +2016,30 @@ export async function createStrut<TServices = unknown>(
   // plans/pr-checks.md): one turn to fix it, as the person whose turn
   // delivered it, naming that turn's conversation so its end wakes it — the
   // PR card's Fix, made by the server. `job/pr-checks` says when.
+  const readPrStatus = async (pr: { url: string }, who: Reporter, logs = false) => {
+    const def = registry["git/pull-request-status"];
+    if (!def) throw new Error("the step git/pull-request-status is not in this strut's registry");
+    const input = def.input.parse({ url: pr.url, ...(logs ? { logs: true } : {}) });
+    return (await def.run(input, {
+      runId: "pr-checks",
+      path: "pr-checks/read",
+      scope: {},
+      input,
+      emit: async () => {},
+      services: bindPrincipal(services, who.principal),
+      registry,
+      ...(who.actor ? { actor: who.actor } : {}),
+      ...(who.principal ? { principal: who.principal } : {}),
+    })) as PrStatus;
+  };
   const prChecks = createPrChecks({
     dataDir,
     artifacts: async (job) => (await jobIndex.get(job, { threads: false }))?.artifacts ?? [],
     reporter: turnPerson,
     // As that person, through the forge's step for the pull request's host
     // (`git/pull-request-status`), outside any run: as a follow-up's look.
-    read: async (pr, who) => {
-      const def = registry["git/pull-request-status"];
-      if (!def) throw new Error("the step git/pull-request-status is not in this strut's registry");
-      const input = def.input.parse({ url: pr.url });
-      return (await def.run(input, {
-        runId: "pr-checks",
-        path: "pr-checks/read",
-        scope: {},
-        input,
-        emit: async () => {},
-        services: bindPrincipal(services, who.principal),
-        registry,
-        ...(who.actor ? { actor: who.actor } : {}),
-        ...(who.principal ? { principal: who.principal } : {}),
-      })) as PrStatus;
-    },
+    read: (pr, who) => readPrStatus(pr, who),
+    readLogs: (pr, who) => readPrStatus(pr, who, true),
     busy: jobBusy,
     launch: launchJobTurn,
     ...(errorGraph ? { note: (r: ChecksRead) => noteChecks(errorGraph, r, errorJob) } : {}),

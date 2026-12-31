@@ -103,9 +103,11 @@ export interface CheckLog {
   /** Absolute path of the file: the log, each line's timestamp stripped. */
   path: string;
   lines: number;
+  /** The failing step's name when GitHub marked it (`##[group]Run <step>`). */
+  step?: string;
   /** The lines up to the job's first `##[error]` (the failing step's end,
    *  or the first error a problem matcher marked), from that step's start,
-   *  at most END_LINES; else the log's own last lines. */
+   *  at most END_LINES lines and MAX_EXCERPT_BYTES bytes; else the log's own last lines. */
   end: string;
 }
 
@@ -114,7 +116,9 @@ export type LogWriter = (relPath: string, text: string) => Promise<string>;
 
 /** Failed jobs whose logs one call reads, at most: a matrix fails wide. */
 export const MAX_LOGS = 5;
-const END_LINES = 40;
+export const END_LINES = 40;
+/** Max UTF-8 bytes for a log's `end` excerpt so long lines stay compact. */
+export const MAX_EXCERPT_BYTES = 4096;
 
 export interface PrStatus {
   url: string;
@@ -182,26 +186,77 @@ export function githubError(err: unknown, what: string, tokenless = false): Erro
 const STAMP = /^\uFEFF?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?/;
 
 /** Where GitHub starts a step's lines in a job log: `##[group]Run <step>`. */
-const STEP = /^##\[group\]Run /;
+const STEP = /^##\[group\]Run (.+)$/;
 
-/** A job log as text without its timestamps, and its end: the lines up to
- *  the first `##[error]`, from the start of the step it is in, else the
- *  log's last. A step that passed prints its warnings above the one that
- *  failed, and an end that reached up into them read as the cause
- *  (peel#614, 2026-11-26: a passing step's "set GITHUB_TOKEN" warning
- *  blamed for a failed dependency fetch). */
-export function logOf(raw: string): { text: string; lines: number; end: string } {
-  const lines = raw.replace(/\r?\n$/, "").split(/\r?\n/).map((l) => l.replace(STAMP, ""));
-  const err = lines.findIndex((l) => l.includes("##[error]"));
-  const stop = err >= 0 ? err + 1 : lines.length;
-  let from = Math.max(0, stop - END_LINES);
-  for (let i = err - 1; i > from; i--) {
-    if (STEP.test(lines[i]!)) {
-      from = i;
+function truncateUtf8(s: string, maxBytes: number): string {
+  if (Buffer.byteLength(s, "utf8") <= maxBytes) return s;
+  const ellipsis = maxBytes > 3 ? "..." : "";
+  const limit = maxBytes - ellipsis.length;
+  let out = "";
+  let used = 0;
+  for (const ch of s) {
+    const b = Buffer.byteLength(ch, "utf8");
+    if (used + b > limit) break;
+    out += ch;
+    used += b;
+  }
+  return out + ellipsis;
+}
+
+/** Cap a log excerpt to at most `maxLines` lines and `maxBytes` UTF-8 bytes,
+ *  keeping the tail (where the `##[error]` line sits). If the final line alone
+ *  exceeds `maxBytes`, its prefix is kept within `maxBytes`. */
+export function capLogExcerpt(lines: readonly string[], maxLines: number, maxBytes: number): string {
+  const tail = lines.slice(-maxLines);
+  if (!tail.length) return "";
+  const kept: string[] = [];
+  let bytes = 0;
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const line = tail[i]!;
+    const lineBytes = Buffer.byteLength(line, "utf8");
+    const sep = kept.length ? 1 : 0;
+    if (bytes + sep + lineBytes <= maxBytes) {
+      kept.push(line);
+      bytes += sep + lineBytes;
+    } else if (!kept.length) {
+      kept.push(truncateUtf8(line, maxBytes));
+      break;
+    } else {
       break;
     }
   }
-  return { text: lines.join("\n") + "\n", lines: lines.length, end: lines.slice(from, stop).join("\n") };
+  return kept.reverse().join("\n");
+}
+
+/** A job log as text without its timestamps, its failing step name (when
+ *  marked by `##[group]Run …`), and its end: the lines up to the first
+ *  `##[error]`, from the start of the step it is in, else the log's last,
+ *  capped to END_LINES lines and MAX_EXCERPT_BYTES bytes. A step that passed
+ *  prints its warnings above the one that failed, and an end that reached up
+ *  into them read as the cause (peel#614, 2026-11-26: a passing step's "set
+ *  GITHUB_TOKEN" warning blamed for a failed dependency fetch). */
+export function logOf(raw: string): { text: string; lines: number; step?: string; end: string } {
+  const lines = raw.replace(/\r?\n$/, "").split(/\r?\n/).map((l) => l.replace(STAMP, ""));
+  const err = lines.findIndex((l) => l.includes("##[error]"));
+  const stop = err >= 0 ? err + 1 : lines.length;
+  let step: string | undefined;
+  let stepIdx = -1;
+  for (let i = (err >= 0 ? err : lines.length) - 1; i >= 0; i--) {
+    const m = STEP.exec(lines[i]!);
+    if (m) {
+      step = m[1]!.trim() || undefined;
+      stepIdx = i;
+      break;
+    }
+  }
+  let from = Math.max(0, stop - END_LINES);
+  if (err >= 0 && stepIdx > from) from = stepIdx;
+  return {
+    text: lines.join("\n") + "\n",
+    lines: lines.length,
+    ...(step ? { step } : {}),
+    end: capLogExcerpt(lines.slice(from, stop), END_LINES, MAX_EXCERPT_BYTES),
+  };
 }
 
 /** A failed Actions check's job log, written where the run keeps its files.
@@ -226,7 +281,7 @@ async function attachLog(api: PrStatusApi, owner: string, repo: string, number: 
   const safe = check.name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "job";
   try {
     const path = await write(`ci-logs/${owner}-${repo}-${number}/${safe}-${jobId}.log`, log.text);
-    check.log = { path, lines: log.lines, end: log.end };
+    check.log = { path, lines: log.lines, ...(log.step ? { step: log.step } : {}), end: log.end };
   } catch (err) {
     check.logError = `could not write the log: ${(err as Error).message}`;
   }
