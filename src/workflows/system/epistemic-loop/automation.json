@@ -1,0 +1,15 @@
+{
+  "name": "Epistemic Graph Loop",
+  "trigger": { "every": "interval", "minutes": 360 },
+  "input": {
+    "budget_usd": 1,
+    "max_new_causes": 20,
+    "max_signals": 25,
+    "max_roots": 10,
+    "samples_per_case": 4,
+    "cluster": true,
+    "generate_cases": true,
+    "execute_trials": true,
+    "propose": true
+  }
+}

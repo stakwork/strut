@@ -3512,6 +3512,13 @@ export async function createStrut<TServices = unknown>(
         : {}),
     });
     (services as Record<string, unknown>)["trials"] = trials;
+    (services as Record<string, unknown>)["candidateTrialDeps"] = {
+      strut: { workspace, getRegistry: () => registry, run, services, store },
+      reader: claimsAuthoring.reader,
+      verifier,
+      store,
+      causeBackend: claimsGraph,
+    };
     // The pages strut ships carry their claims and cases; a test branch a restart left goes.
     await trials.seed(seededClaims, SEED_SPEAKER).catch((err) => console.warn(`[trials] the seeded pages' claims were not recorded:`, err instanceof Error ? err.message : err));
     void trials.sweep().catch(() => {});
