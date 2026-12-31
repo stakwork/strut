@@ -90,6 +90,8 @@ export interface AutomationsDeps {
   now?: () => Date;
   /** Tick period. Default 15 s. */
   tickMs?: number;
+  /** Optional periodic hook invoked at the end of each tick (e.g. delayed evidence sweep). */
+  onTick?: (now: Date) => Promise<void> | void;
 }
 
 /** An automation as both doors show it: the record plus what is derived. */
@@ -450,6 +452,13 @@ export function createAutomations(deps: AutomationsDeps): Automations {
             entry.nextRunAt = now;
             early.add(key(entry.workflow, entry.automation.id));
           } else console.warn(`[automations] "${entry.automation.name}" (${entry.workflow}) ${result.error}`);
+        }
+      }
+      if (deps.onTick && !deps.draining?.()) {
+        try {
+          await deps.onTick(now);
+        } catch (err) {
+          console.error("[automations] onTick hook failed:", message(err));
         }
       }
     } catch (err) {
