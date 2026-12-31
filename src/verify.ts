@@ -375,7 +375,7 @@ function asCheckResult(v: unknown): CheckResult | null {
  *   - a bare `exec` (or a workflow that ends in one): exit 0 → supports,
  *     non-zero → refutes, content = the output tail. 126 / 127 (not executable / command not found), a kill,
  *     or a timeout is the CHECK failing, not the subject;
- *   - `{ content }` with no `supports` — it ran, and the claim is not about
+ *   - `{ content }` with no `supports`, or null — it ran, and the claim is not about
  *     this subject: nothing is written either, and `silent` says so;
  *   - anything else — the step threw, returned no verdict — cannot run:
  *     nothing is written, and the claim stays `unknown`.
@@ -404,7 +404,7 @@ export function mapCheckResult(stepType: string, result: Pick<RunStepResult, "st
     if (typeof code === "number") return { kind: "evidence", supports: false, content: tail((stderr || stdout).trim()) || `exit ${code}` };
     return { kind: "cannot-run", reason: "the check process was killed" };
   }
-  const silent = [out, out?.["object"], out?.["json"]].some((o) => !!o && typeof o === "object" && !("supports" in o) && typeof (o as { content?: unknown }).content === "string");
+  const silent = [out, out?.["object"], out?.["json"]].some((o) => !!o && typeof o === "object" && ((o as { supports?: unknown }).supports ?? null) === null && typeof (o as { content?: unknown }).content === "string");
   return { kind: "cannot-run", reason: "the check returned no { supports, content }", ...(silent ? { silent } : {}) };
 }
 

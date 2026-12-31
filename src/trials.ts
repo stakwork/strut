@@ -3116,7 +3116,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     },
 
     async record(id, opts = {}) {
-      const rec = await readRecord(id);
+      // As it stands now: its samples go on ending while their claims' words are read.
+      const rec = structuredClone(await readRecord(id));
       if (!rec) return null;
       const texts = new Map<string, { text?: string; sealed?: boolean }>();
       for (const claim of new Set(rec.samples.flatMap((x) => [...Object.keys(x.verdicts ?? {}), ...(x.missed ?? []).map((m) => m.claim)]))) {

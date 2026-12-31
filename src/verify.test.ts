@@ -261,7 +261,7 @@ describe("mapCheckResult — the check contract", () => {
   });
 
   it("a check that ran and left `supports` out says its claim is not about this subject", () => {
-    for (const out of [{ content: "wrote no plan" }, { text: "…", object: { content: "wrote no plan" } }, { json: { content: "wrote no plan" } }]) {
+    for (const out of [{ content: "wrote no plan" }, { supports: null, content: "asked for no plan" }, { text: "…", object: { content: "wrote no plan" } }, { json: { content: "wrote no plan" } }]) {
       assert.deepEqual(mapCheckResult("subflow", ok(out)), { kind: "cannot-run", reason: "the check returned no { supports, content }", silent: true });
     }
   });
