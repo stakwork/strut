@@ -22,10 +22,16 @@ export function githubPrOf(cfg: { url?: string; repo?: string; number?: number }
   return { ...parseGithubRepo(cfg.repo), number: cfg.number };
 }
 
+export interface PullFile {
+  filename: string;
+  previous_filename?: string;
+}
+
 /** The slice of Octokit this step reads — so a test can hand in a fake. */
 export interface PrStatusApi {
   pulls: {
     get(p: { owner: string; repo: string; pull_number: number }): Promise<{ data: PullDetail }>;
+    listFiles?(p: { owner: string; repo: string; pull_number: number; per_page: number; page?: number }): Promise<{ data: PullFile[] }>;
   };
   checks: {
     listForRef(p: { owner: string; repo: string; ref: string; per_page: number }): Promise<{ data: { check_runs: CheckRun[] } }>;
@@ -130,6 +136,10 @@ export interface PrStatus {
   /** Failed first, then running, passed, skipped. */
   checks: PrCheck[];
   counts: { passed: number; failed: number; running: number; skipped: number; total: number };
+  /** With `files: true`, changed file paths (renames include previous path). */
+  files?: string[];
+  /** True when more changed files exist than the per-PR fetch cap. */
+  filesTruncated?: boolean;
 }
 
 const ORDER: Record<CheckStatus, number> = { failed: 0, running: 1, passed: 2, skipped: 3 };
@@ -222,11 +232,38 @@ async function attachLog(api: PrStatusApi, owner: string, repo: string, number: 
   }
 }
 
+/** Max pages of changed files read per PR (3 × 100 = 300 files). */
+const MAX_FILE_PAGES = 3;
+const FILES_PER_PAGE = 100;
+
+async function listPullFiles(api: PrStatusApi, owner: string, repo: string, number: number): Promise<{ files: string[]; truncated: boolean }> {
+  if (!api.pulls.listFiles) return { files: [], truncated: false };
+  const set = new Set<string>();
+  let truncated = false;
+  for (let page = 1; page <= MAX_FILE_PAGES; page++) {
+    const batch = (await api.pulls.listFiles({ owner, repo, pull_number: number, per_page: FILES_PER_PAGE, page })).data;
+    for (const f of batch) {
+      if (f.filename) set.add(f.filename);
+      if (f.previous_filename) set.add(f.previous_filename);
+    }
+    if (batch.length < FILES_PER_PAGE) break;
+    if (page === MAX_FILE_PAGES) truncated = true;
+  }
+  return { files: [...set].sort(), truncated };
+}
+
 /** The pull request's state, its checks (check runs and commit statuses, by
  *  name, the newest of each), and what a merge needs. With `logs`, each
  *  failed Actions check (at most MAX_LOGS) carries its job's log.
+ *  With `files`, also reads the PR's changed file paths.
  *  `tokenless`: `api` sends no token (`githubError`). */
-export async function readPullRequest(api: PrStatusApi, owner: string, repo: string, number: number, opts: { logs?: LogWriter; tokenless?: boolean } = {}): Promise<PrStatus> {
+export async function readPullRequest(
+  api: PrStatusApi,
+  owner: string,
+  repo: string,
+  number: number,
+  opts: { logs?: LogWriter; files?: boolean; tokenless?: boolean } = {},
+): Promise<PrStatus> {
   let pr: PullDetail;
   try {
     pr = (await api.pulls.get({ owner, repo, pull_number: number })).data;
@@ -234,9 +271,10 @@ export async function readPullRequest(api: PrStatusApi, owner: string, repo: str
     throw githubError(err, `read ${owner}/${repo}#${number}`, opts.tokenless);
   }
   const ref = pr.head.sha;
-  const [runs, statuses] = await Promise.all([
+  const [runs, statuses, fileResult] = await Promise.all([
     api.checks.listForRef({ owner, repo, ref, per_page: 100 }).then((r) => r.data.check_runs).catch(() => [] as CheckRun[]),
     api.repos.getCombinedStatusForRef({ owner, repo, ref, per_page: 100 }).then((r) => r.data.statuses).catch(() => [] as CommitStatus[]),
+    opts.files ? listPullFiles(api, owner, repo, number).catch(() => ({ files: [] as string[], truncated: false })) : Promise.resolve(undefined),
   ]);
   const byName = new Map<string, PrCheck>();
   const actionsJob = new Map<PrCheck, number>();
@@ -274,6 +312,7 @@ export async function readPullRequest(api: PrStatusApi, owner: string, repo: str
     ...(pr.mergeable_state ? { mergeableState: pr.mergeable_state } : {}),
     checks,
     counts: { passed: count("passed"), failed: count("failed"), running: count("running"), skipped: count("skipped"), total: checks.length },
+    ...(fileResult ? { files: fileResult.files, ...(fileResult.truncated ? { filesTruncated: true } : {}) } : {}),
   };
 }
 
@@ -301,6 +340,7 @@ export default defineStep({
     number: z.coerce.number().int().positive().optional().describe("pull request number"),
     token: z.string().optional().describe("GitHub token; omit to use the GITHUB_TOKEN secret"),
     logs: z.boolean().optional().describe("Also read each failed GitHub Actions job's log into a file to search: why a check failed"),
+    files: z.boolean().optional().describe("Also list changed file paths in the pull request (for overlap/conflict grouping)"),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
@@ -317,6 +357,6 @@ export default defineStep({
           ? (rel, text) => artifacts.write(ctx.runId, rel, text)
           : async () => Promise.reject(new Error("this run has no place to keep files (no artifacts)"))
         : undefined;
-    return readPullRequest(api, owner, repo, number, { logs, tokenless: !auth });
+    return readPullRequest(api, owner, repo, number, { logs, files: cfg.files, tokenless: !auth });
   },
 });

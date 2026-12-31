@@ -7,7 +7,7 @@ import { LANGS, StrutProvider, useStrutClient, useStrutHost, type HostState, typ
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import {
-  AgentTrace, ArtifactView, ConceptDiff, DocumentView, LaunchForm, PlanChart, PrdCard, TaskForm, WorkerTask, WorkHome, RunHealth, NodeCard, NodeGraph, NodeSearch, RunGraph, RunList, RunStatus, RunTimeline, SheetView, SHEETS_STEP, SpotCheck, Transcript, WalkView, WalkthroughPlayer, WorkProducts, type RunGraphSelection,
+  AgentTrace, ArtifactView, ConceptDiff, DocumentView, LaunchForm, PlanChart, PrdCard, PrMergePlanCard, TaskForm, WorkerTask, WorkHome, RunHealth, NodeCard, NodeGraph, NodeSearch, RunGraph, RunList, RunStatus, RunTimeline, SheetView, SHEETS_STEP, SpotCheck, Transcript, WalkView, WalkthroughPlayer, WorkProducts, type RunGraphSelection,
 } from "./index";
 import { editEntry, type ConceptPage } from "@strut/kit";
 import { createFixtureClient } from "./fixtures/client";
@@ -23,6 +23,7 @@ import { LARGE_RUN_HIGHLIGHTS, LARGE_RUN_ID, LARGE_RUN_WORKFLOW } from "./fixtur
 import { SPOT_RUN_ID, SPOT_SUBJECTS, SPOT_WORKFLOW } from "./fixtures/provenance";
 import { CAKE_CARD, CANVAS_CAKE_CARD, LEGACY_CAKE_CARD } from "./fixtures/prd";
 import { FORK_PLAN, LINE_PLAN, RUNNING_JOB } from "./fixtures/plan";
+import { MULTI_WAVE_MERGE_PLAN, PARALLEL_MERGE_PLAN } from "./fixtures/pr-merge-plan";
 import { HISTORY_COMMITS, HISTORY_FROM, HISTORY_TO, LIVE_PARENTS, PROPOSALS } from "./fixtures/history";
 
 interface Entry {
@@ -105,6 +106,49 @@ function PlanDemo() {
       </div>
       <PlanChart key={String(fork)} items={fork ? FORK_PLAN : LINE_PLAN} running={running} {...(picked ? { selected: picked } : {})} onOpen={(n) => setPicked((p) => (p === n.id ? undefined : n.id))} />
       {picked && <p className="text-xs text-muted-foreground">Opens the job of “{(fork ? FORK_PLAN : LINE_PLAN).find((i) => i.id === picked)?.title}”</p>}
+    </div>
+  );
+}
+
+/** Multi-wave PR overlap grouping or parallel disjoint PRs; shows what Ask Jamie sends. */
+function PrMergePlanDemo() {
+  const [mode, setMode] = useState<"waves" | "parallel">("waves");
+  const [asked, setAsked] = useState<string>();
+  return (
+    <div className="flex max-w-2xl flex-col gap-3">
+      <div className="flex gap-1">
+        {(
+          [
+            ["waves", "multi-wave overlaps"],
+            ["parallel", "disjoint parallel wave"],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => {
+              setMode(id);
+              setAsked(undefined);
+            }}
+            className={cn(
+              "rounded-md border px-2.5 py-1 text-xs",
+              mode === id ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/60",
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <PrMergePlanCard
+        groups={mode === "waves" ? MULTI_WAVE_MERGE_PLAN : PARALLEL_MERGE_PLAN}
+        onRefresh={() => {}}
+        onAskJamie={(prompt) => setAsked(prompt)}
+      />
+      {asked && (
+        <div className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground" data-testid="pr-merge-plan-asked">
+          <span className="font-medium text-foreground">Prompt sent to Jamie:</span> {asked}
+        </div>
+      )}
     </div>
   );
 }
@@ -501,6 +545,13 @@ const ENTRIES: Entry[] = [
     grants: "worker: <package> · grants.steps: <package>/next, <package>/submit, <package>/skip (useTask)",
     usage: `const { task, submit, skip } = useTask();  task && <TaskForm task={task} onSubmit={submit} onSkip={skip} />`,
     demo: () => <TaskFormDemo />,
+  },
+  {
+    name: "PrMergePlanCard",
+    what: "Groups 2+ open pull requests targeting the same repository into minimum-rerun merge waves based on changed-file overlap, with live CI status, conflict indicators, and overlapping file callouts.",
+    grants: "grants.steps: git/pr-merge-plan",
+    usage: `const plan = await client.run("git/pr-merge-plan", { prs });  <PrMergePlanCard groups={plan.groups} errors={plan.errors} onRefresh={…} onAskJamie={…} />`,
+    demo: () => <PrMergePlanDemo />,
   },
   {
     name: "WorkerTask",

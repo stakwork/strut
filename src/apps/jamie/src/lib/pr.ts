@@ -263,3 +263,46 @@ export function prRefetchInterval(
   if (state.error && isPermanentPrError(state.error)) return false;
   return intervalMs;
 }
+
+export interface PrMergeCandidate {
+  url: string;
+  repo: string;
+  number: number;
+  job?: string;
+  title?: string;
+}
+
+/** Extract deduplicated PR candidates from conversation deliverables, keeping
+ *  only PRs whose repository appears at least twice in the conversation. */
+export function multiPrCandidatesOf(
+  deliverables: readonly { item: { job?: string; artifact: Pick<ArtifactRef, "kind" | "url" | "content" | "title"> } }[],
+): PrMergeCandidate[] {
+  const byKey = new Map<string, PrMergeCandidate>();
+  for (const d of deliverables) {
+    const pr = prOf(d.item.artifact);
+    if (!pr) continue;
+    const k = prKey(pr);
+    const existing = byKey.get(k);
+    if (existing) {
+      if (!existing.job && d.item.job) existing.job = d.item.job;
+      continue;
+    }
+    byKey.set(k, {
+      url: pr.url,
+      repo: pr.repo,
+      number: pr.number,
+      ...(d.item.job ? { job: d.item.job } : {}),
+      ...(d.item.artifact.title ? { title: d.item.artifact.title } : {}),
+    });
+  }
+  const all = [...byKey.values()];
+  const repoCounts = new Map<string, number>();
+  for (const c of all) {
+    const rk = c.repo.toLowerCase();
+    repoCounts.set(rk, (repoCounts.get(rk) ?? 0) + 1);
+  }
+  return all
+    .filter((c) => (repoCounts.get(c.repo.toLowerCase()) ?? 0) >= 2)
+    .sort((a, b) => a.repo.localeCompare(b.repo) || a.number - b.number);
+}
+
