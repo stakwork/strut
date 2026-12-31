@@ -82,9 +82,11 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     // (plans/workspace-journey-claims.md). 32 since a Usage line's two ABOUT
     // (src/usage.ts); 35 since a Person's PUBLISHED, one per kind of version;
     // 38 since an Error's ABOUT, one per kind of place; 39 since what a
-    // Concept is ABOUT. Last, a Jamie turn's speaker.
+    // Concept is ABOUT; 44 since Cause's four edges; 48 since ClaimTemplate's
+    // four reused edges (USES_WORKFLOW, DERIVED_FROM, PARENT_OF, SUPERSEDES).
+    // Last, a Jamie turn's speaker.
     const seedRows = SEED_EDGES.filter((e) => e.edge !== "CHILD_OF").map((e) => `${e.source}-[${e.edge}]->${e.target}`);
-    assert.equal(seedRows.length, 44);
+    assert.equal(seedRows.length, 48);
     assert.deepEqual(r1.createdEdgeSchemas, [...STRUT_EDGES.filter((e) => !e.ladybugOnly).map((e) => `${e.source}-[${e.edge}]->${e.target}`), ...seedRows, "Person-[SENT]->StrutAgentSession"]);
     assert.deepEqual(r1.foreign, {});
     assert.ok(!r1.createdEdgeSchemas.includes("StrutRun-[ACCESSED]->Thing"));
@@ -130,6 +132,27 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     assert.equal(cause.properties["root_kind"], "?string");
     assert.equal(cause.properties["cause_type"], "?string");
     assert.equal(cause.properties["target_ref"], "?string");
+    const claimTemplate = schemas.find((s) => s.properties["type"] === "ClaimTemplate")!;
+    assert.equal(claimTemplate.properties["node_key"], "claimtemplate-id");
+    assert.equal(claimTemplate.properties["domain"], "Epistemic");
+    assert.equal(claimTemplate.properties["claim_type"], "string");
+    assert.equal(claimTemplate.properties["budget_ratio"], "?float");
+    assert.equal(claimTemplate.properties["collection_stages"], "?string");
+    assert.equal(claimTemplate.properties["tinker_enabled"], "?boolean");
+    assert.equal(claimTemplate.properties["tinker_model_id"], "?string");
+    assert.equal(claimTemplate.properties["retired_at"], "?datetime");
+    assert.equal(claim.properties["impact_total_usd"], "?float");
+    assert.equal(claim.properties["evidence_budget_usd"], "?float");
+    const check = schemas.find((s) => s.properties["type"] === "Check")!;
+    assert.equal(check.properties["evidence_kind"], "?string");
+    assert.equal(check.properties["estimated_cost_usd"], "?float");
+    assert.equal(check.properties["reliability_error_bar"], "?float");
+    assert.equal(check.properties["collect_delay_hours"], "?float");
+    assert.equal(check.properties["observation_window_hours"], "?float");
+    const evidence = schemas.find((s) => s.properties["type"] === "Evidence")!;
+    assert.equal(evidence.properties["evidence_kind"], "?string");
+    assert.equal(evidence.properties["collection_cost_usd"], "?float");
+    assert.equal(evidence.properties["confidence_interval"], "?float");
     const concept = schemas.find((s) => s.properties["type"] === "Concept")!;
     assert.equal(concept.properties["node_key"], "concept-name");
     assert.equal(concept.properties["domain"], "General");

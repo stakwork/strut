@@ -172,11 +172,11 @@ for (const tb of testBackends()) {
       }
       assert.ok(typeof (await b.reader.getSchema("Cause"))?.["type_description"] === "string");
 
-      // Cause appears in the epistemic domain alongside Claim, Check, Evidence, and TestCase.
+      // Cause appears in the epistemic domain alongside Claim, Check, Evidence, TestCase, and ClaimTemplate.
       const { schemas: epistemicSchemas } = await b.reader.listSchemas({ domains: ["epistemic"] });
       assert.deepEqual(
         epistemicSchemas.map((s) => s.type).sort(),
-        ["Cause", "Check", "Claim", "Evidence", "TestCase"],
+        ["Cause", "Check", "Claim", "ClaimTemplate", "Evidence", "TestCase"],
       );
 
       // Edge-rule ancestor walk: existing directional edges work without Cause-specific edge types.
@@ -257,6 +257,154 @@ for (const tb of testBackends()) {
       assert.equal(evNeighbors.edges[0]!.target, ev.ref_id);
       assert.equal(evNeighbors.edges[0]!.properties["strength"], -1);
       assert.equal(evNeighbors.edges[0]!.properties["context"], "ci-shard-2");
+    });
+
+    it("seeds ClaimTemplate in Epistemic domain and extends Claim, Check, and Evidence with add-only impact/cost/timing fields and reused edges", async () => {
+      const ctSchema = (await b.schemas.schema("ClaimTemplate"))!;
+      assert.equal(ctSchema.parent, "Thing");
+      assert.equal(ctSchema.key_spec, "claimtemplate-id");
+      assert.equal(ctSchema.embed, true);
+      assert.deepEqual(ctSchema.index, ["name", "description", "claim_type"]);
+      for (const attr of [
+        "id", "name", "description", "claim_type", "subject_kinds", "default_impact_tier",
+        "budget_ratio", "collection_stages", "tinker_enabled", "tinker_model_id", "publisher", "retired_at",
+      ]) {
+        assert.ok(attr in ctSchema.attributes, `ClaimTemplate.${attr}`);
+      }
+      assert.ok(typeof (await b.reader.getSchema("ClaimTemplate"))?.["type_description"] === "string");
+
+      const claimSchema = (await b.schemas.schema("Claim"))!;
+      for (const attr of ["claim_type", "impact_unit_usd", "impact_frequency", "impact_total_usd", "impact_tier", "evidence_budget_usd"]) {
+        assert.equal(claimSchema.attributes[attr]?.startsWith("?"), true, `Claim.${attr} is optional`);
+      }
+      const checkSchema = (await b.schemas.schema("Check"))!;
+      for (const attr of ["evidence_kind", "estimated_cost_usd", "reliability_error_bar", "collect_delay_hours", "observation_window_hours"]) {
+        assert.equal(checkSchema.attributes[attr]?.startsWith("?"), true, `Check.${attr} is optional`);
+      }
+      const evidenceSchema = (await b.schemas.schema("Evidence"))!;
+      for (const attr of ["evidence_kind", "collection_cost_usd", "confidence_interval"]) {
+        assert.equal(evidenceSchema.attributes[attr]?.startsWith("?"), true, `Evidence.${attr} is optional`);
+      }
+
+      // Reused generic directional edges (zero new edge types).
+      assert.ok(await b.schemas.edgeSchema("USES_WORKFLOW", "ClaimTemplate", "StrutWorkflow"));
+      assert.ok(await b.schemas.edgeSchema("DERIVED_FROM", "Claim", "ClaimTemplate"));
+      assert.ok(await b.schemas.edgeSchema("PARENT_OF", "ClaimTemplate", "ClaimTemplate"));
+      assert.ok(await b.schemas.edgeSchema("SUPERSEDES", "ClaimTemplate", "ClaimTemplate"));
+
+      // End-to-end write + deduplication on claimtemplate-id and reused edge traversal.
+      const parentTpl = await b.nodes.write({
+        type: "ClaimTemplate",
+        data: {
+          id: "tpl_behavioral_root",
+          name: "Behavioral Root Template",
+          description: "Base template for behavioral claims",
+          claim_type: "behavioral",
+          default_impact_tier: "medium",
+          budget_ratio: 0.1,
+          tinker_enabled: false,
+        },
+      });
+      const priorTpl = await b.nodes.write({
+        type: "ClaimTemplate",
+        data: {
+          id: "tpl_ui_journey_v1",
+          name: "UI Journey Check v1",
+          claim_type: "ui_journey",
+          retired_at: 1798500000,
+        },
+      });
+      const tpl = await b.nodes.write({
+        type: "ClaimTemplate",
+        data: {
+          id: "tpl_ui_journey_v2",
+          name: "UI Journey Check v2",
+          description: "Synthetic UI journey verification with delayed drift check",
+          claim_type: "ui_journey",
+          subject_kinds: JSON.stringify(["StrutApp", "StrutWorkflow"]),
+          default_impact_tier: "high",
+          budget_ratio: 0.1,
+          collection_stages: JSON.stringify([
+            { stage: "immediate-ui", evidence_kind: "synthetic_ui", trigger: "immediate", delay_hours: 0, estimated_cost_usd: 0.05, reliability_error_bar: 0.15 },
+          ]),
+          tinker_enabled: true,
+          tinker_model_id: "tinker/ui-judge-v1",
+          publisher: "system",
+        },
+      });
+      const sameTpl = await b.nodes.write({
+        type: "ClaimTemplate",
+        data: { id: "tpl_ui_journey_v2", name: "UI Journey Check v2", claim_type: "ui_journey" },
+      });
+      assert.equal(sameTpl.ref_id, tpl.ref_id, "ClaimTemplate deduplicates on id");
+
+      const wf = await b.nodes.write({ type: "StrutWorkflow", data: { name: "ui-journey-collector" } });
+      const claim = await b.nodes.write({
+        type: "Claim",
+        data: {
+          id: "c_tpl_test",
+          name: "Checkout flow succeeds",
+          claim_text: "Users can complete checkout without error",
+          claim_type: "ui_journey",
+          impact_unit_usd: 50,
+          impact_frequency: 10,
+          impact_total_usd: 500,
+          impact_tier: "high",
+          evidence_budget_usd: 50,
+        },
+      });
+      const check = await b.nodes.write({
+        type: "Check",
+        data: {
+          id: "k_tpl_test",
+          name: "Playwright checkout check",
+          evidence_kind: "synthetic_ui",
+          estimated_cost_usd: 0.05,
+          reliability_error_bar: 0.15,
+          collect_delay_hours: 0,
+          observation_window_hours: 24,
+        },
+      });
+      const ev = await b.nodes.write({
+        type: "Evidence",
+        data: {
+          id: "e_tpl_test",
+          name: "Checkout journey passed",
+          content: "All 5 steps succeeded",
+          evidence_mode: "observed",
+          evidence_status: "collected",
+          evidence_kind: "synthetic_ui",
+          collection_cost_usd: 0.04,
+          confidence_interval: 0.15,
+        },
+      });
+
+      assert.equal((await b.edges.write({ edge: "USES_WORKFLOW", source_ref_id: tpl.ref_id, target_ref_id: wf.ref_id })).created, true);
+      assert.equal((await b.edges.write({ edge: "PARENT_OF", source_ref_id: parentTpl.ref_id, target_ref_id: tpl.ref_id })).created, true);
+      assert.equal((await b.edges.write({ edge: "SUPERSEDES", source_ref_id: tpl.ref_id, target_ref_id: priorTpl.ref_id })).created, true);
+      assert.equal((await b.edges.write({ edge: "DERIVED_FROM", source_ref_id: claim.ref_id, target_ref_id: tpl.ref_id })).created, true);
+      assert.equal((await b.edges.write({ edge: "TESTS", source_ref_id: check.ref_id, target_ref_id: claim.ref_id })).created, true);
+      assert.equal((await b.edges.write({ edge: "EVIDENCED_BY", source_ref_id: claim.ref_id, target_ref_id: ev.ref_id, properties: { strength: 1 } })).created, true);
+      assert.equal((await b.edges.write({ edge: "PRODUCED_BY", source_ref_id: ev.ref_id, target_ref_id: check.ref_id })).created, true);
+
+      // Verify round-trip read of new fields and edges.
+      const readClaim = await b.reader.getNode(claim.ref_id);
+      assert.equal(readClaim?.properties["impact_total_usd"], 500);
+      assert.equal(readClaim?.properties["evidence_budget_usd"], 50);
+      const readCheck = await b.reader.getNode(check.ref_id);
+      assert.equal(readCheck?.properties["evidence_kind"], "synthetic_ui");
+      assert.equal(readCheck?.properties["reliability_error_bar"], 0.15);
+      const readEv = await b.reader.getNode(ev.ref_id);
+      assert.equal(readEv?.properties["collection_cost_usd"], 0.04);
+      assert.equal(readEv?.properties["confidence_interval"], 0.15);
+
+      const wfNeighbors = await b.reader.neighbors(tpl.ref_id, { edge_types: ["USES_WORKFLOW"], direction: "forward" });
+      assert.equal(wfNeighbors.edges.length, 1);
+      assert.equal(wfNeighbors.edges[0]!.target, wf.ref_id);
+
+      const derivedNeighbors = await b.reader.neighbors(claim.ref_id, { edge_types: ["DERIVED_FROM"], direction: "forward" });
+      assert.equal(derivedNeighbors.edges.length, 1);
+      assert.equal(derivedNeighbors.edges[0]!.target, tpl.ref_id);
     });
   });
 }

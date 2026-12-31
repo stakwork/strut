@@ -32,10 +32,22 @@
  *
  * Pure: no engine.
  */
+import {
+  CHECK_EXTENSION_ATTRIBUTES,
+  CLAIM_EXTENSION_ATTRIBUTES,
+  CLAIM_TEMPLATE_ATTRIBUTES,
+  CLAIM_TEMPLATE_DOMAIN,
+  CLAIM_TEMPLATE_INDEX,
+  CLAIM_TEMPLATE_KEY_SPEC,
+  CLAIM_TEMPLATE_REUSED_EDGES,
+  CLAIM_TEMPLATE_TYPE,
+  EVIDENCE_EXTENSION_ATTRIBUTES,
+} from "../claim-templates.js";
 import { CHECK_TYPE, CLAIM_TYPE, EVIDENCE_TYPE, TESTCASE_TYPE } from "./claims.js";
 import type { NodeSchema } from "./schema-resolver.js";
 import type { AttrType } from "./strut-schemas.js";
 
+export { CLAIM_TEMPLATE_TYPE };
 export const CONCEPT_TYPE = "Concept";
 /** A diagnosed root cause and its controllable fix lever. */
 export const CAUSE_TYPE = "Cause";
@@ -90,7 +102,7 @@ export const seedType = (
   ...rules,
 });
 
-/** Claim, Check, Evidence, TestCase, Concept, Person, Plan, PlanStep, Usage, Error. */
+/** Claim, Check, Evidence, TestCase, Cause, ClaimTemplate, Concept, Person, Plan, PlanStep, Usage, Error. */
 export const SEED_TYPES: readonly NodeSchema[] = [
   seedType(CLAIM_TYPE, "claim-id", ["name", "claim_text", "speaker_name"], "name", "claim_text", {
     id: "string",
@@ -99,6 +111,7 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     speaker_name: "?string",
     belief_valid_from: "?datetime",
     belief_valid_to: "?datetime",
+    ...CLAIM_EXTENSION_ATTRIBUTES,
   }, { role: "claim" }),
   seedType(CHECK_TYPE, "check-id", ["name", "description"], "name", "description", {
     id: "string",
@@ -113,6 +126,7 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     publisher: "?string",
     // When it was written is the core `created_at` (claims.ts reads it).
     retired_at: "?datetime",
+    ...CHECK_EXTENSION_ATTRIBUTES,
   }),
   seedType(EVIDENCE_TYPE, "evidence-id", ["name", "description", "content"], "name", "description", {
     id: "string",
@@ -122,6 +136,7 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     evidence_mode: "?string",
     evidence_status: "?string",
     observed_at: "?datetime",
+    ...EVIDENCE_EXTENSION_ATTRIBUTES,
   }),
   // One input to a workflow, shared by the claims it `TESTS` (src/trials.ts):
   // its id is a hash of the workflow, input, and optional params; its name the line the Knowledge app shows.
@@ -163,6 +178,17 @@ export const SEED_TYPES: readonly NodeSchema[] = [
   }, {
     type_description: "A diagnosed root cause with its mechanism and controllable fix lever (concept, prompt, tool, workflow, or model).",
   }),
+  seedType(
+    CLAIM_TEMPLATE_TYPE,
+    CLAIM_TEMPLATE_KEY_SPEC,
+    [...CLAIM_TEMPLATE_INDEX],
+    "name",
+    "description",
+    { ...CLAIM_TEMPLATE_ATTRIBUTES },
+    {
+      type_description: "A reusable Epistemic claim template classifying claims by category, default impact budget, staged evidence collection, and linked collector workflows.",
+    },
+  ),
   seedType(CONCEPT_TYPE, "concept-name", ["name", "description", "docs"], "name", "description", {
     name: "string",
     description: "?string",
@@ -475,6 +501,7 @@ export const SEED_DOMAINS: Readonly<Record<string, string>> = {
   [EVIDENCE_TYPE]: "Epistemic",
   [TESTCASE_TYPE]: "Epistemic",
   [CAUSE_TYPE]: "Epistemic",
+  [CLAIM_TEMPLATE_TYPE]: CLAIM_TEMPLATE_DOMAIN,
   [CONCEPT_TYPE]: "General",
   [PERSON_TYPE]: "Entity",
   [PLAN_TYPE]: "General",
@@ -540,6 +567,9 @@ export const SEED_EDGES: readonly SeedEdgeDef[] = [
   { edge: "ABOUT", source: CAUSE_TYPE, target: "Thing" },
   { edge: "CAUSED", source: CAUSE_TYPE, target: "Thing" },
   { edge: "HAS_SOURCE", source: CAUSE_TYPE, target: "Thing" },
+  // ClaimTemplate collector workflows, claim derivation, taxonomy, and versioning
+  // reusing existing generic directional edges (zero new edge types).
+  ...CLAIM_TEMPLATE_REUSED_EDGES,
   { edge: "CHILD_OF", source: CONCEPT_TYPE, target: CONCEPT_TYPE },
   // The tree as every reader walks it — a parent points at its children
   // (graph/graph-get `children: "PARENT_OF"`, the seeded pages).
