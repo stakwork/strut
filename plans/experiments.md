@@ -98,7 +98,7 @@ The parts of a test are strut's already:
 | --- | --- |
 | A **case** | Something to run: an input to a workflow |
 | A **claim** | A sentence the result must make true, with a check that judges it |
-| A **change** | A branch: other pages, and settings that pick other models, prompts and workflows ("What an experiment can change") |
+| A **change** | A branch: a list of things that use another version there ("What an experiment can change") |
 
 Strut knows nothing more:
 
@@ -136,54 +136,75 @@ case, claim and change.
 
 ## What an experiment can change
 
-**One rule: write the new one beside the old one, and let a setting pick.**
-A branch is a copy of the pages with overrides of workflows' settings
-(`params`). That is enough for most changes. A new workflow or step is
-published under a new name, where nothing uses it, and the branch points
-at it:
+**One rule: a branch is a list of things that use another version there.**
+Every page, workflow and step on a server is known by its name, and keeps
+its versions, with one of them live. A branch says which other version a
+name means on it. A run on the branch that asks for `solve` gets the
+branch's `solve`; every other run gets the live one.
 
 ```yaml
-name: my-benchmark
-params:
-  solver: solve                 # main runs this one
-steps:
-  - id: work
-    type: subflow
-    config: { workflow: "{{ params.solver }}", input: "{{ input }}" }
-  - id: grade
-    ...
+branch: try-2
+versions:
+  workflows: { solve: v7 }
+  steps: { sheets/recalculate: v3 }
+# its pages are its own copies, as today
 ```
 
-The branch `try-2` is `{ my-benchmark: { solver: solve-2 } }`. Tried on
-2026-12-31 on strut as it is: `solve-2`, a new workflow running a new
-step, passed 6 of 6 where main passed 0 of 6 (p = 0.002), in one trial,
-with nothing live changed. Keeping it is changing one setting.
+- **Trying** is saving a version without making it live, and naming it on
+  a branch.
+- **Keeping** makes every version the branch names live at once, with its
+  pages, behind one card.
+- **Dropping** changes nothing. The versions stay in the history like any
+  other old one.
+
+**Strut never knows what kind of change it is** (owner, 2026-12-31: *"i
+want to make sure we're building something generic here!! 'a prompt'
+means what?"*). A prompt is text in a page or in a workflow. The model,
+and how long it thinks, are lines of a workflow. So there is no way to
+"change a prompt" or "change the model", only another version of the
+thing that holds it:
 
 | What | For example | Tried on a branch today |
 | --- | --- | --- |
 | **Pages** | What the model is told | Yes |
-| **Settings** | The model, a prompt, how long it thinks. A trained model is a model's name | Yes, but only an admin's `POST /branches` makes such a branch, and a merge lands its pages alone |
-| **Workflows** | A second pass, a checker, another order | Yes, by a setting |
-| **Steps** | One that recalculates a sheet, one that reads a kind of file | Yes, in a new workflow that runs it |
-| **Ontology** (graph types and their edges) | `Clause` and `Party` in place of one `Document` | No: a type a run on a branch writes is the live graph's |
-| **Apps** | A screen's layout | No. Waits for the first use |
+| **Workflows** | A prompt, the model, a second pass, another order | No. Only their `params`, on a branch an admin makes (`POST /branches`) |
+| **Steps** | One that recalculates a sheet, one that reads a kind of file | No |
+| **Apps** | A screen's layout | No. They have versions too, so the same rule fits. Waits for the first use |
+| **Ontology** (graph types and their edges) | `Clause` and `Party` in place of one `Document` | No: a type is not a version of a thing, it changes the live data (below) |
 | **Programs** on the server | LibreOffice | No, and not by a branch (below) |
 
+**What is there:** both stores save a version without making it live
+(`activate: false`), and a run can already be told one version of a step
+(`type@v3`) or of a `subflow`'s workflow. **What is not:** a job's way to
+save one so, the branch's list, runs that follow it, and keeping it. None
+of this has been tried yet.
+
+- **It works on anything already here,** a benchmark or not. Nothing has
+  to be written ready for it.
+- **Every way a run reaches a name follows the list:** its launch, a
+  `subflow`, `run/*`, a step in a workflow, and a step an agent is
+  granted. A workflow that asks for one version by its label still gets
+  that one. A run records the version it ran, so a verdict is about it.
+- **The list is fixed when the branch is made,** as its `params` are. The
+  next try is the next branch.
 - **Changes travel together.** A new step does nothing until a workflow
   runs it, or grants it to an agent and a page says when to use it. So a
-  branch is tried and used whole, and one card shows all of it. One kind
-  of change also makes the next one needed (specs/EVOLVE_SPEC.md §8).
+  branch is tried and used whole. One kind of change also makes the next
+  one needed (specs/EVOLVE_SPEC.md §8).
+- **Keeping follows the rules a page's merge has.** Where the live one
+  changed since the branch was made, nothing lands, and the card says
+  which. What comes from git goes there as a proposal, since the next
+  start puts git's version back (`src/branch-merge.ts`).
 - **It gives a job no new power.** A job publishes workflows and steps
-  already, with no card. What an agent in a new workflow may reach is
-  that workflow's own, so the card that keeps it says so:
-  `grantWidenedBy` reads a branch's tool lists, not a workflow it picks.
-- **What lost is left behind.** `solve-2` to `solve-9` stay on the server
-  until someone deletes them. Proposed: strut deletes the ones a climb
-  made and did not keep when its job closes.
+  already, live, with no card. A new version may let an agent reach more
+  than the live one did, so the card names what it adds.
+- **A name that is new is live at once:** a first version always is. That
+  is safe, since nothing live asks for it, but one that lost stays until
+  someone deletes it.
 - **A case that starts fresh needs one more thing.** Its strut is handed
-  the case's workflow and those it names, never one a setting picks
-  (`takeLock`), nor this server's own steps. So the branch's settings are
-  read too. Until then a climb's cases run here.
+  the live version of the case's workflow and those it names
+  (`takeLock`), and none of this server's own steps. It has to get the
+  branch's. Until then a climb's cases run here.
 - **The sandbox is not required** (owner, 2026-12-31: *"i want to keep
   this lean. We can build it generically so we could add the sandbox
   later"*). Container mode puts a step's code in its run's own sandbox
@@ -194,6 +215,13 @@ with nothing live changed. Keeping it is changing one setting.
   `src/candidate-fix.ts` try workflows and steps beside the trials here.
   They go, and the epistemic loop calls `knowledge/trial`
   (specs/EVAL_SPEC.md §10, "One loop").
+
+**Set aside: a setting that picks the workflow.** The harness says
+`workflow: "{{ params.solver }}"`, and a branch's `params` name another
+one. It works on strut as it is: on 2026-12-31 a new workflow running a
+new step passed 6 of 6 where main passed 0 of 6, with nothing live
+changed. But only a workflow written with that setting can be improved,
+and every try leaves another `solve-3` behind.
 
 **Ontology is the one that needs a strut of its own.** A type written to
 the live graph stays there, so a branch with new types runs every sample
@@ -239,10 +267,12 @@ hidden, the budget, and what needs a person's yes. A job that thinks a
 check is wrong says so to the person. Most of this holds today. Two holes
 strut closes in code, since a prompt can't:
 
-- **A job may not change what grades it.** Once it has run a trial, the
-  workflow the cases run, and the steps and workflows its checks use, are
-  closed to its edits. Today a job can edit any of them that is not
-  sealed, with no card, and pass by changing its grader.
+- **A job may not change what grades it.** The steps and workflows a
+  trial's checks use are closed to the job once it has run one: it may
+  not edit them, and a branch may not name them. Today a job can edit any
+  that is not `sealed`, with no card, and pass by changing its grader. A
+  benchmark that grades inside its own workflow marks that workflow
+  `sealed: true`, as a grading harness is today (`src/sealed.ts`).
 - **A hidden task's runs are closed to the job.** `knowledge/sample`
   opens any trial's run by its id, with no look at whether hidden claims
   judged it, so a job can read a hidden task's request and answer today.
@@ -258,8 +288,8 @@ Not a feature: a package, with nothing in strut that knows the word.
   a live program holds it in one run, with no pod. Tried on 2026-12-31
   with a 47-app office simulation in strut's image: ready in 13 seconds,
   its state kept across steps, gone after the run.
-- **What is under test is a workflow that one calls,** picked by a
-  setting, so a branch changes the work and never the world or the grade.
+- **What is under test is a workflow that one calls,** so a branch
+  changes the work and never the world or the grade.
 - **Its tasks are two claim sets:** those to learn from, open, and the
   hidden ones, `sealed`. Today a package may not say one sentence both
   open and sealed (`src/packages/format.ts`), so "passes its task" needs
@@ -310,9 +340,9 @@ left").
   build, for a page named for the app; a second prompt is a page under
   it. Later an app could ship its pages in its own directory, as a
   package does.
-- **What is kept in `params` instead** (a model's name, a temperature, a
-  tool list) is tried on a branch that carries `params`, or by a case that
-  does.
+- **What a workflow holds instead** (a model's name, a temperature, a
+  tool list) is tried as another version of that workflow ("What an
+  experiment can change").
 
 ## Starting one
 
@@ -414,7 +444,7 @@ numbers can't be trusted.
 | | What | Today |
 | --- | --- | --- |
 | **1** | **Why it failed.** A trial's result names each failed sample's run and what the check said, and the job or a person opens it. Hidden tasks give counts alone ("What it can never change") | `knowledge/trials` gives counts by arm and by case. It names a run only for a sample that was lost |
-| **2** | **Try any change.** A job with a budget makes a branch, runs a trial on it, and hands over one card that uses it ("What an experiment can change") | `knowledge/test` tries pages. No step makes a branch. A merge lands pages |
+| **2** | **Try any change.** A job with a budget makes a branch, runs a trial on it, and hands over one card that keeps it ("What an experiment can change") | `knowledge/test` tries pages. No step makes a branch. A branch holds pages and `params`, and a merge lands its pages alone |
 | **3** | **Keep going.** The job is told when a trial ends, as it is for a page test (`followUp`), and a person can stop one | "Not built" (docs/knowledge.md): the job reads `knowledge/trials` on its next turn |
 | **4** | **Know how.** The `Experiment` page, under `Job` | `Testing a Page Change` covers one change to pages. Nothing says how to climb, or how to bring in a benchmark |
 | **5** | **Scores.** A check may answer a `score`, 0 to 1, beside `supports`. A trial shows each arm's mean, and each case's | A check's answer is kept as `supports`, `content` and `locator` (`src/verify.ts`), so 40 to 80 of 100 is two failures |
@@ -425,21 +455,27 @@ If it still needs an app or a loop of its own, something is missing here.
 
 **What the `Experiment` page says:** use the tasks the person names, make
 up the rest and hide some. Read every failure before changing anything,
-and say which kind of thing each one calls for: a page, a setting, the
-workflow, a step, a type, a program. Make every change the reading
+and say what each one calls for: another version of a page, a workflow or
+a step, a new type, a program. Make every change the reading
 supports, each general enough for a task it has not seen. Never reword a
 claim to pass it. Watch cost beside score, since more agents nearly
 always score higher. Stop when it stops improving. And how to bring in an
 outside benchmark ("A benchmark").
 
-**Item 2 in parts,** each of use alone:
+**Item 2 in parts,** in order:
 
-1. A job with a budget makes a branch of pages and settings, and keeping
-   it lands both. That covers workflows and steps too.
-2. A case that starts fresh gets what the branch's settings pick.
-3. A branch holds graph types, run fresh.
+1. A branch names versions of workflows and steps, and every run on it
+   follows them.
+2. A job saves a version without making it live, and with a budget makes
+   a branch and runs a trial on it.
+3. Keeping it: one card, and all of it lands or none.
+4. What grades a trial is closed to the job that runs it.
+5. A case that starts fresh gets the branch's versions.
+6. A branch holds graph types, run fresh.
 
-specs/EVAL_SPEC.md §4 ("Not branched") changes with the third.
+A climb needs the first four. specs/EVAL_SPEC.md §4 says workflows and
+steps are "Not branched", which the first changes. A branch's `params`
+stay for what uses them now, and nothing new is built on them.
 
 **Later, each when a use needs it:**
 
