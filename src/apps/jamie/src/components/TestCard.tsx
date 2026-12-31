@@ -221,7 +221,7 @@ function Actions({ test, concept, job, inUse, conversation }: { test: string; co
           Run more
         </button>
       </div>
-      {error && <p className="text-xs text-destructive">{error}</p>}
+      {error && <p className="text-xs text-amber-700 dark:text-amber-300">{error}</p>}
     </div>
   );
 }

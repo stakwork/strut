@@ -174,7 +174,7 @@ function UnknownTermChip({
             />
           </div>
           {error && (
-            <p className="text-xs text-destructive" role="alert" data-testid="lingo-save-error">
+            <p className="text-xs text-amber-700 dark:text-amber-300" role="alert" data-testid="lingo-save-error">
               {error}
             </p>
           )}

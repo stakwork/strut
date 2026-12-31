@@ -98,7 +98,7 @@ export function KeepAsTest({ job, view, running }: { job: string; view: JobView 
           Cancel
         </button>
       </div>
-      {keep.isError && <p className="text-xs text-destructive">{errorText(keep.error)}</p>}
+      {keep.isError && <p className="text-xs text-amber-700 dark:text-amber-300">{errorText(keep.error)}</p>}
     </div>
   );
 }

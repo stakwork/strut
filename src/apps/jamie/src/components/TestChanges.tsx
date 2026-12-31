@@ -61,7 +61,7 @@ export function TestChanges({ count, onTest }: { count: number; onTest: (usd: nu
           </button>
         )}
       </div>
-      {error && <p className="px-1 text-xs text-destructive">{error}</p>}
+      {error && <p className="px-1 text-xs text-amber-700 dark:text-amber-300">{error}</p>}
     </div>
   );
 }

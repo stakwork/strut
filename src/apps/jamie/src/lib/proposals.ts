@@ -300,3 +300,121 @@ export function applyDraftToEditable(
   if (draft === null) return editable;
   return editable.map((f) => (f.key === key ? { ...f, value: draft } : f));
 }
+
+export interface ProposalErrorDisplay {
+  /** Short, human-readable note shown inline on the card. */
+  summary: string;
+  /** Raw technical error (git stderr, stack trace, etc.) tucked behind a toggle when it adds detail. */
+  detail?: string;
+  /** True only for uncaught exceptions or infrastructure failures (HTTP 5xx), which may use red. */
+  uncaught: boolean;
+}
+
+const UNCAUGHT_ERROR_RE =
+  /\b(?:HTTP\s+5\d\d|Internal Server Error|TypeError|ReferenceError|RangeError|SyntaxError|URIError|Unhandled(?:PromiseRejection)?|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOMEM|ENOSPC)\b/i;
+
+/** True only for uncaught exceptions or infrastructure failures (reserving red strictly for those). */
+export function isUncaughtError(raw: string | undefined): boolean {
+  if (!raw) return false;
+  return UNCAUGHT_ERROR_RE.test(raw);
+}
+
+/** Turn a proposal failure string (e.g. `push_rejected: ... — <raw git stderr>`) into
+ *  a short plain-language note with optional collapsible technical details, reserving
+ *  `uncaught: true` (red) strictly for uncaught exceptions and infrastructure failures. */
+export function proposalErrorDisplay(raw: string | undefined): ProposalErrorDisplay | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+
+  const codeMatch = /^([a-z][a-z0-9_]*):\s*([\s\S]+)$/.exec(trimmed);
+  const code = codeMatch?.[1];
+  const body = codeMatch?.[2]?.trim() ?? trimmed;
+
+  if (code === "push_rejected") {
+    const branchMatch = /the push to ([^\s]+) on /i.exec(body);
+    const branch = branchMatch?.[1];
+    if (/non-fast-forward|fetch first|moved on the remote|contains work that you do/i.test(body)) {
+      return {
+        summary: branch
+          ? `Remote branch ${branch} has new commits. Pull the latest changes, then commit again.`
+          : "The remote branch has new commits. Pull the latest changes, then commit again.",
+        detail: trimmed,
+        uncaught: false,
+      };
+    }
+    return {
+      summary: branch
+        ? `Push to ${branch} was rejected by the remote repository.`
+        : "Push was rejected by the remote repository.",
+      detail: trimmed,
+      uncaught: false,
+    };
+  }
+
+  if (code === "no_push_permission") {
+    return {
+      summary: "Permission denied when pushing to the repository. Check your GitHub access or token.",
+      detail: trimmed,
+      uncaught: false,
+    };
+  }
+
+  if (code === "package_repo_merging") {
+    return {
+      summary: "A previous pull has unresolved merge conflicts. Resolve them and pull before committing.",
+      detail: trimmed,
+      uncaught: false,
+    };
+  }
+
+  if (code === "package_repo_unreachable") {
+    return {
+      summary: "Could not reach the remote repository. Check the URL and network connection.",
+      detail: trimmed,
+      uncaught: false,
+    };
+  }
+
+  if (code === "package_repo_not_empty") {
+    return {
+      summary: "That repository already has commits. Use an empty repository to create a new one, or open it as an existing repo.",
+      detail: trimmed,
+      uncaught: false,
+    };
+  }
+
+  if (code === "admin_required") {
+    return {
+      summary: ADMIN_MUST_APPROVE,
+      ...(body && body !== ADMIN_MUST_APPROVE ? { detail: trimmed } : {}),
+      uncaught: false,
+    };
+  }
+
+  const uncaught = !code && isUncaughtError(trimmed);
+  const dashIdx = body.indexOf(" — ");
+  const nlIdx = body.indexOf("\n");
+  const cut = dashIdx !== -1 && (nlIdx === -1 || dashIdx < nlIdx) ? dashIdx : nlIdx;
+  if (cut > 0) {
+    const head = body.slice(0, cut).trim();
+    if (head && head.length <= 180) {
+      const sentence = /[.!?]$/.test(head) ? head : `${head}.`;
+      return {
+        summary: sentence[0]!.toUpperCase() + sentence.slice(1),
+        detail: trimmed,
+        uncaught,
+      };
+    }
+  }
+
+  if (code) {
+    const sentence = /[.!?]$/.test(body) ? body : `${body}.`;
+    return {
+      summary: sentence[0]!.toUpperCase() + sentence.slice(1),
+      ...(trimmed !== body ? { detail: trimmed } : {}),
+      uncaught: false,
+    };
+  }
+
+  return { summary: trimmed, uncaught };
+}
