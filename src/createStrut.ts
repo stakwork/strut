@@ -2910,6 +2910,13 @@ export async function createStrut<TServices = unknown>(
     }
   };
   let stepSources: StepSources = {};
+  /** Where each step came from, for what asks whether a step is strut's own
+   *  (a package's job tools, a runnable). An injected registry (a throwaway's:
+   *  the server's own steps) says nothing of it, so strut's own there are the
+   *  ones it ships, core and lib, found once at boot (`shippedSources`);
+   *  before, a journey's copy refused any package whose job tools name one. */
+  let shippedSources: StepSources = {};
+  const sourcesOfSteps = (): StepSources => (registryWasInjected ? shippedSources : stepSources);
   // `type@vN` pins load through the workspace's version archive (src/step-ref.ts).
   const loadStepVersion = (name: string, version: string) => workspace.materializeStepVersion(name, version);
   // The host's section of the builder's prompt; by default, on a graph, the
@@ -2959,6 +2966,8 @@ export async function createStrut<TServices = unknown>(
 
   if (!registryWasInjected) {
     await rebuildRegistry();
+  } else {
+    shippedSources = (await buildRegistry()).sources;
   }
   // A graph workspace's node for each built-in step type, before the seeded
   // workflows below, so their steps link to their types (`STEP_TYPE`).
@@ -3003,7 +3012,7 @@ export async function createStrut<TServices = unknown>(
     try {
       // Strut's steps a package names, held to what a package may grant
       // against the registry in force (src/job-seed.ts).
-      const grants = await packageJobGrants({ workspace, cache: packageStore, ...(graph ? { graph } : {}) }, (t) => strutGrantProblem(t, registry, stepSources));
+      const grants = await packageJobGrants({ workspace, cache: packageStore, ...(graph ? { graph } : {}) }, (t) => strutGrantProblem(t, registry, sourcesOfSteps()));
       const key = JSON.stringify(grants);
       if (key === jobGrants) return;
       const { version, changed } = await seedJobWorkflow(workspace, { ...withJobGrants(opts.job, grants), ...memory });
@@ -5819,7 +5828,7 @@ export async function createStrut<TServices = unknown>(
   const runnableDeps: RunnableDeps = {
     workspace,
     registry: () => registry,
-    stepSources: () => stepSources,
+    stepSources: sourcesOfSteps,
     wallet: () => payments.lightning() !== null,
     ...(opts.publicRuns?.principal ? { principal: opts.publicRuns.principal } : {}),
   };
@@ -5880,7 +5889,7 @@ export async function createStrut<TServices = unknown>(
     // What this server has been paid for credit, shown once something here is priced.
     sales: async () => ((await publicSurface.get()).runnable.some(isPriced) ? salesOf(await ledger()) : undefined),
     registry: () => registry,
-    stepSources: () => stepSources,
+    stepSources: sourcesOfSteps,
     ...(artifacts ? { artifacts } : {}),
     fileHeaders: (path) => artifactHeaders(path),
     documentHeaders: (path) => artifactHeaders(path, true),
@@ -6068,7 +6077,7 @@ export async function createStrut<TServices = unknown>(
   const publicViewDeps: PublicViewDeps = {
     workspace,
     registry: () => registry,
-    stepSources: () => stepSources,
+    stepSources: sourcesOfSteps,
     app: async (name, version) => {
       const view = await apps.get(name, version).catch(() => null);
       return view ? { version: view.version, title: view.manifest.title, ...(view.versions[view.version]?.summary ? { summary: view.versions[view.version]!.summary! } : {}), ...(view.manifest.account?.style === "none" ? { noAccount: true as const } : {}), ...(view.manifest.data?.visitors ? { tables: { unowned: unowned(view.build?.sql?.statements ?? []).map(oneLine) } } : {}), grants: { workflows: view.manifest.grants.workflows, steps: view.manifest.grants.steps } } : null;
@@ -7254,7 +7263,7 @@ export async function createStrut<TServices = unknown>(
       await rebuildRegistry();
       return registry;
     },
-    stepSources: () => stepSources,
+    stepSources: sourcesOfSteps,
     ...(opts.registryHoldsPackages ? { registryHoldsPackages: true } : {}),
   };
   // Every install as it goes, whichever door (src/packages/progress.ts) —

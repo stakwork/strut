@@ -41,6 +41,9 @@ const NOTES: Record<string, string> = {
     "provides:",
     "  human: { ask: ask, settled: settled }",
     "  journey: { read: journey-read, seed: journey-seed }",
+    // A job tool of strut's own: the copy's install checks it against the steps the copy was handed.
+    "job:",
+    "  tools: [git/push]",
     "",
   ].join("\n"),
   "graph/JourneyNote.yaml": "domain: notes\nattributes: { name: string, text: ?string, for: ?string }\n",
