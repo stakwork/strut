@@ -273,11 +273,27 @@ async function closureOf(source: JourneySource, apps: CopiedApp[], journey: Jour
   };
   for (const app of apps) await add(app);
 
-  // ── The packages it reaches: an app's steps or work, a workflow's steps, one of its apps.
+  // ── What its `check` steps run: a workflow the work made is the copy's to
+  // run whether or not an app grants it. A package's comes with the package
+  // (below); any other the server has, at the version it runs. One the
+  // server lacks stays out: its check fails, as the work's.
   const installed = (await source.packages?.()) ?? [];
+  const packaged = (name: string) => installed.some((p) => name.startsWith(`${p.package}/`));
+  const checked = new Set<string>();
+  for (const s of journey.steps) {
+    // An app's check: a web journey's runs a command instead.
+    if (s.verb !== "check" || "run" in s.arg) continue;
+    if (s.arg.step) out.steps.add(baseType(s.arg.step));
+    const w = s.arg.workflow;
+    if (!w || out.workflows.has(w) || out.seedWorkflows.has(w)) continue;
+    checked.add(w);
+    if (!packaged(w) && (await source.workspace.getWorkflowMetadata(w).catch(() => null))) await lockOf([w]);
+  }
+
+  // ── The packages it reaches: an app's steps or work, a workflow's steps, one of its apps, a check's workflow.
   const reaches = (p: SourcePackage) => {
     const own = `${p.package}/`;
-    return workers.has(p.package) || [...out.steps].some((t) => t.startsWith(own)) || out.apps.some((a) => a.name.startsWith(own)) || [...out.workflows.keys()].some((w) => w.startsWith(own));
+    return workers.has(p.package) || [...out.steps].some((t) => t.startsWith(own)) || out.apps.some((a) => a.name.startsWith(own)) || [...out.workflows.keys(), ...checked].some((w) => w.startsWith(own));
   };
   out.packages = installed.filter(reaches);
   const setupAsks = journey.seed?.packages ?? {};
