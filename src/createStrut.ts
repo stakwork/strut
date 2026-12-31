@@ -1731,20 +1731,22 @@ export async function createStrut<TServices = unknown>(
         throw new Error("days must be a positive number, at most 365");
       }
       const rawApps = (input as { apps?: unknown }).apps;
-      if (!Array.isArray(rawApps) || !rawApps.length) {
-        throw new Error("apps: name at least one non-admin app (never apps: true)");
-      }
-      if (rawApps.length > PERSON_TOKEN_APPS_MAX) {
-        throw new Error(`apps: at most ${PERSON_TOKEN_APPS_MAX} apps`);
-      }
-      for (const name of rawApps) {
-        if (typeof name !== "string") throw new Error("apps: each is an app's name, a string");
-        validateAppName(name);
-        if ((await apps.manifestOf(name).catch(() => null))?.manifest.admin === true) {
-          throw new Error(`apps: ${name} is an admin's app, which no person token opens`);
+      if (rawApps !== true) {
+        if (!Array.isArray(rawApps) || !rawApps.length) {
+          throw new Error("apps: name at least one non-admin app, or true for all of them");
+        }
+        if (rawApps.length > PERSON_TOKEN_APPS_MAX) {
+          throw new Error(`apps: at most ${PERSON_TOKEN_APPS_MAX} apps`);
+        }
+        for (const name of rawApps) {
+          if (typeof name !== "string") throw new Error("apps: each is an app's name, a string");
+          validateAppName(name);
+          if ((await apps.manifestOf(name).catch(() => null))?.manifest.admin === true) {
+            throw new Error(`apps: ${name} is an admin's app, which no person token opens`);
+          }
         }
       }
-      const forApps = [...new Set(rawApps as string[])];
+      const forApps: true | string[] = rawApps === true ? true : [...new Set(rawApps as string[])];
       const minted = personToken(actor, days * 86_400_000, { apps: forApps });
       if (!minted) throw new Error("nothing to sign a person token with: set STRUT_API_KEY or STRUT_SECRET_KEY");
       return { token: minted.token, actor, exp: minted.exp, apps: forApps };
