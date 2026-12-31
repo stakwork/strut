@@ -13,7 +13,7 @@ export default defineStep({
   type: "knowledge/trials",
   effect: "read",
   description:
-    "A trial's result by id: per arm, samples passed of judged (every check held), lost to the provider or sandbox (left out), time and cost, and against the first arm (Fisher p; better or worse only at p < 0.05); each case by arm (`sealed`: a hidden task, its counts alone); `failed`: each sample a check failed, and what it said (knowledge/sample opens it); `status` done once all ended. " +
+    "A trial's result by id: per arm, samples passed of judged (every check held), lost to the provider or sandbox (left out), time and cost, and against the first arm (Fisher p; better or worse only at p < 0.05); each case by arm (`sealed`: a hidden task, its counts alone); `failed`: each sample a check failed, and what it said (knowledge/sample opens it); `left`: each with no verdict, and why; `status` done once all ended. " +
     "No id: the newest trials, and the task sets here.",
   input: z.object({
     trial: z.string().optional().describe("The trial's id; absent: the list."),

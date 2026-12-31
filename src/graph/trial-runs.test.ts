@@ -41,6 +41,7 @@ const sayStep = defineStep({
   output: z.any(),
   async run(cfg, ctx) {
     if (cfg.prompt.includes("outage")) throw new Error("agent failed after 3 step(s) on anthropic/claude-haiku-5-5: Overloaded (HTTP 529: overloaded_error)");
+    if (cfg.prompt.includes("crash")) throw new Error(`no tool for "${cfg.prompt}"`);
     if (ctx?.calls) {
       const mock = new MockLanguageModelV4({
         doGenerate: async () =>
@@ -63,6 +64,15 @@ const goodCheck = defineStep({
   output: z.any(),
   async run(cfg) {
     return { supports: cfg.text === "good", content: `it said ${String(cfg.text)}` };
+  },
+});
+/** A check that cannot run. */
+const brokenCheck = defineStep({
+  type: "test/broken",
+  input: z.object({ lacks: z.string() }),
+  output: z.any(),
+  async run(cfg) {
+    throw new Error(`the grader has no ${cfg.lacks}`);
   },
 });
 
@@ -171,7 +181,7 @@ for (const tb of testBackends()) describe(`kept trials of a task set, on ${tb.na
     dir = await mkdtemp(join(tmpdir(), "strut-trial-runs-"));
     ws = new GraphWorkspaceStore(backend, { materializeDir: join(dir, "steps") });
     store = new MemoryRunStore();
-    registry = { ...coreRegistry(), [sayStep.type]: sayStep, [goodCheck.type]: goodCheck } as StepRegistry;
+    registry = { ...coreRegistry(), [sayStep.type]: sayStep, [goodCheck.type]: goodCheck, [brokenCheck.type]: brokenCheck } as StepRegistry;
     branches = createBranches({ dataDir: dir, graph: backend });
     claims = buildClaimsAuthoring({ graph: backend, workspace: ws, branches, getRegistry: async () => registry });
     await ws.publishWorkflow("solve", "v1", SOLVE, "solve", undefined, "person", { source: "api" });
@@ -295,6 +305,56 @@ for (const tb of testBackends()) describe(`kept trials of a task set, on ${tb.na
     const refs = async (g: GraphBackend) => (await g.reader.search({ q: "secret question", types: ["TestCase", "StrutRun"], limit: 50 })).nodes.map((n) => String(n.node_type)).sort();
     assert.ok((await refs(backend)).includes("TestCase"));
     assert.ok(!(await refs(asJob)).includes("TestCase"));
+  });
+
+  it("names each sample no check judged, with its run and why: the run's own error, or why its check could not run", async () => {
+    const trials = trialsOf();
+    const good = { type: "test/good", config: { text: "{{ input.output.text }}" } };
+    const broken = (lacks: string) => ({ type: "test/broken", config: { lacks } });
+    const set = (path: string, prompt: string, checks: Array<{ type: string; config: Record<string, unknown> }>, sealed?: true): ClaimSet => ({
+      path,
+      workflow: "solve",
+      ...(sealed ? { sealed } : {}),
+      cases: [{ input: { prompt } }],
+      claims: checks.map((check, i) => ({ text: `${path} ${i}`, checks: [check] })),
+    });
+    await trials.claimSets(
+      [
+        set("crash", "A crash", [good]),
+        set("caught", "A crash its check reads", [{ type: "test/good", config: { text: "{{ input.output?.text }}" } }]),
+        set("down", "A check down", [broken("key")]),
+        set("half", "One check of two down", [broken("key"), good]),
+        set("shared", "A shared question", [broken("key")]),
+        set("shared-sealed", "A shared question", [broken("answer 42")], true),
+        set("hidden", "A secret crash", [good], true),
+      ],
+      "acme/tasks",
+    );
+    const started = await trials.trial({ package: "acme/tasks", n: 1 });
+    assert.ok("ok" in started, JSON.stringify(started));
+    const all = await settled(trials, started.batch.id);
+    const { samples, done, passed, judged, lost, unrun } = all.arms[0]!;
+    assert.deepEqual({ samples, done, passed, judged, lost, unrun }, { samples: 6, done: 6, passed: 0, judged: 2, lost: 0, unrun: 0 }, "none counts as judged, or as a failure");
+    const asked = (v: typeof all, id: string) => v.cases.find((c) => c.id === id)!.request;
+    const whys = (v: typeof all) => Object.fromEntries(v.left.map((x) => [asked(v, x.case) ?? "hidden", x.why]));
+    assert.deepEqual(whys(all), {
+      "A crash": 'no tool for "A crash"',
+      "A check down": "the grader has no key",
+      "A shared question": whys(all)["A shared question"],
+      "A secret crash": 'no tool for "A secret crash"',
+    });
+    assert.deepEqual(whys(all)["A shared question"]!.split("; ").sort(), ["the grader has no answer 42", "the grader has no key"], "an admin: the sealed check's too");
+    assert.ok(all.left.every((x) => x.state === "done" && x.workflow === "solve" && x.run), JSON.stringify(all.left));
+    // A check that read the crash judged it: a failure, as before. So is one judged by one check of two.
+    assert.deepEqual(all.failed.map((f) => asked(all, f.case)).sort(), ["A crash its check reads", "One check of two down"]);
+
+    const job = (await trials.record(started.batch.id))!;
+    assert.equal(whys(job)["A shared question"], "the grader has no key", "the open check's words alone");
+    const hidden = all.left.find((x) => asked(all, x.case) === "A secret crash")!;
+    assert.deepEqual(job.left.find((x) => x.case === hidden.case), { arm: "main", case: hidden.case, state: "done" }, "of a hidden task, that one was not judged and no more");
+    for (const s of ["secret", "answer 42", hidden.run!]) assert.ok(!JSON.stringify(job).includes(s), s);
+    const crash = job.left.find((x) => asked(job, x.case) === "A crash")!;
+    assert.deepEqual((await trials.sample({ workflow: crash.workflow!, run: crash.run! }))!.input, { prompt: "A crash" });
   });
 
   it("after a restart, runs again each sample it cut short", async () => {

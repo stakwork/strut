@@ -65,6 +65,7 @@ import { isAdminPage, sealedCaller } from "./sealed.js";
 import { listProposals, proposalsRoot, type Proposal } from "./proposals.js";
 import { hiddenRun } from "./runs.js";
 import type { RunStore } from "./store.js";
+import type { VerifiedCheck } from "./verify.js";
 import { membersOf, type RunRef } from "./work.js";
 
 const CONCEPT = "Concept";
@@ -106,6 +107,7 @@ interface SampleOutcome {
   state: "done" | "lost" | "unrun" | "queued";
   run?: string;
   why?: string;
+  missed?: TrialSaid[];
 }
 
 /** One sample of a kept trial: its arm and case, and how it ended. */
@@ -114,9 +116,12 @@ export interface TrialSampleRecord {
   case: string;
   state: TrialSampleState;
   run?: string;
+  /** Why it was lost or not run; of one that is done, the error its run or its checks' pass ended on. */
   why?: string;
   /** Each claim that judged it: supports or not. */
   verdicts?: Record<string, boolean>;
+  /** When none did: each claim whose check could not run, and why. */
+  missed?: TrialSaid[];
   ms?: number;
   cost?: number;
 }
@@ -201,14 +206,15 @@ export interface TrialView {
   cases: Array<{ id: string; request?: string; sealed?: true; arms: Array<TrialTally & { lost: number }> }>;
   /** The samples a check failed: the run (`sample` opens it), and what each check that failed it said. */
   failed: Array<{ arm: string; case: string; workflow: string; run: string; said: TrialSaid[] }>;
-  /** Samples left out, a line each: lost to what they run on, or not run. */
-  left: Array<{ arm: string; case: string; state: "lost" | "unrun"; run?: string; why?: string }>;
+  /** Samples with no verdict, a line each: lost to what they run on, not
+   *  run, or `done` and judged by no check. */
+  left: Array<{ arm: string; case: string; state: "lost" | "unrun" | "done"; workflow?: string; run?: string; why?: string }>;
   /** Its samples keep their model calls, and the dataset last built from them. */
   record?: true;
   dataset?: DatasetInfo;
 }
 
-/** What a claim's check said of a sample it failed. */
+/** What a claim's check said of a sample it failed, or why it could not run on one. */
 export interface TrialSaid {
   claim: string;
   content: string;
@@ -228,6 +234,9 @@ export interface TrialReads {
 
 /** A sample some check failed. */
 const failedSample = (x: TrialSampleRecord): x is TrialSampleRecord & { run: string } => x.state === "done" && !!x.run && Object.values(x.verdicts ?? {}).includes(false);
+
+/** A sample that is done and that no check judged (one still being read has no `verdicts` yet). */
+const unjudgedSample = (x: TrialSampleRecord): boolean => x.state === "done" && !!x.verdicts && !Object.keys(x.verdicts).length;
 
 /** A kept trial in a line, for a list. */
 export interface TrialSummary {
@@ -327,9 +336,17 @@ export function trialView(rec: TrialRecord, { texts = new Map(), hidden = new Se
     .filter(failedSample)
     .filter(shown)
     .map((x) => ({ arm: rec.arms[x.arm]!, case: x.case, workflow: rec.cases[x.case]?.workflow ?? "", run: x.run, said: said.get(x.run) ?? [] }));
-  const left = rec.samples.flatMap((x) =>
-    x.state === "lost" || x.state === "unrun" ? [{ arm: rec.arms[x.arm]!, case: x.case, state: x.state, ...(x.run && shown(x) ? { run: x.run } : {}), ...(x.why && shown(x) ? { why: x.why } : {}) }] : [],
-  );
+  // The run's own error, else what its checks could not run on (a sealed claim's only for who may read it).
+  const whyOf = (x: TrialSampleRecord): string => {
+    const read = (x.missed ?? []).filter((m) => open || (texts.has(m.claim) && !texts.get(m.claim)!.sealed));
+    return x.why ?? ([...new Set(read.map((m) => m.content))].join("; ") || (x.missed ? "a check could not run" : "no check judged it"));
+  };
+  const left = rec.samples.flatMap((x) => {
+    if (x.state === "queued" || x.state === "running" || (x.state === "done" && !unjudgedSample(x))) return [];
+    const why = x.state === "done" ? whyOf(x) : x.why;
+    const workflow = rec.cases[x.case]?.workflow;
+    return [{ arm: rec.arms[x.arm]!, case: x.case, state: x.state, ...(shown(x) ? { ...(x.run ? { ...(workflow ? { workflow } : {}), run: x.run } : {}), ...(why ? { why } : {}) } : {}) }];
+  });
   return {
     id: rec.id,
     at: rec.at,
@@ -705,7 +722,7 @@ export interface TrialsDeps {
   graph: GraphBackend;
   claims: ClaimsAuthoring;
   /** The pass over a sample's run: `subjects`, what it observed that carries claims, says whether it opened the page. */
-  verifier: { verifyRun(key: string, runId: string, opts?: { root?: string; services?: unknown }): Promise<{ skipped?: string; subjects?: readonly SubjectRef[] }> };
+  verifier: { verifyRun(key: string, runId: string, opts?: { root?: string; services?: unknown }): Promise<{ skipped?: string; reason?: string; subjects?: readonly SubjectRef[]; checks?: readonly VerifiedCheck[] }> };
   /** `getRunEvents`: what a past job's first turn was launched with, to make a case of it,
    *  and the pages each trial run read, which its case learns. */
   store: Pick<RunStore, "getRunSummary"> & Partial<Pick<RunStore, "getRunEvents" | "getRunStart" | "modelCalls">>;
@@ -1131,6 +1148,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           const newest = mine.sort((a, b) => (b.observed_at ?? b.created_at ?? 0) - (a.observed_at ?? a.created_at ?? 0))[0];
           if (newest) verdicts[claim] = newest.strength! > 0;
         }
+        if (o.missed && !Object.keys(verdicts).length) slot.missed = o.missed;
         slot.verdicts = verdicts;
       }
       const spend = await spendOf(s.c.workflow, o.run);
@@ -1865,6 +1883,12 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     let output: unknown;
     let fresh: Awaited<ReturnType<NonNullable<TrialsDeps["fresh"]>>> | undefined;
     let outcome: SampleOutcome = { state: "done" };
+    const broke = (res: Pick<RunResult, "status" | "error">) => {
+      if (res.status === "success") return;
+      const why = res.error?.message ?? `the run ended ${res.status}`;
+      note(why);
+      outcome.why = why.slice(0, 300);
+    };
     try {
       // Nor does a sealed claim's trial log its root, that claim's page or one
       // above it: the verifier is handed it, below.
@@ -1886,7 +1910,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const res = await turn(s.c.input);
       runId = res.runId;
       output = res.output;
-      if (res.status !== "success") note(res.error?.message ?? `the run ended ${res.status}`);
+      broke(res);
       // A run the provider or the budget cut off says nothing of the work:
       // it is left out, never judged as a failure.
       let cut = lostOf(res);
@@ -1905,7 +1929,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           turns.at(-1)!.said = said;
           last = await turn({ ...s.c.input, prompt: said }, last.runId);
           turns.push({ reply: last.output, ...(last.status !== "success" ? { error: last.error?.message ?? last.status } : {}) });
-          if (last.status !== "success") note(last.error?.message ?? `the run ended ${last.status}`);
+          broke(last);
           cut = lostOf(last);
         }
         output = last.output;
@@ -1917,6 +1941,13 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const sample: { claims: string[]; run: string; case: string; opened?: boolean } = { claims: s.claims, run: res.runId, case: s.c.id };
       ran.get(batch.id)?.push(sample);
       const pass = await deps.verifier.verifyRun(s.c.workflow, res.runId, { ...(s.root && !logsRoot ? { root: s.root } : {}), ...(fresh ? { services: fresh.services } : {}) });
+      // Its verdicts are read off the graph; a check that gave none says why only here.
+      const missed = new Map<string, TrialSaid>();
+      for (const c of pass.checks ?? []) {
+        if (s.claims.includes(c.claimId) && !missed.has(c.claimId) && "skipped" in c.lastVerify && c.lastVerify.skipped !== "policy") missed.set(c.claimId, { claim: c.claimId, content: c.lastVerify.reason ?? c.lastVerify.skipped });
+      }
+      if (missed.size) outcome.missed = [...missed.values()];
+      if (pass.skipped) outcome.why ??= pass.reason ?? pass.skipped;
       if (batch.test && s.side !== undefined) await recordSideRun(batch.test, s.side, res.runId);
       await learnPages(s.c, s.c.workflow, res.runId);
       // A run that ended well and whose pass observed no such page (or workflow,
@@ -1927,7 +1958,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       note(errorText(err));
       // Nothing ran: the server is draining (a restart runs it), or what it
       // runs on failed (a fresh strut that would not start), not the work.
-      if (!runId) outcome = errorText(err).includes(DRAINING) ? { state: "queued", why: errorText(err) } : { state: "lost", why: `it never ran: ${errorText(err)}` };
+      if (runId) outcome.why ??= errorText(err);
+      else outcome = errorText(err).includes(DRAINING) ? { state: "queued", why: errorText(err) } : { state: "lost", why: `it never ran: ${errorText(err)}` };
     } finally {
       // Retain deliverables into artifacts/<runId>/ BEFORE closing the temporary job
       // so pods/holds release immediately while regrading and inspection still read them.
@@ -3077,7 +3109,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const rec = await readRecord(id);
       if (!rec) return null;
       const texts = new Map<string, { text?: string; sealed?: boolean }>();
-      for (const claim of new Set(rec.samples.flatMap((x) => Object.keys(x.verdicts ?? {})))) {
+      for (const claim of new Set(rec.samples.flatMap((x) => [...Object.keys(x.verdicts ?? {}), ...(x.missed ?? []).map((m) => m.claim)]))) {
         const row = await reader.getClaim(claim, { includeSealed: true }).catch(() => null);
         if (row) texts.set(claim, { ...(!row.sealed || opts.includeSealed ? { text: row.claim_text } : {}), ...(row.sealed ? { sealed: true } : {}) });
       }

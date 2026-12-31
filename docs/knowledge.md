@@ -1270,9 +1270,17 @@ index. A change in this area updates this file, not AGENTS.md.
   by arm, its sentence only for a caller who may read a sealed one; each
   case by arm; each sample a check failed (`failed`: its arm, case, run, and
   each failing claim's newest words, `saidOf`, off the verdicts' `content`),
-  so a reader sees why and opens the run with `knowledge/sample`; and the
-  samples left out, a line each. `records()` lists them,
-  newest first; `taskSets()` the packages whose claim sets hold claims here.
+  so a reader sees why and opens the run with `knowledge/sample`; and each
+  sample with no verdict (`left`): lost, not run, or `done` and judged by no
+  check, with its run and `why`: the error its run ended on, else why its
+  checks could not run (kept on the sample as `missed`, each claim's own,
+  since a check that could not run writes no evidence), else "no check judged
+  it". It counts as `done`, never as judged or failed. A run that broke is
+  judged only by a check that can read one with no output (`input.output?.x`):
+  then it is a failure like any other. A sample that one check judged and
+  another could not is counted by the one that did, and is not in `left`.
+  `records()` lists them, newest first; `taskSets()` the packages whose claim
+  sets hold claims here.
   `budgetUsd` (a person's, from strut's own admin page or `POST /trials`) is
   a budget of its own on a job made for the trial, `experiment-<id>`
   (`TrialsDeps.setBudget` → `setJobBudget`): nothing of it is kept for a
@@ -1283,8 +1291,8 @@ index. A change in this area updates this file, not AGENTS.md.
   `knowledge/trials` reads one (`{ trial }`) or the list with the task sets
   and branches; the Knowledge app's EXPERIMENTS (an admin's) lists them,
   starts one from a task set, its arms, samples of each and a budget, and
-  opens one (under its tables, "Failed": a row a failed sample, a click on it
-  the sample's message, reply and files); `POST /trials`, `GET /trials[/:id]`
+  opens one (under its tables "Failed" and "No verdict": a row a sample, a click
+  on it the sample's message, reply and files); `POST /trials`, `GET /trials[/:id]`
   are an admin's doors (specs/API.md). A job with a budget holds `knowledge/trial` and
   `knowledge/trials` (job.yaml). Not built: a job told when its trial ends
   (it reads `knowledge/trials` on its next turn), stopping a trial, and a

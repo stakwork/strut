@@ -899,8 +899,10 @@ judged, compare? }] }` (`text` always here: an admin's), `cases` each case
 by arm, `{ id, request?, sealed?, arms: [{ passed, judged, lost }] }`
 (`sealed`: a hidden task, which sealed claims alone test), `failed` each sample
 a check failed, `{ arm, case, workflow, run, said: [{ claim, content }] }`
-(`said`: what each check that failed it said), and `left` the
-samples left out, `{ arm, case, state, run?, why? }`. `TrialSummary` is `{
+(`said`: what each check that failed it said), and `left` each
+sample with no verdict, `{ arm, case, state, workflow?, run?, why? }`
+(`state`: `lost`, `unrun`, or `done` when no check judged it; `why`: the
+run's own error, or why its check could not run). `TrialSummary` is `{
 id, at, ended?, by?, status, claim?, package?, n, arms, cases, samples,
 done, lost, left, cost, budget? }`, newest first.
 

@@ -35,6 +35,8 @@ export interface TrialView {
   cases: Array<{ id: string; request?: string; arms: Array<{ passed: number; judged: number; lost: number }> }>;
   /** The samples a check failed, and what each check said. */
   failed: Array<{ arm: string; case: string; workflow: string; run: string; said: Array<{ claim: string; content: string }> }>;
+  /** The samples with no verdict: lost, not run, or done and judged by no check. */
+  left: Array<{ arm: string; case: string; state: "lost" | "unrun" | "done"; workflow?: string; run?: string; why?: string }>;
 }
 
 export interface TrialSummary {
@@ -61,8 +63,26 @@ export interface TrialList {
 /** A case as a row names it. */
 export const caseName = (c: { request?: string } | undefined): string => c?.request ?? "Hidden task";
 
-/** A failed sample as `SamplePanel` opens it: its run, and all its checks said. */
-export const failedSample = (f: TrialView["failed"][number]): Sample => ({ run: f.run, workflow: f.workflow, supports: false, content: f.said.map((s) => s.content).join("\n"), trial: true });
+/** A sample as a row draws it: `words`, what its checks said or why it has no verdict; `sample`, what a click opens (`SamplePanel`), absent when nothing ran. */
+export interface SampleRow {
+  key: string;
+  arm: string;
+  case: string;
+  words: string;
+  sample?: Sample;
+}
+
+const rowOf = (x: { arm: string; case: string; workflow?: string; run?: string }, i: number, lines: string[]): SampleRow => ({
+  key: x.run ?? String(i),
+  arm: x.arm,
+  case: x.case,
+  words: lines.join(" · "),
+  ...(x.run && x.workflow ? { sample: { run: x.run, workflow: x.workflow, supports: false, content: lines.join("\n"), trial: true } } : {}),
+});
+
+export const failedRows = (v: TrialView): SampleRow[] => v.failed.map((f, i) => rowOf(f, i, f.said.map((s) => s.content)));
+
+export const leftRows = (v: TrialView): SampleRow[] => v.left.map((l, i) => rowOf(l, i, l.why ? [l.why] : []));
 
 /** Dollars, to the cent below $10 and whole above. */
 export const money = (usd: number): string => (usd >= 10 ? `$${Math.round(usd)}` : `$${usd.toFixed(2)}`);
