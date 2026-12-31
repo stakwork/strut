@@ -56,7 +56,8 @@ STRUT_TEST_S3_ENDPOINT=http://localhost:9100 STRUT_TEST_S3_BUCKET=strut-test STR
 # node:22-bookworm-slim (pulled when missing), says which, logs its timings,
 # and removes every sandbox and volume it made. Also container mode's runs
 # (runs.live.test.ts): exec, bash, a child run, the walls, the boot sweep, an
-# ACP agent's turn (a stand-in) reaching its door from its sandbox.
+# ACP agent's turn (a stand-in) reaching its door from its sandbox. And a
+# throwaway strut's homes (src/throwaway.live.test.ts): its own, gone with it.
 npm run test:docker
 # + strut's real agent programs: fills a volume from npm (about 1 GB, about
 # 35 s) and has each pinned agent answer ACP's initialize in a sandbox.

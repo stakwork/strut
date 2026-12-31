@@ -852,7 +852,23 @@ index. A change in this area updates this file, not AGENTS.md.
   `person.secrets` as their own, so a run reads that value first and a
   package step gets it as `secrets.own` (the throwaway's `secrets` is
   strut's own capability over its own values: the model keys, the case's
-  `start.secrets`, the person's, and no git token). A sample's checks are
+  `start.secrets`, the person's, and no git token). The test person's YES
+  (2026-12-31, createStrut's `testPerson`, the throwaway's `approves`):
+  every card a sample's work makes there is accepted the moment it is made,
+  by the admin, as an admin, so a card only an admin accepts goes through
+  — a gated tool call or `meta/run-step` (`proposeCall`), a step its host
+  gates (`requireApproval`, which then never parks), and a card a step
+  makes itself (the capability's `propose`). The call that made it reads
+  the answer, with the apply's output (`decided`, the line a later turn
+  would have been told, and the card marked told), and no thread is woken
+  for it (`Decision.wake: false`); a call's journal entry keeps the card
+  (`card: { step, title, input }`) and its yes (`yes: { by, status,
+  error? }`) in the run, which comes home. `person.approves` says
+  otherwise: `false` holds every card as a trial on this server does, and
+  a list of step-type globs lets only those through. A yes to a purchase
+  (`remote/buy-credit`) sends nothing: a throwaway's payer refuses every
+  payment (docs/server.md). A human step's question is not a card (`knows`
+  answers it). A sample's checks are
   about the VERSION IT RAN: a fresh strut seeds its own `job` with its start
   packages' grants, so when `runKept` brings a run home, the version of
   its workflow it ran is recorded here too, not active (`source: trial`),
@@ -1095,7 +1111,8 @@ index. A change in this area updates this file, not AGENTS.md.
   (`launchOnce`; the job launcher refuses `trial_held:` behind it, and the
   orchestrator's result carries the brief it would have started as
   `held`), a gated call records no proposal (`proposeCall` answers as a
-  pending one would, `held: true`), strut/run-workflow, remote/call and
+  pending one would, `held: true`; in a fresh sample its test person says
+  yes instead, below), strut/run-workflow, remote/call and
   remote/run-workflow throw `TRIAL_HELD`, nothing is scheduled
   (`bindTrial`, runner.ts), and no wake and no callback follow its end
   (`launchDetached`). A shell or the web an agent has is NOT held, nor, with no

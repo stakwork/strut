@@ -146,6 +146,10 @@ export const casePersonSchema = z.object({
   knows: z.string().min(1).optional().describe("What they want and know beyond their ask, and how they'd correct work that misses it. Never shown to the work. Without it they say nothing between turns."),
   turns: z.number().int().min(1).max(5).optional().describe("Most replies they give before the checks judge (default 3)."),
   secrets: SECRETS.optional().describe("Their own secrets, by name (what a package step reads as `secrets.own`, and what a run of theirs reads first): test values, never real ones."),
+  approves: z
+    .union([z.boolean(), z.array(z.string().min(1)).min(1)])
+    .optional()
+    .describe("The cards they say yes to the moment the work asks, as the sample's admin: every one (default), none (false: each is held), or those of these step types (globs)."),
 });
 
 export const caseSchema = z.object({

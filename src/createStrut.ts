@@ -386,6 +386,17 @@ export interface StrutOptions<TServices = unknown> {
    *  A fresh case's strut (src/throwaway.ts), whose work may write a step
    *  and whose start packages bring theirs. */
   ownSteps?: boolean;
+  /** A fresh case's strut (src/throwaway.ts, specs/EVAL_SPEC.md §10): its
+   *  TEST PERSON, the `actor` every run here is for, says yes to each card
+   *  the moment it is made, as its admin: every card, or those of the step
+   *  types `approves` names (globs, as `approve:` takes). The proposing call
+   *  reads the answer; no thread is woken for it. */
+  testPerson?: { actor: string; approves?: true | readonly string[] };
+  /** Container mode: the homes its runs' sandboxes mount are its own, not
+   *  the people's on this Docker host (the launcher's `homes`), and go with
+   *  it at `close`. A throwaway strut's (src/throwaway.ts): no fresh sample
+   *  starts from what another left in a home. */
+  ownHomes?: boolean;
 
   /** Where to persist run events + summaries. Defaults to a `FileRunStore`
    *  rooted at the workspace path. Pass `new MemoryRunStore()` for
@@ -2080,10 +2091,12 @@ export async function createStrut<TServices = unknown>(
   // A custom step's code runs there too (src/step-runner.ts): the registry
   // holds a stand-in for each, built from its definition, read in a sandbox.
   let sandboxedCustomSteps: SandboxedSteps | undefined;
+  /** Its own homes, removed at `close` (`ownHomes`). */
+  let dropHomes: (() => Promise<number>) | undefined;
   if (programsIn === "docker") {
     const { createLauncher } = await import("./agent-launcher/launcher.js");
     // The custom steps folder a sandbox mounts is the one the registry loads.
-    const settings = { ...launcherSettings(dataDir), stepsDir: resolve(await workspace.materializeCustomSteps()) };
+    const settings = { ...launcherSettings(dataDir), stepsDir: resolve(await workspace.materializeCustomSteps()), ...(opts.ownHomes ? { homes: dataDir } : {}) };
     await mkdir(settings.stepsDir, { recursive: true }); // Docker mounts only what exists
     const launcher = createLauncher(settings);
     const swept = launcher.sweep().then(
@@ -2091,6 +2104,7 @@ export async function createStrut<TServices = unknown>(
       (err: unknown) => console.error("[sandbox] the sweep of what a dead process left failed:", err),
     );
     sandboxFor = sandboxRule(launcher, settings, { ready: swept });
+    if (opts.ownHomes) dropHomes = () => launcher.removeHomes();
     sandboxedCustomSteps = sandboxedSteps({ sandboxFor, cacheDir: join(dataDir, "steps", "_definitions") });
   }
   // A run's files (docs/engine.md "Artifacts"): with the archive bucket,
@@ -3480,6 +3494,8 @@ export async function createStrut<TServices = unknown>(
             ...(start.web?.length ? { web: start.web } : {}),
             ...(start.secrets ? { secrets: start.secrets } : {}),
             ...(person?.secrets ? { ownSecrets: person.secrets } : {}),
+            // The person says yes to every card unless the case says otherwise.
+            ...((person?.approves ?? true) !== false ? { approves: (person?.approves ?? true) as true | string[] } : {}),
           },
           { workflows, packages: start.packages.map((ref) => ({ ref })), ...(start.graph ? { graph: start.graph } : {}) },
         );
@@ -9725,6 +9741,18 @@ export async function createStrut<TServices = unknown>(
       },
     });
   ownProposals.decide = decide;
+  if (opts.testPerson) {
+    const { actor, approves = true } = opts.testPerson;
+    const globs = approves === true ? undefined : approves.map(globToRegExp);
+    const made = ownProposals.propose;
+    ownProposals.yes = (step) => (!globs || globs.some((re) => re.test(step)) ? actor : undefined);
+    ownProposals.propose = async (p) => {
+      const rec = await made(p);
+      if (!ownProposals.yes!(rec.step)) return rec;
+      await decide(rec.id, { action: "accept", by: actor, admin: true, wake: false });
+      return (await ownProposals.get(rec.id)) ?? rec;
+    };
+  }
 
   app.get("/proposals", async (c) => {
     const status = c.req.query("status");
@@ -15342,6 +15370,8 @@ export async function createStrut<TServices = unknown>(
     // crawls and kept sends under way, then its installs file.
     await installPings?.settle();
     await index?.close();
+    // Its own homes, once its runs' sandboxes are gone (`ownHomes`).
+    await dropHomes?.().catch((err: unknown) => console.error("[sandbox] its homes were not removed:", err));
     // The browser connection, when strut built it: every run's context goes with it.
     await ownBrowser?.close();
     await ownStt?.close();

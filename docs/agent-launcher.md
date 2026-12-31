@@ -128,6 +128,15 @@ isn't, before asking Docker.
   one process share one hand-off. The volume stays when the sandbox goes, and is
   labelled `strut.home`, never `strut.sandbox`, so a sweep of what sandboxes
   left can't take it.
+- **A strut's own** (2026-12-31, `LauncherSettings.homes`, createStrut's
+  `ownHomes`): a throwaway strut (src/throwaway.ts), a fresh sample's or a
+  journey copy's, names a person's home `strut-home-<sha256(homes, person),
+  16 hex>`, `homes` its data folder, and labels it `strut.homes=<homes>` as
+  well. Every run of the sample keeps one home for each person, so its later
+  turns find what its earlier ones left, and no other sample or strut acting
+  as the same person sees it; the person's own home on this host is not
+  touched. Its `close` removes them (`Launcher.removeHomes`, by the label),
+  after its runs' sandboxes have gone.
 - **A run with no person:** `strut-sandbox-<run>-home`, made and handed over
   the same way, and removed with the sandbox. Not Docker's anonymous volume,
   which §2.4 named: strut's image has no `/home/agent`, so an anonymous
@@ -352,6 +361,10 @@ folder (`artifacts/proposal:<id>`) is outside both and is refused.
   once, read-only in a sandbox, an older set's volume swept. With
   `STRUT_TEST_AGENTS=1` too, strut's real set: each pinned agent answers
   `initialize` from the volume.
+- `src/throwaway.live.test.ts` (`npm run test:docker`): two throwaway
+  struts acting as the same person, each run's `exec` in a real sandbox:
+  each has a home of its own, kept across its runs, never the other's nor
+  the person's on this host, and none is left once each closes.
 - `runs.test.ts`: container mode in a run, offline, over a fake launcher:
   an agent program waiting for the fill, and a failed fill failing it
   alone; none for a run with no program, one for each run and each child run (same

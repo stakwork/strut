@@ -71,6 +71,15 @@ describe("the shape check (agent-launcher/shape.ts)", () => {
     refused(c, /home folder must be/);
   });
 
+  it("gives a strut with homes of its own (a throwaway's) a home per person that is no other strut's", () => {
+    const own = (homes: string) => ({ ...settings, homes });
+    const [a, b] = [good(undefined, own("/tmp/strut-fresh-a/data")), good(undefined, own("/tmp/strut-fresh-b/data"))];
+    assert.deepEqual([sandboxProblems(a, own("/tmp/strut-fresh-a/data")), sandboxProblems(b, own("/tmp/strut-fresh-b/data"))], [[], []]);
+    const homes = [mounts(a)[4].Source, mounts(b)[4].Source, homeVolume("pk:alice")];
+    assert.equal(new Set(homes).size, 3, "the same person, a home in each strut, and neither is theirs on this host");
+    assert.equal(homes[0], homeVolume("pk:alice", "/tmp/strut-fresh-a/data"));
+  });
+
   it("mounts each folder from strut's volume by subpath when strut's data is a volume (§2.3)", () => {
     const s = { ...settings, dataVolume: { name: "strut-workspace", at: "/data" } };
     const c = good(undefined, s);
