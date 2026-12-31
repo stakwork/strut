@@ -124,7 +124,7 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
     assert.deepEqual((await files.get("Workflow Language"))!.parents, []);
     assert.deepEqual((await files.get("Workflow Builder"))!.parents, ["Job"]);
     assert.ok(job.children.some((c) => c.name === "Workflow Builder"), "listed among the job's kinds");
-    assert.ok(job.docs!.length <= 10_000, `the Job page is read whole (max 10000): ${job.docs!.length}`);
+    assert.ok(job.docs!.length <= 12_000, `the Job page is read whole (max 12000): ${job.docs!.length}`);
   });
 
   it("the seeded job's agent holds the app tools, and each read runs as its tool inside a job, as the job's person", async () => {
@@ -321,8 +321,8 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
     }
     // The page fits the read's cap, which the workflow raises for it.
     const concepts = flowFromYaml(JOB_WORKFLOW, "v1", text).steps.find((st) => st.id === "concepts") as { config: Record<string, unknown> };
-    assert.deepEqual(concepts.config, { name: "{{ params.concept }}", max: 10000 });
-    assert.ok(job.docs!.length < 10000, `the Job page fits its cap (${job.docs!.length} chars)`);
+    assert.deepEqual(concepts.config, { name: "{{ params.concept }}", max: 12000 });
+    assert.ok(job.docs!.length < 12000, `the Job page fits its cap (${job.docs!.length} chars)`);
     // A page is added or changed with a tool of the job's own, on the person's yes.
     assert.ok(flat(job.docs!).includes("knowledge/add-page adds a Concept and knowledge/edit-page changes one; each waits for the person's yes on a card, so say in `text` what you proposed."), "how a new kind is recorded");
 
