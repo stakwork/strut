@@ -67,6 +67,14 @@ import { claimCountOf, type ClaimCount } from "./claim-stats.js";
 import type { WorkSubject } from "../work.js";
 import { webFixtureSchema, type WebFixture } from "../case-web.js";
 import { graphSeedSchema, type GraphSeed } from "../graph-seed.js";
+import {
+  CLAIM_TEMPLATE_TYPE,
+  parseCollectionStages,
+  type ClaimType,
+  type CollectionStage,
+  type EvidenceKind,
+  type ImpactTier,
+} from "../claim-templates.js";
 import { z } from "zod";
 
 export { COMPARE_ALPHA, claimCountOf, clopperPearsonLow, compareClaimStats, fisherExactTwoSided, type ClaimCount, type CompareOutcome } from "./claim-stats.js";
@@ -117,6 +125,8 @@ export const CLAIM_EDGES = {
   PRODUCED_BY: "PRODUCED_BY",
   HAS_SOURCE: "HAS_SOURCE",
   SUPERSEDES: "SUPERSEDES",
+  DERIVED_FROM: "DERIVED_FROM",
+  USES_WORKFLOW: "USES_WORKFLOW",
 } as const;
 
 /** When a check fires: on an execution of the subject, or when a new
@@ -466,7 +476,33 @@ export interface SourceContext {
    *  walkthrough, when it was played under one. */
   mode?: string;
   job?: string;
+  /** Shared batch identifier for multi-evidence (`evidence[]`) items written by
+   *  one check/collector execution so `claimStatus` evaluates them together. */
+  batch?: string;
+  /** Metadata for a restart-safe delayed observation stage persisted on a
+   *  planned `Evidence` node (`plans/claim-templates.md` §8). */
+  delayedStage?: DelayedStageContext;
   [key: string]: unknown;
+}
+
+/** Durable metadata stored on a delayed planned `Evidence` node's source context. */
+export interface DelayedStageContext {
+  stage: string;
+  dueAt: string;
+  windowStart: string;
+  windowEnd: string;
+  subject: { kind: SubjectRef["kind"]; name: string };
+  version: string;
+  checkId?: string;
+  templateId?: string;
+  workflow?: string;
+  evidenceKind?: EvidenceKind | string;
+  estimatedCostUsd?: number;
+  reliabilityErrorBar?: number;
+  minImpactUsd?: number;
+  delayHours?: number;
+  windowHours?: number;
+  workflowInput?: Record<string, unknown>;
 }
 
 // ── Rows ────────────────────────────────────────────────────────────────────
@@ -486,6 +522,13 @@ export interface ClaimRow {
   belief_valid_to?: number;
   /** True when the Claim lives in `SEALED_CLAIMS_NAMESPACE` (`"sealed"`). */
   sealed?: true;
+  /** Optional ClaimTemplate / impact gating fields (`plans/claim-templates.md` §3). */
+  claim_type?: ClaimType | string;
+  impact_unit_usd?: number;
+  impact_frequency?: number;
+  impact_total_usd?: number;
+  impact_tier?: ImpactTier | string;
+  evidence_budget_usd?: number;
 }
 
 /** A `TestCase` as read: its workflow, that workflow's input, optional `params`
@@ -535,6 +578,12 @@ export interface CheckRow {
   retired_at?: number;
   /** True when the Check lives in `SEALED_CLAIMS_NAMESPACE` (`"sealed"`). */
   sealed?: true;
+  /** Optional evidence timing, cost, and reliability fields (`plans/claim-templates.md` §3). */
+  evidence_kind?: EvidenceKind | string;
+  estimated_cost_usd?: number;
+  reliability_error_bar?: number;
+  collect_delay_hours?: number;
+  observation_window_hours?: number;
 }
 
 export function isExternalCheck(check: Pick<CheckRow, "step_type">): boolean {
@@ -582,6 +631,33 @@ export interface EvidenceRow {
  *  is evidence for. */
 export interface RunEvidenceRow extends EvidenceRow {
   claim_text: string;
+}
+
+/** A `ClaimTemplate` node as read from the graph, with parsed stages and its
+ *  linked `USES_WORKFLOW` collector name (if any). */
+export interface ClaimTemplateRow {
+  ref_id: string;
+  id: string;
+  name: string;
+  description?: string;
+  claim_type: ClaimType | string;
+  subject_kinds?: string[];
+  default_impact_tier?: ImpactTier | string;
+  budget_ratio?: number;
+  collection_stages: CollectionStage[];
+  tinker_enabled?: boolean;
+  tinker_model_id?: string;
+  publisher?: string;
+  retired_at?: number;
+  /** Linked `USES_WORKFLOW` `StrutWorkflow.name`, when present. */
+  workflow?: string;
+}
+
+/** A planned delayed-stage `Evidence` node whose due timestamp has arrived. */
+export interface DueDelayedEvidenceRow {
+  evidence: EvidenceRow;
+  claim: ClaimRow;
+  check: CheckRow | null;
 }
 
 // ── Status ──────────────────────────────────────────────────────────────────
@@ -726,7 +802,12 @@ export function claimStatus(input: ClaimStatusInput): ClaimStatus {
     // re-verify of the same turn is a NEW measurement of that run
     // (plans/job-claims.md §2) — the newest alone decides.
     const run = stream[0]!.source?.run_id;
-    latest.push(...(run && subject.kind !== "job" ? stream.filter((e) => e.source?.run_id === run) : [stream[0]!]));
+    const batch = typeof stream[0]!.source?.context?.batch === "string" ? stream[0]!.source.context.batch : undefined;
+    if (batch) {
+      latest.push(...stream.filter((e) => e.source?.context?.batch === batch));
+    } else {
+      latest.push(...(run && subject.kind !== "job" ? stream.filter((e) => e.source?.run_id === run) : [stream[0]!]));
+    }
   }
 
   const versionOf = (e: EvidenceRow) =>
@@ -806,14 +887,23 @@ export interface ClaimScope {
 
 // ── Reads ───────────────────────────────────────────────────────────────────
 
-const CLAIM_FIELDS = ["ref_id", "id", "name", "claim_text", "speaker_name", "belief_valid_from", "belief_valid_to", "namespace"] as const;
+const CLAIM_FIELDS = [
+  "ref_id", "id", "name", "claim_text", "speaker_name", "belief_valid_from", "belief_valid_to", "namespace",
+  "claim_type", "impact_unit_usd", "impact_frequency", "impact_total_usd", "impact_tier", "evidence_budget_usd",
+] as const;
 const CHECK_FIELDS = [
   "ref_id", "id", "name", "description", "step_type", "step_config", "run_when", "policy", "freshness_days",
   "sample_rate", "publisher", "created_at", "retired_at", "namespace",
+  "evidence_kind", "estimated_cost_usd", "reliability_error_bar", "collect_delay_hours", "observation_window_hours",
 ] as const;
 const TESTCASE_FIELDS = ["ref_id", "id", "name", "case_workflow", "case_input", "case_params", "case_cut", "case_pages", "case_read", "case_start", "case_person", "created_at"] as const;
 const EVIDENCE_FIELDS = [
   "ref_id", "id", "name", "description", "content", "evidence_mode", "evidence_status", "observed_at", "created_at",
+  "evidence_kind", "collection_cost_usd", "confidence_interval",
+] as const;
+const CLAIM_TEMPLATE_FIELDS = [
+  "ref_id", "id", "name", "description", "claim_type", "subject_kinds", "default_impact_tier", "budget_ratio",
+  "collection_stages", "tinker_enabled", "tinker_model_id", "publisher", "retired_at",
 ] as const;
 
 function compact<T>(row: Record<string, unknown>): T {
@@ -1630,6 +1720,124 @@ export class ClaimsReader {
       caseVerdicts,
     };
   }
+
+  /** The active `ClaimTemplate` linked via `Claim -[:DERIVED_FROM]-> ClaimTemplate`,
+   *  together with its linked `USES_WORKFLOW` collector name (if any).
+   *  Uses two separate MATCH queries (never `OPTIONAL MATCH`, per LadybugDB rules). */
+  async templateForClaim(claimId: string, opts: { includeSealed?: boolean } = {}): Promise<ClaimTemplateRow | null> {
+    const d = this.d;
+    const rows = await this.graph.query(
+      `MATCH ${d.node("c", CLAIM_TYPE, { id: "$id" })}-[df:\`${CLAIM_EDGES.DERIVED_FROM}\`]->${d.node("t", CLAIM_TEMPLATE_TYPE, { namespace: "$ns" })}
+       WHERE c.namespace IN $claimNs AND ${d.live("c")} AND ${d.edgeLive("df")} AND ${d.live("t")} AND t.retired_at IS NULL
+       RETURN ${d.project("t", CLAIM_TEMPLATE_FIELDS)} AS tpl LIMIT 1`,
+      { id: claimId, ns: this.ns, claimNs: this.claimNamespaces(opts.includeSealed) },
+    );
+    const raw = rows[0]?.["tpl"] as Record<string, unknown> | undefined;
+    if (!raw) return null;
+    const tpl = templateRow(raw);
+    const wfRows = await this.graph.query(
+      `MATCH ${d.node("t", CLAIM_TEMPLATE_TYPE, { ref_id: "$ref" })}-[uw:\`${CLAIM_EDGES.USES_WORKFLOW}\`]->${d.node("w", "StrutWorkflow", { namespace: "$ns" })}
+       WHERE ${d.live("t")} AND ${d.edgeLive("uw")} AND ${d.live("w")}
+       RETURN w.name AS workflow LIMIT 1`,
+      { ref: tpl.ref_id, ns: this.ns },
+    );
+    const wf = wfRows[0]?.["workflow"];
+    if (typeof wf === "string" && wf) tpl.workflow = wf;
+    return tpl;
+  }
+
+  /** Total recorded `collection_cost_usd` across all live collected `Evidence`
+   *  nodes for a claim (`Claim -[:EVIDENCED_BY]-> Evidence`). Used by the
+   *  pre-run impact cost gate (`evaluateImpactGate`). */
+  async claimEvidenceSpend(claimId: string, opts: { includeSealed?: boolean } = {}): Promise<number> {
+    const d = this.d;
+    const rows = await this.graph.query(
+      `MATCH ${d.node("c", CLAIM_TYPE, { id: "$id" })}-[eb:\`${CLAIM_EDGES.EVIDENCED_BY}\`]->${d.node("e", EVIDENCE_TYPE)}
+       WHERE c.namespace IN $claimNs AND e.namespace IN $claimNs AND ${d.live("c")} AND ${d.edgeLive("eb")} AND ${d.live("e")}
+         AND e.evidence_status = 'collected' AND e.collection_cost_usd IS NOT NULL
+       RETURN sum(e.collection_cost_usd) AS total`,
+      { id: claimId, claimNs: this.claimNamespaces(opts.includeSealed) },
+    );
+    const total = Number(rows[0]?.["total"] ?? 0);
+    return Number.isFinite(total) && total > 0 ? total : 0;
+  }
+
+  /** Planned delayed-stage `Evidence` nodes whose `observed_at <= nowSec` and
+   *  whose `Claim` is still active (`belief_valid_to IS NULL`). Ordered oldest
+   *  due first. */
+  async dueDelayedEvidence(nowSec: number, opts: { limit?: number; includeSealed?: boolean } = {}): Promise<DueDelayedEvidenceRow[]> {
+    const d = this.d;
+    const limit = Math.max(1, Math.trunc(opts.limit ?? 50));
+    const claimNs = this.claimNamespaces(opts.includeSealed);
+    const rows = await this.evidenceRows(
+      `MATCH ${d.node("c", CLAIM_TYPE)}-[eb:\`${CLAIM_EDGES.EVIDENCED_BY}\`]->${d.node("e", EVIDENCE_TYPE)}-[hs:\`${CLAIM_EDGES.HAS_SOURCE}\`]->(src)
+       WHERE c.namespace IN $claimNs AND e.namespace IN $claimNs
+         AND ${d.live("c")} AND c.belief_valid_to IS NULL
+         AND ${d.edgeLive("eb")} AND ${d.live("e")} AND ${d.edgeLive("hs")}
+         AND e.evidence_status = 'planned'
+         AND e.observed_at IS NOT NULL AND e.observed_at <= $nowSec
+         AND hs.context CONTAINS '"delayedStage":'
+       WITH c, eb, e ORDER BY e.observed_at ASC LIMIT ${limit}`,
+      { claimNs, nowSec },
+    );
+    if (rows.length === 0) return [];
+    const claimIds = [...new Set(rows.map((r) => r.claim_id))];
+    const checkIds = [...new Set(rows.map((r) => r.check_id).filter((id): id is string => typeof id === "string" && !!id))];
+    const [claimList, checkList] = await Promise.all([
+      Promise.all(claimIds.map((id) => this.getClaim(id, { includeSealed: opts.includeSealed }))),
+      Promise.all(checkIds.map((id) => this.getCheck(id, { includeSealed: opts.includeSealed }))),
+    ]);
+    const claimsById = new Map<string, ClaimRow>();
+    for (const c of claimList) if (c && c.belief_valid_to === undefined) claimsById.set(c.id, c);
+    const checksById = new Map<string, CheckRow>();
+    for (const k of checkList) if (k && k.retired_at === undefined) checksById.set(k.id, k);
+
+    const out: DueDelayedEvidenceRow[] = [];
+    for (const r of rows) {
+      const claim = claimsById.get(r.claim_id);
+      if (!claim) continue;
+      if (!r.source?.context?.delayedStage) continue;
+      const check = r.check_id ? (checksById.get(r.check_id) ?? null) : null;
+      out.push({ evidence: withoutText(r), claim, check });
+    }
+    return out;
+  }
+}
+
+function templateRow(row: Record<string, unknown>): ClaimTemplateRow {
+  const raw = compact<Record<string, unknown>>(row);
+  let stages: CollectionStage[] = [];
+  try {
+    stages = parseCollectionStages(raw["collection_stages"] as string | readonly unknown[] | undefined);
+  } catch {
+    stages = [];
+  }
+  let subjectKinds: string[] | undefined;
+  if (typeof raw["subject_kinds"] === "string" && raw["subject_kinds"]) {
+    try {
+      const parsed: unknown = JSON.parse(raw["subject_kinds"]);
+      if (Array.isArray(parsed)) subjectKinds = parsed.filter((x): x is string => typeof x === "string");
+    } catch {
+      // Ignore malformed JSON.
+    }
+  } else if (Array.isArray(raw["subject_kinds"])) {
+    subjectKinds = raw["subject_kinds"].filter((x): x is string => typeof x === "string");
+  }
+  return {
+    ref_id: String(raw["ref_id"] ?? ""),
+    id: String(raw["id"] ?? ""),
+    name: String(raw["name"] ?? ""),
+    ...(typeof raw["description"] === "string" ? { description: raw["description"] } : {}),
+    claim_type: String(raw["claim_type"] ?? ""),
+    ...(subjectKinds ? { subject_kinds: subjectKinds } : {}),
+    ...(typeof raw["default_impact_tier"] === "string" ? { default_impact_tier: raw["default_impact_tier"] } : {}),
+    ...(typeof raw["budget_ratio"] === "number" ? { budget_ratio: raw["budget_ratio"] } : {}),
+    collection_stages: stages,
+    ...(typeof raw["tinker_enabled"] === "boolean" ? { tinker_enabled: raw["tinker_enabled"] } : {}),
+    ...(typeof raw["tinker_model_id"] === "string" ? { tinker_model_id: raw["tinker_model_id"] } : {}),
+    ...(typeof raw["publisher"] === "string" ? { publisher: raw["publisher"] } : {}),
+    ...(typeof raw["retired_at"] === "number" ? { retired_at: raw["retired_at"] } : {}),
+  };
 }
 
 function parseTestCaseFields(t: Record<string, unknown>): Omit<TestCaseRow, "edge_ref_id"> | null {

@@ -26,6 +26,8 @@
  */
 import type { GraphBackend } from "./backend.js";
 import type { EdgeInput } from "./edge-writer.js";
+import type { ClaimType, EvidenceKind, ImpactTier } from "../claim-templates.js";
+import { CLAIM_TEMPLATE_TYPE } from "../claim-templates.js";
 import {
   CHECK_TYPE,
   CLAIM_EDGES,
@@ -68,6 +70,33 @@ export interface CheckData {
   freshness_days?: number;
   sample_rate?: number;
   publisher?: string;
+  /** Optional evidence timing, cost, and reliability fields (`plans/claim-templates.md` §3). */
+  evidence_kind?: EvidenceKind | string;
+  estimated_cost_usd?: number;
+  reliability_error_bar?: number;
+  collect_delay_hours?: number;
+  observation_window_hours?: number;
+}
+
+/** Optional impact & template fields on a Claim (`plans/claim-templates.md` §3). */
+export interface ClaimImpactData {
+  claim_type?: ClaimType | string;
+  impact_unit_usd?: number;
+  impact_frequency?: number;
+  impact_total_usd?: number;
+  impact_tier?: ImpactTier | string;
+  evidence_budget_usd?: number;
+}
+
+function claimImpactProps(src: ClaimImpactData): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (src.claim_type) out["claim_type"] = src.claim_type;
+  if (typeof src.impact_unit_usd === "number" && Number.isFinite(src.impact_unit_usd)) out["impact_unit_usd"] = src.impact_unit_usd;
+  if (typeof src.impact_frequency === "number" && Number.isFinite(src.impact_frequency)) out["impact_frequency"] = src.impact_frequency;
+  if (typeof src.impact_total_usd === "number" && Number.isFinite(src.impact_total_usd)) out["impact_total_usd"] = src.impact_total_usd;
+  if (src.impact_tier) out["impact_tier"] = src.impact_tier;
+  if (typeof src.evidence_budget_usd === "number" && Number.isFinite(src.evidence_budget_usd)) out["evidence_budget_usd"] = src.evidence_budget_usd;
+  return out;
 }
 
 const NAME_MAX = 200;
@@ -142,30 +171,59 @@ export class ClaimsWriter {
   /** One `Claim`, `ABOUT` every subject, with one `Check —TESTS→` it per spec.
    *  When `sealed` is true, the Claim, Checks, and their edges are stored in
    *  `SEALED_CLAIMS_NAMESPACE` (`"sealed"`). */
-  async addClaim(input: { subjects: readonly SubjectRef[]; text: string; speaker?: string; checks: readonly CheckData[]; sealed?: boolean }): Promise<{ id: string; checks: string[] }> {
+  async addClaim(input: {
+    subjects: readonly SubjectRef[];
+    text: string;
+    speaker?: string;
+    checks: readonly CheckData[];
+    sealed?: boolean;
+    template_id?: string;
+  } & ClaimImpactData): Promise<{ id: string; checks: string[] }> {
     const text = input.text.trim();
     if (!text) throw new ClaimsError("INVALID", "claim text is empty");
     if (input.checks.length === 0) {
       throw new ClaimsError("INVALID", "a claim needs at least one check — if code cannot check it, give it an external check whose description says what to look at and why");
     }
     const subjectRefs = await this.subjectRefs(input.subjects);
+    let templateRef: string | null = null;
+    if (input.template_id) {
+      const d = this.graph.dialect;
+      const rows = await this.graph.query(
+        `MATCH ${d.node("t", CLAIM_TEMPLATE_TYPE, { namespace: "$ns", id: "$id" })} WHERE ${d.live("t")} AND t.retired_at IS NULL RETURN t.ref_id AS r LIMIT 1`,
+        { ns: this.graph.namespace, id: input.template_id },
+      );
+      templateRef = typeof rows[0]?.["r"] === "string" ? (rows[0]["r"] as string) : null;
+      if (!templateRef) throw new ClaimsError("NOT_FOUND", `claim template "${input.template_id}" not found`);
+    }
     const at = nowSeconds();
     const id = newEpistemicId();
     const checkIds = input.checks.map(() => newEpistemicId());
     const sealed = input.sealed === true;
     const writeOpts = sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : undefined;
     const edgeNs = sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : {};
-    const written = await this.graph.nodes.writeMany(
-      [
-        { type: CLAIM_TYPE, data: { id, name: boundedName(text), claim_text: text, belief_valid_from: at, ...(input.speaker ? { speaker_name: input.speaker } : {}) } },
-        ...input.checks.map((c, i) => checkNode(checkIds[i]!, c)),
-      ],
+    const claimWritten = await this.graph.nodes.write(
+      {
+        type: CLAIM_TYPE,
+        data: {
+          id,
+          name: boundedName(text),
+          claim_text: text,
+          belief_valid_from: at,
+          ...(input.speaker ? { speaker_name: input.speaker } : {}),
+          ...claimImpactProps(input),
+        },
+      },
       "create",
       writeOpts,
     );
-    const claimRef = written[0]!.ref_id;
+    const checkWritten = [];
+    for (let i = 0; i < input.checks.length; i++) {
+      checkWritten.push(await this.graph.nodes.write(checkNode(checkIds[i]!, input.checks[i]!), "create", writeOpts));
+    }
+    const claimRef = claimWritten.ref_id;
     const edges: EdgeInput[] = [
-      ...written.slice(1).map((k) => ({ edge: CLAIM_EDGES.TESTS, source_ref_id: k.ref_id, target_ref_id: claimRef, ...edgeNs })),
+      ...checkWritten.map((k) => ({ edge: CLAIM_EDGES.TESTS, source_ref_id: k.ref_id, target_ref_id: claimRef, ...edgeNs })),
+      ...(templateRef ? [{ edge: CLAIM_EDGES.DERIVED_FROM, source_ref_id: claimRef, target_ref_id: templateRef, ...edgeNs }] : []),
       // ABOUT last: it is what makes the claim visible at all.
       ...subjectRefs.map((s) => ({ edge: CLAIM_EDGES.ABOUT, source_ref_id: claimRef, target_ref_id: s, ...edgeNs })),
     ];
@@ -182,17 +240,33 @@ export class ClaimsWriter {
     if (next === old.claim_text) return { id, unchanged: true };
     const sealed = old.sealed === true;
     const readOpts = { includeSealed: true };
-    const [subjects, checks, cases] = await Promise.all([this.reader.subjectsOf(id, readOpts), this.reader.checksFor(id, readOpts), this.reader.testCasesFor(id, readOpts)]);
+    const [subjects, checks, cases, tpl] = await Promise.all([
+      this.reader.subjectsOf(id, readOpts),
+      this.reader.checksFor(id, readOpts),
+      this.reader.testCasesFor(id, readOpts),
+      this.reader.templateForClaim(id, readOpts),
+    ]);
     const at = nowSeconds();
     const successor = newEpistemicId();
     const edgeNs = sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : {};
     const node = await this.graph.nodes.write(
-      { type: CLAIM_TYPE, data: { id: successor, name: boundedName(next), claim_text: next, belief_valid_from: at, ...(speaker ? { speaker_name: speaker } : {}) } },
+      {
+        type: CLAIM_TYPE,
+        data: {
+          id: successor,
+          name: boundedName(next),
+          claim_text: next,
+          belief_valid_from: at,
+          ...(speaker ? { speaker_name: speaker } : {}),
+          ...claimImpactProps(old),
+        },
+      },
       "create",
       sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : undefined,
     );
     await this.graph.edges.writeMany([
       { edge: CLAIM_EDGES.SUPERSEDES, source_ref_id: node.ref_id, target_ref_id: old.ref_id, ...edgeNs },
+      ...(tpl ? [{ edge: CLAIM_EDGES.DERIVED_FROM, source_ref_id: node.ref_id, target_ref_id: tpl.ref_id, ...edgeNs }] : []),
       ...checks.map((k) => ({ edge: CLAIM_EDGES.TESTS, source_ref_id: k.ref_id, target_ref_id: node.ref_id, ...edgeNs })),
       // Its test cases test the reworded claim too (src/trials.ts).
       ...cases.map((t) => ({ edge: CLAIM_EDGES.TESTS, source_ref_id: t.ref_id, target_ref_id: node.ref_id, ...edgeNs })),

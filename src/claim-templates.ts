@@ -448,7 +448,7 @@ export function normalizeCollectorOutput(
     return { kind: "cannot-run", reason: "the check process was killed" };
   }
 
-  return { kind: "cannot-run", reason: "the check returned no { supports, content } or { evidence }" };
+  return { kind: "cannot-run", reason: "the check returned no { supports, content }" };
 }
 
 // ── Delayed-Stage Scheduling Helpers ────────────────────────────────────────

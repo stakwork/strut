@@ -12971,6 +12971,8 @@ export async function createStrut<TServices = unknown>(
     draining: () => drain.refusal(),
     // A schedule for each person (`each`) runs once for each holder, as them.
     holders: (secret) => actorSecrets.holders(secret),
+    // Sweep due delayed-stage planned Evidence nodes on each scheduler tick.
+    ...(verifier ? { onTick: (now: Date) => void verifier.runDueDelayedChecks({ now: now.getTime() }).catch((err) => console.error("[verify] delayed sweep failed:", err)) } : {}),
   });
   // The schedules installed packages ship (src/packages/schedules.ts): made
   // exactly, one each, at boot and after every package write (`oneAtATime`),
