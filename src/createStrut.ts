@@ -12059,7 +12059,7 @@ export async function createStrut<TServices = unknown>(
     const root = rootRunOf(runId);
     if (!root) return {};
     const start = (await store.getRunEvents(root.workflow, root.runId).catch(() => [])).find((e) => e.type === "run.start");
-    const session = threadOfRun(start);
+    const session = (start?.startedBy?.session ?? start?.conversation ?? threadOfRun(start)) || undefined;
     const model = start?.params?.["model"];
     const useWorkflowBuilderModel = start?.params?.["useWorkflowBuilderModel"] === true;
     return {
@@ -12204,6 +12204,12 @@ export async function createStrut<TServices = unknown>(
       // only when its detached run reaches `run.start`, which can come after
       // the turn's end has found a work of one run, done, and judged it.
       if (verifier && startedBy) await recordCaused(dataDir, flow.name, { runId, startedBy }).catch((err) => console.error(`[work] ${flow.name}/${runId} was not recorded under the turn that started it:`, err));
+      // Link the job to its originating conversation immediately, including
+      // child jobs launched from inside another job, so the sidebar, thread,
+      // and PR merge-wave planner see it even before a wake turn settles.
+      if (startedBy?.session && !outsideConversations(startedBy.session) && !idProblem(startedBy.session) && !branch) {
+        await conversations.noteJob(startedBy.session, job).catch((err) => console.error(`[conversations] ${startedBy.session}: noteJob ${job}:`, err));
+      }
       return { runId, callback: !!url, workflow };
     };
     // Stop the job's run in flight (`job/cancel`): its live top-level run,
