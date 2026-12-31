@@ -10,7 +10,7 @@ import { z } from "zod";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
-import { createStrut } from "./createStrut.js";
+import { createStrut as makeStrut, type Strut } from "./createStrut.js";
 import { createRegistry } from "./steps/registry.js";
 import { defineStep, flow, step, withAccessedNodes, withMessages, type StepContext, type RunEvent, type RunSummary } from "./core.js";
 import { apiKeyMatches, fileToken, inProcessRequest, sessionToken, signInTicket } from "./auth.js";
@@ -21,6 +21,20 @@ import { MemoryRunStore, FileRunStore } from "./store.js";
 import { FileSecretStore, MemorySecretStore } from "./secret-store.js";
 import type { StrutCapabilities } from "./capabilities.js";
 import { isAdmin } from "./proposals.js";
+
+/** Every strut a test here makes, for `closeStruts`. */
+const struts = new Set<Strut<any>>();
+const createStrut: typeof makeStrut = async (opts) => {
+  const strut = await makeStrut(opts);
+  struts.add(strut as Strut<any>);
+  return strut;
+};
+/** Close them, before the folder they write into is removed: an open strut's
+ *  boot scan writes `boot.json` there seconds after it was made. */
+const closeStruts = async () => {
+  for (const strut of struts) await strut.close();
+  struts.clear();
+};
 
 // ── createRegistry ─────────────────────────────────────────────────────────
 
@@ -106,6 +120,7 @@ describe("createStrut", () => {
   });
 
   afterEach(async () => {
+    await closeStruts();
     await rm(tempDir, { recursive: true, force: true });
   });
 
@@ -1324,6 +1339,7 @@ describe("listen()", () => {
     await mkdir(tempDir, { recursive: true });
   });
   afterEach(async () => {
+    await closeStruts();
     await rm(tempDir, { recursive: true, force: true });
   });
 
@@ -1439,6 +1455,7 @@ describe("the API key gate", () => {
     await writeFile(join(tempDir, "dist", "assets", "app.js"), "// the bundle");
   });
   afterEach(async () => {
+    await closeStruts();
     if (savedKey === undefined) delete process.env["STRUT_API_KEY"];
     else process.env["STRUT_API_KEY"] = savedKey;
     if (savedPeerKey === undefined) delete process.env["STRUT_PEER_KEY"];
@@ -2410,6 +2427,7 @@ describe("a workflow key (src/workflow-keys.ts)", () => {
     await mkdir(tempDir, { recursive: true });
   });
   afterEach(async () => {
+    await closeStruts();
     for (const [name, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
@@ -2575,6 +2593,7 @@ describe("actors and the principal rule", () => {
     await mkdir(tempDir, { recursive: true });
   });
   afterEach(async () => {
+    await closeStruts();
     if (savedKey === undefined) delete process.env["STRUT_API_KEY"];
     else process.env["STRUT_API_KEY"] = savedKey;
     await rm(tempDir, { recursive: true, force: true });
@@ -2886,6 +2905,7 @@ describe("run callbacks", () => {
     await mkdir(tempDir, { recursive: true });
   });
   afterEach(async () => {
+    await closeStruts();
     await rm(tempDir, { recursive: true, force: true });
   });
 
@@ -3117,6 +3137,7 @@ describe("the MCP doors (POST /mcp, POST /mcp/builder)", () => {
     await mkdir(tempDir, { recursive: true });
   });
   afterEach(async () => {
+    await closeStruts();
     if (savedKey === undefined) delete process.env["STRUT_API_KEY"];
     else process.env["STRUT_API_KEY"] = savedKey;
     if (savedPeerKey === undefined) delete process.env["STRUT_PEER_KEY"];
@@ -3297,6 +3318,7 @@ describe("GET /workflows/:name/versions", () => {
       assert.deepEqual(body.versions.map((v) => [v.version, v.runs]), [["v2", 1_000], ["v1", 0]]);
       assert.deepEqual([body.scanned, body.more], [1_000, true]);
     } finally {
+      await closeStruts();
       await rm(dir, { recursive: true, force: true });
     }
   });

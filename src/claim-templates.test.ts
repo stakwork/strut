@@ -234,6 +234,12 @@ describe("Backwards-compatible collector output normalizer", () => {
     });
     assert.equal(skipped.kind, "cannot-run");
 
+    // It ran, and its claim is not about this subject: left out, or null as a template writes it.
+    for (const output of [{ content: "wrote no plan" }, { supports: null, content: "asked for no plan" }, { object: { content: "wrote no plan" } }]) {
+      assert.deepEqual(normalizeCollectorOutput("subflow", { status: "success", output }), { kind: "cannot-run", reason: "the check returned no { supports, content }", silent: true });
+    }
+    assert.equal("silent" in normalizeCollectorOutput("llm", { status: "success", output: { text: "looks fine" } }), false);
+
     const execOk = normalizeCollectorOutput("exec", {
       status: "success",
       output: { code: 0, stdout: "all green", stderr: "" },

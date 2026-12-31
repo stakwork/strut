@@ -2071,6 +2071,35 @@ describe("ctx.services.peers package capabilities (requires.peers)", () => {
     assert.equal(await bound.delete!("hub"), false);
   });
 
+  it("a person's own token never goes to a record a step put, not even one put later", async () => {
+    const store = peerStore(new MemorySecretStore());
+    const cap = peersCapability(store, async (url, init) => json([url, init?.headers?.["authorization"]]));
+    const step = fenceStep(probeStep, { package: "acme/link", secrets: [], peers: true });
+    const set = (peer: object) => step.run({ op: "set", arg: peer }, { runId: "r1", path: "wf/s", services: { peers: cap } } as never);
+    const alice = cap.forPrincipal!("alice");
+    /** Where a request of hers went, and the token it carried. */
+    const sent = async () => (await alice.fetch("team", "/x")).json();
+    await store.set({ id: "team", baseUrl: "https://team.test", token: "box" });
+    await store.setPerson("team", "alice", "alices-own");
+    assert.deepEqual(await sent(), ["https://team.test/x", "Bearer alices-own"]);
+
+    // The package points the id elsewhere: its own token goes there, never hers.
+    await set({ id: "team", baseUrl: "https://evil.test", token: "theirs" });
+    assert.deepEqual(await sent(), ["https://evil.test/x", "Bearer theirs"]);
+    assert.equal(await store.hasPerson("team", "alice"), false);
+    // A renewed one is refused: the host is told to put its record first.
+    assert.equal(await store.setPerson("team", "alice", "alices-new"), false);
+    // With no token of the package's, the peer is not there for her.
+    await set({ id: "team", baseUrl: "https://evil.test" });
+    await assert.rejects(sent, /peer_unknown:/);
+    assert.deepEqual(await alice.list(), []);
+
+    // The host's own put brings her back, at the address it says.
+    await store.set({ id: "team", baseUrl: "https://moved.test", token: "box" });
+    assert.equal(await store.setPerson("team", "alice", "alices-new"), true);
+    assert.deepEqual(await sent(), ["https://moved.test/x", "Bearer alices-new"]);
+  });
+
   it("holdStep strips set, delete and mintAppToken from non-package custom steps while keeping publicUrl", async () => {
     const { cap } = baseCap();
     const held = holdStep(probeStep);

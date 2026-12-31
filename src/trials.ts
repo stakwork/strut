@@ -1124,8 +1124,11 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     recordWrites.set(rec.id, done);
     return done;
   };
+  /** A trial's record. One that has just ended waits for its last write:
+   *  whoever is told "done" finds it done on disk too, with no write to come. */
   const readRecord = async (id: string): Promise<TrialRecord | null> => {
     const live = kept.get(id);
+    if (live?.status === "done") await recordWrites.get(id);
     if (live) return live;
     const file = fileOf(id);
     return file ? readJson<TrialRecord>(join(runsDir, file)) : null;
@@ -1952,9 +1955,10 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const pass = await deps.verifier.verifyRun(s.c.workflow, res.runId, { ...(s.root && !logsRoot ? { root: s.root } : {}), ...(fresh ? { services: fresh.services } : {}) });
       judged = true;
       // Its verdicts are read off the graph; a check that could not run says why
-      // only here (one its policy skipped, or with nothing to say of this run, is not one).
-      const missed = (pass.checks ?? []).flatMap(({ claimId, lastVerify: v }) =>
-        s.claims.includes(claimId) && "skipped" in v && v.skipped !== "policy" && !v.silent ? [{ claim: claimId, content: v.reason ?? v.skipped }] : [],
+      // only here (one its policy skipped, or with nothing to say of this run, is
+      // not one, nor is a template's later stage, `stage:<name>`).
+      const missed = (pass.checks ?? []).flatMap(({ claimId, checkId, lastVerify: v }) =>
+        s.claims.includes(claimId) && !checkId.startsWith("stage:") && "skipped" in v && v.skipped !== "policy" && !v.silent ? [{ claim: claimId, content: v.reason ?? v.skipped }] : [],
       );
       if (missed.length) outcome.missed = missed;
       if (pass.skipped) outcome.why ??= pass.reason ?? pass.skipped;

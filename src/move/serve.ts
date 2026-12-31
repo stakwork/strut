@@ -64,6 +64,9 @@ export function stateDir(o: { data: string; state?: string }): string {
   return resolve(o.state ?? join(dirname(resolve(o.data)), ".move"));
 }
 
+/** The data folder holds a strut: no move is taken (409). */
+class AlreadyHere extends Error {}
+
 async function isEmpty(dir: string): Promise<boolean> {
   try {
     return (await readdir(dir)).length === 0;
@@ -191,11 +194,13 @@ ${qrSvg(link)}<p class="muted" style="text-align:center">Code</p><div class="cod
       }
       if (receiving && req.method === "PUT" && path === "/move") {
         if (busy) return fail(res, 409, "another move is being received");
-        if (!(await isEmpty(data))) return fail(res, 409, `${name} is already on this host`);
+        // Before anything is awaited: one move at a time has `incoming`.
         busy = true;
         const incoming = join(state, "incoming");
         let peer: MovePeer | { error: string } | undefined;
+        let refused: { status: number; why: string } | undefined;
         try {
+          if (!(await isEmpty(data))) throw new AlreadyHere(`${name} is already on this host`);
           await rm(incoming, { recursive: true, force: true });
           await unpack(openSealed(req, code), incoming);
           await install(incoming, { ...o, data }, { ...(o.bridge ? { bridge: o.bridge } : {}), ...(o.secrets ? { secrets: o.secrets } : {}) });
@@ -206,12 +211,14 @@ ${qrSvg(link)}<p class="muted" style="text-align:center">Code</p><div class="cod
           }
         } catch (err) {
           req.resume();
-          console.error(`[move] a move was refused: ${err instanceof Error ? err.message : err}`);
-          return fail(res, err instanceof WrongCode ? 401 : 400, err instanceof Error ? err.message : String(err));
+          refused = { status: err instanceof AlreadyHere ? 409 : err instanceof WrongCode ? 401 : 400, why: err instanceof Error ? err.message : String(err) };
+          console.error(`[move] a move was refused: ${refused.why}`);
         } finally {
-          busy = false;
-          await rm(incoming, { recursive: true, force: true });
+          // Gone before the sender is answered and before the next move may
+          // begin: one that tries again at once has the folder to itself.
+          await rm(incoming, { recursive: true, force: true }).finally(() => (busy = false));
         }
+        if (refused) return fail(res, refused.status, refused.why);
         await rm(join(state, "receive.json"), { force: true });
         json(res, 200, { ok: true, ...(peer ? { peer } : {}) });
         return finish("received");

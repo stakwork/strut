@@ -1,0 +1,42 @@
+name: collect-ui-journey
+description: Starter evidence collector for Interactive UI / Journey claims — drives a real browser check against a running page and emits typed synthetic_ui evidence with screenshot locator and reliability error bar.
+# Collector StrutWorkflow linked via USES_WORKFLOW from ClaimTemplate `starter-ui-journey`.
+# Input follows CollectorWorkflowInput (plans/claim-templates.md §6):
+#   { claim, subject, stage, budgetRemainingUsd, context?: { url?, steps?, expect?, wait?, viewport? } }
+# Output follows collectorWorkflowOutputSchema:
+#   { evidence: [{ supports, evidence_kind, content, locator, collection_cost_usd, confidence_interval }] } | { notEvaluated }
+steps:
+  - id: has_url
+    type: if
+    config:
+      cond: "{{ !!input.context?.url }}"
+
+  - id: ui_check
+    type: browser/verify
+    depends: has_url
+    when: true
+    config:
+      url: "{{ input.context.url }}"
+      steps: "{{ input.context.steps }}"
+      expect: "{{ input.context.expect }}"
+      wait: "{{ input.context.wait }}"
+      viewport: "{{ input.context.viewport }}"
+
+  - id: ui_evidence
+    type: pack
+    depends: ui_check
+    config:
+      evidence:
+        - supports: "{{ ui_check.supports }}"
+          evidence_kind: "{{ input.stage?.evidence_kind || 'synthetic_ui' }}"
+          content: "{{ ui_check.content }}"
+          locator: "{{ ui_check.locator }}"
+          collection_cost_usd: "{{ input.stage?.estimated_cost_usd ?? 0.02 }}"
+          confidence_interval: "{{ input.stage?.reliability_error_bar ?? 0.15 }}"
+
+  - id: result
+    type: pack
+    depends: [has_url, ui_evidence]
+    config:
+      evidence: "{{ ui_evidence?.evidence }}"
+      notEvaluated: "{{ !ui_evidence ? 'No UI target (context.url) provided' : undefined }}"

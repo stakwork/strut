@@ -385,11 +385,11 @@ for (const tb of testBackends()) describe(`kept trials of a task set, on ${tb.na
   });
 
   it("gives no verdict to a sample one of whose checks could not run, unless another failed it, and says why", async () => {
-    // Beside each check, one its policy skipped: it changes nothing.
+    // Beside each check, one its policy skipped and a template's later stage the budget refused: they change nothing.
     const trials = trialsOf((v) => ({
       verifyRun: async (...a) => {
         const r = await v.verifyRun(...a);
-        return { ...r, checks: r.checks!.flatMap((c) => [c, { ...c, checkId: `${c.checkId}-2`, lastVerify: { skipped: "policy" as const } }]) };
+        return { ...r, checks: r.checks!.flatMap((c) => [c, { ...c, checkId: `${c.checkId}-2`, lastVerify: { skipped: "policy" as const } }, { ...c, checkId: "stage:later", lastVerify: { skipped: "budget" as const, reason: "impact gate" } }]) };
       },
     }));
     const no = { type: "test/good", config: { text: "no" } };
@@ -460,10 +460,8 @@ for (const tb of testBackends()) describe(`kept trials of a task set, on ${tb.na
     await settled(first, id);
     // As a restart leaves it: still running, one sample in flight and nothing of it kept.
     const file = join(dir, "trials", "runs", `${id}.json`);
-    const saved = async () => JSON.parse(await readFile(file, "utf8")) as TrialRecord;
-    // It reads as done from memory a moment before its file says so.
-    for (let i = 0; i < 100 && (await saved()).status !== "done"; i++) await new Promise((r) => setTimeout(r, 20));
-    const rec = await saved();
+    const rec = JSON.parse(await readFile(file, "utf8")) as TrialRecord;
+    assert.equal(rec.status, "done", "a trial read as done is done on disk");
     const was = rec.samples[1]!.run;
     rec.status = "running";
     delete rec.ended;

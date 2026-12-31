@@ -1250,7 +1250,8 @@ index. A change in this area updates this file, not AGENTS.md.
   (`TrialRecord`, `<dataDir>/trials/runs/<batch id>.json`) holds the arms,
   each case's request, and one slot a sample, `{ arm, case, state, run?,
   why?, verdicts?, ms?, cost? }`, written at each sample's end (`noteSample`,
-  heard in process as `start` runs it: no polling). The verdicts are each
+  heard in process as `start` runs it: no polling); it reads `done` only
+  once its last write is on disk (`readRecord`). The verdicts are each
   claim the sample's claims held that judged its run. A sample's STATE:
   `done` (ran; its checks had their say, maybe none), `lost` (what it runs on
   failed: `lostOf` — a provider that answered 429 or 5xx or said overloaded,
