@@ -624,4 +624,129 @@ describe("the wake through a whole strut", () => {
     assert.deepEqual(after.seen, ["1700000000001"]);
     assert.equal((await strut.sessionStore.load("c-8"))!.turns[0]!.wake, true);
   });
+
+  it("child jobs spawned inside a planning job inherit the conversation session, wake the chat, preserve single-job PR ownership, and surface on reload", async () => {
+    const { strut, ends, say, endOf, wakeEnds, idle } = await boot({
+      reply: () => ({ text: "Starting the plan.", start: { brief: "plan", title: "Planning job" }, artifacts: [] }),
+    });
+    // Helper workflow simulating `stadeum/canvas/implement` launching two child coding jobs.
+    await strut.workspace.publishWorkflow("spawn-impl", "v1", {
+      steps: [
+        { id: "c1", type: "job/start", config: { title: "Impl 1", prompt: "pr-101" } },
+        { id: "c2", type: "job/start", config: { title: "Impl 2", prompt: "pr-102" } },
+        { id: "done", type: "pack", config: { started: ["{{ c1.job }}", "{{ c2.job }}"] } },
+      ],
+    });
+    // Override `job`: planning job spawns two child jobs via subflow and returns NO PR artifacts;
+    // each child coding job owns and returns its own PR artifact.
+    await strut.workspace.publishWorkflow("job", "v2", {
+      steps: [
+        { id: "isPlan", type: "if", config: { cond: "{{ input.prompt == 'plan' }}" } },
+        { id: "spawn", type: "subflow", depends: ["isPlan"], when: true, config: { workflow: "spawn-impl", input: {} } },
+        { id: "is101", type: "if", depends: [], config: { cond: "{{ input.prompt == 'pr-101' }}" } },
+        {
+          id: "pack1",
+          type: "pack",
+          depends: ["is101"],
+          when: true,
+          config: {
+            artifacts: [{ id: "pr", kind: "pull_request", title: "PR 101", url: "https://github.com/stakwork/strut/pull/101" }],
+          },
+        },
+        { id: "is102", type: "if", depends: [], config: { cond: "{{ input.prompt == 'pr-102' }}" } },
+        {
+          id: "pack2",
+          type: "pack",
+          depends: ["is102"],
+          when: true,
+          config: {
+            artifacts: [{ id: "pr", kind: "pull_request", title: "PR 102", url: "https://github.com/stakwork/strut/pull/102" }],
+          },
+        },
+        {
+          id: "empty",
+          type: "pack",
+          depends: [],
+          config: { artifacts: [] },
+        },
+        {
+          id: "result",
+          type: "pack",
+          depends: ["spawn", "pack1", "pack2", "empty"],
+          config: {
+            text: "{{ input.prompt == 'plan' ? 'Launched child jobs.' : 'Opened PR.' }}",
+            artifacts: "{{ pack1?.artifacts || pack2?.artifacts || empty.artifacts }}",
+          },
+        },
+      ],
+    });
+
+    const launched = await say({ prompt: "run the plan", session: "alice/c-child-pr" });
+    assert.equal(launched.status, 202, JSON.stringify(launched.body));
+    await endOf(launched.body.runId);
+
+    // Wait for both child jobs to finish.
+    const impl1End = await until(
+      () => ends.find((e) => e.workflow === "job" && e.artifacts?.some((a: any) => a.url === "https://github.com/stakwork/strut/pull/101")),
+      "impl-1 run.end",
+    );
+    const impl2End = await until(
+      () => ends.find((e) => e.workflow === "job" && e.artifacts?.some((a: any) => a.url === "https://github.com/stakwork/strut/pull/102")),
+      "impl-2 run.end",
+    );
+    const impl1Job: string = impl1End.job;
+    const impl2Job: string = impl2End.job;
+
+    // 1. Both child jobs inherited the originating conversation session in `startedBy`.
+    assert.equal(impl1End.startedBy?.session, "alice/c-child-pr");
+    assert.equal(impl2End.startedBy?.session, "alice/c-child-pr");
+    assert.equal(impl1End.wake, "launched");
+    assert.equal(impl2End.wake, "launched");
+
+    // 2. Wait for all wake turns to settle.
+    await until(() => {
+      const deliveredJobs = new Set(
+        wakeEnds().flatMap((w) => ((w.delivered ?? []) as Array<{ job: string }>).map((d) => d.job)),
+      );
+      return deliveredJobs.has(impl1Job) && deliveredJobs.has(impl2Job) ? true : undefined;
+    }, "wake turns delivering impl-1 and impl-2 PRs");
+    await idle();
+
+    // 3. Reload the conversation (`GET /conversations/item`): linked jobs include planning job + both child jobs,
+    //    and wake turns carry `delivered` PRs for both child jobs.
+    const viewRes = await strut.app.request("/conversations/item?id=alice%2Fc-child-pr", {
+      headers: { "x-test-actor": "alice" },
+    });
+    assert.equal(viewRes.status, 200);
+    const view = (await viewRes.json()) as {
+      jobs?: string[];
+      turns: Array<{ jobs: Array<{ job: string }>; delivered?: Array<{ job: string; artifacts: Array<{ kind: string; url?: string }> }> }>;
+    };
+    assert.ok(view.jobs?.includes(impl1Job), `expected ${impl1Job} in view.jobs: ${JSON.stringify(view.jobs)}`);
+    assert.ok(view.jobs?.includes(impl2Job), `expected ${impl2Job} in view.jobs: ${JSON.stringify(view.jobs)}`);
+    const deliveredPrs = view.turns.flatMap((t) =>
+      (t.delivered ?? []).flatMap((d) => d.artifacts.filter((a) => a.kind === "pull_request").map((a) => ({ job: d.job, url: a.url }))),
+    );
+    assert.ok(deliveredPrs.some((p) => p.job === impl1Job && p.url === "https://github.com/stakwork/strut/pull/101"));
+    assert.ok(deliveredPrs.some((p) => p.job === impl2Job && p.url === "https://github.com/stakwork/strut/pull/102"));
+
+    // 4. Sidebar (`GET /conversations`) surfaces child jobs and their PRs.
+    const listRes = await strut.app.request("/conversations", { headers: { "x-test-actor": "alice" } });
+    assert.equal(listRes.status, 200);
+    const list = (await listRes.json()) as {
+      conversations: Array<{ id: string; jobs?: Array<{ job: string; prs?: Array<{ url: string }> }> }>;
+    };
+    const row = list.conversations.find((c) => c.id === "alice/c-child-pr");
+    assert.ok(row, "conversation listed in sidebar");
+    assert.ok(row.jobs?.some((j) => j.job === impl1Job && j.prs?.some((p) => p.url === "https://github.com/stakwork/strut/pull/101")), `row.jobs was: ${JSON.stringify(row.jobs)} (impl1Job=${impl1Job})`);
+    assert.ok(row.jobs?.some((j) => j.job === impl2Job && j.prs?.some((p) => p.url === "https://github.com/stakwork/strut/pull/102")));
+
+    // 5. Single-job PR ownership preserved: planning job has 0 PR artifacts.
+    const planJobId = view.turns.flatMap((t) => t.jobs).find((j) => j.job !== impl1Job && j.job !== impl2Job)?.job;
+    assert.ok(planJobId, "planning job id found");
+    const planJobRes = await strut.app.request(`/jobs/${encodeURIComponent(planJobId)}`, { headers: { "x-test-actor": "alice" } });
+    assert.equal(planJobRes.status, 200);
+    const planJob = (await planJobRes.json()) as { artifacts?: Array<{ kind: string }> };
+    assert.equal((planJob.artifacts ?? []).filter((a) => a.kind === "pull_request").length, 0, "planning job must not duplicate child PRs");
+  });
 });

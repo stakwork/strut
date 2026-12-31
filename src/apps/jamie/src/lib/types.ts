@@ -378,6 +378,8 @@ export interface ConversationView {
   /** The nodes it is linked to. */
   about?: AboutView[];
   participants: string[];
+  /** Job ids linked to this conversation (direct and spawned child jobs). */
+  jobs?: string[];
   /** Newest first. */
   turns: ConversationTurn[];
   next?: number;

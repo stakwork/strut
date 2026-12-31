@@ -617,6 +617,8 @@ export interface ConversationView {
   about?: AboutLink[];
   /** Who took a turn in it. */
   participants: string[];
+  /** Job ids linked to this conversation (direct and spawned child jobs). */
+  jobs?: string[];
   /** Newest first. */
   turns: ConversationTurn[];
   /** Pass as `before` for the older turns; absent at the first. */
@@ -766,6 +768,9 @@ export interface Conversations extends ConversationsCapability {
   ): Promise<Pick<ConversationRecord, "reasoning" | "agent">>;
   /** …and ended. */
   ended(id: string, runId: string, status: string): Promise<void>;
+  /** Link a launched job (including child jobs spawned inside another job) to
+   *  this conversation's `jobs` list immediately, without marking it unread. */
+  noteJob(id: string, job: string): Promise<void>;
   /** A live turn's state changed (e.g. cancelling): bump rev so `wait` wakes. */
   touch(id: string): Promise<void>;
   /** The record on file, or null: never built here, so a session that is
@@ -1496,6 +1501,13 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       if (turn) {
         const turnEvents = await runs.getRunEvents(turn.workflow, turn.runId).catch(() => [] as RunEvent[]);
         jobs = before!.jobs ? turnJobs(turnEvents) : await jobsOfTurns(before!.turns);
+        const startEv = turnEvents.find((e) => e.type === "run.start");
+        const wakeMark = startEv?.["wake"] as WakeMark | undefined;
+        if (wakeMark) {
+          for (const w of [wakeMark, ...(wakeMark.also ?? [])]) {
+            if (!w.peer && !w.proposal && w.job) jobs.push({ job: w.job, runId: w.runId });
+          }
+        }
         if (status === "success") {
           const endEv = turnEvents.find((e) => e.type === "run.end");
           turnOutput = endEv ? endEv["output"] : (await runs.getRunSummary(turn.workflow, turn.runId).catch(() => null))?.output;
@@ -1551,6 +1563,16 @@ export function createConversations(deps: ConversationsDeps): Conversations {
         } else if (!turn.wake) {
           delete rec.asking;
         }
+        return rec;
+      });
+    },
+
+    async noteJob(id, job) {
+      await mutate(id, (rec) => {
+        if (!rec) return false;
+        const next = withJobs(rec.jobs ?? [], [[{ job, runId: "" }]]);
+        if (rec.jobs && next.length === rec.jobs.length && next.every((j, i) => j === rec.jobs![i])) return false;
+        rec.jobs = next;
         return rec;
       });
     },
@@ -1693,10 +1715,18 @@ export function createConversations(deps: ConversationsDeps): Conversations {
         turns.push({ turn: start + i, ...reads[i]!, proposals: (byTurn.get(i) ?? []).map(briefOf) });
       }
       const about = liveLinks(rec.about);
+      const rawJobs = [
+        ...new Set([
+          ...(rec.jobs ?? []),
+          ...reads.flatMap((r) => [...r.jobs.map((j) => j.job), ...(r.delivered ?? []).map((d) => d.job)]),
+        ]),
+      ];
+      const conversationJobs = asOf ? await jobsBefore(rawJobs, asOf) : rawJobs;
       return {
         conversation,
         ...(about.length ? { about } : {}),
         participants: [...new Set(rec.turns.map((t) => t.by).filter((b): b is string => !!b))],
+        ...(conversationJobs.length ? { jobs: conversationJobs } : {}),
         turns,
         ...(start > 0 ? { next: start } : {}),
         rev: rec.rev,
