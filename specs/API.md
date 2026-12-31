@@ -906,7 +906,11 @@ The same, as steps: `knowledge/trial` (`package`, `branches`, `record`, and
 one, or the list with the task sets and branches) and `knowledge/dataset`
 (`{ trial, arms?, cases?, holdOut? }`, answering `DatasetInfo`), for the
 Knowledge app's Experiments and a job with a budget, which reads a sealed
-claim's sentence never.
+claim's sentence never. `knowledge/dataset-file` (`{ trial, path? }`,
+answering `{ path, lines, train, test, bytes }`) copies the built dataset
+whole into the run's own folder, `path` relative inside it
+(`dataset.jsonl` by default), for a program the run starts next: a
+package's trainer (stadeum/tinker). The same gate as the build.
 
 ### 5.8 An app's claims (`src/journeys/claims.ts`; `plans/journey-claims.md`)
 

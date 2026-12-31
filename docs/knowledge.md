@@ -1253,10 +1253,22 @@ index. A change in this area updates this file, not AGENTS.md.
   `GET /trials/:id/dataset` are an admin's doors, `knowledge/dataset` the
   step. Not built: the archive holds a run's log alone, so retention's
   eviction drops its calls; build the dataset first.
-  THE DOORS are ten steps, thin over the capability, none sealed:
+  A DATASET IN A RUN'S FOLDER (plans/datasets-and-training.md item 6):
+  `knowledge/dataset-file { trial, path? }` copies the built file whole
+  into the run's own folder (its artifact dir, `path` relative inside it,
+  `dataset.jsonl` by default), so a program the run starts next reads it,
+  and answers `{ path, lines, train, test, bytes }`. That is how a
+  package's trainer gets it: a package's own steps hold no `trials`
+  (src/packages/fence.ts), and in container mode an `exec` step's sandbox
+  sees the run's folder, not `<dataDir>/trials`. The build's gate
+  (`requireAdminOrBudget`): an admin's page, an accepted proposal or a
+  job with a budget, never a trial's run. Strut holds no training code:
+  the trainer is a package's (stadeum/tinker: an `exec` step running
+  Python with `uv run`, the org's Tinker key from secrets).
+  THE DOORS are steps, thin over the capability, none sealed:
   `knowledge/checks` (the read, for whoever may read the tree, sealed claims
   only for `sealedCaller`; refused inside `ctx.trial`), `knowledge/cases`,
-  `knowledge/trial`, `knowledge/test`, `knowledge/sample`, `knowledge/dataset` (and the reads
+  `knowledge/trial`, `knowledge/test`, `knowledge/sample`, `knowledge/dataset`, `knowledge/dataset-file` (and the reads
   `knowledge/test-result` and `knowledge/trials`, for whoever may read the
   tree; refused inside a trial) (`requireAdminOrBudget`:
   strut's own admin page, a run whose job has a budget that was READ —

@@ -1,6 +1,6 @@
 # Datasets, training and RL environments on a box
 
-> **Status (2026-12-30): a plan, items 1–5 built.** A package ships
+> **Status (2026-12-30): a plan, items 1–6 built.** A package ships
 > claim sets (`claims/<name>.yaml`): claims about strut's `job`, sealed,
 > with their cases (docs/packages.md, docs/knowledge.md "A TASK SET"). A
 > trial runs a task set on several branches, kept as one record that a
@@ -10,7 +10,9 @@
 > they are tests. Asked to, it keeps every model call of its samples, and
 > a dataset is built from the ones that passed (docs/knowledge.md "A
 > TRIAL'S MODEL CALLS AND A DATASET", docs/models.md "Recorded calls";
-> `POST /trials { record }`, `knowledge/dataset`). Items 6–8 are not
+> `POST /trials { record }`, `knowledge/dataset`). A package trains a
+> model on a dataset with the org's own Tinker key and answers its name
+> (stadeum/tinker, `knowledge/dataset-file`). Items 7–8 are not
 > built. It extends
 > `specs/EVAL_SPEC.md` (one loop of claims, cases, branches, trials and
 > compares) and `plans/experiments.md` (a goal and a budget, and Jamie
@@ -172,7 +174,27 @@ The rules stay as they are:
    name on a provider the box already has (`plans/add-model-provider.md`,
    stakwork/strut#1530). It runs as a job with a budget, with the org's
    own trainer key as a secret the package requires. The next
-   experiment names the checkpoint as an arm's model.
+   experiment names the checkpoint as an arm's model. **Built
+   (2026-12-30):** the package stadeum/tinker, whose workflow `train`
+   takes `{ trial, name?, dryRun? }` and the trainer's settings as
+   `params` (base model Inkling 2 Small, epochs, batch, maxSteps, lr,
+   rank, maxLength, the context in the model's name by default). Its
+   first step, strut's `knowledge/dataset-file`, copies the trial's
+   dataset into the run's folder, with the build's gate: the one piece
+   of strut it needed, since a package's steps hold no `trials` and a
+   sandboxed `exec` sees only the run's folder. Then `exec` runs the
+   trainer, Python inline with a PEP 723 header, under `uv run`, the
+   key through `secretsEnv`. It trains the `split: train` lines, reads
+   the held-out loss on the `split: test` lines, saves the weights,
+   closes the session, and answers `model`:
+   `tinker/<base>:peft:262144:serving;tinker://<id>:train:0/sampler_weights/<name>`.
+   On a box the gateway calls only the models the Models page allows,
+   so each new checkpoint is allowed there by hand today. The gateway's
+   Bifrost (core v1.16.0) matches `regex:` entries in a key's allowed
+   models, so stadeum could allow every checkpoint of a base model it
+   allows with one pattern, and no strut change. A checkpoint has no
+   price row: budgets count its calls as $0, and the job's budget does
+   not cap Tinker's training bill.
 
 7. **Practice: the RL door.**
    - **Rollouts and rewards.** A rollout is a sample of an experiment.
