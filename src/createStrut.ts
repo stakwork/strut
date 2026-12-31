@@ -3460,7 +3460,11 @@ export async function createStrut<TServices = unknown>(
         const who = o.actor ?? "strut";
         const t = await openThrowaway(
           {
-            registry,
+            // This server's steps but its workspace's own (custom, and its
+            // packages'): the fresh strut holds only what its start brings
+            // and its work writes, and a start package this server also has
+            // installs there as on an empty server.
+            registry: Object.fromEntries(Object.entries(registry).filter(([type]) => stepSources[type] !== "custom")),
             admin: who,
             // A graph of its own, whatever this server's backend: a package
             // that keeps graph types installs, and its starting data goes in.

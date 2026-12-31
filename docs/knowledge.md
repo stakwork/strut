@@ -813,7 +813,9 @@ index. A change in this area updates this file, not AGENTS.md.
   strut's own over them (`ownSteps`, 2026-12-30: a step a start package
   brings, and one the work writes, run there; before, its registry was
   this server's alone, so `meta/create-step` was refused and a start
-  package's steps never loaded), its model keys alone
+  package's steps never loaded). Of this server's, never its workspace's
+  own (custom, and its packages'): a start package this server also has
+  installs there as on an empty server (else "is a step strut ships"). Its model keys alone
   (`STRUT_PROVIDERS` included, so a branch whose params name a record's model
   runs there too) and its gateway, and the seeded features a server runs but claims, page
   history and speech (`FRESH_FEATURES`). `runKept` runs the case there and,
