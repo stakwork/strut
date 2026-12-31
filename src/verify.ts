@@ -347,7 +347,8 @@ export function remoteConceptsIn(events: readonly RunEvent[]): Record<string, st
 
 export type MappedCheck =
   | { kind: "evidence"; supports: boolean; content: string; locator?: CheckResult["locator"]; asserted?: boolean }
-  | { kind: "cannot-run"; reason: string };
+  /** `silent`: it ran, and answered without `supports` (the claim is not about this subject). */
+  | { kind: "cannot-run"; reason: string; silent?: true };
 
 const tail = (s: string, n = PREVIEW_MAX_CHARS) => (s.length > n ? `…${s.slice(-(n - 1))}` : s);
 const bound = (s: string, n = PREVIEW_MAX_CHARS) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -374,6 +375,8 @@ function asCheckResult(v: unknown): CheckResult | null {
  *   - a bare `exec` (or a workflow that ends in one): exit 0 → supports,
  *     non-zero → refutes, content = the output tail. 126 / 127 (not executable / command not found), a kill,
  *     or a timeout is the CHECK failing, not the subject;
+ *   - `{ content }` with no `supports` — it ran, and the claim is not about
+ *     this subject: nothing is written either, and `silent` says so;
  *   - anything else — the step threw, returned no verdict — cannot run:
  *     nothing is written, and the claim stays `unknown`.
  */
@@ -401,7 +404,8 @@ export function mapCheckResult(stepType: string, result: Pick<RunStepResult, "st
     if (typeof code === "number") return { kind: "evidence", supports: false, content: tail((stderr || stdout).trim()) || `exit ${code}` };
     return { kind: "cannot-run", reason: "the check process was killed" };
   }
-  return { kind: "cannot-run", reason: "the check returned no { supports, content }" };
+  const silent = [out, out?.["object"], out?.["json"]].some((o) => !!o && typeof o === "object" && !("supports" in o) && typeof (o as { content?: unknown }).content === "string");
+  return { kind: "cannot-run", reason: "the check returned no { supports, content }", ...(silent ? { silent } : {}) };
 }
 
 /** Cost a check run reported: `agent` / `llm`-style steps put `cost` in their
@@ -466,7 +470,7 @@ export function policyFires(p: PolicyInput): boolean {
  *  job check reads the live app, which would be filed under the wrong turn
  *  (plans/job-claims.md §2). Nothing about a job is backfilled. */
 export type SkipReason = "policy" | "budget" | "cannot-launch" | "unknown-version" | "denied" | "superseded";
-export type LastVerify = { pending: true } | { ran: true } | { skipped: SkipReason; reason?: string } | { planned: string };
+export type LastVerify = { pending: true } | { ran: true } | { skipped: SkipReason; reason?: string; /** It ran, and the claim is not about this subject. */ silent?: true } | { planned: string };
 
 export interface VerifiedCheck {
   subject: SubjectRef;
@@ -1302,7 +1306,7 @@ export function createVerifier(deps: VerifierDeps) {
 
     const ran = await runCheck(pass, check, o.subject, input, turn);
     if ("skipped" in ran) return ran;
-    if (ran.mapped.kind === "cannot-run") return { skipped: "cannot-launch", reason: ran.mapped.reason };
+    if (ran.mapped.kind === "cannot-run") return { skipped: "cannot-launch", reason: ran.mapped.reason, ...(ran.mapped.silent ? { silent: true } : {}) };
     const runRef = await runRefOf(pass);
     if (!runRef) return { skipped: "cannot-launch", reason: "the run could not be projected" };
     const written = await writeEvidence({

@@ -23,7 +23,7 @@ import { MemoryRunStore } from "../store.js";
 import { buildClaimsAuthoring, type ClaimsAuthoring } from "../claims-authoring.js";
 import { createVerifier } from "../verify.js";
 import { createBranches } from "../branches.js";
-import { createTrials, lostOf, trialView, type TrialRecord, type TrialsCapability } from "../trials.js";
+import { createTrials, lostOf, trialView, type TrialRecord, type TrialsCapability, type TrialsDeps } from "../trials.js";
 import type { ClaimSet } from "../claims-schemas.js";
 import type { GraphBackend } from "./backend.js";
 import { findNodes } from "./find.js";
@@ -32,8 +32,12 @@ import { withEval } from "./scope.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
 import { seedConceptSchema, testBackends } from "./test-util.js";
 
-/** The work: says its mood, or fails as a provider that did not answer
- *  would. In a run that keeps its model calls (`ctx.calls`) it asks a model
+/** What a mood says sample by sample: `flaky` crashes on 11 of 20 and is good on the rest, `steady` is good on 12. */
+const MOODS: Record<string, (n: number) => string> = { flaky: (n) => (n < 9 ? "good" : "crash"), steady: (n) => (n < 12 ? "good" : "bad") };
+const said = new Map<string, number>();
+
+/** The work: says its mood, fails as a provider that did not answer would,
+ *  or crashes on an error of its own. In a run that keeps its model calls (`ctx.calls`) it asks a model
  *  first, which answers the mood and a key it should not have. */
 const sayStep = defineStep({
   type: "test/say",
@@ -41,7 +45,10 @@ const sayStep = defineStep({
   output: z.any(),
   async run(cfg, ctx) {
     if (cfg.prompt.includes("outage")) throw new Error("agent failed after 3 step(s) on anthropic/claude-haiku-5-5: Overloaded (HTTP 529: overloaded_error)");
-    if (cfg.prompt.includes("crash")) throw new Error(`no tool for "${cfg.prompt}"`);
+    const n = said.get(cfg.mood) ?? 0;
+    said.set(cfg.mood, n + 1);
+    const mood = MOODS[cfg.mood]?.(n) ?? cfg.mood;
+    if (mood === "crash" || cfg.prompt.includes("crash")) throw new Error(`no tool for "${cfg.prompt}"`);
     if (ctx?.calls) {
       const mock = new MockLanguageModelV4({
         doGenerate: async () =>
@@ -54,7 +61,7 @@ const sayStep = defineStep({
       });
       await generateText({ model: await recording(mock, { calls: ctx.calls, run: ctx.runId, step: ctx.path, model: "test/mock" }), system: "Say how you feel.", prompt: cfg.prompt });
     }
-    return { text: cfg.mood };
+    return { text: mood };
   },
 });
 /** The check: the reply is good. */
@@ -64,6 +71,15 @@ const goodCheck = defineStep({
   output: z.any(),
   async run(cfg) {
     return { supports: cfg.text === "good", content: `it said ${String(cfg.text)}` };
+  },
+});
+/** A check whose claim is not about this work: it answers without `supports`. */
+const asideCheck = defineStep({
+  type: "test/aside",
+  input: z.object({}),
+  output: z.any(),
+  async run() {
+    return { content: "the rule is about plans, and this wrote none" };
   },
 });
 /** A check that cannot run. */
@@ -181,19 +197,34 @@ for (const tb of testBackends()) describe(`kept trials of a task set, on ${tb.na
     dir = await mkdtemp(join(tmpdir(), "strut-trial-runs-"));
     ws = new GraphWorkspaceStore(backend, { materializeDir: join(dir, "steps") });
     store = new MemoryRunStore();
-    registry = { ...coreRegistry(), [sayStep.type]: sayStep, [goodCheck.type]: goodCheck, [brokenCheck.type]: brokenCheck } as StepRegistry;
+    registry = { ...coreRegistry(), [sayStep.type]: sayStep, [goodCheck.type]: goodCheck, [brokenCheck.type]: brokenCheck, [asideCheck.type]: asideCheck } as StepRegistry;
     branches = createBranches({ dataDir: dir, graph: backend });
     claims = buildClaimsAuthoring({ graph: backend, workspace: ws, branches, getRegistry: async () => registry });
     await ws.publishWorkflow("solve", "v1", SOLVE, "solve", undefined, "person", { source: "api" });
     budgets.clear();
+    said.clear();
   });
   afterEach(async () => {
     await rm(dir, { recursive: true, force: true, maxRetries: 5 });
   });
 
   /** A trials capability over this graph and store: a run on a branch takes its params, as createStrut's does. */
-  const trialsOf = (): TrialsCapability => {
-    const verifier = createVerifier({ graph: backend, store, workspace: ws, branches, services: () => ({ dataDir: dir, graph: backend }), getRegistry: async () => registry });
+  const trialsOf = (verifies = (v: TrialsDeps["verifier"]) => v): TrialsCapability => {
+    const services = { dataDir: dir, graph: backend };
+    const verifier = verifies(createVerifier({ graph: backend, store, workspace: ws, branches, services: () => services, getRegistry: async () => registry }));
+    const run: TrialsDeps["run"] = async (name, input, opts) => {
+      const flow = await ws.getWorkflow(name);
+      const on = opts.branch ? (await branches.get(opts.branch))?.params : undefined;
+      return runWorkflow(flow, input, registry, {
+        store,
+        workspace: ws,
+        services: { dataDir: dir, graph: backend, branches },
+        workflowHash: (await ws.getWorkflowHash(name)) ?? undefined,
+        ...(opts.branch ? { branch: opts.branch } : {}),
+        ...(on ? { paramOverrides: on } : {}),
+        trial: opts.trial,
+      });
+    };
     return createTrials({
       dataDir: dir,
       graph: backend,
@@ -205,19 +236,10 @@ for (const tb of testBackends()) describe(`kept trials of a task set, on ${tb.na
       setBudget: async (job, usd) => void budgets.set(job, usd),
       secretValues: async () => ["s3cr3t-value-123"],
       budget: async (job) => (budgets.has(job) ? { usd: budgets.get(job)!, spentUsd: 0, leftUsd: budgets.get(job)! } : undefined),
-      run: async (name, input, opts) => {
-        const flow = await ws.getWorkflow(name);
-        const on = opts.branch ? (await branches.get(opts.branch))?.params : undefined;
-        return runWorkflow(flow, input, registry, {
-          store,
-          workspace: ws,
-          services: { dataDir: dir, graph: backend, branches },
-          workflowHash: (await ws.getWorkflowHash(name)) ?? undefined,
-          ...(opts.branch ? { branch: opts.branch } : {}),
-          ...(on ? { paramOverrides: on } : {}),
-          trial: opts.trial,
-        });
-      },
+      run,
+      fresh: async () => ({ run, services, close: async () => {} }),
+      // A case's person says once what they know.
+      person: async ({ knows, thread }) => (thread.includes(knows) ? null : knows),
     });
   };
 
@@ -307,54 +329,126 @@ for (const tb of testBackends()) describe(`kept trials of a task set, on ${tb.na
     assert.ok(!(await refs(asJob)).includes("TestCase"));
   });
 
-  it("names each sample no check judged, with its run and why: the run's own error, or why its check could not run", async () => {
+  const GOOD = { type: "test/good", config: { text: "{{ input.output.text }}" } };
+  const broken = (lacks: string) => ({ type: "test/broken", config: { lacks } });
+  /** A task on `solve`: one claim a check, or a claim with several. */
+  const task = (path: string, prompt: string, checks: Array<ClaimSet["claims"][number]["checks"][number] | ClaimSet["claims"][number]["checks"]>, sealed?: true): ClaimSet => ({
+    path,
+    workflow: "solve",
+    ...(sealed ? { sealed } : {}),
+    cases: [{ input: { prompt } }],
+    claims: checks.map((c, i) => ({ text: `${path} ${i}`, checks: Array.isArray(c) ? c : [c] })),
+  });
+  type View = Awaited<ReturnType<typeof settled>>;
+  const asked = (v: View, id: string) => v.cases.find((c) => c.id === id)!.request ?? "hidden";
+  const counts = (v: View) => Object.fromEntries(v.cases.map((c) => [c.request ?? "hidden", `${c.arms[0]!.passed}/${c.arms[0]!.judged}`]));
+
+  it("fails a sample whose run crashed, whatever its check could read, so an arm that crashes on most does not beat a steadier one", async () => {
     const trials = trialsOf();
-    const good = { type: "test/good", config: { text: "{{ input.output.text }}" } };
-    const broken = (lacks: string) => ({ type: "test/broken", config: { lacks } });
-    const set = (path: string, prompt: string, checks: Array<{ type: string; config: Record<string, unknown> }>, sealed?: true): ClaimSet => ({
-      path,
-      workflow: "solve",
-      ...(sealed ? { sealed } : {}),
-      cases: [{ input: { prompt } }],
-      claims: checks.map((check, i) => ({ text: `${path} ${i}`, checks: [check] })),
+    await trials.claimSets([task("feel", "Say how you feel", [GOOD])], "acme/tasks");
+    for (const mood of ["steady", "flaky"]) await branches.create({ name: mood, params: { solve: { mood } } });
+    const started = await trials.trial({ package: "acme/tasks", branches: ["steady", "flaky"], n: 20 });
+    assert.ok("ok" in started, JSON.stringify(started));
+    const v = await settled(trials, started.batch.id);
+    // Over the 9 samples its check could read, flaky was 9 of 9, and better (p 0.03).
+    assert.deepEqual(v.arms.map((a) => [a.branch, a.passed, a.judged, a.done, a.compare?.outcome]), [["steady", 12, 20, 20, undefined], ["flaky", 9, 20, 20, "same"]]);
+    assert.ok(v.arms[1]!.compare!.shareDelta! < 0);
+    assert.deepEqual(v.claims.map((c) => c.arms.map((a) => [a.passed, a.judged, a.compare?.outcome])), [[[12, 20, undefined], [9, 20, "same"]]], "its claim's row too");
+    assert.deepEqual(v.cases.map((c) => c.arms.map((a) => [a.passed, a.judged])), [[[12, 20], [9, 20]]]);
+    const crashed = v.failed.filter((f) => f.arm === "flaky");
+    assert.equal(crashed.length, 11);
+    assert.ok(crashed.every((f) => f.run && f.error === 'no tool for "Say how you feel"' && !f.said.length), JSON.stringify(crashed[0]));
+    assert.deepEqual(v.left, []);
+  });
+
+  it("a crash keeps the word of a claim whose check read it, and one in a later turn counts the same", async () => {
+    const trials = trialsOf();
+    const reads = { type: "test/good", config: { text: "{{ input.error ? 'good' : 'bad' }}" } };
+    const talk = { ...task("talk", "Say how you feel", [GOOD]), cases: [{ input: { prompt: "Say how you feel" }, start: { packages: [] }, person: { knows: "now crash", turns: 2 } }] };
+    await branches.create({ name: "better", params: { solve: { mood: "good" } } });
+    await trials.claimSets([task("two", "A crash", [GOOD, reads]), talk, task("hidden", "A secret crash", [GOOD], true)], "acme/tasks");
+    const started = await trials.trial({ package: "acme/tasks", branches: ["better"], n: 1 });
+    assert.ok("ok" in started, JSON.stringify(started));
+    const v = await settled(trials, started.batch.id);
+    assert.deepEqual(counts(v), { "A crash": "0/1", "Say how you feel": "0/1", "A secret crash": "0/1" });
+    assert.deepEqual(Object.fromEntries(v.failed.map((f) => [asked(v, f.case), f.error])), { "A crash": 'no tool for "A crash"', "Say how you feel": 'no tool for "now crash"', "A secret crash": 'no tool for "A secret crash"' });
+    assert.deepEqual(Object.fromEntries(v.claims.map((c) => [c.text, `${c.arms[0]!.passed}/${c.arms[0]!.judged}`])), {
+      "two 0": "0/1", // its check could not read a run with no output
+      "two 1": "1/1", // its check read the error, and held
+      "talk 0": "1/1", // its check read the first turn, which was good
+      "hidden 0": "0/1",
     });
+    const job = (await trials.record(started.batch.id))!;
+    assert.deepEqual(counts(job), { "A crash": "0/1", "Say how you feel": "0/1", hidden: "0/1" }, "a hidden task's counts, as anyone's");
+    assert.deepEqual(job.failed.map((f) => asked(job, f.case)).sort(), ["A crash", "Say how you feel"]);
+    assert.ok(!JSON.stringify(job).includes("secret"));
+  });
+
+  it("gives no verdict to a sample one of whose checks could not run, unless another failed it, and says why", async () => {
+    // Beside each check, one its policy skipped: it changes nothing.
+    const trials = trialsOf((v) => ({
+      verifyRun: async (...a) => {
+        const r = await v.verifyRun(...a);
+        return { ...r, checks: r.checks!.flatMap((c) => [c, { ...c, checkId: `${c.checkId}-2`, lastVerify: { skipped: "policy" as const } }]) };
+      },
+    }));
+    const no = { type: "test/good", config: { text: "no" } };
+    await branches.create({ name: "better", params: { solve: { mood: "good" } } });
     await trials.claimSets(
       [
-        set("crash", "A crash", [good]),
-        set("caught", "A crash its check reads", [{ type: "test/good", config: { text: "{{ input.output?.text }}" } }]),
-        set("down", "A check down", [broken("key")]),
-        set("half", "One check of two down", [broken("key"), good]),
-        set("shared", "A shared question", [broken("key")]),
-        set("shared-sealed", "A shared question", [broken("answer 42")], true),
-        set("hidden", "A secret crash", [good], true),
+        task("held", "All held", [GOOD, GOOD]),
+        task("aside", "One held, one not about it", [GOOD, { type: "test/aside", config: {} }]),
+        task("half", "One held, one down", [GOOD, broken("key")]),
+        task("within", "One claim, half checked", [[GOOD, broken("key")]]),
+        task("failed", "One failed, one down", [no, broken("key")]),
+        task("split", "One claim, two words", [[no, GOOD], [GOOD, no]]),
+        task("down", "All down", [broken("key")]),
+        task("nothing", "Not about it", [{ type: "test/aside", config: {} }]),
+        task("shared", "A shared question", [GOOD, broken("key")]),
+        task("shared-sealed", "A shared question", [broken("answer 42")], true),
+        task("hidden", "A secret question", [GOOD, broken("answer 43")], true),
       ],
       "acme/tasks",
     );
-    const started = await trials.trial({ package: "acme/tasks", n: 1 });
+    const started = await trials.trial({ package: "acme/tasks", branches: ["better"], n: 1 });
     assert.ok("ok" in started, JSON.stringify(started));
     const all = await settled(trials, started.batch.id);
-    const { samples, done, passed, judged, lost, unrun } = all.arms[0]!;
-    assert.deepEqual({ samples, done, passed, judged, lost, unrun }, { samples: 6, done: 6, passed: 0, judged: 2, lost: 0, unrun: 0 }, "none counts as judged, or as a failure");
-    const asked = (v: typeof all, id: string) => v.cases.find((c) => c.id === id)!.request;
-    const whys = (v: typeof all) => Object.fromEntries(v.left.map((x) => [asked(v, x.case) ?? "hidden", x.why]));
-    assert.deepEqual(whys(all), {
-      "A crash": 'no tool for "A crash"',
-      "A check down": "the grader has no key",
-      "A shared question": whys(all)["A shared question"],
-      "A secret crash": 'no tool for "A secret crash"',
+    assert.deepEqual(counts(all), {
+      "All held": "1/1",
+      "One held, one not about it": "1/1",
+      "One held, one down": "0/0",
+      "One claim, half checked": "0/0",
+      "One failed, one down": "0/1",
+      "One claim, two words": "0/1",
+      "All down": "0/0",
+      "Not about it": "0/0",
+      "A shared question": "0/0",
+      "A secret question": "0/0",
     });
-    assert.deepEqual(whys(all)["A shared question"]!.split("; ").sort(), ["the grader has no answer 42", "the grader has no key"], "an admin: the sealed check's too");
+    const { samples, done, passed, judged, lost, unrun } = all.arms[0]!;
+    assert.deepEqual({ samples, done, passed, judged, lost, unrun }, { samples: 10, done: 10, passed: 2, judged: 4, lost: 0, unrun: 0 });
+    const rows = Object.fromEntries(all.claims.map((c) => [c.text, `${c.arms[0]!.passed}/${c.arms[0]!.judged}`]));
+    assert.deepEqual([rows["half 0"], rows["half 1"], rows["within 0"], rows["split 0"], rows["split 1"]], ["1/1", undefined, "0/0", "0/1", "0/1"], "a claim's own checks decide its row");
+
+    const whys = (v: View) => Object.fromEntries(v.left.map((x) => [asked(v, x.case), x.why?.split("; ").sort()]));
+    assert.deepEqual(whys(all), {
+      "One held, one down": ["the grader has no key"],
+      "One claim, half checked": ["the grader has no key"],
+      "All down": ["the grader has no key"],
+      "Not about it": ["no check judged it"],
+      "A shared question": ["the grader has no answer 42", "the grader has no key"],
+      "A secret question": ["the grader has no answer 43"],
+    });
     assert.ok(all.left.every((x) => x.state === "done" && x.workflow === "solve" && x.run), JSON.stringify(all.left));
-    // A check that read the crash judged it: a failure, as before. So is one judged by one check of two.
-    assert.deepEqual(all.failed.map((f) => asked(all, f.case)).sort(), ["A crash its check reads", "One check of two down"]);
+    assert.deepEqual(all.failed.map((f) => asked(all, f.case)).sort(), ["One claim, two words", "One failed, one down"]);
 
     const job = (await trials.record(started.batch.id))!;
-    assert.equal(whys(job)["A shared question"], "the grader has no key", "the open check's words alone");
-    const hidden = all.left.find((x) => asked(all, x.case) === "A secret crash")!;
-    assert.deepEqual(job.left.find((x) => x.case === hidden.case), { arm: "main", case: hidden.case, state: "done" }, "of a hidden task, that one was not judged and no more");
-    for (const s of ["secret", "answer 42", hidden.run!]) assert.ok(!JSON.stringify(job).includes(s), s);
-    const crash = job.left.find((x) => asked(job, x.case) === "A crash")!;
-    assert.deepEqual((await trials.sample({ workflow: crash.workflow!, run: crash.run! }))!.input, { prompt: "A crash" });
+    assert.deepEqual(whys(job)["A shared question"], ["the grader has no key"], "the open check's words alone");
+    const hidden = all.left.find((x) => asked(all, x.case) === "A secret question")!;
+    assert.deepEqual(job.left.find((x) => x.case === hidden.case), { arm: "better", case: hidden.case, state: "done" }, "of a hidden task, that one was not judged and no more");
+    for (const s of ["secret", "answer 4", hidden.run!]) assert.ok(!JSON.stringify(job).includes(s), s);
+    const half = job.left.find((x) => asked(job, x.case) === "One held, one down")!;
+    assert.deepEqual((await trials.sample({ workflow: half.workflow!, run: half.run! }))!.input, { prompt: "One held, one down" });
   });
 
   it("after a restart, runs again each sample it cut short", async () => {

@@ -1264,21 +1264,30 @@ index. A change in this area updates this file, not AGENTS.md.
   running record that had not ended, on its arm's branch, judged by the
   claims its case tests now (`resume`); one whose case or branch is gone is
   `unrun`. `record(id)` reads it as a `TrialView` (`trialView`, pure): each
-  arm's samples judged and passed (every check held), done, lost, unrun and
+  arm's samples judged and passed, done, lost, unrun and
   left, its time and cost, and against the first arm (`compareClaimStats`
   over samples: Fisher exact, `better`/`worse` only at p < 0.05); each claim
   by arm, its sentence only for a caller who may read a sealed one; each
-  case by arm; each sample a check failed (`failed`: its arm, case, run, and
-  each failing claim's newest words, `saidOf`, off the verdicts' `content`),
-  so a reader sees why and opens the run with `knowledge/sample`; and each
-  sample with no verdict (`left`): lost, not run, or `done` and judged by no
-  check, with its run and `why`: the error its run ended on, else why its
-  checks could not run (kept on the sample as `missed`, each claim's own,
-  since a check that could not run writes no evidence), else "no check judged
-  it". It counts as `done`, never as judged or failed. A run that broke is
-  judged only by a check that can read one with no output (`input.output?.x`):
-  then it is a failure like any other. A sample that one check judged and
-  another could not is counted by the one that did, and is not in `left`.
+  case by arm; each sample that failed (`failed`: its arm, case, run, the
+  `error` its run ended on, and each failing claim's newest words, `saidOf`,
+  off the verdicts' `content`), so a reader sees why and opens the run with
+  `knowledge/sample`; and each sample with no verdict (`left`), with its run
+  and `why`. HOW A SAMPLE COMES OUT (`outcomeOf`, 2026-12-31): FAILED when its
+  run ended on an error of its own work (in any turn, `lostOf` answering
+  none), whatever its checks could read, or when any check said no; PASSED
+  when every check that had something to say held; else NO VERDICT, `done` but
+  not judged: a check could not run (`missed` on the sample, each claim's and
+  why, since such a check writes no evidence), the pass did not finish, or
+  nothing judged it. A check its policy skipped changes nothing, nor does one
+  that ran and left `supports` out, its claim not about this work
+  (`lastVerify.silent`, src/verify.ts). A claim's own row goes by its own
+  checks; with no word from them, a run's error fails it too. Lost and not run
+  samples stay out of every count. A trial kept before this has neither `error`
+  nor `missed`: it reads by the verdicts it kept, so a crash its check could
+  not read has no verdict, and a half-checked sample still passes. Two readers
+  keep their own rule: `dataset` takes a sample by its verdicts alone, so a
+  half-checked one can be in it, and a page's test (`test`) counts the
+  evidence on each side, so a crash its check could not read is left out.
   `records()` lists them, newest first; `taskSets()` the packages whose claim
   sets hold claims here.
   `budgetUsd` (a person's, from strut's own admin page or `POST /trials`) is

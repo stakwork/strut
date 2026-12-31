@@ -33,9 +33,9 @@ export interface TrialView {
   arms: TrialArm[];
   /** `request` is absent for a hidden task's reader who may not read it. */
   cases: Array<{ id: string; request?: string; arms: Array<{ passed: number; judged: number; lost: number }> }>;
-  /** The samples a check failed, and what each check said. */
-  failed: Array<{ arm: string; case: string; workflow: string; run: string; said: Array<{ claim: string; content: string }> }>;
-  /** The samples with no verdict: lost, not run, or done and judged by no check. */
+  /** The samples that failed: the error the run ended on, and what each check that failed it said. */
+  failed: Array<{ arm: string; case: string; workflow: string; run: string; error?: string; said: Array<{ claim: string; content: string }> }>;
+  /** The samples with no verdict: lost, not run, or done with a check that could not run or none that judged it. */
   left: Array<{ arm: string; case: string; state: "lost" | "unrun" | "done"; workflow?: string; run?: string; why?: string }>;
 }
 
@@ -63,7 +63,7 @@ export interface TrialList {
 /** A case as a row names it. */
 export const caseName = (c: { request?: string } | undefined): string => c?.request ?? "Hidden task";
 
-/** A sample as a row draws it: `words`, what its checks said or why it has no verdict; `sample`, what a click opens (`SamplePanel`), absent when nothing ran. */
+/** A sample as a row draws it: `words`, why it failed or has no verdict; `sample`, what a click opens (`SamplePanel`), absent when nothing ran. */
 export interface SampleRow {
   key: string;
   arm: string;
@@ -80,14 +80,14 @@ const rowOf = (x: { arm: string; case: string; workflow?: string; run?: string }
   ...(x.run && x.workflow ? { sample: { run: x.run, workflow: x.workflow, supports: false, content: lines.join("\n"), trial: true } } : {}),
 });
 
-export const failedRows = (v: TrialView): SampleRow[] => v.failed.map((f, i) => rowOf(f, i, f.said.map((s) => s.content)));
+export const failedRows = (v: TrialView): SampleRow[] => v.failed.map((f, i) => rowOf(f, i, [...(f.error ? [f.error] : []), ...f.said.map((s) => s.content)]));
 
 export const leftRows = (v: TrialView): SampleRow[] => v.left.map((l, i) => rowOf(l, i, l.why ? [l.why] : []));
 
 /** Dollars, to the cent below $10 and whole above. */
 export const money = (usd: number): string => (usd >= 10 ? `$${Math.round(usd)}` : `$${usd.toFixed(2)}`);
 
-/** An arm's samples that passed every check, of those judged, as a share. */
+/** An arm's samples that passed, of those judged, as a share. */
 export const armLine = (a: Pick<TrialArm, "passed" | "judged">): string => (a.judged ? `${a.passed}/${a.judged} (${Math.round((100 * a.passed) / a.judged)}%)` : "none judged");
 
 /** An arm against the first, in a word and its p. */

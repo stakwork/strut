@@ -633,7 +633,8 @@ carries the ledger as `claims`; `GET /jobs/:id/claims` serves it alone:
   what the check pointed at — a screenshot the job's files serve (`GET
   /jobs/:id/files/<path>`), an endpoint's url.
 - `lastVerify` is per check, from the latest pass: `{ ran }`,
-  `{ skipped: policy | budget | cannot-launch | superseded | denied, reason? }`
+  `{ skipped: policy | budget | cannot-launch | superseded | denied, reason?, silent? }`
+  (`silent`: the check ran, and its claim is not about this work)
   — `superseded` is a verify of a turn that is no longer the newest; nothing
   about a job is backfilled — or `{ planned: <evidence id> }`, an external
   check waiting on a person.
@@ -885,24 +886,27 @@ a trainer's renderer reads with the system prompt and tools apart.
 `TrialView` is `{ id, at, ended?, by?, status: "running" | "done", claim?,
 package?, n, record?: true, dataset?: DatasetInfo, budget?: { usd, spentUsd,
 leftUsd, job }, arms, claims, cases, failed, left }`. Each of `arms` is `{ branch, samples, passed, judged, done, lost,
-unrun, left, ms, cost, compare? }`: `judged` the samples a check judged,
-`passed` those every check held on, `lost` the samples what they run on
+unrun, left, ms, cost, compare? }`: `judged` the samples that passed or
+failed, `passed` those that passed, `lost` the samples what they run on
 failed (the model's provider answered 429 or 5xx or was overloaded, a
 connection broke or could not be made, the run was cancelled, nothing ran), `unrun` those not run
 (the budget), `left` those still to come, `ms` the done ones' time and `cost`
 every one's; `compare`, on each arm but the first, is `{ outcome: "better" |
 "worse" | "same" | "unmeasured", p, shareDelta }` over samples, two-sided
-Fisher exact, `better` or `worse` only when p < 0.05. Lost and unrun samples
+Fisher exact, `better` or `worse` only when p < 0.05. A sample
+FAILED when its run ended on an error of its own work, or any check said no; it
+PASSED when every check that had something to say held; one that none failed and
+a check could not run on is `done` and not `judged`. Lost and unrun samples
 are left out of every count, and a lost one leaves no verdict. `claims` is
 each claim that judged a sample, `{ id, text?, sealed?, arms: [{ passed,
 judged, compare? }] }` (`text` always here: an admin's), `cases` each case
 by arm, `{ id, request?, sealed?, arms: [{ passed, judged, lost }] }`
 (`sealed`: a hidden task, which sealed claims alone test), `failed` each sample
-a check failed, `{ arm, case, workflow, run, said: [{ claim, content }] }`
-(`said`: what each check that failed it said), and `left` each
-sample with no verdict, `{ arm, case, state, workflow?, run?, why? }`
-(`state`: `lost`, `unrun`, or `done` when no check judged it; `why`: the
-run's own error, or why its check could not run). `TrialSummary` is `{
+that failed, `{ arm, case, workflow, run, error?, said: [{ claim, content }] }`
+(`error`: the one its run ended on; `said`: what each check that failed it
+said), and `left` each sample with no verdict, `{ arm, case, state,
+workflow?, run?, why? }` (`state`: `lost`, `unrun`, or `done` when a check
+could not run or none judged it; `why`: the reason). `TrialSummary` is `{
 id, at, ended?, by?, status, claim?, package?, n, arms, cases, samples,
 done, lost, left, cost, budget? }`, newest first.
 

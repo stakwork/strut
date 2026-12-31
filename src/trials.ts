@@ -107,6 +107,7 @@ interface SampleOutcome {
   state: "done" | "lost" | "unrun" | "queued";
   run?: string;
   why?: string;
+  error?: string;
   missed?: TrialSaid[];
 }
 
@@ -116,11 +117,13 @@ export interface TrialSampleRecord {
   case: string;
   state: TrialSampleState;
   run?: string;
-  /** Why it was lost or not run; of one that is done, the error its run or its checks' pass ended on. */
+  /** Why it was lost or not run; of one that is done, why its checks' pass did not finish. */
   why?: string;
-  /** Each claim that judged it: supports or not. */
+  /** The error its run ended on, the work's own (`lostOf` answers none): it failed, whatever its checks could read. */
+  error?: string;
+  /** Each claim's word on it: supports or not. A claim that gave none is false when the run ended on an `error`. */
   verdicts?: Record<string, boolean>;
-  /** When none did: each claim whose check could not run, and why. */
+  /** Each claim with a check that could not run on it, and why. */
   missed?: TrialSaid[];
   ms?: number;
   cost?: number;
@@ -156,8 +159,8 @@ export interface TrialRecord {
   dataset?: DatasetInfo;
 }
 
-/** How one arm, a claim on it or a case on it did: samples judged (by at
- *  least one check) and of those, how many passed every check. */
+/** How one arm, a claim on it or a case on it did: samples judged
+ *  (`outcomeOf`) and of those, how many passed. */
 export interface TrialTally {
   passed: number;
   judged: number;
@@ -204,10 +207,10 @@ export interface TrialView {
   >;
   claims: Array<{ id: string; text?: string; sealed?: true; arms: Array<TrialTally & { compare?: TrialCompare }> }>;
   cases: Array<{ id: string; request?: string; sealed?: true; arms: Array<TrialTally & { lost: number }> }>;
-  /** The samples a check failed: the run (`sample` opens it), and what each check that failed it said. */
-  failed: Array<{ arm: string; case: string; workflow: string; run: string; said: TrialSaid[] }>;
+  /** The samples that failed: the run (`sample` opens it), the error it ended on, and what each check that failed it said. */
+  failed: Array<{ arm: string; case: string; workflow: string; run: string; error?: string; said: TrialSaid[] }>;
   /** Samples with no verdict, a line each: lost to what they run on, not
-   *  run, or `done` and judged by no check. */
+   *  run, or `done` with a check that could not run, or that no check judged. */
   left: Array<{ arm: string; case: string; state: "lost" | "unrun" | "done"; workflow?: string; run?: string; why?: string }>;
   /** Its samples keep their model calls, and the dataset last built from them. */
   record?: true;
@@ -232,11 +235,20 @@ export interface TrialReads {
   budget?: JobBudget & { job: string };
 }
 
-/** A sample some check failed. */
-const failedSample = (x: TrialSampleRecord): x is TrialSampleRecord & { run: string } => x.state === "done" && !!x.run && Object.values(x.verdicts ?? {}).includes(false);
+/** How a sample came out: failed by the error its run ended on or by any
+ *  check, passed when each check that had something to say held, undefined with
+ *  no verdict: nothing judged it, or a check that might have failed it could
+ *  not run. With `claim`, by that claim's checks alone. */
+function outcomeOf(x: TrialSampleRecord, claim?: string): boolean | undefined {
+  if (x.state !== "done" || !x.verdicts) return undefined;
+  const verdicts = claim === undefined ? Object.values(x.verdicts) : claim in x.verdicts ? [x.verdicts[claim]!] : [];
+  if (verdicts.includes(false) || (claim === undefined && x.error !== undefined)) return false;
+  const short = claim === undefined ? !!x.why || !!x.missed?.length : !!x.missed?.some((m) => m.claim === claim);
+  return verdicts.length && !short ? true : undefined;
+}
 
-/** A sample that is done and that no check judged (one still being read has no `verdicts` yet). */
-const unjudgedSample = (x: TrialSampleRecord): boolean => x.state === "done" && !!x.verdicts && !Object.keys(x.verdicts).length;
+/** A sample that failed. */
+const failedSample = (x: TrialSampleRecord): x is TrialSampleRecord & { run: string } => !!x.run && outcomeOf(x) === false;
 
 /** A kept trial in a line, for a list. */
 export interface TrialSummary {
@@ -280,16 +292,8 @@ export function lostOf(res: Pick<RunResult, "status" | "error">): SampleOutcome 
 export function trialView(rec: TrialRecord, { texts = new Map(), hidden = new Set(), open = false, said = new Map(), budget }: TrialReads = {}): TrialView {
   const shown = (x: { case: string }) => open || !hidden.has(x.case);
   const tally = (list: readonly TrialSampleRecord[], claim?: string): TrialTally => {
-    let passed = 0;
-    let judged = 0;
-    for (const x of list) {
-      if (x.state !== "done" || !x.verdicts) continue;
-      const vs = claim ? (claim in x.verdicts ? [x.verdicts[claim]!] : []) : Object.values(x.verdicts);
-      if (!vs.length) continue;
-      judged++;
-      if (vs.every(Boolean)) passed++;
-    }
-    return { passed, judged };
+    const outcomes = list.map((x) => outcomeOf(x, claim)).filter((o) => o !== undefined);
+    return { passed: outcomes.filter(Boolean).length, judged: outcomes.length };
   };
   const versus = (first: TrialTally, other: TrialTally): TrialCompare => compareClaimStats(first, other);
   const byArm = rec.arms.map((_, i) => rec.samples.filter((x) => x.arm === i));
@@ -335,14 +339,14 @@ export function trialView(rec: TrialRecord, { texts = new Map(), hidden = new Se
   const failed = rec.samples
     .filter(failedSample)
     .filter(shown)
-    .map((x) => ({ arm: rec.arms[x.arm]!, case: x.case, workflow: rec.cases[x.case]?.workflow ?? "", run: x.run, said: said.get(x.run) ?? [] }));
-  // The run's own error, else what its checks could not run on (a sealed claim's only for who may read it).
+    .map((x) => ({ arm: rec.arms[x.arm]!, case: x.case, workflow: rec.cases[x.case]?.workflow ?? "", run: x.run, ...(x.error !== undefined ? { error: x.error } : {}), said: said.get(x.run) ?? [] }));
+  // Why its checks' pass did not finish, else why each check could not run (a sealed claim's only for who may read it).
   const whyOf = (x: TrialSampleRecord): string => {
     const read = (x.missed ?? []).filter((m) => open || (texts.has(m.claim) && !texts.get(m.claim)!.sealed));
     return x.why ?? ([...new Set(read.map((m) => m.content))].join("; ") || (x.missed ? "a check could not run" : "no check judged it"));
   };
   const left = rec.samples.flatMap((x) => {
-    if (x.state === "queued" || x.state === "running" || (x.state === "done" && !unjudgedSample(x))) return [];
+    if (x.state === "queued" || x.state === "running" || (x.state === "done" && (!x.verdicts || outcomeOf(x) !== undefined))) return [];
     const why = x.state === "done" ? whyOf(x) : x.why;
     const workflow = rec.cases[x.case]?.workflow;
     return [{ arm: rec.arms[x.arm]!, case: x.case, state: x.state, ...(shown(x) ? { ...(x.run ? { ...(workflow ? { workflow } : {}), run: x.run } : {}), ...(why ? { why } : {}) } : {}) }];
@@ -1130,7 +1134,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   const datasetsDir = join(deps.dataDir, "trials", "datasets");
   const datasetPath = (id: string) => (fileOf(id) ? join(datasetsDir, `${id}.jsonl`) : null);
   /** A sample's end, into its trial's record: its run, its verdicts (each
-   *  claim that judged that run), what it took and cost. */
+   *  claim that judged that run: one check that says no is enough, and a claim
+   *  that gave no word is failed by the run's own error), what it took and cost. */
   const noteSample = async (rec: TrialRecord, s: Sampled, o: SampleOutcome): Promise<void> => {
     const slot = rec.samples[s.slot!]!;
     slot.state = o.state;
@@ -1140,15 +1145,17 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     }
     if (o.run) slot.run = o.run;
     if (o.why) slot.why = o.why;
+    if (o.error !== undefined) slot.error = o.error;
     if (o.run) {
       if (o.state === "done") {
         const verdicts: Record<string, boolean> = {};
         for (const claim of s.claims) {
           const mine = (await reader.evidenceFor(claim, undefined, { includeSealed: true })).filter((e) => e.source?.run_id === o.run && typeof e.strength === "number" && e.strength !== 0);
-          const newest = mine.sort((a, b) => (b.observed_at ?? b.created_at ?? 0) - (a.observed_at ?? a.created_at ?? 0))[0];
-          if (newest) verdicts[claim] = newest.strength! > 0;
+          if (mine.length) verdicts[claim] = mine.every((e) => e.strength! > 0);
+          else if (o.error !== undefined) verdicts[claim] = false;
         }
-        if (o.missed && !Object.keys(verdicts).length) slot.missed = o.missed;
+        // Of a run that broke, what its checks could not read is that error again.
+        if (o.missed && o.error === undefined) slot.missed = o.missed;
         slot.verdicts = verdicts;
       }
       const spend = await spendOf(s.c.workflow, o.run);
@@ -1883,11 +1890,13 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     let output: unknown;
     let fresh: Awaited<ReturnType<NonNullable<TrialsDeps["fresh"]>>> | undefined;
     let outcome: SampleOutcome = { state: "done" };
+    let judged = false;
+    // A turn that did not end well: the work's own error fails the sample; one parked never ended.
     const broke = (res: Pick<RunResult, "status" | "error">) => {
       if (res.status === "success") return;
       const why = res.error?.message ?? `the run ended ${res.status}`;
       note(why);
-      outcome.why = why.slice(0, 300);
+      outcome[res.status === "error" ? "error" : "why"] = why.slice(0, 300);
     };
     try {
       // Nor does a sealed claim's trial log its root, that claim's page or one
@@ -1941,12 +1950,13 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const sample: { claims: string[]; run: string; case: string; opened?: boolean } = { claims: s.claims, run: res.runId, case: s.c.id };
       ran.get(batch.id)?.push(sample);
       const pass = await deps.verifier.verifyRun(s.c.workflow, res.runId, { ...(s.root && !logsRoot ? { root: s.root } : {}), ...(fresh ? { services: fresh.services } : {}) });
-      // Its verdicts are read off the graph; a check that gave none says why only here.
-      const missed = new Map<string, TrialSaid>();
-      for (const c of pass.checks ?? []) {
-        if (s.claims.includes(c.claimId) && !missed.has(c.claimId) && "skipped" in c.lastVerify && c.lastVerify.skipped !== "policy") missed.set(c.claimId, { claim: c.claimId, content: c.lastVerify.reason ?? c.lastVerify.skipped });
-      }
-      if (missed.size) outcome.missed = [...missed.values()];
+      judged = true;
+      // Its verdicts are read off the graph; a check that could not run says why
+      // only here (one its policy skipped, or with nothing to say of this run, is not one).
+      const missed = (pass.checks ?? []).flatMap(({ claimId, lastVerify: v }) =>
+        s.claims.includes(claimId) && "skipped" in v && v.skipped !== "policy" && !v.silent ? [{ claim: claimId, content: v.reason ?? v.skipped }] : [],
+      );
+      if (missed.length) outcome.missed = missed;
       if (pass.skipped) outcome.why ??= pass.reason ?? pass.skipped;
       if (batch.test && s.side !== undefined) await recordSideRun(batch.test, s.side, res.runId);
       await learnPages(s.c, s.c.workflow, res.runId);
@@ -1958,8 +1968,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       note(errorText(err));
       // Nothing ran: the server is draining (a restart runs it), or what it
       // runs on failed (a fresh strut that would not start), not the work.
-      if (runId) outcome.why ??= errorText(err);
-      else outcome = errorText(err).includes(DRAINING) ? { state: "queued", why: errorText(err) } : { state: "lost", why: `it never ran: ${errorText(err)}` };
+      if (runId && !judged) outcome.why ??= errorText(err).slice(0, 300);
+      if (!runId) outcome = errorText(err).includes(DRAINING) ? { state: "queued", why: errorText(err) } : { state: "lost", why: `it never ran: ${errorText(err)}` };
     } finally {
       // Retain deliverables into artifacts/<runId>/ BEFORE closing the temporary job
       // so pods/holds release immediately while regrading and inspection still read them.
