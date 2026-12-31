@@ -1307,12 +1307,13 @@ export function createConversations(deps: ConversationsDeps): Conversations {
 
   /** What the job runs a wake woke on delivered, and whether every woken item
    *  is a local job that stopped with an `ask` (so its card owns the question).
-   *  Another strut's is not here. */
+   *  Another strut's is what its mark carries. */
   const wakeJobsOf = async (mark: WakeMark): Promise<{ delivered: Delivery[]; asked: boolean }> => {
     const out: Delivery[] = [];
     const items = [mark, ...(mark.also ?? [])];
     let askedCount = 0;
     for (const w of items) {
+      if (w.peer && w.job && w.artifacts?.length) out.push({ job: w.job, runId: w.runId, workflow: "job", artifacts: w.artifacts });
       // A decision delivered nothing new: its card is in the thread.
       if (w.peer || w.proposal || !w.job) continue;
       const rec = await readJobRecord(jobRoot(deps.dataDir, w.job)).catch(() => null);

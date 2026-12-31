@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ArtifactRef } from "./artifact-refs.js";
 import type { InputBlock } from "./input-block.js";
 import type { TokenUsage } from "./pricing.js";
 import type { Retention } from "./retention.js";
@@ -787,6 +788,9 @@ export interface WakeOn {
   job?: string;
   runId: string;
   peer?: string;
+  /** With `peer`: what the job delivered, which only that strut holds
+   *  (src/peer-jobs.ts). */
+  artifacts?: ArtifactRef[];
   proposal?: string;
 }
 

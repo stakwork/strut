@@ -525,11 +525,12 @@ function heldToItsRun(services: Record<string, unknown>, ctx: StepContext<any>, 
     });
   }
   const jobs = services["jobs"] as JobsCapability | undefined;
-  if (jobs?.launch || jobs?.cancel || jobs?.followUp) {
+  if (jobs?.launch || jobs?.cancel || jobs?.followUp || jobs?.followOnPeer) {
     const launch = jobs.launch?.bind(jobs);
     const cancel = jobs.cancel?.bind(jobs);
     const followUp = jobs.followUp?.bind(jobs);
     out["jobs"] = held(jobs, {
+      followOnPeer: undefined,
       ...(launch
         ? {
             launch: (opts: Parameters<typeof launch>[0]) => {

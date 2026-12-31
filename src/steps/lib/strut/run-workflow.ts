@@ -6,6 +6,8 @@ import { requireApproval } from "../../../proposals.js";
 import { artifactEntriesOf } from "../../../artifact-refs.js";
 import { JOB_WORKFLOW } from "../../../job-seed.js";
 import { ORCHESTRATOR_WORKFLOW } from "../../../orchestrator-seed.js";
+import { turnJobs } from "../../../conversations.js";
+import type { JobsCapability } from "../../../jobs.js";
 import { runInput } from "../run/_shared.js";
 import { STATUS_STEP_TYPES, statusUpdate } from "../job/status.js";
 
@@ -80,7 +82,12 @@ const OUTPUT = z.object({
   output: z.any().optional(),
   error: z.object({ message: z.string() }).optional(),
   durationMs: z.number().optional(),
+  note: z.string().optional(),
 });
+
+/** What the assistant is told of a job the other one started, once this
+ *  strut waits for it (src/peer-jobs.ts). */
+const FOLLOWED = "The job started there is still running. When it ends, its result comes to this conversation by itself: say it is under way, and do not ask for it again unless the person does.";
 
 /**
  * Dispatch-through (plans/federation.md §2.2): run a workflow on ANOTHER
@@ -101,6 +108,10 @@ const OUTPUT = z.object({
  * card here shows the build as it goes. And the handle is journaled right
  * after the launch, so a resume of this run (the caller restarted)
  * reattaches instead of relaunching.
+ *
+ * Asked by the assistant of a conversation, the peer's assistant may answer
+ * that it started a job. That job's end wakes nobody there, so it is waited
+ * for here (`jobs.followOnPeer`, src/peer-jobs.ts) and wakes the conversation.
  */
 const EXAMPLE = `- id: ask
   type: strut/run-workflow
@@ -247,7 +258,9 @@ const step = defineStep({
     // one (one per run), so a restart neither loses nor repeats it. Only
     // what the peer's job showed: nothing when the run there has no job.
     const notify = ctx.job ? ctx.services?.jobs?.notify : undefined;
+    const steps: RunEvent[] = [];
     const onEvent = (e: RunEvent) => {
+      if (cfg.workflow === ORCHESTRATOR_WORKFLOW && (e.type === "step.start" || e.type === "step.end")) steps.push(e);
       if (e.type === "run.start" && typeof e.job === "string") peerJob = e.job;
       foldAccessedNodes(touched, e, cfg.peer);
       if (notify && peerJob && e.type === "step.start" && e.stepType && STATUS_STEP_TYPES.has(e.stepType)) {
@@ -259,6 +272,14 @@ const step = defineStep({
     try {
       const result = await tailPeerRun(peers, handle, { signal: ac.signal, onEvent });
       settled = true;
+      const by = ctx.proposal?.by ?? (ctx.frame && { workflow: ctx.frame.workflow, runId: ctx.runId });
+      const jobs = turnJobs(steps).filter((j) => j.runId);
+      const followed =
+        !!by && jobs.length > 0 &&
+        // The answer is here either way: a failure to wait for more never costs it.
+        (await (ctx.services?.jobs as JobsCapability | undefined)
+          ?.followOnPeer?.({ by, peer: cfg.peer, jobs, ...(ctx.principal ? { principal: ctx.principal } : {}) })
+          .catch((err) => (console.error(`[peer-jobs] ${cfg.peer}/${handle.runId}:`, err), false)));
       return withAccessedNodes(
         {
           ...handle,
@@ -266,6 +287,7 @@ const step = defineStep({
           ...(result.output !== undefined ? { output: tagArtifacts(result.output, cfg.peer, peerJob ?? cfg.job) } : {}),
           ...(result.error ? { error: { message: result.error.message } } : {}),
           durationMs: Date.now() - launchedAt,
+          ...(followed ? { note: FOLLOWED } : {}),
         },
         [...touched.values()],
       );

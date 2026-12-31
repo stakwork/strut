@@ -53,6 +53,7 @@
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isFirstParty, type AppRef, type Flow, type RunEvent, type StartedBy, type WakeMark } from "./core.js";
+import type { ArtifactRef } from "./artifact-refs.js";
 import { JOB_WORKFLOWS, withLock } from "./jobs.js";
 import { peerIdProblem } from "./peers.js";
 import { encodeId, idProblem, replyOf, type SessionStore, type SessionTurn } from "./session-store.js";
@@ -91,8 +92,10 @@ export interface WakeEnd {
    *  when it has them (a package's `on: job.ended` reads them; the prompt
    *  names titles and kinds). */
   artifacts: Array<{ title: string; kind?: string; url?: string; summary?: string }>;
-  /** The strut it ran on, when not this one (the door). */
+  /** The strut it ran on, when not this one (the door, src/peer-jobs.ts). */
   source?: string;
+  /** With `source`: what it delivered there, for the wake's mark. */
+  delivered?: ArtifactRef[];
   /** The turn of this conversation that started it (job/start). */
   startedBy?: StartedBy;
   /** The host's own launch of this job asked for the wake (`wake: true`
@@ -254,6 +257,7 @@ export function wakeMarkOf(ends: readonly WakeEnd[]): WakeMark {
     ...(e.job ? { job: e.job } : {}),
     runId: e.runId,
     ...(e.source ? { peer: e.source } : {}),
+    ...(e.delivered?.length ? { artifacts: e.delivered } : {}),
     ...(e.proposal ? { proposal: e.proposal.id } : {}),
   });
   const [first, ...rest] = [...ends.filter((e) => !e.proposal), ...ends.filter((e) => e.proposal)];
@@ -353,6 +357,9 @@ export interface Wakes {
   /** A job turn ended naming `session`, or a proposal made in it was
    *  decided (`end.proposal`): what strut does about it. */
   jobEnded(session: string, end: WakeEnd): Promise<WakeOutcome>;
+  /** Whether a job the turn `by` had started on ANOTHER strut is to wake
+   *  `session` when it ends: asked for as a job here is (`jobEnded`). */
+  wants(session: string, by: StartedBy): Promise<boolean>;
   /** A wake turn's run ended. `error` is its error's message, if it failed. */
   turnEnded(session: string, runId: string, error?: string): Promise<void>;
   /** A run launched on `session` ended: a waiting wake may go. */
@@ -507,6 +514,14 @@ export function createWakes(deps: WakeDeps): Wakes {
 
   return {
     enabled: deps.enabled,
+    async wants(session, by) {
+      if (!deps.enabled || idProblem(session)) return false;
+      const [anchor, launching] = await Promise.all([anchorOf(session, by), startOf(by.workflow, by.runId)]);
+      if (relay(launching) || relay(anchor.start)) return false;
+      const person = launching && !launching.wake ? launching : anchor.start;
+      if (!person?.wakeAsked) return false;
+      return typeof (await deps.getWorkflow(by.workflow).catch(() => null))?.params?.["wake"] === "string";
+    },
     async jobEnded(session, end) {
       if (!deps.enabled || idProblem(session)) return "none";
       const local = end.source ? undefined : end.startedBy;

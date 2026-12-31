@@ -768,7 +768,7 @@ describe("the orchestrator, end to end", () => {
   });
   it("a host that gates strut/run-workflow (Peel): the assistant asks the person's own assistant on a linked server with no card, and has its answer in the turn; another workflow there is a card", async () => {
     const thereDir = await mkdtemp(join(tmpdir(), "orch-there-"));
-    const there = await createStrut({ workspace: new WorkspaceManager(thereDir), store: new MemoryRunStore(), serveUi: false, enableChat: false, scheduler: false, job: false, orchestrator: false, builder: false });
+    const there = await createStrut({ workspace: new WorkspaceManager(thereDir), store: new MemoryRunStore(), serveUi: false, enableChat: false, scheduler: false, job: false, orchestrator: false, builder: false, views: false, jamie: false, knowledge: false, earnings: false });
     try {
       await there.workspace.publishWorkflow("orchestrator", "v1", { peer: "person", steps: [{ id: "result", type: "pack", config: { text: "Two alerts are open, {{ input.session }}." } }] });
       await there.workspace.publishWorkflow("explore", "v1", { peer: true, steps: [{ id: "result", type: "pack", config: { text: "explored" } }] });

@@ -1062,6 +1062,11 @@ export interface JobsCapability extends Partial<JobIndex> {
    *  of waiting. Set by the server; a package's step holds it to its own
    *  run and its package's own steps. */
   followUp?(ask: FollowUpAsk): Promise<{ id: string; until: string }>;
+  /** Wake the conversation of the turn `by` when these jobs, which a peer's
+   *  assistant started for it there, end (src/peer-jobs.ts). False when that
+   *  conversation takes no wake: nothing is waited for. Set by the server;
+   *  absent from a package's step. */
+  followOnPeer?(o: { by: { workflow: string; runId: string }; peer: string; jobs: Array<{ job: string; runId: string; workflow?: string }>; principal?: string }): Promise<boolean>;
 }
 
 /** What `JobsCapability.launch` takes. */

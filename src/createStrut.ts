@@ -111,6 +111,7 @@ import {
 import { runStep, runSingleStep, cassettePath, RUN_STEP_FLOW } from "./run-step.js";
 import { applyScreenshots, screenshotsProblem, type ScreenshotEntry } from "./apps/screenshots.js";
 import { shotProblem } from "./steps/lib/app/look.js";
+import { tagArtifacts } from "./steps/lib/strut/run-workflow.js";
 import { buildProvenance } from "./provenance.js";
 import { RUN_GET_MAX_WAIT_MS, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, launchedAt, leftOutTrial, listEntryOf, matchesRunFilter, ofSample, runSeen, runsAsOf, runsPage, runsPageWhere, sinceMs, type RunCaller, type RunLaunchBy, type RunListEntry, type RunTranscript, type RunsCapability } from "./runs.js";
 import { blankSecrets, launchedBy, runSecrets, secretsReader } from "./run-secrets.js";
@@ -118,6 +119,7 @@ import type { AppManifest } from "./apps/manifest.js";
 import type { GraphReader } from "./graph/search.js";
 import { isFirstParty, knowsActor, type AppRef, type PublicVia, type PreparedJob, type StartedBy, type WakeMark } from "./core.js";
 import { WAKE_MAX, artifactsOf, createWakes, parseWakeDoor, replyOf, unmarked, type WakeEnd, type WakeOutcome } from "./wake.js";
+import { createPeerJobs, readPeerJob } from "./peer-jobs.js";
 import { createConversations, isAppConversation, isConversationFlow, outsideConversations, type ConversationStart, type ConversationViewer } from "./conversations.js";
 import { graphLingoMatcher } from "./steps/lib/dictation/_graph.js";
 import { createVerifier, type Verifier, type VerifyResult } from "./verify.js";
@@ -11834,6 +11836,15 @@ export async function createStrut<TServices = unknown>(
       ),
   });
 
+  // The jobs a peer's assistant started for a conversation here, waited for
+  // (src/peer-jobs.ts).
+  const peerJobs = createPeerJobs({
+    dataDir,
+    read: (j) =>
+      readPeerJob((j.principal && peersCap.forPrincipal?.(j.principal)) || peersCap, j, (output) => artifactRefs(j.runId, tagArtifacts(output, j.peer, j.job), undefined)),
+    ended: (session, end) => wakes.jobEnded(session, end),
+  });
+
   // Sequenced live artifact edits (src/artifact-edit-queue.ts): routes edits
   // through `orchestrator` when opened beside a conversation, or directly to
   // the artifact's job when opened standalone, draining pending edits in `seq`
@@ -12111,6 +12122,15 @@ export async function createStrut<TServices = unknown>(
     return (start?.startedBy ? start.startedBy.session : (start?.conversation ?? threadOfRun(start))) || undefined;
   }
   if (launchCap) {
+    launchCap.followOnPeer = async ({ by, peer, jobs, principal }) => {
+      const root = rootRunOf(by.runId) ?? by;
+      const start = (await store.getRunEvents(root.workflow, root.runId).catch(() => [])).find((e) => e.type === "run.start");
+      const session = threadOfRun(start);
+      if (!session || !(await wakes.wants(session, { workflow: root.workflow, runId: root.runId, session }))) return false;
+      const since = new Date().toISOString();
+      await peerJobs.follow(jobs.map((j) => ({ session, peer, workflow: j.workflow ?? JOB_WORKFLOW, runId: j.runId, job: j.job, ...(principal ? { principal } : {}), since })));
+      return true;
+    };
     launchCap.launch = async ({ job, title, input, from, actor, principal, mcp, attachments, workflow: wanted, budgetUsd, model: turnModel }) => {
       // A trial starts no job (src/trials.ts): job/start and job/continue
       // answer that it was held before they get here; this is the backstop.
@@ -15479,6 +15499,7 @@ export async function createStrut<TServices = unknown>(
     packageImages.close();
     // What the history still has waiting is committed before the stores go.
     await history?.close();
+    peerJobs.stop();
     automations.stop();
     retention.stop();
     await usagePass?.stop();
@@ -15568,6 +15589,7 @@ export async function createStrut<TServices = unknown>(
     // The wakes a dead process left: after the scan, so a wake turn it
     // resumed is live and waited on (src/wake.ts).
     await wakes.reconcile().catch((err) => console.error(`[wake] boot reconcile failed:`, err));
+    await peerJobs.start().catch((err) => console.error(`[peer-jobs] boot failed:`, err));
     await reconcilePublicRuns();
     try {
       await mkdir(dataDir, { recursive: true });
