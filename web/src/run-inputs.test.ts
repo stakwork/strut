@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { applyLookups, bindingsFromInputBlock, deriveInputBindings, literalOf, nodeLookups, refsInExpr, stepTypesIn } from "./run-inputs";
+import { applyEnums, applyLookups, bindingsFromInputBlock, deriveInputBindings, enumChoices, literalOf, nodeLookups, refsInExpr, stepTypesIn } from "./run-inputs";
 import type { FieldDesc } from "./api";
 import type { StepData } from "./flow-to-canvas";
 

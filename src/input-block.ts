@@ -21,13 +21,15 @@ export interface InputField {
   required?: boolean;
   default?: unknown;
   description?: string;
+  /** Allowed string values (only valid when `type` is `"string"`). */
+  enum?: string[];
 }
 
 /** Field name → declaration, in the order written. */
 export type InputBlock = Record<string, InputField>;
 
 const NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const KEYS = new Set(["type", "required", "default", "description"]);
+const KEYS = new Set(["type", "required", "default", "description", "enum"]);
 const BASE: Record<InputType, () => z.ZodTypeAny> = {
   string: () => z.string(),
   number: () => z.number(),
@@ -52,7 +54,7 @@ export function parseInputBlock(raw: unknown): InputBlock {
     }
     if (!isMapping(spec)) throw new Error(`${at} must be a mapping with a \`type\`.`);
     for (const k of Object.keys(spec)) {
-      if (!KEYS.has(k)) throw new Error(`${at}: unknown key "${k}" (allowed: type, required, default, description).`);
+      if (!KEYS.has(k)) throw new Error(`${at}: unknown key "${k}" (allowed: type, required, default, description, enum).`);
     }
     const type = spec.type as InputType;
     if (!INPUT_TYPES.includes(type)) throw new Error(`${at}: type must be one of ${INPUT_TYPES.join(", ")}.`);
@@ -62,8 +64,22 @@ export function parseInputBlock(raw: unknown): InputBlock {
     if (spec.description !== undefined && typeof spec.description !== "string") {
       throw new Error(`${at}: \`description\` must be a string.`);
     }
+    if (spec.enum !== undefined) {
+      if (type !== "string") {
+        throw new Error(`${at}: \`enum\` is only allowed on string fields.`);
+      }
+      if (!Array.isArray(spec.enum) || spec.enum.length === 0 || !spec.enum.every((v) => typeof v === "string")) {
+        throw new Error(`${at}: \`enum\` must be a non-empty list of strings.`);
+      }
+      if (new Set(spec.enum).size !== spec.enum.length) {
+        throw new Error(`${at}: \`enum\` values must be unique.`);
+      }
+    }
     if (spec.default !== undefined && !BASE[type]().safeParse(spec.default).success) {
       throw new Error(`${at}: default ${JSON.stringify(spec.default)} is not a ${type}.`);
+    }
+    if (spec.default !== undefined && Array.isArray(spec.enum) && (typeof spec.default !== "string" || !spec.enum.includes(spec.default))) {
+      throw new Error(`${at}: default ${JSON.stringify(spec.default)} is not in enum [${spec.enum.map((v) => JSON.stringify(v)).join(", ")}].`);
     }
     block[name] = spec as unknown as InputField;
   }
@@ -76,7 +92,10 @@ export function parseInputBlock(raw: unknown): InputBlock {
 export function inputSchema(block: InputBlock): z.ZodTypeAny {
   const shape: Record<string, z.ZodTypeAny> = {};
   for (const [name, f] of Object.entries(block)) {
-    const base = BASE[f.type]();
+    const base =
+      f.type === "string" && f.enum && f.enum.length > 0
+        ? z.enum(f.enum as [string, ...string[]])
+        : BASE[f.type]();
     shape[name] =
       f.default !== undefined ? base.default(f.default as never) : f.required === false ? base.optional() : base;
   }

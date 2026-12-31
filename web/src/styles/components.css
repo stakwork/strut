@@ -4412,6 +4412,8 @@ span.auto-name { cursor: default; }
 .auto-next { margin: 0; padding-left: 18px; font-size: 12px; color: var(--text-muted); line-height: 1.7; }
 .auto-rel { color: var(--text-dim); margin-left: 4px; }
 
+.auto-filter-note { margin: calc(-1 * var(--sp-2)) 0 var(--sp-3); }
+.auto-inputs-note { margin: calc(-1 * var(--sp-1)) 0 var(--sp-3); }
 .auto-input { margin-bottom: var(--sp-4); }
 .auto-input .flyout-field { margin-bottom: var(--sp-1); }
 .auto-insert {

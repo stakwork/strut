@@ -304,6 +304,7 @@ function AutomationEditor(props: {
         ))}
         <button type="button" class="auto-link" onClick={() => set({ at: [...form.at, "17:00"] })}>+ another time</button>
       </div>
+      <div class="flyout-field-note">Times of day to run (24-hour clock). Add another time to run more than once a day.</div>
     </div>
   );
 
@@ -313,6 +314,7 @@ function AutomationEditor(props: {
         <div class="flyout-field">
           <label>Name</label>
           <input type="text" value={name} placeholder="e.g. Morning digest" onInput={(e) => setName((e.target as HTMLInputElement).value)} />
+          <div class="flyout-field-note">A short label to identify this schedule in the list.</div>
         </div>
 
         <div class="flyout-section-title">When</div>
@@ -321,6 +323,7 @@ function AutomationEditor(props: {
           <select value={form.repeat} onChange={(e) => set({ repeat: (e.target as HTMLSelectElement).value as Repeat })}>
             {REPEATS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
           </select>
+          <div class="flyout-field-note">How often this workflow should run.</div>
         </div>
 
         {form.repeat === "interval" && (
@@ -334,22 +337,31 @@ function AutomationEditor(props: {
                   <option value="hours">hours</option>
                 </select>
               </div>
+              <div class="flyout-field-note">Time between runs, counted from when this schedule is created.</div>
             </div>
             <label class="auto-check">
               <input type="checkbox" checked={form.limitDays} onChange={(e) => set({ limitDays: (e.target as HTMLInputElement).checked })} />
               Only on certain days
             </label>
-            {form.limitDays && dayChips(form.intervalDays, (intervalDays) => set({ intervalDays }))}
+            {form.limitDays && (
+              <>
+                {dayChips(form.intervalDays, (intervalDays) => set({ intervalDays }))}
+                <div class="flyout-field-note auto-filter-note">Limit interval runs to the selected days of the week.</div>
+              </>
+            )}
             <label class="auto-check">
               <input type="checkbox" checked={form.limitHours} onChange={(e) => set({ limitHours: (e.target as HTMLInputElement).checked })} />
               Only between certain hours
             </label>
             {form.limitHours && (
-              <div class="auto-row auto-between">
-                <input type="time" value={form.between[0]} onInput={(e) => set({ between: [(e.target as HTMLInputElement).value, form.between[1]] })} />
-                <span>and</span>
-                <input type="time" value={form.between[1]} onInput={(e) => set({ between: [form.between[0], (e.target as HTMLInputElement).value] })} />
-              </div>
+              <>
+                <div class="auto-row auto-between">
+                  <input type="time" value={form.between[0]} onInput={(e) => set({ between: [(e.target as HTMLInputElement).value, form.between[1]] })} />
+                  <span>and</span>
+                  <input type="time" value={form.between[1]} onInput={(e) => set({ between: [form.between[0], (e.target as HTMLInputElement).value] })} />
+                </div>
+                <div class="flyout-field-note auto-filter-note">Only run during this time window each day, in the time zone below.</div>
+              </>
             )}
           </>
         )}
@@ -358,6 +370,7 @@ function AutomationEditor(props: {
           <div class="flyout-field">
             <label>On</label>
             {dayChips(form.weekDays, (weekDays) => set({ weekDays }))}
+            <div class="flyout-field-note">Days of the week this schedule runs.</div>
           </div>
         )}
 
@@ -388,6 +401,7 @@ function AutomationEditor(props: {
                 </select>
               </div>
             )}
+            <div class="flyout-field-note">Which day of each month to run on (days 1–28, the last day, or a specific weekday).</div>
           </div>
         )}
 
@@ -397,6 +411,7 @@ function AutomationEditor(props: {
           <div class="flyout-field">
             <label>On</label>
             <input type="datetime-local" value={form.onceAt} onInput={(e) => set({ onceAt: (e.target as HTMLInputElement).value })} />
+            <div class="flyout-field-note">The single date and time this workflow will run.</div>
           </div>
         )}
 
@@ -405,6 +420,7 @@ function AutomationEditor(props: {
           <select value={form.tz} onChange={(e) => set({ tz: (e.target as HTMLSelectElement).value })}>
             {zones.map((z) => <option key={z} value={z}>{z.replace(/_/g, " ")}</option>)}
           </select>
+          <div class="flyout-field-note">Time zone used to interpret the schedule's times and dates.</div>
         </div>
 
         <div class="auto-preview">
@@ -425,6 +441,11 @@ function AutomationEditor(props: {
         <div class="flyout-section-title">With these inputs</div>
         {bindings === null && <div class="auto-hint">Loading…</div>}
         {bindings !== null && keys.length === 0 && <div class="auto-hint">This workflow takes no inputs.</div>}
+        {keys.length > 0 && (
+          <div class="flyout-field-note auto-inputs-note">
+            Values passed to the workflow on each scheduled run. Leave optional fields blank to use their defaults, or choose “Fill in automatically…” for dynamic values.
+          </div>
+        )}
         {keys.map((key) => {
           const binding = bindings?.find((b) => b.inputKey === key);
           const field: api.FieldDesc = binding?.field ?? ({ name: key, kind: "string", required: false } as api.FieldDesc);
@@ -439,9 +460,10 @@ function AutomationEditor(props: {
                     <input type="text" class="auto-token-input" value={value} onInput={(e) => setValue((e.target as HTMLInputElement).value)} />
                     <button type="button" class="auto-x" aria-label="Use a fixed value" title="Use a fixed value" onClick={() => setValue(undefined)}><CloseIcon size={10} /></button>
                   </div>
+                  {field.description && <div class="flyout-field-note">{field.description}</div>}
                 </div>
               ) : (
-                <ConfigField field={{ ...field, name: key }} value={value} onChange={setValue} />
+                <ConfigField field={{ ...field, name: key }} value={value} onChange={setValue} showDescription />
               )}
               <select class="auto-insert" value="" onChange={(e) => { const v = (e.target as HTMLSelectElement).value; if (v) setValue(v); }}>
                 <option value="">Fill in automatically…</option>

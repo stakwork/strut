@@ -90,16 +90,69 @@ function* allSteps(steps: StepData[]): Generator<StepData> {
 /** The popover's fields from a declared `input:` block — the block's order,
  *  its types as the widget kinds, required unless defaulted or opted out. */
 export function bindingsFromInputBlock(block: Record<string, InputFieldDef>): InputBinding[] {
-  return Object.entries(block).map(([name, f]) => ({
-    inputKey: name,
-    field: {
-      name,
-      kind: f.type,
-      required: f.required !== false && f.default === undefined,
-      ...(f.default !== undefined ? { default: f.default } : {}),
-      ...(f.description ? { description: f.description } : {}),
-    },
-  }));
+  return Object.entries(block).map(([name, f]) => {
+    const enumValues = f.type === "string" && Array.isArray(f.enum) && f.enum.length > 0 ? f.enum : undefined;
+    return {
+      inputKey: name,
+      field: {
+        name,
+        kind: enumValues ? "enum" : f.type,
+        required: f.required !== false && f.default === undefined,
+        ...(f.default !== undefined ? { default: f.default } : {}),
+        ...(enumValues ? { enumValues } : {}),
+        ...(f.description ? { description: f.description } : {}),
+      },
+    };
+  });
+}
+
+/**
+ * Input key → the enum values a step's schema constrains it to, when a step
+ * config slot is exactly `{{ input.X }}` on an enum field. First match wins.
+ * Lets a workflow with a declared `input:` block (without `enum:`) still render
+ * a dropdown when a downstream step's schema enumerates the valid values.
+ */
+export function enumChoices(
+  steps: StepData[],
+  schemaFor: (type: string) => FieldDesc[] | undefined,
+): Map<string, { enumValues: string[]; enumLabels?: Record<string, string> }> {
+  const out = new Map<string, { enumValues: string[]; enumLabels?: Record<string, string> }>();
+  for (const step of allSteps(steps)) {
+    const fields = schemaFor(step.type) ?? [];
+    const config: Record<string, unknown> = step.config ?? {};
+    for (const field of fields) {
+      if (field.kind !== "enum" || !field.enumValues || field.enumValues.length === 0) continue;
+      const raw = config[field.name];
+      const m = typeof raw === "string" ? raw.match(SINGLE_INPUT_RE) : null;
+      if (!m || out.has(m[1]!)) continue;
+      out.set(m[1]!, {
+        enumValues: field.enumValues,
+        ...(field.enumLabels ? { enumLabels: field.enumLabels } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+/** Upgrade free-text bindings to enum dropdowns where a step schema enumerates
+ *  their values (leaving explicit `input:` enums and non-string fields alone). */
+export function applyEnums(
+  bindings: InputBinding[],
+  enums: Map<string, { enumValues: string[]; enumLabels?: Record<string, string> }>,
+): InputBinding[] {
+  return bindings.map((b) => {
+    const choice = enums.get(b.inputKey);
+    if (!choice || b.field.kind !== "string") return b;
+    return {
+      ...b,
+      field: {
+        ...b.field,
+        kind: "enum",
+        enumValues: choice.enumValues,
+        ...(choice.enumLabels ? { enumLabels: choice.enumLabels } : {}),
+      },
+    };
+  });
 }
 
 /** The literal a config slot holds: plain text, or a `{{ params.X }}` the
