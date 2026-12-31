@@ -697,6 +697,8 @@ export interface InputFieldDef {
   required?: boolean;
   default?: unknown;
   description?: string;
+  /** Allowed string values (only valid when `type` is `"string"`). */
+  enum?: string[];
 }
 
 export interface FlowDef {

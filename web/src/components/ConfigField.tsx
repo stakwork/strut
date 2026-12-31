@@ -80,9 +80,12 @@ export function ConfigField(props: {
   field: api.FieldDesc;
   value: unknown;
   onChange: (v: unknown) => void;
+  /** Render `field.description` inline as a helper note below the control. */
+  showDescription?: boolean;
 }) {
-  const { field, value, onChange } = props;
+  const { field, value, onChange, showDescription } = props;
   const label = `${field.label ?? humanize(field.name)}${field.required ? "" : " (optional)"}`;
+  const note = showDescription && field.description ? <div class="flyout-field-note">{field.description}</div> : null;
   // Hooks run unconditionally; only string fields carry a `suggest` or a `nodeType`.
   const suggestions = useSuggestions(field.kind === "string" ? field.suggest : undefined);
   const nodeSuggestions = useNodeSuggestions(field.kind === "string" ? field.nodeType : undefined, typeof value === "string" ? value : "");
@@ -92,6 +95,7 @@ export function ConfigField(props: {
   if (field.kind === "enum" && field.enumValues) {
     const current = value != null ? String(value) : (field.default != null ? String(field.default) : "");
     const own = !!field.other && (otherOpen || (current !== "" && !field.enumValues.includes(current)));
+    const invalidCurrent = !own && current !== "" && !field.enumValues.includes(current);
     return (
       <div class="flyout-field">
         <label title={field.description}>{label}</label>
@@ -104,6 +108,7 @@ export function ConfigField(props: {
           }}
         >
           {!field.required && <option value="">--</option>}
+          {invalidCurrent && <option value={current} disabled>{current} (invalid — pick a value)</option>}
           {field.enumValues.map((v) => (
             <option key={v} value={v}>{field.enumLabels?.[v] ?? v}</option>
           ))}
@@ -118,6 +123,7 @@ export function ConfigField(props: {
             onInput={(e) => onChange((e.target as HTMLInputElement).value)}
           />
         )}
+        {note}
       </div>
     );
   }
@@ -174,6 +180,7 @@ export function ConfigField(props: {
             />
           )}
         </div>
+        {note}
       </div>
     );
   }
@@ -190,6 +197,7 @@ export function ConfigField(props: {
           />
           {label}
         </label>
+        {note}
       </div>
     );
   }
@@ -207,6 +215,7 @@ export function ConfigField(props: {
             onChange(raw === "" ? undefined : Number(raw));
           }}
         />
+        {note}
       </div>
     );
   }
@@ -228,6 +237,7 @@ export function ConfigField(props: {
             try { onChange(JSON.parse(raw)); } catch { onChange(raw); }
           }}
         />
+        {note}
       </div>
     );
   }
@@ -255,6 +265,7 @@ export function ConfigField(props: {
           ))}
         </datalist>
       )}
+      {note}
     </div>
   );
 }

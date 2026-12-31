@@ -58,7 +58,7 @@ import { RunInputPopover } from "./components/RunInputPopover";
 import { ConfirmButton } from "./components/ConfirmButton";
 import { TestBanner } from "./components/TestBanner";
 import { useDismiss } from "./use-dismiss";
-import { applyLookups, bindingsFromInputBlock, deriveInputBindings, nodeLookups, stepTypesIn, type InputBinding } from "./run-inputs";
+import { applyEnums, applyLookups, bindingsFromInputBlock, deriveInputBindings, enumChoices, nodeLookups, stepTypesIn, type InputBinding } from "./run-inputs";
 import { installedTitle, nameInGroup, sidebarGroups } from "./package-release";
 
 // A nested run-execution the user has drilled into. `pathPrefix` is the
