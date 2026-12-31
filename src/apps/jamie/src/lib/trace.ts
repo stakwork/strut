@@ -90,9 +90,10 @@ function turnJobRuns(turn: ConversationTurn): Array<{ job: string; runId: string
   return [...turn.jobs, ...(turn.delivered ?? [])].filter((j) => !seen.has(j.runId) && !!seen.add(j.runId));
 }
 
-/** Distinct job ids referenced anywhere in the conversation's turns. */
-export function conversationJobIds(turns: readonly ConversationTurn[]): string[] {
-  return [...new Set(turns.flatMap((t) => turnJobRuns(t).map((j) => j.job)))];
+/** Distinct job ids referenced anywhere in the conversation's turns or linked
+ *  on the conversation record (including child jobs spawned inside a job). */
+export function conversationJobIds(turns: readonly ConversationTurn[], extraJobs?: readonly string[]): string[] {
+  return [...new Set([...turns.flatMap((t) => turnJobRuns(t).map((j) => j.job)), ...(extraJobs ?? [])])];
 }
 
 /** Is anything in the conversation still running: a turn, or a run of one of its jobs? */
@@ -243,7 +244,7 @@ const startOf = (r: Pick<TraceRun, "at" | "runId">) => (r.at ? Date.parse(r.at) 
  * turn's number. A job not read yet (`job/get`) has the runs the turns name,
  * each at the turn that first names it.
  */
-export function conversationRuns(turns: readonly ConversationTurn[], jobsById?: ReadonlyMap<string, JobView>): TraceRun[] {
+export function conversationRuns(turns: readonly ConversationTurn[], jobsById?: ReadonlyMap<string, JobView>, extraJobs?: readonly string[]): TraceRun[] {
   const out: TraceRun[] = turns.map((t) => ({
     workflow: t.workflow,
     runId: t.runId,
@@ -252,7 +253,7 @@ export function conversationRuns(turns: readonly ConversationTurn[], jobsById?: 
     turn: t.turn + 1,
     ...(t.wake ? { wake: true as const } : t.prompt ? { prompt: t.prompt } : {}),
   }));
-  for (const job of conversationJobIds(turns)) {
+  for (const job of conversationJobIds(turns, extraJobs)) {
     const view = jobsById?.get(job);
     if (!view) {
       // Each run when the first turn naming it began: no later than it did.
@@ -326,6 +327,7 @@ function sortTree(nodes: ConversationTraceNode[]): ConversationTraceNode[] {
 export function conversationTraceTree(
   turns: readonly ConversationTurn[],
   jobsById?: ReadonlyMap<string, JobView>,
+  extraJobs?: readonly string[],
 ): ConversationTraceNode[] {
   const orderedTurns = [...turns].sort((a, b) => a.turn - b.turn || startOf(a) - startOf(b));
   const roots: ConversationTraceNode[] = [];
@@ -361,7 +363,7 @@ export function conversationTraceTree(
     }
   }
 
-  for (const job of conversationJobIds(orderedTurns)) {
+  for (const job of conversationJobIds(orderedTurns, extraJobs)) {
     const view = jobsById?.get(job);
     if (!view) {
       // Job not fetched yet: place runs named in `turn.jobs` under their spawning turn,

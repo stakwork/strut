@@ -1,10 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { formatPrMergePlanContext, planPrMergeWaves, updatePrPrompt, updateWavePrompt, type PrMergeInput } from "./pr-merge-plan.js";
-import { buildPrMergePlan, normalizePrCandidates } from "./steps/lib/git/pr-merge-plan.js";
+import { buildPrMergePlan, collectSessionPrs, normalizePrCandidates } from "./steps/lib/git/pr-merge-plan.js";
 import { readPullRequest, type PrStatusApi } from "./steps/lib/github/pr-status.js";
 import { multiPrCandidatesOf } from "./apps/jamie/src/lib/pr.js";
-import type { ConversationDeliverable } from "./apps/jamie/src/lib/trace.js";
+import { conversationDeliverables, conversationJobIds, type ConversationDeliverable } from "./apps/jamie/src/lib/trace.js";
+import type { ConversationTurn, JobView } from "./apps/jamie/src/lib/types.js";
 
 function makePr(overrides: Partial<PrMergeInput> & { number: number; files: string[] }): PrMergeInput {
   const repo = overrides.repo ?? "stakwork/strut";
@@ -322,5 +323,118 @@ describe("Jamie PR Merge Plan UI helpers", () => {
     const wavePrompt = updateWavePrompt("stakwork/strut", wave2);
     assert.match(wavePrompt, /Wave 2/);
     assert.match(wavePrompt, /#15/);
+  });
+
+  it("collectSessionPrs includes PRs from linked child jobs on view.jobs without duplicating them onto the planning job", async () => {
+    const jobViews: Record<string, { job: string; artifacts: Array<{ id: string; kind: string; title: string; url: string }> }> = {
+      "plan-job": { job: "plan-job", artifacts: [] },
+      "impl-1": {
+        job: "impl-1",
+        artifacts: [{ id: "pr", kind: "pull_request", title: "PR 101", url: "https://github.com/stakwork/strut/pull/101" }],
+      },
+      "impl-2": {
+        job: "impl-2",
+        artifacts: [{ id: "pr", kind: "pull_request", title: "PR 102", url: "https://github.com/stakwork/strut/pull/102" }],
+      },
+    };
+    const ctx = {
+      actor: "alice",
+      services: {
+        conversations: {
+          async get() {
+            return {
+              jobs: ["plan-job", "impl-1", "impl-2"],
+              turns: [
+                {
+                  jobs: [{ job: "plan-job", runId: "r-plan", workflow: "job" }],
+                  artifacts: [],
+                  delivered: [],
+                },
+              ],
+            };
+          },
+        },
+        jobs: {
+          async get(id: string) {
+            return jobViews[id] ?? null;
+          },
+        },
+      },
+    } as never;
+
+    const prs = await collectSessionPrs("alice/c-1", ctx);
+    assert.deepEqual(
+      prs.map((p) => ({ repo: p.repo, number: p.number, job: p.job })),
+      [
+        { repo: "stakwork/strut", number: 101, job: "impl-1" },
+        { repo: "stakwork/strut", number: 102, job: "impl-2" },
+      ],
+    );
+  });
+
+  it("conversationJobIds + conversationDeliverables surface linked child-job PRs on chat reload for wave display", () => {
+    const turns: ConversationTurn[] = [
+      {
+        turn: 0,
+        runId: "r-orch-1",
+        workflow: "orchestrator",
+        at: "2026-12-31T10:00:00.000Z",
+        status: "success",
+        prompt: "implement the plan",
+        jobs: [{ job: "plan-job", runId: "r-plan", workflow: "job" }],
+        proposals: [],
+      },
+    ];
+    const linkedJobs = ["plan-job", "impl-1", "impl-2"];
+    assert.deepEqual(conversationJobIds(turns, linkedJobs), ["plan-job", "impl-1", "impl-2"]);
+
+    const jobsById = new Map<string, JobView>([
+      [
+        "plan-job",
+        {
+          job: "plan-job",
+          title: "Plan",
+          runs: [{ runId: "r-plan", workflow: "job", status: "success" }],
+          artifacts: [],
+          files: [],
+          holds: [],
+          threads: [],
+        } as unknown as JobView,
+      ],
+      [
+        "impl-1",
+        {
+          job: "impl-1",
+          title: "Impl 1",
+          runs: [{ runId: "r-impl-1", workflow: "job", status: "success" }],
+          artifacts: [{ id: "pr", kind: "pull_request", title: "Fix A", url: "https://github.com/stakwork/strut/pull/201" }],
+          files: [],
+          holds: [],
+          threads: [],
+        } as unknown as JobView,
+      ],
+      [
+        "impl-2",
+        {
+          job: "impl-2",
+          title: "Impl 2",
+          runs: [{ runId: "r-impl-2", workflow: "job", status: "success" }],
+          artifacts: [{ id: "pr", kind: "pull_request", title: "Fix B", url: "https://github.com/stakwork/strut/pull/202" }],
+          files: [],
+          holds: [],
+          threads: [],
+        } as unknown as JobView,
+      ],
+    ]);
+
+    const { items } = conversationDeliverables(turns, jobsById);
+    const candidates = multiPrCandidatesOf(items);
+    assert.deepEqual(
+      candidates.map((c) => ({ repo: c.repo, number: c.number, job: c.job })),
+      [
+        { repo: "stakwork/strut", number: 201, job: "impl-1" },
+        { repo: "stakwork/strut", number: 202, job: "impl-2" },
+      ],
+    );
   });
 });

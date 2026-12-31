@@ -486,7 +486,7 @@ export function createWakes(deps: WakeDeps): Wakes {
       // The turn runs on the conversation's Concept branch: its first
       // turn's, else (none committed yet) the job's starting turn's.
       const branch = anchor.turns.length ? anchor.turns[0]!.branch : launching?.branch;
-      const app = appOf(launching ?? anchor.start);
+      const app = appOf(launching) ?? appOf(anchor.start);
       const runId = deps.launch(flow, {
         input: { prompt: wakePrompt(template, ends), session, context: wakeContext(ctx, now()), ...(typeof agent === "string" && agent ? { agent, ...(typeof agentModel === "string" && agentModel ? { model: agentModel } : {}) } : {}) },
         ...(typeof model === "string" && model ? { params: { model } } : {}),
@@ -535,11 +535,18 @@ export function createWakes(deps: WakeDeps): Wakes {
       // one the host started itself (`asked`); for a decision, the person's
       // latest turn. A host that still wakes on its own never gets two. An
       // end handed in through the door is a host asking.
+      // A child job spawned inside a parent job carries `startedBy.workflow`
+      // as a job workflow (e.g. "job"), not the conversation's workflow —
+      // check `wakeAsked` and pick the wake workflow from the conversation's
+      // own anchor turn in that case.
+      const localIsJob = !!local && (JOB_WORKFLOWS as readonly string[]).includes(local.workflow);
       if (!end.source) {
-        const person = end.startedBy ? (launching && !launching.wake ? launching : anchor.start) : end.proposal ? anchor.start : undefined;
+        const person = end.startedBy
+          ? (launching && !launching.wake && !localIsJob ? launching : anchor.start)
+          : end.proposal ? anchor.start : undefined;
         if (!end.asked && !person?.wakeAsked) return "none";
       }
-      const workflow = local?.workflow ?? anchor.turns.at(-1)?.workflow ?? "orchestrator";
+      const workflow = (!localIsJob ? local?.workflow : undefined) ?? anchor.turns.at(-1)?.workflow ?? "orchestrator";
       const flow = await deps.getWorkflow(workflow).catch(() => null);
       if (!flow || typeof flow.params?.["wake"] !== "string") return "none";
       const key = end.proposal ? `proposal/${end.proposal.id}/${end.proposal.status}` : end.source ? `${end.source}/${end.runId}` : end.runId;

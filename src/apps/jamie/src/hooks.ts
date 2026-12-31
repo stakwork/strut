@@ -552,9 +552,9 @@ export function jobViewQuery(client: StrutClient, job: string) {
  *  Folded only when a read lands: `useQueries` hands back a new array every
  *  render, and the thread renders every second while a turn's cache counts
  *  down. */
-export function useConversationJobs(turns: readonly ConversationTurn[], enabled = true) {
+export function useConversationJobs(turns: readonly ConversationTurn[], enabled = true, extraJobs?: readonly string[]) {
   const client = useStrutClient();
-  const jobIds = useMemo(() => (enabled ? conversationJobIds(turns) : []), [turns, enabled]);
+  const jobIds = useMemo(() => (enabled ? conversationJobIds(turns, extraJobs) : []), [turns, enabled, extraJobs]);
   const combine = useCallback(
     (results: ReadonlyArray<{ data?: JobView }>) => {
       const map = new Map<string, JobView>();
