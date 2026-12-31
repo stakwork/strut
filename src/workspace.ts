@@ -309,6 +309,10 @@ export interface Upstream {
    *  on its own Workers app's calls and runs (`ctx.services.sphinx`,
    *  src/packages/fence.ts). */
   sphinx?: true;
+  /** The manifest's `requires.peers`: the package's steps manage box peer
+   *  records and mint app-scoped peer tokens for its own non-admin apps
+   *  (`ctx.services.peers`, src/packages/fence.ts). */
+  peers?: true;
   /** The manifest's `provides` (src/packages/format.ts): `secrets`, the
    *  ones the package's steps manage — their fence's second list
    *  (src/packages/fence.ts); `git`, the hosts a token it holds serves
