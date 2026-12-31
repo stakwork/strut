@@ -1967,7 +1967,7 @@ describe("ctx.services.peers package capabilities (requires.peers)", () => {
     const cap = peersCapability(store, async () => json({ ok: true }), {
       async mintAppToken(input) {
         minted.push(input);
-        return { token: `strut_pt_fake_${input.actor}`, actor: input.actor, exp: Date.now() + 86_400_000, apps: [...input.apps] };
+        return { token: `strut_pt_fake_${input.actor}`, actor: input.actor, exp: Date.now() + 86_400_000, apps: input.apps === true ? true : [...input.apps] };
       },
       publicUrl: () => "https://box.example.com",
     });
@@ -2032,7 +2032,7 @@ describe("ctx.services.peers package capabilities (requires.peers)", () => {
     const minted = await withPeers.run({ op: "mintAppToken", arg: { actor: "c1", apps: ["acme/link/door"] } }, wfCtx);
     assert.equal((minted as { token: string }).token, "strut_pt_fake_c1");
 
-    // Package-app scoping: rejects apps: true, empty list, foreign package app, unprefixed app.
+    // Package-app scoping: rejects apps: true for anyone but its publisher, an empty list, a foreign package's app, an unprefixed one.
     for (const badApps of [true, false, [], ["other/pkg/door"], ["plain-app"], ["acme/link-other/door"]]) {
       await assert.rejects(
         () => withPeers.run({ op: "mintAppToken", arg: { actor: "c1", apps: badApps } }, wfCtx),
@@ -2041,7 +2041,15 @@ describe("ctx.services.peers package capabilities (requires.peers)", () => {
       );
     }
 
+    // Every app here: for its publisher's account alone, as the install ask said.
+    const all = await withPeers.run({ op: "mintAppToken", arg: { actor: "acme", apps: true } }, wfCtx);
+    assert.deepEqual([(all as { actor: string }).actor, (all as { apps: unknown }).apps], ["acme", true]);
+    for (const actor of ["acme/link", "acme ", "Acme", "alice@acme.com", undefined]) {
+      await assert.rejects(() => withPeers.run({ op: "mintAppToken", arg: { actor, apps: true } }, wfCtx), /peers_fenced: .* only to acme, not /, String(actor));
+    }
+
     // Agent tool call is always refused even with requires.peers: true.
+    await assert.rejects(() => withPeers.run({ op: "mintAppToken", arg: { actor: "acme", apps: true } }, { runId: "r1", path: "wf/s", agentTool: true, services: { peers: cap } } as never), /peers_fenced:/);
     const agentCtx = { runId: "r1", path: "wf/s", agentTool: true, services: { peers: cap } } as never;
     await assert.rejects(() => withPeers.run({ op: "set", arg: { id: "p2", baseUrl: "https://p2.test", token: "t" } }, agentCtx), /peers_fenced:/);
     await assert.rejects(() => withPeers.run({ op: "delete", arg: "p1" }, agentCtx), /peers_fenced:/);
@@ -2066,6 +2074,8 @@ describe("ctx.services.peers package capabilities (requires.peers)", () => {
     assert.equal((await store.get("p2"))?.token, "t");
     await withoutPeers.run({ op: "mintAppToken", arg: { actor: "c1", apps: ["acme/link/door"] } }, ownAdminCtx);
     await assert.rejects(() => withoutPeers.run({ op: "mintAppToken", arg: { actor: "c1", apps: ["other/pkg/door"] } }, ownAdminCtx), /peers_fenced:/);
+    // Every app needs the install ask, an admin's press or not.
+    await assert.rejects(() => withoutPeers.run({ op: "mintAppToken", arg: { actor: "acme", apps: true } }, ownAdminCtx), /peers_fenced: .* only with requires\.peers: true/);
     assert.equal(await withoutPeers.run({ op: "delete", arg: "p2" }, ownAdminCtx), true);
 
     // publicUrl is read-only and allowed regardless of requires.peers.
@@ -2355,7 +2365,7 @@ export default defineStep({
     const foreignRes = await callStep(hub, "acme/hub/admin", "acme/hub/mint", { actor: "c1", apps: ["acme/untrusted/door"] }, KEY);
     assert.match(foreignRes.error ?? "", /peers_fenced:/);
 
-    // Rejects apps: true and empty list.
+    // Rejects apps: true for anyone but the publisher, and an empty list.
     const allAppsRes = await callStep(hub, "acme/hub/admin", "acme/hub/mint", { actor: "c1", apps: true }, KEY);
     assert.match(allAppsRes.error ?? "", /peers_fenced:/);
     const emptyRes = await callStep(hub, "acme/hub/admin", "acme/hub/mint", { actor: "c1", apps: [] }, KEY);
@@ -2379,6 +2389,19 @@ export default defineStep({
     // Read-only publicUrl() returns STRUT_PUBLIC_URL (without trailing slash).
     const pub = await callStep(hub, "acme/untrusted/door", "acme/untrusted/try-write", { op: "publicUrl" }, memberTok);
     assert.equal(pub.result?.["publicUrl"], "https://hub.configured.example");
+  });
+
+  it("opens every app here but an admin's to the package's publisher (apps: true)", async () => {
+    const minted = await callStep(hub, "acme/hub/admin", "acme/hub/mint", { actor: "acme", apps: true, days: 365 }, KEY);
+    assert.equal(minted.error, undefined);
+    assert.equal(minted.result?.["apps"], true);
+    const headers = { authorization: `Bearer ${minted.result?.["token"] as string}` };
+    const listed = (await (await hub.app.request("/apps", { headers })).json()) as { apps: Array<{ name: string }> };
+    // Another package's app among them; never an admin's.
+    assert.deepEqual(listed.apps.map((a) => a.name).filter((n) => n.startsWith("acme/")).sort(), ["acme/hub/customer", "acme/untrusted/door"]);
+    assert.equal((await hub.app.request("/apps/acme%2Funtrusted%2Fdoor/v1/files", { headers })).status, 200);
+    assert.notEqual((await hub.app.request("/apps/acme%2Fhub%2Fadmin/v1/files", { headers })).status, 200);
+    for (const path of ["/peers", "/secrets", "/workflows"]) assert.equal((await hub.app.request(path, { headers })).status, 403, path);
   });
 
   it("completes a two-way app-scoped peer link without sharing STRUT_API_KEY and supports unlink", async () => {

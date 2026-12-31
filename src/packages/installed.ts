@@ -85,8 +85,8 @@ export interface InstalledPackage {
    *  calls and runs (`ctx.services.sphinx`, src/packages/fence.ts). */
   sphinx?: true;
   /** `requires.peers`: its steps manage box peer records and mint app-scoped
-   *  peer tokens for its own non-admin apps (`ctx.services.peers`,
-   *  src/packages/fence.ts). */
+   *  peer tokens for its own non-admin apps, or for every non-admin app to
+   *  its publisher (`ctx.services.peers`, src/packages/fence.ts). */
   peers?: true;
   /** What it provides (`provides` in its `strut.yaml`): `secrets`, the ones
    *  its steps manage — a person's own value, and on an admin's call from

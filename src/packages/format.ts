@@ -360,7 +360,8 @@ const manifestSchema = z
         // install; without it a step never holds it.
         sphinx: z.literal(true, { message: "requires.sphinx is true or left out" }).optional(),
         // Its steps manage box peer records and mint app-scoped peer tokens
-        // for its own non-admin apps (`ctx.services.peers.set`, `.delete`,
+        // for its own non-admin apps, or for every non-admin app here to its
+        // publisher's account (`ctx.services.peers.set`, `.delete`,
         // `.mintAppToken`, src/packages/fence.ts). Shown at install; without
         // it a package's steps manage peers only on an admin's call from one
         // of its own apps.

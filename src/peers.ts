@@ -342,14 +342,16 @@ export interface PeerFetchInit {
 
 export type PeerFetch = (url: string, init?: PeerFetchInit) => Promise<Response>;
 
-/** Input to `ctx.services.peers.mintAppToken`: mint a person token scoped
- *  strictly to one or more named non-admin apps. */
+/** Input to `ctx.services.peers.mintAppToken`: mint a person token for one
+ *  or more named non-admin apps, or for every app that is not an admin's. */
 export interface MintAppTokenInput {
   /** The person or peer identity the token stands for (≤ 120 chars, no newlines). */
   actor: string;
-  /** Non-empty list of non-admin app names. On a package step, every app must
-   *  belong to the calling package. Never `true`. */
-  apps: readonly string[];
+  /** Non-empty list of non-admin app names, or `true`: every one, as
+   *  `POST /peers/tokens { apps: true }`. On a package step, every app named
+   *  must belong to the calling package, and `true` is for its publisher's
+   *  own account alone (src/packages/fence.ts). */
+  apps: true | readonly string[];
   /** Lifetime in days (default `PERSON_TOKEN_DAYS`, at most 365). */
   days?: number;
 }
@@ -359,11 +361,11 @@ export interface MintedAppToken {
   token: string;
   actor: string;
   exp: number;
-  apps: string[];
+  apps: true | string[];
 }
 
 export interface PeersCapabilityOpts {
-  /** Mint an app-scoped person token for the named non-admin apps. */
+  /** Mint a person token for the named non-admin apps, or for all of them. */
   mintAppToken?: (input: MintAppTokenInput) => Promise<MintedAppToken>;
   /** This box's configured public base URL (`STRUT_PUBLIC_URL` or last
    *  external request base), without a trailing slash. */
@@ -384,10 +386,12 @@ export interface PeersCapability {
    *  for a peer if they have one, else the box's. Re-binding replaces the
    *  person. Unbound, a view is the box's alone. */
   forPrincipal?(principal: string): PeersCapability;
-  /** Mint a person token scoped strictly to the named non-admin apps. On a
-   *  package step, gated to `requires.peers: true` or an admin's call from
-   *  one of the package's own apps, and restricted to that package's own
-   *  non-admin apps. */
+  /** Mint a person token for the named non-admin apps, or for all of them.
+   *  On a package step, gated to `requires.peers: true` or an admin's call
+   *  from one of the package's own apps, and restricted to that package's
+   *  own non-admin apps; all of the box's (`apps: true`) only with
+   *  `requires.peers: true`, for the package's publisher (`acme` of
+   *  `acme/link`). */
   mintAppToken?(input: MintAppTokenInput): Promise<MintedAppToken>;
   /** Write or update a box peer record in `peers.json`. On a package step,
    *  gated to `requires.peers: true` or an admin's call from one of the

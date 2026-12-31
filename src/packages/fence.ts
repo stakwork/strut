@@ -621,9 +621,19 @@ function heldToItsRun(services: Record<string, unknown>, ctx: StepContext<any>, 
             mintAppToken: (input: Parameters<NonNullable<PeersCapability["mintAppToken"]>>[0]) => {
               if (!mayManagePeers) denyPeers("mint app tokens");
               const rawApps = (input as { apps?: unknown } | undefined)?.apps;
+              // Every app that is not an admin's: what a box that does this
+              // one's work needs, to copy the pages people here make. Only as
+              // the install ask says it (`requires.peers`), and only for the
+              // publisher's own account, never in a person's name.
+              if (rawApps === true) {
+                const publisher = fence.package.split("/")[0]!;
+                if (fence.peers !== true) throw new Error(`peers_fenced: ${type} came from the package ${fence.package}, which may open every app here only with requires.peers: true`);
+                if (input.actor !== publisher) throw new Error(`peers_fenced: ${type} came from the package ${fence.package}, which may open every app here only to ${publisher}, not ${String(input.actor)}`);
+                return peers.mintAppToken!(input);
+              }
               if (!Array.isArray(rawApps) || !rawApps.length) {
                 throw new Error(
-                  `peers_fenced: ${type} must name at least one of ${fence.package}'s own non-admin apps in apps (never apps: true)`,
+                  `peers_fenced: ${type} must name at least one of ${fence.package}'s own non-admin apps in apps, or say apps: true for its publisher`,
                 );
               }
               for (const appName of rawApps) {
