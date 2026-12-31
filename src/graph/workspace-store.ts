@@ -649,6 +649,19 @@ export class GraphWorkspaceStore implements WorkspaceStore {
     return v.source;
   }
 
+  async listWorkflowSources(): Promise<Record<string, { version: string; yaml: string }>> {
+    const d = this.d;
+    const rows = await this.backend.query(
+      `MATCH ${d.node("v", "StrutWorkflowVersion", { namespace: "$ns" })}-[:VERSION_OF]->${d.node("w", "StrutWorkflow", { namespace: "$ns" })}
+       WHERE ${d.live("v")} AND ${d.live("w")} AND v.content_hash = w.active_version
+       RETURN w.name AS name, v.version_label AS version, v.source AS yaml`,
+      { ns: this.ns },
+    );
+    const out: Record<string, { version: string; yaml: string }> = {};
+    for (const r of rows) if (typeof r["yaml"] === "string") out[String(r["name"])] = { version: String(r["version"]), yaml: r["yaml"] };
+    return out;
+  }
+
   async getWorkflowHash(name: string, version?: string): Promise<string | null> {
     try {
       const v = version ? await this.versionByLabel(name, version) : await this.activeVersion(name);
@@ -1135,6 +1148,28 @@ export class GraphWorkspaceStore implements WorkspaceStore {
       });
     }
     return out;
+  }
+
+  async listStepSources(): Promise<Record<string, { hash: string; code: string }>> {
+    const out: Record<string, { hash: string; code: string }> = {};
+    for (const { step, active } of await this.stepsWithActive()) if (active) out[step.step_type] = { hash: active.content_hash, code: active.source };
+    return out;
+  }
+
+  /** Every version of each custom step (its label, content, and what it came
+   *  with: a package's fence) and which is active, and nothing of the
+   *  sources: one small read. Not the active ones alone: a registry keeps the
+   *  pinned versions (`type@v1`) it has loaded, and the labels of a step
+   *  deleted and published again start over. */
+  async stepsStamp(): Promise<string> {
+    const d = this.d;
+    const rows = await this.backend.query(
+      `MATCH ${d.node("v", "StrutStepVersion", { namespace: "$ns" })}-[:VERSION_OF]->${d.node("s", "StrutStep", { namespace: "$ns" })}
+       WHERE ${d.live("v")} AND ${d.live("s")} AND ${CUSTOM_STEP}
+       RETURN s.step_type AS type, s.active_version AS active, v.version_label AS label, v.content_hash AS hash, v.upstream AS upstream`,
+      { ns: this.ns },
+    );
+    return contentHash(rows.map((r) => JSON.stringify([r["type"], r["active"], r["label"], r["hash"], r["upstream"] ?? null])).sort().join("\n"));
   }
 
   async getActiveStepHashes(): Promise<Record<string, string>> {

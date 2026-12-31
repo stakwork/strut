@@ -20,6 +20,9 @@ export type StepSources = Record<string, StepSource>;
 export interface RegistryBundle {
   registry: StepRegistry;
   sources: StepSources;
+  /** Container mode: a step is missing because its sandbox gave no answer, so
+   *  building again may find it. One whose own code fails is no such step. */
+  unanswered?: boolean;
 }
 
 /** Where a PINNED step version's importable source lives, the content hash
@@ -389,6 +392,7 @@ export async function buildRegistry(
   registerStrutResolver();
   const registry: StepRegistry = { ...CORE_STEPS };
   const sources: StepSources = {};
+  let unanswered = false;
 
   for (const name of Object.keys(CORE_STEPS)) {
     sources[name] = "core";
@@ -397,9 +401,11 @@ export async function buildRegistry(
   await loadStepsFrom(LIB_DIR, registry, sources, "lib");
 
   if (customDir) {
-    const errors = opts?.sandboxed ? await loadSandboxed(customDir, registry, sources, opts.sandboxed, new Set(Object.keys(opts.fences ?? {}))) : undefined;
-    if (!errors) await loadStepsFrom(customDir, registry, sources, "custom");
-    else Object.defineProperty(registry, LOAD_ERRORS, { value: errors, enumerable: false, configurable: true });
+    if (opts?.sandboxed) {
+      const loaded = await loadSandboxed(customDir, registry, sources, opts.sandboxed, new Set(Object.keys(opts.fences ?? {})));
+      Object.defineProperty(registry, LOAD_ERRORS, { value: loaded.errors, enumerable: false, configurable: true });
+      unanswered = loaded.unanswered;
+    } else await loadStepsFrom(customDir, registry, sources, "custom");
     for (const [name, fence] of Object.entries(opts?.fences ?? {})) {
       if (sources[name] === "custom") registry[name] = fenceStep(registry[name]!, fence);
     }
@@ -412,7 +418,7 @@ export async function buildRegistry(
   // `type@vN` references resolve through the workspace's version archive.
   if (opts?.loadVersion) withStepVersions(registry, sources, opts.loadVersion, opts.sandboxed);
 
-  return { registry, sources };
+  return { registry, sources, ...(unanswered ? { unanswered } : {}) };
 }
 
 /**
@@ -447,7 +453,8 @@ async function loadStepsFrom(
  * The custom tier in container mode: every step file a stand-in from its
  * definition (`sandboxed.define`, all the files at once), save the ones in
  * `inProcess` (a package's, behind its fence), imported here as before.
- * Returns why each that didn't load didn't.
+ * Returns why each that didn't load didn't, and whether one of them got no
+ * answer from its sandbox.
  */
 async function loadSandboxed(
   baseDir: string,
@@ -455,8 +462,9 @@ async function loadSandboxed(
   sources: StepSources,
   sandboxed: SandboxedSteps,
   inProcess: ReadonlySet<string>,
-): Promise<Record<string, string>> {
+): Promise<{ errors: Record<string, string>; unanswered: boolean }> {
   const errors: Record<string, string> = {};
+  let unanswered = false;
   const found: Array<{ name: string; file: string; url: string }> = [];
   for (const file of await findStepFiles(baseDir)) {
     const name = stepNameFromPath(file, baseDir);
@@ -480,13 +488,14 @@ async function loadSandboxed(
     const got = defs.get(url);
     if (!got || "error" in got) {
       errors[name] = got?.error ?? "no definition came back";
+      if (!got || got.unanswered) unanswered = true;
       console.warn(`Warning: failed to load step from ${file}: ${errors[name]}`);
       continue;
     }
     registry[name] = sandboxed.standIn(got, url);
     sources[name] = "custom";
   }
-  return errors;
+  return { errors, unanswered };
 }
 
 /**

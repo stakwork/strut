@@ -460,6 +460,52 @@ export function workspaceConformance(impl: WorkspaceImpl): void {
       assert.deepEqual(Object.keys(await ws.listStepMetadata()), ["acme/kit/do"]);
     });
 
+    it("listWorkflowSources: every workflow's active version and its YAML, as getWorkflowSource gives each", async () => {
+      await ws.publishWorkflow("one", "v1", { steps });
+      await ws.publishWorkflow("one", "v2", "name: one\ndescription: second\nsteps:\n  - id: a\n    type: log\n    config: { message: hi }\n");
+      await ws.publishWorkflow("two", "v1", { steps });
+      await ws.publishWorkflow("gone", "v1", { steps });
+      await ws.deleteWorkflow("gone");
+      await ws.setActiveVersion("one", "v1");
+      assert.deepEqual(await ws.listWorkflowSources(), {
+        one: { version: "v1", yaml: await ws.getWorkflowSource("one", "v1") },
+        two: { version: "v1", yaml: await ws.getWorkflowSource("two", "v1") },
+      });
+    });
+
+    it("stepsStamp, where a store has one: the same while no step changes, another for each change a registry depends on", async (t) => {
+      if (!ws.stepsStamp) return t.skip("this store's registry is built each time");
+      const seen = new Set<string>([await ws.stepsStamp()]);
+      const moved = async (what: string) => {
+        const s = await ws.stepsStamp!();
+        assert.ok(!seen.has(s), `${what} is a new stamp`);
+        assert.equal(await ws.stepsStamp!(), s, "and the same when asked again");
+        seen.add(s);
+      };
+      const src = STEP_SRC("my-step", "one");
+      const upstream = { package: "acme/kit", version: "1.0.0", digest: `sha256:${"a".repeat(64)}`, source: { ref: "file:/x" }, secrets: [] };
+      await ws.publishStep("my-step", src);
+      await moved("a step");
+      await ws.publishStep("_help", "export const x = 1;\n");
+      await moved("a helper");
+      await ws.publishStep("my-step", STEP_SRC("my-step", "two"));
+      await moved("a new version");
+      await ws.publishStep("my-step", STEP_SRC("my-step", "three"), undefined, undefined, { upstream });
+      await moved("a package's version");
+      // The same content, now the package's with a secret it may read: another fence.
+      await ws.publishStep("my-step", STEP_SRC("my-step", "three"), undefined, undefined, { upstream: { ...upstream, secrets: ["K"] }, stamp: true });
+      await moved("another fence on the same content");
+      await ws.publishWorkflow("flow", "v1", { steps });
+      assert.ok(seen.has(await ws.stepsStamp()), "a workflow is no step");
+      await ws.deleteStep("_help");
+      await moved("a deleted helper");
+      // Deleted and published again, the same code active: its labels name other versions now.
+      await ws.deleteStep("my-step");
+      await ws.publishStep("my-step", STEP_SRC("my-step", "four"));
+      await ws.publishStep("my-step", STEP_SRC("my-step", "three"), undefined, undefined, { upstream: { ...upstream, secrets: ["K"] } });
+      await moved("the same active code after a delete");
+    });
+
     it("step publish → list → versions → source → active switching → delete", async () => {
       const v1 = await ws.publishStep("my-step", STEP_SRC("my-step", "one"), "one", "svc");
       const again = await ws.publishStep("my-step", STEP_SRC("my-step", "one"), "one", "svc");
@@ -486,6 +532,14 @@ export function workspaceConformance(impl: WorkspaceImpl): void {
       await ws.setActiveStepVersion("my-step", v1.version);
       assert.equal((await ws.listStepVersions("my-step")).active, v1.version);
       assert.deepEqual(await ws.getActiveStepHashes(), { "my-step": contentHash(STEP_SRC("my-step", "one")) });
+      // Every active source in one read, helpers included: what `getStepSource` says of each.
+      await ws.publishStep("_help", "export const x = 1;\n");
+      const one = STEP_SRC("my-step", "one");
+      assert.deepEqual(await ws.listStepSources(), {
+        "my-step": { hash: contentHash(one), code: one },
+        _help: { hash: contentHash("export const x = 1;\n"), code: "export const x = 1;\n" },
+      });
+      await ws.deleteStep("_help");
       assert.equal((await ws.getStepSource("my-step"))?.code.includes('"one"'), true);
       assert.equal(await ws.deleteStep("my-step"), true);
       assert.equal(await ws.deleteStep("my-step"), false);
