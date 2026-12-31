@@ -11,7 +11,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
       LADYBUG_SCHEMAS.map((s) => s.type),
       [
         ...LADYBUG_STRUT_TYPES,
-        "Claim", "Check", "Evidence", "TestCase", "Cause", "Concept", "Person", "Plan", "PlanStep", "Usage", "Error",
+        "Claim", "Check", "Evidence", "TestCase", "Cause", "ClaimTemplate", "Concept", "Person", "Plan", "PlanStep", "Usage", "Error",
         "Content", "Video", "Article", "SocialMediaPost", "WebPage", "TextContent", "Image",
         "Account", "Topic",
         "Lingo", "EdgeText", "Merge", "Mishearing",
@@ -31,8 +31,23 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
   it("declares the claim types with the fields claims.ts reads, and Concept without jarvis's string timestamps", () => {
     const claim = ladybugSchema("Claim")!;
     assert.equal(claim.key_spec, "claim-id");
-    assert.deepEqual(Object.keys(claim.attributes).sort(), ["belief_valid_from", "belief_valid_to", "claim_text", "id", "name", "speaker_name"]);
+    assert.deepEqual(Object.keys(claim.attributes).sort(), [
+      "belief_valid_from", "belief_valid_to", "claim_text", "claim_type", "evidence_budget_usd",
+      "id", "impact_frequency", "impact_tier", "impact_total_usd", "impact_unit_usd", "name", "speaker_name",
+    ]);
     assert.equal(claim.attributes["belief_valid_from"], "?datetime");
+    assert.equal(claim.attributes["impact_total_usd"], "?float");
+    assert.equal(claim.attributes["evidence_budget_usd"], "?float");
+    const claimTemplate = ladybugSchema("ClaimTemplate")!;
+    assert.equal(claimTemplate.key_spec, "claimtemplate-id");
+    assert.equal(claimTemplate.embed, true);
+    assert.deepEqual(claimTemplate.index, ["name", "description", "claim_type"]);
+    assert.equal(claimTemplate.attributes["claim_type"], "string");
+    assert.equal(claimTemplate.attributes["budget_ratio"], "?float");
+    assert.equal(claimTemplate.attributes["collection_stages"], "?string");
+    assert.equal(claimTemplate.attributes["tinker_enabled"], "?boolean");
+    assert.equal(claimTemplate.attributes["tinker_model_id"], "?string");
+    assert.equal(claimTemplate.attributes["retired_at"], "?datetime");
     const testCase = ladybugSchema("TestCase")!;
     assert.equal(testCase.key_spec, "testcase-id");
     assert.deepEqual(Object.keys(testCase.attributes).sort(), ["case_cut", "case_input", "case_pages", "case_params", "case_person", "case_read", "case_start", "case_workflow", "id", "name"]);
@@ -159,6 +174,10 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
     assert.equal(seededCause["domain"], "Epistemic");
     assert.equal(seededCause["key_spec"], "cause-identity_key");
     assert.ok(typeof seededCause["type_description"] === "string");
+    const seededClaimTemplate = seed.schemas.find((s) => s["type"] === "ClaimTemplate")!;
+    assert.equal(seededClaimTemplate["domain"], "Epistemic");
+    assert.equal(seededClaimTemplate["key_spec"], "claimtemplate-id");
+    assert.ok(typeof seededClaimTemplate["type_description"] === "string");
     assert.equal(seed.edges, LADYBUG_EDGES);
     assert.match(seed.id, /^ladybug_ontology_seed:[0-9a-f]{16}$/);
     assert.equal(ontologySeed().id, seed.id, "the same content, the same stamp");
@@ -166,7 +185,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
 
   it("the seed's stamp is pinned: a new stamp re-seeds every file's Schema rows at its next open", () => {
     // Change this only with a change to the seed's content you mean to ship.
-    assert.equal(ontologySeed().id, "ladybug_ontology_seed:91776148b415d9b6");
+    assert.equal(ontologySeed().id, "ladybug_ontology_seed:e16097c39043cdc4");
   });
 
   it("seeds Content, its kinds of media, Account, and Topic with descriptions and edges", () => {

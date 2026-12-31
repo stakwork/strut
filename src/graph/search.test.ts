@@ -630,7 +630,7 @@ for (const tb of testBackends()) {
 
     it("ontology: listSchemas and getSchema mirror jarvis's shapes", { skip: neoOnly("the Schema meta-graph with Thing") }, async () => {
       const { schemas, edges } = await reader.listSchemas();
-      assert.equal(schemas.length, 39, "the Strut domain, Thing, the seed types (Claim, Check, Evidence, TestCase, Cause, Concept, Person, Plan, PlanStep, Usage, Error, Content + its 6 kinds of media, Account, Topic) and dictation's (Lingo, Mishearing)");
+      assert.equal(schemas.length, 40, "the Strut domain, Thing, the seed types (Claim, Check, Evidence, TestCase, Cause, ClaimTemplate, Concept, Person, Plan, PlanStep, Usage, Error, Content + its 6 kinds of media, Account, Topic) and dictation's (Lingo, Mishearing)");
       const run = schemas.find((s) => s.type === "StrutRun")!;
       assert.equal(run["domain"], "Strut");
       assert.equal(run["parent"], "Thing");
@@ -666,7 +666,7 @@ for (const tb of testBackends()) {
     it("ontology: the registry's seeded types and edges, in jarvis's shapes", { skip: neo && "ladybug only" }, async () => {
       const { schemas, edges } = await reader.listSchemas();
       assert.deepEqual(schemas.map((s) => s.type).sort(), [
-        "Account", "Article", "Cause", "Check", "Claim", "Concept", "Content", "EdgeText", "Error", "Evidence",
+        "Account", "Article", "Cause", "Check", "Claim", "ClaimTemplate", "Concept", "Content", "EdgeText", "Error", "Evidence",
         "Image", "Lingo", "Merge", "Mishearing", "Person", "Plan", "PlanStep",
         "SocialMediaPost", "StrutApp", "StrutAppVersion",
         "StrutArtifact", "StrutArtifactEdit", "StrutJob", "StrutProposal", "StrutRun", "StrutStep", "StrutStepVersion",
