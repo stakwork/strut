@@ -7,8 +7,10 @@
  * run on the throwaway before it is dropped (src/trials.ts).
  *
  * - Its WORKSPACE is its own: plain files, or a LadybugDB file of its own
- *   (`graph`) when a package it installs keeps graph types. Never the
- *   server's graph, which is live data.
+ *   (`graph`): a journey's copy has one when a package it installs keeps
+ *   graph types, and a fresh sample always does. Never the server's graph,
+ *   which is live data. With `pages` (a branch's wording) on a graph, the
+ *   pages strut seeded from git are rewritten with them.
  * - Its DATA FOLDER is also its steps' data root (`ctx.dataRoot`,
  *   `STRUT_DATA_ROOT`): what a step keeps there is gone with it. Its runs
  *   are in memory.
@@ -29,7 +31,8 @@
  * What it is handed is published in this order, each as its admin:
  * workflows (an app's grants must name ones that exist), packages, each
  * installed from its files (an install publishes the package's own apps),
- * then the other apps from their files.
+ * then the other apps from their files, and last its starting data, nodes
+ * and edges in its graph (src/graph-seed.ts).
  */
 import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -37,10 +40,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { inProcessRequest } from "./auth.js";
 import type { KitLocation } from "./apps/kit.js";
+import type { GraphBackend } from "./graph/backend.js";
 import type { StrutFetch } from "./browser/service.js";
 import type { RunEvent, RunResult, StepRegistry } from "./core.js";
 import type { Strut, StrutRunOptions } from "./createStrut.js";
-import { httpCapability, type SecretsCapability } from "./capabilities.js";
+import { httpCapability, secretsCapability, type SecretsCapability } from "./capabilities.js";
+import { actorSecretStore, type ActorSecretStore } from "./actor-secrets.js";
+import { seedGraph, type GraphSeed } from "./graph-seed.js";
+import { MemorySecretStore } from "./secret-store.js";
 import { fixtureWeb, type WebFixture } from "./case-web.js";
 import { conceptFiles, hostConcepts, type ConceptFiles } from "./concept-seed.js";
 import { jobRoot } from "./jobs.js";
@@ -102,6 +109,10 @@ export interface ThrowawayOptions {
   /** Its workspace's own steps over `registry` (createStrut's `ownSteps`):
    *  its work may write a step, and a package it installs brings its own. */
   ownSteps?: boolean;
+  /** Secrets its `admin`, the person every run here is, holds as their own
+   *  (a fresh case's `person.secrets`): read first by a run of theirs, and
+   *  a package step's `secrets.own`. */
+  ownSecrets?: Readonly<Record<string, string>>;
 }
 
 export interface ThrowawayContents {
@@ -117,6 +128,9 @@ export interface ThrowawayContents {
   packages?: ReadonlyArray<{ ref: string; package?: string }>;
   /** Published from these files. One a package installed is left to it. */
   apps?: ReadonlyArray<{ name: string; from: string; upstream?: Upstream }>;
+  /** Nodes and edges written into its graph last, once the packages that
+   *  declare their types are in (src/graph-seed.ts). Needs `graph`. */
+  graph?: GraphSeed;
 }
 
 export interface Throwaway {
@@ -145,7 +159,7 @@ export async function openThrowaway(o: ThrowawayOptions, contents: ThrowawayCont
   const { MemoryRunStore } = await import("./store.js");
   let strut: Strut | undefined;
   /** Its own graph, when it has one. */
-  let graph: { close(): Promise<void> } | undefined;
+  let graph: GraphBackend | undefined;
   const drop = async () => {
     await strut?.close().catch(() => undefined);
     await graph?.close().catch(() => undefined);
@@ -170,10 +184,13 @@ export async function openThrowaway(o: ThrowawayOptions, contents: ThrowawayCont
       dataDir: join(root, "data"),
       store: new MemoryRunStore(),
       services: {
-        secrets: {
-          get: async (name: string) => (MODEL_SECRET.test(name) ? o.models?.secrets?.get(name) : o.secrets?.[name]),
-          git: async () => undefined,
-        },
+        // Strut's own capability over its own values, so a run with a
+        // principal reads its person's first and a package step gets `own`.
+        // No git token: a repository is cloned as no one.
+        secrets: secretsCapability(
+          { get: async (name: string) => (MODEL_SECRET.test(name) ? o.models?.secrets?.get(name) : o.secrets?.[name]) },
+          { actors: await heldBy(o.admin, o.ownSecrets), gitSecret: () => undefined },
+        ),
         ...(o.web?.length ? { http: fixtureWeb(o.web, httpCapability()) } : {}),
         ...(o.pages?.length ? { conceptFiles: pagesOver(conceptFiles(hostConcepts(undefined).sets), o.pages) } : {}),
       },
@@ -206,6 +223,14 @@ export async function openThrowaway(o: ThrowawayOptions, contents: ThrowawayCont
       return text ? (JSON.parse(text) as Record<string, unknown>) : {};
     };
 
+    // ── A branch's wording, on a graph: boot seeded strut's pages from git,
+    // and a read finds the graph's page before the files (`pages`, above).
+    // Written as the seed writes a page (a graph step refuses to change a
+    // page from git): an upsert by name keeps its description and parents.
+    if (graph && o.pages?.length) {
+      for (const p of o.pages) await graph.nodes.write({ type: "Concept", data: { name: p.name, docs: p.docs } }, "upsert", { embed: "later" });
+    }
+
     // ── Workflows first: an app's grants must name ones that exist. Each is
     // published by the admin, so a task type can start it where every run
     // needs someone to bill (STRUT_MOTHERSHIP_REQUIRED, read from this process).
@@ -235,6 +260,16 @@ export async function openThrowaway(o: ThrowawayOptions, contents: ThrowawayCont
       if (!published.ok) throw new Error(`${label}: ${app.name} did not build: ${published.errors.join("; ")}`);
     }
 
+    // ── Its starting data, through the graph steps a run uses.
+    if (contents.graph && (contents.graph.nodes.length || contents.graph.edges.length)) {
+      if (!o.graph) throw new Error(`${label}: starting data needs a graph of its own (\`graph\`)`);
+      await seedGraph(async (type, config) => {
+        const r = (await call("POST", `/steps/${encodeURIComponent(type)}/run`, { config })) as { status?: string; output?: unknown; error?: unknown };
+        if (r.status && r.status !== "success") throw new Error(`${type} failed: ${JSON.stringify(r.error).slice(0, 300)}`);
+        return r.output;
+      }, contents.graph);
+    }
+
     return {
       strut: made,
       dataDir: made.dataDir,
@@ -259,8 +294,15 @@ export async function openThrowaway(o: ThrowawayOptions, contents: ThrowawayCont
   }
 }
 
+/** An actor-secret store holding `values` as `actor`'s own. */
+async function heldBy(actor: string, values: Readonly<Record<string, string>> = {}): Promise<ActorSecretStore> {
+  const store = actorSecretStore(new MemorySecretStore());
+  for (const [name, value] of Object.entries(values)) await store.set(actor, name, value);
+  return store;
+}
+
 /** Its workspace: files, or a LadybugDB file of its own under `root`. */
-async function workspaceOf(root: string, withGraph: boolean | undefined, opened: (g: { close(): Promise<void> }) => void): Promise<WorkspaceStore> {
+async function workspaceOf(root: string, withGraph: boolean | undefined, opened: (g: GraphBackend) => void): Promise<WorkspaceStore> {
   const { WorkspaceManager } = await import("./workspace.js");
   if (!withGraph) return new WorkspaceManager(join(root, "ws"));
   // Lazily: the native addon loads only for a throwaway that needs a graph.
@@ -282,6 +324,9 @@ export interface Home {
   /** What a kept run that spends a job's budget here cost (`totals.cost`):
    *  the throwaway's jobs never heard of that job, so home's records it. */
   spent?(job: string, runId: string, usd: number): Promise<void>;
+  /** Home's workflows: where a kept run's version of one is recorded, beside
+   *  the active one, when home has the workflow but not that version. */
+  workspace?: Pick<WorkspaceStore, "getWorkflowMetadata" | "getWorkflowHash" | "publishWorkflowByContent">;
 }
 
 /** How long `runKept` waits for the rest of a work once its first run ended. */
@@ -310,6 +355,7 @@ export async function runKept(t: Throwaway, home: Home, workflow: string, input:
   }
   for (const m of members) {
     if (await home.store.getRunStart(m.workflow, m.runId)) throw new Error(`this server already has the run ${m.workflow}/${m.runId}`);
+    await keepVersion(t, home, m.workflow, (await there.store.getRunStart(m.workflow, m.runId))?.workflowHash);
     // A run made for a branch says so here, as one run on it would: its
     // verdicts count on that branch (src/graph/claims.ts `evidenceOn`).
     const events: RunEvent[] = (await there.store.getRunEvents(m.workflow, m.runId)).map((e) => (kept.branch && e.type === "run.start" ? { ...e, branch: kept.branch } : e));
@@ -327,6 +373,27 @@ export async function runKept(t: Throwaway, home: Home, workflow: string, input:
   const job = o.job ? jobRoot(t.dataDir, o.job) : undefined;
   if (job && existsSync(job)) await cp(job, jobRoot(home.dataDir, o.job!), { recursive: true, filter: (f) => !/(^|\/)node_modules$/.test(f) });
   return result;
+}
+
+/** The version of `name` a kept run ran (`hash`, its `run.start.workflowHash`),
+ *  recorded at home, not active, when home has the workflow but not that
+ *  version: a fresh strut seeds its own `job` with its packages' grants, and
+ *  a check's evidence is about the version the run ran, so without it the
+ *  verdict had no version to be about. A workflow home lacks (the work's
+ *  own) stays the throwaway's. */
+async function keepVersion(t: Throwaway, home: Home, name: string, hash: string | undefined): Promise<void> {
+  if (!hash || !home.workspace || !(await home.workspace.getWorkflowMetadata(name))) return;
+  if (await versionWithHash(home.workspace, name, hash)) return;
+  const at = await versionWithHash(t.strut.workspace, name, hash);
+  if (!at) return;
+  const yaml = await t.strut.workspace.getWorkflowSource(name, at);
+  await home.workspace.publishWorkflowByContent(name, yaml, undefined, undefined, "trial", { activate: false, reactivateKnown: false });
+}
+
+async function versionWithHash(ws: Pick<WorkspaceStore, "getWorkflowMetadata" | "getWorkflowHash">, name: string, hash: string): Promise<string | undefined> {
+  const meta = await ws.getWorkflowMetadata(name);
+  for (const v of Object.keys(meta?.versions ?? {})) if ((await ws.getWorkflowHash(name, v)) === hash) return v;
+  return undefined;
 }
 
 /** `pages` read in place of `shipped`'s, by name as a Concept's key is

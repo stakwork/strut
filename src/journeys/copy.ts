@@ -133,7 +133,7 @@ export async function openCopy(
     {
       registry: { ...live, ...o.recorder.wrap(live) },
       admin,
-      graph: closure.packages.some((p) => p.graphTypes),
+      graph: closure.packages.some((p) => p.graphTypes) || !!o.journey.seed?.graph,
       ...(source.kit ? { kit: source.kit } : {}),
       ...(source.webDist ? { webDist: source.webDist } : {}),
       label: "journey copy",
@@ -142,7 +142,12 @@ export async function openCopy(
       ...(o.apps.some((a) => a.name === "strut/jamie" && !a.dir) ? { on: ["jamie"] as const } : {}),
     },
     // Each package from the server's own release of it.
-    { workflows, packages: closure.packages.map((p) => ({ ref: `file:${p.dir}`, package: p.package })), apps: closure.apps },
+    {
+      workflows,
+      packages: closure.packages.map((p) => ({ ref: `file:${p.dir}`, package: p.package })),
+      apps: closure.apps,
+      ...(o.journey.seed?.graph ? { graph: o.journey.seed.graph } : {}),
+    },
   );
   try {
     const copy = throwaway.strut;
@@ -187,7 +192,6 @@ export async function openCopy(
         await updateAppState(copy.dataDir, app, who.actor, state);
       }
     }
-    if (seed.graph?.length) throw new Error("journey copy: seed.graph needs a graph, and a throwaway strut has none yet");
 
     return {
       fetch: throwaway.fetch,

@@ -6,6 +6,7 @@
 import { z } from "zod";
 import { nodeOfSubject } from "./graph/claims.js";
 import { webFixtureSchema, WEB_FIXTURES_MAX } from "./case-web.js";
+import { graphSeedSchema } from "./graph-seed.js";
 
 export const subjectSchema = z
   .object({
@@ -123,6 +124,9 @@ export type ClaimsBlock = NonNullable<z.infer<typeof claimsBlockSchema>>;
 /** One CASE of a claim on a Concept (src/trials.ts, plans/claim-trials.md
  *  §3): a workflow, one input to it, and optional `params` overrides. A trial
  *  runs it as a fresh run, and the claim judges what the run did. */
+/** Secrets by name: a name a secret may have, and its value. */
+const SECRETS = z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string());
+
 /** A case's `start`: what the fresh strut it runs in holds. */
 export const caseStartSchema = z.object({
   packages: z.array(z.string().min(1)).default([]).describe("Packages to install first, as package/install refs (`file:<dir>` or a git URL)."),
@@ -131,17 +135,17 @@ export const caseStartSchema = z.object({
     .max(WEB_FIXTURES_MAX)
     .optional()
     .describe("What its runs' web requests get (src/case-web.ts): each fixture answers its URL; any other page of a site they name answers 404; other sites are the real web."),
-  secrets: z
-    .record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string())
-    .optional()
-    .describe("Secrets its runs read, by name: test values, never real ones. The server's model keys stay its own."),
+  secrets: SECRETS.optional().describe("The deployment's secrets its runs read, by name: test values, never real ones. The server's model keys stay its own."),
+  graph: graphSeedSchema.optional().describe("Nodes and edges in its graph before the work starts (src/graph-seed.ts): each node its type and values, each edge two of them by the seed's ids."),
 });
 
-/** A case's `person`: who the work is for, played by a stand-in between its
- *  turns (specs/EVAL_SPEC.md §3). What they know never reaches the work. */
+/** A case's `person`: who the work is for (specs/EVAL_SPEC.md §3). Its
+ *  runs act as them, with their own `secrets`; with `knows`, a stand-in
+ *  plays them between turns. What they know never reaches the work. */
 export const casePersonSchema = z.object({
-  knows: z.string().min(1).describe("What they want and know beyond their ask, and how they'd correct work that misses it. Never shown to the work."),
+  knows: z.string().min(1).optional().describe("What they want and know beyond their ask, and how they'd correct work that misses it. Never shown to the work. Without it they say nothing between turns."),
   turns: z.number().int().min(1).max(5).optional().describe("Most replies they give before the checks judge (default 3)."),
+  secrets: SECRETS.optional().describe("Their own secrets, by name (what a package step reads as `secrets.own`, and what a run of theirs reads first): test values, never real ones."),
 });
 
 export const caseSchema = z.object({
@@ -152,7 +156,7 @@ export const caseSchema = z.object({
   pages: z.array(z.string().min(1)).optional().describe("Pages the case read; its runs add theirs. A page-change test runs it only if it read a changed page."),
   read: z.array(z.string().min(1)).optional().describe("With `cut`: pages the job's turn was handed or opened, never ones it wrote. Runs read them as they are now."),
   start: caseStartSchema.optional().describe("Run it in a fresh strut holding only these. Absent: here."),
-  person: casePersonSchema.optional().describe("A stand-in for who the work is for: answers each reply until the work is what they want. Only with `start`."),
+  person: casePersonSchema.optional().describe("Who the work is for: its runs act as them, with their own secrets, and with `knows` a stand-in answers each reply until the work is what they want. Only with `start`."),
 });
 export type Case = z.infer<typeof caseSchema>;
 

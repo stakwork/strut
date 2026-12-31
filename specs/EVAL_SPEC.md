@@ -74,10 +74,14 @@ Where a sample runs:
   give the web its runs see (fixtures for the sites it names; every other
   site is real) and test secrets, so the work calls the person's API as it
   builds, and a check (`run/verify`) runs the workflow it built on other
-  inputs, on the same web.
+  inputs, on the same web. It has a graph of its own, whatever the
+  server's, so a package that keeps graph types installs there, and
+  `start.graph` puts nodes and edges in it before the work starts.
 
 **Who it is for.** A case may have a `person`: what they want and know
-beyond what they asked. A stand-in plays them. After each turn it reads
+beyond what they asked, and their own secrets. The sample's runs act as
+them, so a step reads their value of a secret first, as a person's run on
+a server does. With what they know, a stand-in plays them. After each turn it reads
 the conversation, the request and each reply, and answers as they would:
 a question it is asked, a choice it is offered, work that misses what they
 want. Or it says nothing, once the work is what they want. It asks for
@@ -249,8 +253,9 @@ needs no training code for it:
     and a model judging the work against a page (the standard check,
     `concept-check`).
   - The world a case's fresh strut gives the work: its packages' steps and
-    its own, the stand-in web (`start.web`) and test secrets
-    (`start.secrets`).
+    its own, the stand-in web (`start.web`), test secrets (`start.secrets`),
+    a graph of its own with its starting data (`start.graph`), and a test
+    person its runs act as, with their own secrets (`person.secrets`).
 - **A package holds everything particular to a task**: what is checked,
   the expected answers, a rubric page, and any check composed as a
   workflow. A new task, or a new way to grade one, is never a change to
