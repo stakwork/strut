@@ -346,7 +346,8 @@ export interface WakeDeps {
   /** The runs in flight in this process that were launched on `session`. */
   liveOn(session: string): string[];
   isLive(workflow: string, runId: string): boolean;
-  getWorkflow(name: string): Promise<Flow>;
+  /** The workflow, on `branch` when the turn runs there. */
+  getWorkflow(name: string, branch?: string): Promise<Flow>;
   /** Launch the turn detached; its run id. */
   launch(flow: Flow, run: WakeLaunch): string;
   now?: () => Date;
@@ -437,6 +438,10 @@ export function createWakes(deps: WakeDeps): Wakes {
     }
     return { turns, start, callback, jobCallback };
   };
+  /** The Concept branch a wake turn runs on, the conversation's: its first
+   *  turn's, else (none committed yet) the job's starting turn's. */
+  const branchOfTurn = (anchor: Awaited<ReturnType<typeof anchorOf>>, launching: RunEvent | undefined): string | undefined =>
+    anchor.turns.length ? anchor.turns[0]!.branch : launching?.branch;
 
   const drain = async (session: string): Promise<void> => {
     let retry = false;
@@ -460,19 +465,20 @@ export function createWakes(deps: WakeDeps): Wakes {
         pending.add(session);
         return;
       }
+      const ends = f.queued;
+      const first = ends[0]!;
+      const local = first.source ? undefined : first.startedBy;
+      const anchor = await anchorOf(session, local);
+      const launching = local ? await startOf(local.workflow, local.runId) : undefined;
+      const branch = branchOfTurn(anchor, launching);
       const workflow = f.workflow ?? "orchestrator";
-      const flow = await deps.getWorkflow(workflow).catch(() => null);
+      const flow = await deps.getWorkflow(workflow, branch).catch(() => null);
       const template = flow?.params?.["wake"];
       if (!flow || typeof template !== "string") {
         console.warn(`[wake] ${session}: "${workflow}" has no params.wake — ${f.queued.length} job end(s) dropped`);
         f.queued = [];
         return write(f);
       }
-      const ends = f.queued;
-      const first = ends[0]!;
-      const local = first.source ? undefined : first.startedBy;
-      const anchor = await anchorOf(session, local);
-      const launching = local ? await startOf(local.workflow, local.runId) : undefined;
       const model = (launching?.params?.["model"] ?? anchor.start?.params?.["model"]) as unknown;
       const ctx = (anchor.start?.input as Record<string, unknown> | undefined)?.["context"];
       // A conversation a coding agent holds over ACP stays on it: its thread
@@ -483,9 +489,6 @@ export function createWakes(deps: WakeDeps): Wakes {
       // Who asked for the job; an end from another strut names nobody here,
       // so the person's latest turn's.
       const who: { actor?: string; principal?: string } = first.actor ? first : (anchor.start ?? {});
-      // The turn runs on the conversation's Concept branch: its first
-      // turn's, else (none committed yet) the job's starting turn's.
-      const branch = anchor.turns.length ? anchor.turns[0]!.branch : launching?.branch;
       const app = appOf(launching) ?? appOf(anchor.start);
       const runId = deps.launch(flow, {
         input: { prompt: wakePrompt(template, ends), session, context: wakeContext(ctx, now()), ...(typeof agent === "string" && agent ? { agent, ...(typeof agentModel === "string" && agentModel ? { model: agentModel } : {}) } : {}) },
@@ -520,7 +523,7 @@ export function createWakes(deps: WakeDeps): Wakes {
       if (relay(launching) || relay(anchor.start)) return false;
       const person = launching && !launching.wake ? launching : anchor.start;
       if (!person?.wakeAsked) return false;
-      return typeof (await deps.getWorkflow(by.workflow).catch(() => null))?.params?.["wake"] === "string";
+      return typeof (await deps.getWorkflow(by.workflow, branchOfTurn(anchor, launching)).catch(() => null))?.params?.["wake"] === "string";
     },
     async jobEnded(session, end) {
       if (!deps.enabled || idProblem(session)) return "none";
@@ -547,7 +550,7 @@ export function createWakes(deps: WakeDeps): Wakes {
         if (!end.asked && !person?.wakeAsked) return "none";
       }
       const workflow = (!localIsJob ? local?.workflow : undefined) ?? anchor.turns.at(-1)?.workflow ?? "orchestrator";
-      const flow = await deps.getWorkflow(workflow).catch(() => null);
+      const flow = await deps.getWorkflow(workflow, branchOfTurn(anchor, launching)).catch(() => null);
       if (!flow || typeof flow.params?.["wake"] !== "string") return "none";
       const key = end.proposal ? `proposal/${end.proposal.id}/${end.proposal.status}` : end.source ? `${end.source}/${end.runId}` : end.runId;
       const outcome = await withLock(`wake:${session}`, async (): Promise<WakeOutcome> => {

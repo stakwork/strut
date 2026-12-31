@@ -22,7 +22,8 @@ import type { AuthoringCapability, RunSearchOptions } from "./authoring.js";
 import { assertWorkflowEnabled } from "./workspace.js";
 import { accessedNodesOf, knowsActor, messagesOf, takeUsage, TRIAL_HELD, type AccessedNode, type ModelUsage, type OnWriteMark, type PreparedJob, type RunTrial, type StartedBy, type WakeMark } from "./core.js";
 import { resolveConfig } from "./expr.js";
-import { baseType, parseStepRef } from "./step-ref.js";
+import { baseType } from "./step-ref.js";
+import { registryAt, workspaceAt } from "./branch-versions.js";
 import { resolveStep } from "./steps/registry.js";
 import { nameInPackageAsync, packagePrefixOf, stepInPackage } from "./package-lookup.js";
 import type { RunStore } from "./store.js";
@@ -186,7 +187,9 @@ export interface RunOptions<TServices = unknown> {
   /** The Concept BRANCH the run is on (src/branches.ts, ruling 10): a
    *  launch-level field beside `job`, recorded on `run.start` and the
    *  summary, handed to every step as `ctx.branch`, read back by a resume.
-   *  Its Concepts are the branch's, the rest of the graph live (`bindBranch`).
+   *  Its Concepts are the branch's, the rest of the graph live (`bindBranch`),
+   *  and so are the workflows and steps it names a version of, the run's own
+   *  aside: that one is loaded by whoever launches (src/branch-versions.ts).
    *  A run launched with a bag already on a branch (a step's `ctx.services`)
    *  is on that one, and may name no other. It must exist
    *  (`services.branches`), or the run fails at its start. */
@@ -886,6 +889,7 @@ async function executeRun<TServices = unknown>(
   // on `run.start` so a resume runs with the same.
   let parsedInput: unknown;
   let paramOverrides = opts?.paramOverrides;
+  let workspace = opts?.workspace;
   try {
     if (opts?.branch && onBag && opts.branch !== onBag) {
       throw new Error(`branch_fixed: this run is started from one on Concept branch "${onBag}", and stays on it — it cannot run on "${opts.branch}"`);
@@ -896,6 +900,9 @@ async function executeRun<TServices = unknown>(
       const on = await branches.get(branch);
       if (!on) throw new Error(`no_branch: there is no Concept branch "${branch}" here (it was dropped, or never made) — GET /branches lists them`);
       paramOverrides = overridesOn(on.params, paramOverrides);
+      // The versions it names stand for the live ones (src/branch-versions.ts).
+      registry = await registryAt(registry, on);
+      if (workspace) workspace = workspaceAt(workspace, on);
     }
     // A job whose budget is spent starts nothing more (stadeum
     // plans/experiments.md, "A budget on a job"): a new run under it is
@@ -913,7 +920,7 @@ async function executeRun<TServices = unknown>(
     if (opts?.job) await jobsOf(opts?.services)?.open?.(opts.job);
     parsedInput = workflow.input.parse(input);
   } catch (err) {
-    const branchErr = err instanceof Error && /^(branch_fixed|no_branch|job_budget_spent|job_files):/.test(err.message);
+    const branchErr = err instanceof Error && /^(branch_fixed|no_branch|branch_version|job_budget_spent|job_files):/.test(err.message);
     const error = {
       message: branchErr ? (err as Error).message : `Input validation failed: ${err instanceof Error ? err.message : String(err)}`,
       stack: err instanceof Error ? err.stack : undefined,
@@ -1027,7 +1034,7 @@ async function executeRun<TServices = unknown>(
     ...((opts?.package ?? packagePrefixOf(wfName)) ? { package: opts?.package ?? packagePrefixOf(wfName) } : {}),
     frame: { workflow: wfName, ...(workflow.sealed ? { sealed: true } : {}) },
     emit,
-    workspace: opts?.workspace,
+    workspace,
     services,
     paramOverrides,
     settings: opts?.settings,
@@ -2052,16 +2059,15 @@ function redactInput(exec: Exec, type: string, input: unknown): unknown {
 /** Which child a `subflow` step is about to run (`RunEvent.subflow`). Never
  *  throws: a bad reference fails in `executeSubflow`, with its own message.
  *  The hash needs more than a `SubflowResolver` — a full workspace has it. */
-/** `step.start.stepVersion` for a PINNED step (`type@vN`): the label and
+/** `step.start.stepVersion` for a step that runs another version than the
+ *  active one, PINNED (`type@vN`) or named by the run's branch: the label and
  *  content hash of the version that will run — the twin of `subflow`, and
- *  the record verify reads instead of `run.start.stepHashes` (which is the
- *  ACTIVE version's). Undefined for a bare type. A pin the registry cannot
- *  honor throws here, before the step starts. */
+ *  the record verify reads instead of `run.start.stepHashes`. Undefined for
+ *  any other, an unknown type among them (its dispatch says so). A pin the
+ *  registry cannot honor throws here, before the step starts. */
 async function describePin(step: Step, exec: Exec): Promise<RunEvent["stepVersion"]> {
-  if (!parseStepRef(step.type).version) return undefined;
   const r = await resolveStep(exec.registry, step.type);
-  if (!r) throw new Error(`Unknown step type: "${step.type}"`);
-  return r.version && r.hash ? { version: r.version, hash: r.hash } : undefined;
+  return r?.version && r.hash ? { version: r.version, hash: r.hash } : undefined;
 }
 
 async function describeSubflow(step: Step, scope: Record<string, unknown>, exec: Exec): Promise<RunEvent["subflow"]> {

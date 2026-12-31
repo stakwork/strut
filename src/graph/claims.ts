@@ -56,6 +56,7 @@
  * import it on a filesystem workspace.
  */
 import { createHash, randomUUID } from "node:crypto";
+import type { BranchVersions } from "../branch-versions.js";
 import type { CassetteMode } from "../cassette.js";
 import type { JobIndex } from "../job-index.js";
 import type { GraphBackend } from "./backend.js";
@@ -346,8 +347,9 @@ export interface ClaimsReaderDeps {
   /** The Concept branches (src/branches.ts): when one was made, so its
    *  status counts only the works run on it since — a name made again after
    *  a drop starts clean. Without it, a branch's status counts all its
-   *  name's evidence. */
-  branches?: { get(name: string): Promise<{ createdAt: string } | null> };
+   *  name's evidence. And the versions it names (src/branch-versions.ts):
+   *  what is active on it. */
+  branches?: { get(name: string): Promise<{ createdAt: string; versions?: BranchVersions } | null> };
 }
 
 // ── The check contract ──────────────────────────────────────────────────────
@@ -895,6 +897,7 @@ export class ClaimsReader {
    *  index (`activeTurnOf`) — null without an index, or with no record. For
    *  a Concept: what opening its page returns now (`readConceptVersion`) —
    *  on `branch`, the branch's page of that name (none there: null). For a
+   *  workflow or a step on `branch`: the version it names, if it names one. For a
    *  NODE a package keeps: the newest version any evidence about it recorded
    *  (`newestNodeVersion`) — strut cannot read the version of what the
    *  package runs, so a claim reads `stale` once a later play saw another
@@ -912,11 +915,21 @@ export class ClaimsReader {
     if (subject.kind === "node") return this.newestNodeVersion(subject, opts);
     const n = SUBJECT_NODE[subject.kind];
     const d = this.d;
-    const rows = await this.graph.query(
-      `MATCH ${d.node("s", n.label, { namespace: "$ns", [n.key]: "$name" })} WHERE ${d.live("s")}
-       RETURN s.active_version AS v LIMIT 1`,
-      { ns: this.ns, name: subjectName(subject) },
-    );
+    const name = subjectName(subject);
+    const named = branch && subject.kind !== "app" ? (await this.deps.branches?.get(branch))?.versions?.[`${subject.kind}s`] : undefined;
+    const label = named && Object.hasOwn(named, name) ? named[name] : undefined;
+    // A label published over keeps its first version, for this as for a run (`versionByLabel`).
+    const rows = await (label
+      ? this.graph.query(
+          `MATCH ${d.node("s", n.version, { namespace: "$ns", [n.versionKey]: "$name", version_label: "$label" })} WHERE ${d.live("s")}
+           RETURN s.content_hash AS v ORDER BY s.published_at LIMIT 1`,
+          { ns: this.ns, name, label },
+        )
+      : this.graph.query(
+          `MATCH ${d.node("s", n.label, { namespace: "$ns", [n.key]: "$name" })} WHERE ${d.live("s")}
+           RETURN s.active_version AS v LIMIT 1`,
+          { ns: this.ns, name },
+        ));
     const v = rows[0]?.["v"];
     return typeof v === "string" && v ? v : null;
   }

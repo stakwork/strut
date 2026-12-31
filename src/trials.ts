@@ -85,6 +85,10 @@ export const DEFAULT_TRIAL_CONCURRENCY = 4;
 export const SEED_SPEAKER = "strut";
 /** A test's branch: `test-<id>`. */
 const TEST_BRANCH = "test-";
+/** Why a case that starts fresh does not run on a branch that names versions
+ *  (src/branch-versions.ts): its strut holds the branch's pages and params alone. */
+export const freshOnVersions = (branch: string): string =>
+  `the branch "${branch}" names other versions of workflows or steps, and a case that starts fresh (\`start\`) runs on a strut server of its own, which does not get them`;
 /** The most arms (branches) one trial runs and compares. */
 export const ARMS_MAX = 8;
 /** The most cases a trial of a task set runs: a benchmark's size. The budget is the limit below it. */
@@ -2277,6 +2281,9 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         cases = [...byId.values()];
         if (!cases.length) return { error: `the task set "${pkg}" has no case` };
         if (cases.length > SET_CASES_MAX) return { error: `a trial runs at most ${SET_CASES_MAX} cases of a task set, and "${pkg}" has ${cases.length}` };
+      }
+      if (cases.some((c) => c.start)) {
+        for (const b of arms) if ((await deps.branches?.get(b))?.versions) return { error: `nothing was run: ${freshOnVersions(b)}` };
       }
       const batch: Batch = { id: newId(), ...(concept ? { concept } : {}), ...(claim ? { claim } : { package: pkg! }), ...(arms.length === 1 && branchOfArm(0) ? { branch: branchOfArm(0)! } : {}), ...(record ? { record: true as const } : {}), total: 0, done: 0, errors: [] };
       // A budget of its own: a job made for the trial, holding the person's amount.

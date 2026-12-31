@@ -31,9 +31,13 @@
  * is a candidate model. They narrow what a workflow may do, never widen it
  * (the door that makes one checks, createStrut's `POST /branches`).
  *
+ * And it may name VERSIONS (src/branch-versions.ts): workflows and steps that
+ * are at another version on it than the live one, fixed as its params are.
+ * Every run on it uses them.
+ *
  * The record of which branches exist is a file per branch,
  * `<dataDir>/branches/<name>.json`: name, namespace, when, who, from what,
- * its params.
+ * its params, its versions.
  * Claims are shared (ruling 4) and follow a page onto a branch by name
  * (item d): a work on a branch is judged by main's claims on the branch's
  * page of that name, its evidence carries the branch, and a Concept's
@@ -46,11 +50,13 @@ import type { ConceptSources } from "./concept-sources.js";
 import type { GraphBackend } from "./graph/backend.js";
 import type { History } from "./history.js";
 import type { Proposal } from "./proposals.js";
+import { workflowVersionOn, type BranchVersions } from "./branch-versions.js";
 import { onBranch } from "./graph/branch.js";
 import { branchOf } from "./graph/scope.js";
 import { BRANCH_NAMESPACE_PREFIX } from "./graph/search.js";
 import { withLock } from "./jobs.js";
 import type { KnowledgeCapability } from "./knowledge.js";
+import { reachPolicyOf, type ReachPolicy } from "./reach.js";
 import type { SessionsCapability } from "./session-store.js";
 
 /** A branch's name: what its namespace is made of, and its git branch's
@@ -79,6 +85,8 @@ export interface ConceptBranch {
   fork?: string | null;
   /** Overrides of workflows' `params`, by workflow name, for every run on it. */
   params?: BranchParams;
+  /** The workflows and steps that are at another version on it, for every run on it. */
+  versions?: BranchVersions;
 }
 
 /** A branch's params: by workflow name, each a set of that workflow's `params` knobs. */
@@ -100,7 +108,8 @@ export interface BranchesCapability {
   load(): Promise<void>;
   list(): Promise<ConceptBranch[]>;
   get(name: string): Promise<ConceptBranch | null>;
-  create(input: { name: string; from?: "main" | "empty"; by?: string; params?: BranchParams }): Promise<ConceptBranch>;
+  /** `versions` as `parseVersions` (src/branch-versions.ts) answered them: there, and able to run. */
+  create(input: { name: string; from?: "main" | "empty"; by?: string; params?: BranchParams; versions?: BranchVersions }): Promise<ConceptBranch>;
   /** The pages it holds whose text is not main's (changed or added), by name:
    *  what a run on it reads that a run on main does not. */
   changes(name: string): Promise<Array<{ name: string; docs: string }>>;
@@ -111,7 +120,8 @@ export interface BranchesCapability {
    *  proposal per checkout or skipped; then the branch is dropped. Refused
    *  (`MergeConflict`) where main changed one of its pages too, and while a
    *  run on it is in flight. `dryRun`: what it would do, nothing written,
-   *  the branch kept. */
+   *  the branch kept. Refused on a branch that names versions: a merge
+   *  brings pages, and would leave those behind. */
   merge(name: string, o?: { actor?: string; run?: string; by?: Proposal["by"]; dryRun?: boolean }): Promise<MergeResult & { dropped?: BranchDrop }>;
 }
 
@@ -278,7 +288,7 @@ export function createBranches(deps: BranchesDeps): BranchesCapability {
 
     get: read,
 
-    async create({ name, from = "main", by, params }) {
+    async create({ name, from = "main", by, params, versions }) {
       const problem = name === RESERVED ? `"${RESERVED}" is the history's own branch: name the Concept branch otherwise` : branchNameProblem(name);
       if (problem) throw new BranchError(400, problem);
       if (from !== "main" && from !== "empty") throw new BranchError(400, `from is "main" (a copy of the live tree) or "empty"`);
@@ -309,6 +319,7 @@ export function createBranches(deps: BranchesDeps): BranchesCapability {
             ...made,
             fork: fork ?? null,
             ...(params && Object.keys(params).length ? { params } : {}),
+            ...(versions ? { versions } : {}),
           };
           await mkdir(dir, { recursive: true });
           await writeFile(`${fileOf(name)}.tmp`, JSON.stringify(branch, null, 2) + "\n", "utf-8");
@@ -341,6 +352,10 @@ export function createBranches(deps: BranchesDeps): BranchesCapability {
       return withLock(`branch:${name}`, async () => {
         const branch = await read(name);
         if (!branch) throw new BranchError(404, `no branch "${name}"`);
+        if (branch.versions) {
+          const named = [...Object.entries(branch.versions.workflows ?? {}), ...Object.entries(branch.versions.steps ?? {})].map(([n, v]) => `${n} ${v}`);
+          throw new BranchError(409, `branch "${name}" names other versions (${named.join(", ")}), and a merge brings its pages alone: nothing was merged`);
+        }
         if (!o.dryRun && deps.inFlight(name)) throw new BranchError(409, `branch "${name}" has a run in flight — merge it once the run ends (or cancel it)`);
         const merged = await mergeBranch({ graph, ...(deps.history ? { history: deps.history } : {}), ...(deps.sources ? { sources: deps.sources } : {}) }, branch, o);
         if (o.dryRun) return merged;
@@ -362,11 +377,19 @@ export function branchOfServices(services: unknown): string | undefined {
   return ns ? branchNameOf(ns) : undefined;
 }
 
+/** The record of the branch a run is on, off its bag: `branch`, else the one
+ *  the bag is bound to. Null on main, with nothing read. */
+export async function branchRecord(services: unknown, branch?: string): Promise<ConceptBranch | null> {
+  const on = branch ?? branchOfServices(services);
+  return on ? ((await (services as { branches?: BranchesCapability } | null | undefined)?.branches?.get(on)) ?? null) : null;
+}
+
 /**
  * The run's view of the bag on `branch` (one seam, beside `bindPrincipal`
  * and `bindGraph` in the runner): the graph's Concepts are the branch's
  * (src/graph/branch.ts), so are the Knowledge door's pages and the
- * status of each claim it reads, and the
+ * status of each claim it reads, whether the AI wrote a workflow is asked
+ * of the version the branch names, and the
  * automation steps schedule nothing (a fire is a run of its own, on the live
  * tree). On every run, on a branch or not, a conversation stays on the
  * branch its first turn ran on (`sessions`). The consumer's bag is never
@@ -383,6 +406,14 @@ export function bindBranch<TServices>(services: TServices, branch: string | unde
     if (bag["graph"]) out["graph"] = onBranch(bag["graph"] as GraphBackend, ns);
     const knowledge = bag["knowledge"] as KnowledgeCapability | undefined;
     if (knowledge) out["knowledge"] = knowledge.onBranch ? knowledge.onBranch(ns) : undefined;
+    const reach = reachPolicyOf(bag);
+    if (reach) {
+      const aiWorkflow: ReachPolicy["aiWorkflow"] = async (name, which) => {
+        const version = which ? undefined : workflowVersionOn(await branchRecord(bag, branch), name);
+        return reach.aiWorkflow(name, version ? { version } : which);
+      };
+      out["reach"] = Object.freeze({ ...reach, aiWorkflow });
+    }
     const automations = bag["automations"] as { api?: Record<string, unknown> } | undefined;
     if (automations?.api) {
       const refuse = async () => {

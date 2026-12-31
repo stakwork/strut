@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { workspaceAt } from "./branch-versions.js";
+import { branchRecord } from "./branches.js";
 import { stepHashesFor } from "./closure.js";
 import { workflowOf, type AppRef, type Flow, type HostRef, type StepContext, type StepRegistry, type RunEvent, type RunResult, type RunSummary, type RunTrial } from "./core.js";
 import type { ClaimsReader } from "./graph/claims.js";
@@ -310,7 +312,8 @@ export async function runStep(
   }
   const flowSteps = [{ id: runStepId(type), type, config: runOpts.config ?? {} }];
   const hashed = wanted || events !== false;
-  const stepHashes = runOpts.stepHashes ?? (hashed ? await stepHashesFor(deps.workspace, { steps: flowSteps }) : undefined);
+  const workspace = deps.workspace && workspaceAt(deps.workspace, await branchRecord(services, runOpts.branch));
+  const stepHashes = runOpts.stepHashes ?? (hashed ? await stepHashesFor(workspace, { steps: flowSteps }) : undefined);
   const result = await runSingleStep(type, registry, services, {
     ...runOpts,
     workspace: runOpts.workspace ?? deps.workspace,

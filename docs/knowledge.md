@@ -591,6 +591,22 @@ index. A change in this area updates this file, not AGENTS.md.
   the branch; a write to a live Concept, anything else written into the
   branch's namespace, and an edge between a branch page and anything off it
   are refused; raw queries are off; automations are not scheduled from it.
+  A branch may also name other VERSIONS of workflows and steps
+  (`src/branch-versions.ts`, specs/EVAL_SPEC.md §4; `POST /branches {
+  versions: { workflows, steps } }`, fixed when it is made): a run on it
+  that asks for one by its bare name gets that version, every other run the
+  live one. No lookup knows of it: a run on a branch reads the workspace and
+  the step registry through a view in which the version named IS the active
+  one (`workspaceAt`, `registryAt`), which the runner binds beside
+  `bindBranch`, so a subflow, a loop's body, an agent's granted step and the
+  hashes on `run.start` all follow; whatever launches a run loads its own
+  workflow from the same view. A pin (`type@vN`, a subflow's `version`)
+  keeps its version. Checks run on main, so the live versions judge. A
+  version gone since fails the run, `branch_version:`: a step's at the
+  start of every run on the branch, a workflow's when it is reached. A
+  step's helper module is the live one, as a pin's is. The Knowledge
+  door's and the builder's reads (`meta/get-workflow`, `meta/get-step`)
+  show what is live.
   Main never sees a branch: while one exists, a Ladybug search that names
   no namespace leaves `branch-*` out (with none it reads as it always did),
   and the history snapshot (`packageFiles(…, EVERYTHING)`)
@@ -626,7 +642,8 @@ index. A change in this area updates this file, not AGENTS.md.
   /branches/:name/compare`): for one page, a tree on main (its root and
   every page under it, `PARENT_OF` read level by level), every page that
   carries claims, or a `workflow`'s or a `step`'s claims (what a run does:
-  the same version on both sides, the row's `subject` in place of
+  each side at the version it runs, `reader.activeVersion(subject, branch)`:
+  the one its branch names, else the live one; the row's `subject` in place of
   `concept`), each claim on main — or on `against`, another branch — and on
   the branch side by side (`reader.compareFor`; `main` in the answer is the
   side read against, the answer's `against` names it): each side's page version, status, the verdicts on
@@ -684,7 +701,8 @@ index. A change in this area updates this file, not AGENTS.md.
   git. Automatic by default; the step's `review: true` makes the merge a
   proposal of itself an admin accepts first; strut never merges on a score
   by itself. Needs the history; a branch made `from: "empty"` is not
-  merged. The branch's evidence stays on the branch: main's new page
+  merged, nor one that names versions (it would land its pages without
+  them). The branch's evidence stays on the branch: main's new page
   versions start unmeasured. Not built: a per-branch type list, a view of
   the compare or the merge.
 
@@ -882,7 +900,9 @@ index. A change in this area updates this file, not AGENTS.md.
   a graph where a read finds the graph's page before the files, each
   changed page is also written into its graph after boot (an upsert by
   name, as the seed writes one) — its runs take the branch's params
-  (`overridesOn`), and `runKept` stamps the branch on each kept run's
+  (`overridesOn`); a branch that names versions is refused before any
+  sample runs (`freshOnVersions`: a fresh strut has only its own); and
+  `runKept` stamps the branch on each kept run's
   `run.start` and summary, so its verdicts count on the branch. A fresh
   strut's main pages are those strut ships, not this server's. A case whose work writes apps, workflows or packages
   needs this: samples side by side here would collide, and leave their
@@ -1840,7 +1860,11 @@ the KNOWLEDGE door: what a workflow that tends the Concept tree works through (t
 
 ### `src/branches.ts`
 
-CONCEPT BRANCHES (plans/concept-evals.md items b, c): `createBranches({ dataDir, graph, inFlight, history? })` → `ctx.services.branches` (`list`, `get`, `create`, `drop`, `changes`: the pages it holds whose text is not main's, edited or added, by name), PARAMS (specs/EVAL_SPEC.md §4): `create({ params })` keeps overrides of workflows' `params` by workflow name on the record, fixed from then on (a different model is another branch); `POST /branches { name, from?, params? }` refuses a workflow that is not here and params that widen what one may do (`grantWidenedBy`, as a case's); the runner lays them under every run's own `paramOverrides` on the branch (`overridesOn`: the run's win, workflow by workflow and knob by knob), recorded on `run.start` so a resume runs with the same, and an entry run's `params` (a case's) beat both, set by createStrut on a graph workspace; a branch's namespace is `branch-<name>` (`BRANCH_NAME`: lowercase letters, digits, `-`, `_`, a letter first, at most 56; a new one never `main`, the history's branch). With the history on, a create calls `history.branched` once the pages are copied and before it writes the record (its git branch from main's commit now, before any run can be on it) and keeps the commit it answers as the record's `fork` — the pages as copied, whatever main did meanwhile; null when the history was off or failed, absent on a branch made before it was kept — and a drop calls `history.dropBranch` after the record goes and before the pages do (its last writes committed, its git branch kept under `refs/dropped/`, the answer's `kept`); a history failure is logged and fails neither. `load()` (createStrut, at boot) sets the backend's `branches.held` from the records, what a Ladybug read on main leaves `branch-*` out by; read again before a create writes and once a create or a drop is done, a branch still being made (its pages are there before its record) counted too. Create registers the namespace (Neo4j searches registered ones only), clears what a cut-off create left there, copies the live tree in batches of 200 (`writeMany` upsert, `embed: "later"`; every declared attribute but `unique_source_id`) and its `PARENT_OF` edges, then writes the record; a create that fails is cleared. Drop removes the record first (a run that starts from then on finds no branch), then every node in the namespace (`DETACH DELETE`), and on Neo4j unregisters the namespace. `bindBranch(services, branch)`: the run's view of the bag (the runner, beside `bindPrincipal` / `bindGraph`; an accepted proposal made on a branch too) — `graph` held to the branch (`onBranch`, src/graph/branch.ts), `knowledge` reading the branch's pages and each claim's status there (`KnowledgeCapability.onBranch`; item d), the automation steps' `create`/`update`/`fire` refused; on EVERY run, `sessions` refusing a conversation whose first turn ran on another branch and stamping each committed turn with the run's. `branchOfServices`: the branch a bag is already on — a run launched with a step's `ctx.services` is on it (runner.ts). `merge(name, { actor?, run?, by?, dryRun? })` (item e): inside the branch's lock, refused while a run on it is in flight (a dry run is not), `mergeBranch` (src/branch-merge.ts), then the drop (`dropLocked`, the drop's own body) — its answer `dropped`; deps `sources` (src/concept-sources.ts) and a history that `settle`s, `sync`s, `git`s and `touch`es. Tested on both engines in graph/branches.test.ts and graph/branch-merge.test.ts
+CONCEPT BRANCHES (plans/concept-evals.md items b, c): `createBranches({ dataDir, graph, inFlight, history? })` → `ctx.services.branches` (`list`, `get`, `create`, `drop`, `changes`: the pages it holds whose text is not main's, edited or added, by name), PARAMS (specs/EVAL_SPEC.md §4): `create({ params })` keeps overrides of workflows' `params` by workflow name on the record, fixed from then on (a different model is another branch); `POST /branches { name, from?, params? }` refuses a workflow that is not here and params that widen what one may do (`grantWidenedBy`, as a case's); the runner lays them under every run's own `paramOverrides` on the branch (`overridesOn`: the run's win, workflow by workflow and knob by knob), recorded on `run.start` so a resume runs with the same, and an entry run's `params` (a case's) beat both; VERSIONS: `create({ versions })` keeps the other versions of workflows and steps it names (`src/branch-versions.ts` below), and `branchRecord(services, branch?)` is the record a run is on, null on main with nothing read; set by createStrut on a graph workspace; a branch's namespace is `branch-<name>` (`BRANCH_NAME`: lowercase letters, digits, `-`, `_`, a letter first, at most 56; a new one never `main`, the history's branch). With the history on, a create calls `history.branched` once the pages are copied and before it writes the record (its git branch from main's commit now, before any run can be on it) and keeps the commit it answers as the record's `fork` — the pages as copied, whatever main did meanwhile; null when the history was off or failed, absent on a branch made before it was kept — and a drop calls `history.dropBranch` after the record goes and before the pages do (its last writes committed, its git branch kept under `refs/dropped/`, the answer's `kept`); a history failure is logged and fails neither. `load()` (createStrut, at boot) sets the backend's `branches.held` from the records, what a Ladybug read on main leaves `branch-*` out by; read again before a create writes and once a create or a drop is done, a branch still being made (its pages are there before its record) counted too. Create registers the namespace (Neo4j searches registered ones only), clears what a cut-off create left there, copies the live tree in batches of 200 (`writeMany` upsert, `embed: "later"`; every declared attribute but `unique_source_id`) and its `PARENT_OF` edges, then writes the record; a create that fails is cleared. Drop removes the record first (a run that starts from then on finds no branch), then every node in the namespace (`DETACH DELETE`), and on Neo4j unregisters the namespace. `bindBranch(services, branch)`: the run's view of the bag (the runner, beside `bindPrincipal` / `bindGraph`; an accepted proposal made on a branch too) — `graph` held to the branch (`onBranch`, src/graph/branch.ts), `knowledge` reading the branch's pages and each claim's status there (`KnowledgeCapability.onBranch`; item d), the automation steps' `create`/`update`/`fire` refused; on EVERY run, `sessions` refusing a conversation whose first turn ran on another branch and stamping each committed turn with the run's. `branchOfServices`: the branch a bag is already on — a run launched with a step's `ctx.services` is on it (runner.ts). `merge(name, { actor?, run?, by?, dryRun? })` (item e): inside the branch's lock, refused while a run on it is in flight (a dry run is not), `mergeBranch` (src/branch-merge.ts), then the drop (`dropLocked`, the drop's own body) — its answer `dropped`; deps `sources` (src/concept-sources.ts) and a history that `settle`s, `sync`s, `git`s and `touch`es. Tested on both engines in graph/branches.test.ts and graph/branch-merge.test.ts
+
+### `src/branch-versions.ts`
+
+the VERSIONS a branch names (specs/EVAL_SPEC.md §4): `workspaceAt(workspace, branch)` and `registryAt(registry, branch)`, the workspace and the step registry as a run on the branch reads them — the version named is the active one, a version gone throws `branch_version:` — each the very object given where the branch names none; `parseVersions` (what `POST /branches` takes: every name and version is there to run, now). The runner binds both on every run on a branch; `launchDetached`, the HTTP and in-code launches, `runs.launch`, the job launcher, the wakes, `meta/run-workflow` and `meta/run-step`, a resume and an accepted proposal read a run's own workflow or step through them. Tested on both engines in graph/branch-versions.test.ts
 
 ### `src/branch-merge.ts`
 

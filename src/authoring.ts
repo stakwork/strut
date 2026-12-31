@@ -1,4 +1,6 @@
 import { join } from "node:path";
+import { registryAt, workspaceAt } from "./branch-versions.js";
+import { branchRecord } from "./branches.js";
 import { withoutSealed } from "./ledger.js";
 import { runsAsOf, workRuns, type TrialCaller } from "./runs.js";
 import { coerceJsonArg, foldAccessedNodes, withAccessedNodes, withUsage, type AccessedNode, type ModelUsage, type AnyStepDef, type Flow, type McpServer, type RunEvent, type RunResult, type RunSummary, type RunTrial, type StepRegistry } from "./core.js";
@@ -920,8 +922,10 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
       // FRESH registry: a step authored earlier in this same run must be
       // runnable here — the run's own `ctx.registry` is a start-of-run
       // snapshot and would not contain it (EVOLVE_SPEC §5.3.1).
-      const registry = await deps.getRegistry();
+      let registry = await deps.getRegistry();
       try {
+        // On a branch, the version it names: what runs is what the seal is read off.
+        registry = await registryAt(registry, await branchRecord(deps.services, args.branch));
         if (!(await resolveStep(registry, type))) return { error: `Step type "${type}" not found` };
       } catch (e) {
         return { error: (e as Error).message };
@@ -1091,10 +1095,12 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
       const gate = await sealedGate(name, "run it");
       if (gate) return { error: gate };
       let flow;
+      let at = workspace;
       try {
+        at = workspaceAt(workspace, await branchRecord(deps.services, opts?.branch));
         flow = version
-          ? await workspace.getWorkflowVersion(name, version)
-          : await workspace.getWorkflow(name);
+          ? await at.getWorkflowVersion(name, version)
+          : await at.getWorkflow(name);
       } catch (err) {
         return { error: err instanceof Error ? err.message : String(err) };
       }
@@ -1134,8 +1140,8 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
           params: coerceJsonArg(params) as Record<string, unknown> | undefined,
           controller: tracked?.controller,
           workflowHash:
-            (await workspace.getWorkflowHash(flow.name, version)) ?? undefined,
-          stepHashes: await stepHashesFor(workspace, flow),
+            (await at.getWorkflowHash(flow.name, version)) ?? undefined,
+          stepHashes: await stepHashesFor(at, flow),
           ...(opts?.actor ? { actor: opts.actor } : {}),
           ...(opts?.principal ? { principal: opts.principal } : {}),
           ...(opts?.job ? { job: opts.job } : {}),

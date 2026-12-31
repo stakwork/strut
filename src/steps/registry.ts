@@ -51,6 +51,11 @@ interface Pins {
 }
 type PinnableRegistry = StepRegistry & { [PINS]?: Pins };
 
+/** The steps that stand at another version than the active one, on a branch's
+ *  view of a registry (`withStepsAt`). Non-enumerable, as PINS. */
+const AT: unique symbol = Symbol.for("strut.at");
+type ViewRegistry = StepRegistry & { [AT]?: Map<string, ResolvedStep> };
+
 /** Why each custom step that didn't load didn't, in container mode, where
  *  strut never imports one to ask (`loadErrorOf`). Non-enumerable, as PINS. */
 const LOAD_ERRORS: unique symbol = Symbol.for("strut.loadErrors");
@@ -67,7 +72,8 @@ export function loadErrorOf(registry: StepRegistry, name: string): string | unde
 
 /**
  * Look a step reference up: a bare type is the registry entry (the active
- * version, as always); `type@vN` loads that version through the registry's
+ * version, as always; on a branch's view, the version it names, which the
+ * answer then says); `type@vN` loads that version through the registry's
  * loader — once per registry, cached forever, since a published version is
  * immutable. Null when the bare type is unknown. A pin the registry cannot
  * honor (no loader, a core/lib type, a version that does not exist) THROWS
@@ -78,7 +84,7 @@ export async function resolveStep(registry: StepRegistry, ref: string): Promise<
   const { type, version } = parseStepRef(ref);
   if (!version) {
     const def = registry[ref];
-    return def ? { def } : null;
+    return (registry as ViewRegistry)[AT]?.get(ref) ?? (def ? { def } : null);
   }
   const pins = (registry as PinnableRegistry)[PINS];
   if (!pins) throw new Error(`Cannot pin "${ref}": this registry has no step versions (only custom steps are versioned)`);
@@ -90,17 +96,28 @@ export async function resolveStep(registry: StepRegistry, ref: string): Promise<
       // Container mode: a version's code runs in the sandbox, as an active
       // one's; a package's, behind its fence, in this process.
       const def = upstream ? fenceStep(await importStepDef(path), upstream) : pins.sandboxed ? await sandboxedStep(pins.sandboxed, path) : holdStep(await importStepDef(path));
-      // Also answer a plain `registry["type@vN"]` from now on (still hidden
-      // from `Object.keys`): the sync lookups — validate, the agent's tool
-      // building — see a pin that has been resolved once.
-      Object.defineProperty(registry, ref, { value: def, enumerable: false, configurable: true });
       return { def, version, hash };
     })();
     pins.cache.set(ref, pending);
     // A failed load is not cached: a version published a moment later loads.
     pending.catch(() => pins.cache.delete(ref));
   }
-  return pending;
+  const found = await pending;
+  // Also answer a plain `registry["type@vN"]` from now on (still hidden
+  // from `Object.keys`): the sync lookups — validate, the agent's tool
+  // building — see a pin that has been resolved once. On the registry asked:
+  // a branch's view of one shares its cache.
+  Object.defineProperty(registry, ref, { value: found.def, enumerable: false, configurable: true });
+  return found;
+}
+
+/** A copy of `registry` in which each step of `at` is that version of it,
+ *  under its bare type: a branch's view (src/branch-versions.ts). */
+export function withStepsAt(registry: StepRegistry, at: Map<string, ResolvedStep>): StepRegistry {
+  const out = Object.defineProperties({}, Object.getOwnPropertyDescriptors(registry)) as StepRegistry;
+  for (const [type, step] of at) out[type] = step.def;
+  Object.defineProperty(out, AT, { value: at, enumerable: false, configurable: true });
+  return out;
 }
 
 /** Give a registry a version loader (see `resolveStep`). */

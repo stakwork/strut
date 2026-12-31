@@ -735,17 +735,26 @@ for any other scope, and a 404 on a strut with no graph workspace.
 | Method | Path               | Body | Response |
 | ------ | ------------------ | ---- | -------- |
 | GET    | `/branches`        | — | 200 `{ branches: ConceptBranch[] }`, by name |
-| POST   | `/branches`        | `{ name, from?: "main" \| "empty", params?: { <workflow>: { <param>: value } } }` | 201 `ConceptBranch` |
+| POST   | `/branches`        | `{ name, from?: "main" \| "empty", params?: { <workflow>: { <param>: value } }, versions?: { workflows?: { <workflow>: "vN" }, steps?: { <step type>: "vN" } } }` | 201 `ConceptBranch` |
 | DELETE | `/branches/:name`  | — | 200 `{ name, pages, kept? }` |
 | GET    | `/branches/:name/compare?against=&concept=\|tree=\|workflow=\|step=&scope=node\|tree&works=&includeSealed=` | — | 200 `KnowledgeCompare` |
 | POST   | `/branches/:name/merge` | `{ dryRun?: boolean }` | 200 `MergeResult` |
 
 `ConceptBranch` is `{ name, namespace, createdAt, createdBy?, from, pages,
-links, fork?, params? }`: `params` are overrides of workflows' `params`, by
+links, fork?, params?, versions? }`: `params` are overrides of workflows' `params`, by
 workflow name, set when it is made and fixed from then on; every run on the
 branch gets them under its own `paramOverrides` (a run's, and an entry
 run's `params`, win). Each names a workflow here and may narrow what it
-allows, never widen it (400 otherwise, the reason in `error`). `from: "main"` (the default) copies every live Concept of the
+allows, never widen it (400 otherwise, the reason in `error`). `versions`
+(`src/branch-versions.ts`) names other versions of workflows and steps,
+fixed the same way: a run on the branch that asks for one by its bare name
+gets that version, whatever reaches it (its own workflow, a `subflow`, an
+agent's granted step, a run it starts); a reference that says a version keeps
+it. `run.start.workflowHash` and `stepHashes`, `step.start.subflow` and
+`step.start.stepVersion` say what ran. A name or a version that is not here,
+or a core or lib step (it has no versions), is a 400. A version gone when a
+run needs it fails the run, `branch_version:` (a 404 at the launch, when it
+is the run's own workflow). `from: "main"` (the default) copies every live Concept of the
 graph's own namespace and the `PARENT_OF` edges among them — `pages` and
 `links` count them — and `"empty"` copies nothing. A copy carries the
 page's attributes and docs, never its source stamp (`unique_source_id`):
@@ -789,8 +798,8 @@ Fisher exact `p < 0.05`, `same` when both sides are measured and `p >= 0.05`,
 `unmeasured` while a side has none. With `against=<branch>` the branch is
 read against that branch instead of main: each claim's `main` is that side,
 and the answer carries `against`. With `workflow=` or `step=` it reads that
-workflow's or step's claims (what a run does, the same version on both
-sides): each row carries `subject: { kind, name }` in place of `concept`.
+workflow's or step's claims (what a run does, each side at the version it
+runs: the live one, or the one its branch names): each row carries `subject: { kind, name }` in place of `concept`.
 Every claim's status counts the verdicts of runs on its side alone. `totals` is `{ better, worse, same,
 unmeasured, main: { supports, refutes }, branch: { supports, refutes } }`.
 `cases` reports per-`TestCase` fractional `pass_rate` (`{ caseId, workflow,
@@ -826,7 +835,8 @@ nothing and keeps the branch. 409 `{ error, conflicts }` when main changed
 one of the same pages since the fork (`merge_conflict:`, naming them;
 nothing is merged — run the trial again on a fresh branch; a page only main
 changed stays as it is, and both ending the same is no conflict); 409 while
-a run on the branch is in flight, for a branch made `from: "empty"`, and
+a run on the branch is in flight, for a branch that names `versions`, for
+one made `from: "empty"`, and
 where the history is off, or was when the branch was made
 (`merge_needs_history:`); 404 for no such branch.
 The branch's evidence stays on the branch: main's new page versions start
@@ -852,7 +862,8 @@ An admin's (full scope, else 403; 409 with no claims layer). `POST` runs a
 claim's cases (`claim`) or a task set's (`package`: every case its claim
 sets hold) `n` times on each ARM, `branches` (a branch each, `"main"` for
 main; default `["main"]`; at most 8, none twice), the first the one each
-other is compared with. `budgetUsd` puts a budget of its own on a job made
+other is compared with. An arm that names `versions` (§5.7) with a case that
+starts fresh (`start`) is a 400, and nothing runs. `budgetUsd` puts a budget of its own on a job made
 for it, `experiment-<id>`, which the samples spend (`GET /jobs/:id` reads
 it); nothing is kept of it for a report turn, since none follows. A task
 set runs at most 1,000 cases. It answers at once; the trial is KEPT
