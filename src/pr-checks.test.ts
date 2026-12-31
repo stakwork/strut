@@ -10,7 +10,22 @@ import { createStrut } from "./createStrut.js";
 import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
 import { editPrFixes, jobRoot, jobsCapability, readJobRecord, touchJob } from "./jobs.js";
-import { PR_FIXES_MAX, STRUT_SENT, checksFixPrompt, createPrChecks, failedAt, madeAt, outcomeOf, prOf, type PrChecksDeps } from "./pr-checks.js";
+import {
+  PR_FIXES_MAX,
+  STRUT_SENT,
+  WAKE_EXCERPT_MAX_BYTES,
+  WAKE_EXCERPT_MAX_LINES,
+  WAKE_SUMMARY_MAX_BYTES,
+  checksFixPrompt,
+  checksWakePrompt,
+  createPrChecks,
+  failedAt,
+  formatFailureSummary,
+  madeAt,
+  outcomeOf,
+  prOf,
+  type PrChecksDeps,
+} from "./pr-checks.js";
 import type { PullRequestStatus as PrStatus } from "./steps/lib/git/_forge.js";
 import prChecksStep from "./steps/lib/job/pr-checks.js";
 import { fixPrompt } from "./apps/jamie/src/lib/pr.js";
@@ -137,6 +152,74 @@ describe("pull request checks: the pure parts", () => {
     assert.equal(checksFixPrompt(s), fixPrompt(s));
     assert.match(checksFixPrompt(s), /^The checks on acme\/app#7 failed: build, lint\. .* push the fix to fix\/7/);
   });
+
+  it("formatFailureSummary & checksWakePrompt: compact failing-step summary with capped excerpt and retained error line", () => {
+    // No logs attached: summary is empty and wake prompt is unchanged.
+    const plain = prStatus(PR, [["build", "failed"]]);
+    assert.equal(formatFailureSummary(plain), "");
+    assert.equal(checksWakePrompt([plain]), `${checksFixPrompt(plain)}\n${STRUT_SENT}`);
+
+    // Bulky raw log (> 60 lines and > 4 KB): capped to <= WAKE_EXCERPT_MAX_LINES and <= WAKE_EXCERPT_MAX_BYTES, keeping failing step, error line, and log path.
+    const bulky = [
+      "##[group]Run npm ci",
+      "added 900 packages",
+      "##[endgroup]",
+      "##[group]Run npm test",
+      ...Array.from({ length: 150 }, (_, i) => `test noise line ${i}: ${"a".repeat(120)}`),
+      "AssertionError: expected 401 to equal 200",
+      "##[error]Process completed with exit code 1.",
+      "Post job cleanup line",
+    ].join("\n");
+    const withBulkyLog: PrStatus = {
+      ...plain,
+      checks: [
+        {
+          name: "unit-tests",
+          status: "failed",
+          finishedAt: DONE,
+          log: { path: "/data/artifacts/pr-checks/ci-logs/acme-app-7/unit-tests-11.log", lines: 160, end: bulky },
+        },
+      ],
+    };
+    const summary = formatFailureSummary(withBulkyLog);
+    assert.ok(summary.includes("Failed check: unit-tests"));
+    assert.ok(summary.includes("Failing step: npm test"));
+    assert.ok(summary.includes("Log: /data/artifacts/pr-checks/ci-logs/acme-app-7/unit-tests-11.log (160 lines)"));
+    assert.ok(summary.includes("AssertionError: expected 401 to equal 200"));
+    assert.ok(summary.includes("##[error]Process completed with exit code 1."));
+    assert.ok(!summary.includes("added 900 packages"), "earlier passing step excluded");
+    assert.ok(!summary.includes("Post job cleanup line"), "post-error tail excluded");
+
+    const fenced = /```\n([\s\S]*)\n```/.exec(summary)?.[1] ?? "";
+    assert.ok(fenced.length > 0);
+    assert.ok(fenced.split("\n").length <= WAKE_EXCERPT_MAX_LINES, `expected <= ${WAKE_EXCERPT_MAX_LINES} lines`);
+    assert.ok(Buffer.byteLength(fenced, "utf8") <= WAKE_EXCERPT_MAX_BYTES, `expected <= ${WAKE_EXCERPT_MAX_BYTES} bytes`);
+
+    // Wake prompt still starts with checksFixPrompt so inHand/made matching keeps working.
+    const wake = checksWakePrompt([withBulkyLog]);
+    assert.ok(wake.startsWith(checksFixPrompt(withBulkyLog)));
+    assert.ok(wake.endsWith(STRUT_SENT));
+  });
+
+  it("formatFailureSummary caps total payload size across many failed checks and single huge error lines", () => {
+    const checks: PrStatus["checks"] = Array.from({ length: 6 }, (_, i) => ({
+      name: `shard-${i + 1}`,
+      status: "failed" as const,
+      finishedAt: DONE,
+      log: {
+        path: `/data/artifacts/pr-checks/ci-logs/acme-app-7/shard-${i + 1}.log`,
+        lines: 500,
+        step: `npm run test:shard-${i + 1}`,
+        end: `##[error]failure in shard ${i + 1}: ${"z".repeat(5000)}`,
+      },
+    }));
+    const summary = formatFailureSummary({ checks });
+    assert.ok(Buffer.byteLength(summary, "utf8") <= WAKE_SUMMARY_MAX_BYTES + 200, `summary exceeded cap: ${Buffer.byteLength(summary, "utf8")} bytes`);
+    assert.ok(summary.includes("Failed check: shard-1"));
+    assert.ok(summary.includes("Failing step: npm run test:shard-1"));
+    assert.ok(summary.includes("##[error]failure in shard 1:"));
+    assert.ok(summary.includes("Log: /data/artifacts/pr-checks/ci-logs/acme-app-7/shard-1.log (500 lines)"));
+  });
 });
 
 describe("pull request checks: a pass", () => {
@@ -152,7 +235,7 @@ describe("pull request checks: a pass", () => {
    *  each pull request's state is `states[url]`, read as anyone (`read`
    *  stands in for one that throws). `launch` records each turn, or throws
    *  while `refuse` is set. */
-  async function harness(o: { prs?: string[]; ids?: boolean; reporter?: PrChecksDeps["reporter"]; read?: PrChecksDeps["read"]; note?: PrChecksDeps["note"]; now?: () => number } = {}) {
+  async function harness(o: { prs?: string[]; ids?: boolean; reporter?: PrChecksDeps["reporter"]; read?: PrChecksDeps["read"]; readLogs?: PrChecksDeps["readLogs"]; note?: PrChecksDeps["note"]; now?: () => number } = {}) {
     await jobsCapability(dir).recordRun("j-1", { workflow: "job", runId: "r-1", actor: "alice" });
     const states: Record<string, PrStatus> = {};
     const reads: string[] = [];
@@ -167,6 +250,7 @@ describe("pull request checks: a pass", () => {
         reads.push(pr.url);
         return o.read ? o.read(pr, who) : states[pr.url]!;
       },
+      ...(o.readLogs ? { readLogs: o.readLogs } : {}),
       busy: () => flags.busy,
       launch: async (l) => {
         if (flags.refuse) throw new Error("not now");
@@ -438,6 +522,56 @@ describe("pull request checks: a pass", () => {
     assert.deepEqual(a, b);
     assert.equal(h.reads.length, 1);
   });
+
+  it("readLogs runs only when waking a job on failure, includes compact failing-step summary, and falls back gracefully if log fetch throws", async () => {
+    const logReads: string[] = [];
+    let failLogs = false;
+    const h = await harness({
+      readLogs: async (pr) => {
+        logReads.push(pr.url);
+        if (failLogs) throw new Error("actions api down");
+        const base = h.states[pr.url]!;
+        return {
+          ...base,
+          checks: base.checks.map((c) =>
+            c.status === "failed"
+              ? {
+                  ...c,
+                  log: {
+                    path: "/data/artifacts/pr-checks/ci-logs/acme-app-7/build-11.log",
+                    lines: 420,
+                    step: "npm run typecheck",
+                    end: "src/index.ts(12,5): error TS2322\n##[error]Process completed with exit code 2.",
+                  },
+                }
+              : c,
+          ),
+        };
+      },
+    });
+    // Passing PR: readLogs is never called.
+    h.states[PR] = prStatus(PR, [["build", "passed"]]);
+    await h.checks.check();
+    assert.deepEqual(logReads, []);
+
+    // Failed PR: readLogs runs once and prompt includes compact summary + log path.
+    h.states[PR] = prStatus(PR, [["build", "failed"]]);
+    assert.deepEqual(await h.checks.check(), { jobs: 1, sent: 1 });
+    assert.deepEqual(logReads, [PR]);
+    const p1 = h.launches[0]!.prompt;
+    assert.ok(p1.startsWith(fixPrompt(h.states[PR]!)));
+    assert.ok(p1.includes("Failed check: build"));
+    assert.ok(p1.includes("Failing step: npm run typecheck"));
+    assert.ok(p1.includes("Log: /data/artifacts/pr-checks/ci-logs/acme-app-7/build-11.log (420 lines)"));
+    assert.ok(p1.includes("error TS2322"));
+    assert.ok(p1.endsWith(STRUT_SENT));
+
+    // Next failure when readLogs throws: wake still fires with the plain fix prompt.
+    failLogs = true;
+    h.states[PR] = prStatus(PR, [["build", "failed", later(2000)]]);
+    assert.deepEqual(await h.checks.check(), { jobs: 1, sent: 1 });
+    assert.equal(h.launches[1]!.prompt, `${fixPrompt(h.states[PR]!)}\n${STRUT_SENT}`);
+  });
 });
 
 describe("the job/pr-checks step", () => {
@@ -565,5 +699,86 @@ describe("pull request checks through a whole strut", () => {
     const both = await until(async () => ((await theirs()).length === 2 ? theirs() : undefined), "its fix turn");
     assert.deepEqual(both.map((s) => [s!.conversation ?? s!.startedBy!.session, s!.unknownActor]), [["eve/c-1", true], ["eve/c-1", true]]);
     await ended(both.find((s) => s!.conversation)!.runId);
+  });
+
+  it("when Actions logs are available, the wake turn gets a compact failing-step summary and saved log path instead of bulky raw logs", async () => {
+    const rawLog = [
+      "2026-11-26T09:10:00.0Z ##[group]Run npm ci",
+      ...Array.from({ length: 120 }, (_, i) => `2026-11-26T09:10:01.0Z install noise ${i}`),
+      "2026-11-26T09:10:02.0Z ##[endgroup]",
+      "2026-11-26T09:10:03.0Z ##[group]Run npm test",
+      "2026-11-26T09:10:04.0Z ##[endgroup]",
+      ...Array.from({ length: 80 }, (_, i) => `2026-11-26T09:10:05.0Z test output ${i}: ${"y".repeat(80)}`),
+      "2026-11-26T09:10:06.0Z not ok 12 - expected 200, got 500",
+      "2026-11-26T09:10:07.0Z ##[error]Process completed with exit code 1.",
+      "2026-11-26T09:10:08.0Z Post job cleanup",
+      "",
+    ].join("\n");
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.startsWith("https://api.github.com/")) return realFetch(input, init);
+      const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+      const path = new URL(url).pathname;
+      if (path === "/repos/acme/app/pulls/7") {
+        return json({ html_url: PR, number: 7, title: "Fix it", state: "open", draft: false, merged: false, mergeable: true, user: { login: "bob" }, head: { ref: "fix/7", sha: "sha7" }, base: { ref: "main" } });
+      }
+      if (path === "/repos/acme/app/commits/sha7/check-runs") {
+        return json({ total_count: 1, check_runs: [{ id: 11, name: "build", status: "completed", conclusion: "failure", completed_at: DONE, html_url: "https://github.com/acme/app/runs/11", app: { slug: "github-actions" } }] });
+      }
+      if (path === "/repos/acme/app/commits/sha7/status") return json({ state: "failure", statuses: [] });
+      if (path === "/repos/acme/app/actions/jobs/11/logs") {
+        return new Response(rawLog, { status: 200, headers: { "content-type": "text/plain" } });
+      }
+      return new Response("{}", { status: 404, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+
+    const strut = await createStrut({
+      workspace: new WorkspaceManager(dir),
+      store: new MemoryRunStore(),
+      serveUi: false,
+      enableChat: false,
+      scheduler: false,
+      job: false,
+      builder: false,
+      autoResume: false,
+      orchestrator: false,
+      resolveActor: (c) => c.req.header("x-test-actor"),
+    });
+    await strut.workspace.publishWorkflow("job", "v1", {
+      steps: [{ id: "result", type: "pack", config: { text: "{{ input.prompt }}", artifacts: [{ id: "pr", kind: "pull_request", title: "Fix it", url: PR }] } }],
+    });
+    const post = async (path: string, body: unknown, headers: Record<string, string> = {}) => {
+      const res = await strut.app.request(path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+      return { status: res.status, body: (await res.json()) as any };
+    };
+    const ended = (runId: string) =>
+      until(async () => ((await strut.store.getRunEvents("job", runId)).some((e) => e.type === "run.end") ? true : undefined), `run ${runId}'s end`);
+
+    const launched = await post("/workflows/job/run", { job: "j-log", input: { prompt: "make the fix" }, conversation: "bob/c-1", wake: true }, { "x-test-actor": "bob" });
+    assert.equal(launched.status, 202, JSON.stringify(launched.body));
+    await ended(launched.body.runId);
+
+    const pass = await post("/steps/job%2Fpr-checks/run", { config: {} });
+    assert.equal(pass.status, 200, JSON.stringify(pass.body));
+    assert.deepEqual(pass.body.output ?? pass.body, { jobs: 1, sent: 1 });
+
+    const rec = await until(async () => {
+      const r = await readJobRecord(jobRoot(strut.dataDir, "j-log"));
+      return r?.runs?.length === 2 && r.prFixes?.[PR]?.runId ? r : undefined;
+    }, "the fix turn with log summary");
+    const fixRun = rec.runs![1]!.runId;
+    await ended(fixRun);
+    const start = (await strut.store.getRunEvents("job", fixRun)).find((e) => e.type === "run.start")!;
+    const prompt = (start.input as { prompt?: string }).prompt ?? "";
+    assert.ok(prompt.startsWith("The checks on acme/app#7 failed: build. Find out why, fix it, and push the fix to fix/7 — the same pull request."));
+    assert.ok(prompt.includes("Failed check: build"));
+    assert.ok(prompt.includes("Failing step: npm test"));
+    assert.ok(prompt.includes("ci-logs/acme-app-7/build-11.log"));
+    assert.ok(prompt.includes("not ok 12 - expected 200, got 500"));
+    assert.ok(prompt.includes("##[error]Process completed with exit code 1."));
+    assert.ok(!prompt.includes("install noise 0"), "earlier passing step is omitted");
+    assert.ok(!prompt.includes("Post job cleanup"), "post-error cleanup is omitted");
+    assert.ok(Buffer.byteLength(prompt, "utf8") < Buffer.byteLength(rawLog, "utf8"), "wake prompt is smaller than raw log");
+    assert.ok(prompt.endsWith(STRUT_SENT));
   });
 });

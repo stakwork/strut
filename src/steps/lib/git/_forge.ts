@@ -67,7 +67,7 @@ export const pullRequestStatusOutput = z
           status: checkStatus,
           url: z.string().optional(),
           finishedAt: z.string().optional(),
-          log: z.object({ path: z.string(), lines: z.number(), end: z.string() }).optional(),
+          log: z.object({ path: z.string(), lines: z.number(), step: z.string().optional(), end: z.string() }).optional(),
           logError: z.string().optional(),
         })
         .passthrough(),

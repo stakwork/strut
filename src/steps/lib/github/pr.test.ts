@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { checkRunStatus, githubPrOf, logOf, MAX_LOGS, prState, readPullRequest, type PrStatusApi, type PullDetail } from "./pr-status.js";
+import { checkRunStatus, END_LINES, githubPrOf, logOf, MAX_EXCERPT_BYTES, MAX_LOGS, prState, readPullRequest, type PrStatusApi, type PullDetail } from "./pr-status.js";
 import { formatPRContent } from "./fetch-pr.js";
 import mergeStep, { mergePullRequest, type MergeApi, type MergeMethod } from "./merge-pr.js";
 import { RUN_STEP_FLOW } from "../../../run-step.js";
@@ -129,7 +129,33 @@ describe("github/pr-status", () => {
         "##[error]Process completed with exit code 1.",
       ].join("\n"),
     );
+    assert.equal(log.step, "swift build --build-tests");
     assert.equal(log.end, "##[group]Run swift build --build-tests\n##[endgroup]\nfatal: could not read Username for 'https://github.com': terminal prompts disabled\n##[error]Process completed with exit code 1.");
+  });
+
+  it("extracts failing step even > END_LINES above the error and caps excerpt to MAX_EXCERPT_BYTES while keeping the error line", () => {
+    const raw = [
+      "##[group]Run npm test",
+      "##[endgroup]",
+      ...Array.from({ length: 120 }, (_, i) => `verbose output line ${i}: ${"x".repeat(200)}`),
+      "FAIL src/foo.test.ts: expected 1 to equal 2",
+      "##[error]Process completed with exit code 1.",
+      "Post job cleanup.",
+    ].join("\n");
+    const log = logOf(raw);
+    assert.equal(log.step, "npm test");
+    assert.ok(Buffer.byteLength(log.end, "utf8") <= MAX_EXCERPT_BYTES, `expected <= ${MAX_EXCERPT_BYTES} bytes, got ${Buffer.byteLength(log.end, "utf8")}`);
+    assert.ok(log.end.split("\n").length <= END_LINES);
+    assert.ok(log.end.includes("FAIL src/foo.test.ts: expected 1 to equal 2"));
+    assert.ok(log.end.endsWith("##[error]Process completed with exit code 1."));
+    assert.ok(!log.end.includes("Post job cleanup."));
+
+    // Even a single massive error line is capped cleanly within MAX_EXCERPT_BYTES and retains its ##[error] prefix.
+    const hugeErr = logOf(`##[group]Run build\n##[error]${"E".repeat(10_000)}\n`);
+    assert.equal(hugeErr.step, "build");
+    assert.ok(Buffer.byteLength(hugeErr.end, "utf8") <= MAX_EXCERPT_BYTES);
+    assert.ok(hugeErr.end.startsWith("##[error]EEE"));
+    assert.ok(hugeErr.end.endsWith("..."));
   });
 
   it("with logs, each failed Actions check's log goes to a file; a status has none; a refusal is said on the check", async () => {

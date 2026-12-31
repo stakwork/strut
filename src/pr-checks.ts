@@ -60,6 +60,13 @@ export const PR_FIXES_MAX = 3;
 /** The turn's second line: for the agent, and for whoever reads the thread. */
 export const STRUT_SENT = "Strut sent this when the checks finished. The person didn't type it.";
 
+/** Max excerpt lines included in a CI-failure wake prompt per failed check. */
+export const WAKE_EXCERPT_MAX_LINES = 60;
+/** Max UTF-8 bytes for the excerpt included in a CI-failure wake prompt per failed check. */
+export const WAKE_EXCERPT_MAX_BYTES = 4096;
+/** Max UTF-8 bytes for the entire failure summary section across failed checks. */
+export const WAKE_SUMMARY_MAX_BYTES = 8192;
+
 export interface PrRef {
   /** Its page, `https://<host>/<repo>/pull/<n>` on github.com. */
   url: string;
@@ -123,6 +130,114 @@ const fixWords = (s: Pick<PrStatus, "repo" | "number">) => `The checks on ${s.re
 export function checksFixPrompt(s: Pick<PrStatus, "repo" | "number" | "head" | "checks">): string {
   const failed = s.checks.filter((c) => c.status === "failed").map((c) => c.name);
   return `${fixWords(s)}${failed.join(", ")}. Find out why, fix it, and push the fix to ${s.head} — the same pull request.`;
+}
+
+const WAKE_STEP = /^##\[group\]Run (.+)$/;
+
+function truncateUtf8(s: string, maxBytes: number): string {
+  if (Buffer.byteLength(s, "utf8") <= maxBytes) return s;
+  const ellipsis = maxBytes > 3 ? "..." : "";
+  const limit = maxBytes - ellipsis.length;
+  let out = "";
+  let used = 0;
+  for (const ch of s) {
+    const b = Buffer.byteLength(ch, "utf8");
+    if (used + b > limit) break;
+    out += ch;
+    used += b;
+  }
+  return out + ellipsis;
+}
+
+function capExcerpt(raw: string, maxLines = WAKE_EXCERPT_MAX_LINES, maxBytes = WAKE_EXCERPT_MAX_BYTES): { step?: string; excerpt: string } {
+  const trimmed = raw.replace(/\r?\n$/, "");
+  if (!trimmed) return { excerpt: "" };
+  const lines = trimmed.split(/\r?\n/);
+  const err = lines.findIndex((l) => l.includes("##[error]"));
+  const stop = err >= 0 ? err + 1 : lines.length;
+  let step: string | undefined;
+  let stepIdx = -1;
+  for (let i = (err >= 0 ? err : lines.length) - 1; i >= 0; i--) {
+    const m = WAKE_STEP.exec(lines[i]!);
+    if (m) {
+      step = m[1]!.trim() || undefined;
+      stepIdx = i;
+      break;
+    }
+  }
+  let from = Math.max(0, stop - maxLines);
+  if (err >= 0 && stepIdx > from) from = stepIdx;
+  const tail = lines.slice(from, stop);
+  const kept: string[] = [];
+  let bytes = 0;
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const line = tail[i]!;
+    const lineBytes = Buffer.byteLength(line, "utf8");
+    const sep = kept.length ? 1 : 0;
+    if (bytes + sep + lineBytes <= maxBytes) {
+      kept.push(line);
+      bytes += sep + lineBytes;
+    } else if (!kept.length) {
+      kept.push(truncateUtf8(line, maxBytes));
+      break;
+    } else {
+      break;
+    }
+  }
+  return { ...(step ? { step } : {}), excerpt: kept.reverse().join("\n") };
+}
+
+/** Compact failing-step summary for a PR's failed checks that have logs:
+ *  failing check name, failing step (when known), saved log path, and a
+ *  first-error excerpt capped to WAKE_EXCERPT_MAX_LINES / WAKE_EXCERPT_MAX_BYTES.
+ *  Empty when no failed check carries a log. */
+export function formatFailureSummary(s: Pick<PrStatus, "checks">): string {
+  const withLogs = s.checks.filter((c) => c.status === "failed" && c.log);
+  if (!withLogs.length) return "";
+  const blocks: string[] = [];
+  let usedBytes = 0;
+  for (let i = 0; i < withLogs.length; i++) {
+    const c = withLogs[i]!;
+    const log = c.log!;
+    const { step: inferredStep, excerpt } = capExcerpt(log.end);
+    const step = log.step || inferredStep;
+    const meta = [
+      `Failed check: ${c.name}`,
+      ...(step ? [`Failing step: ${step}`] : []),
+      `Log: ${log.path} (${log.lines} lines)`,
+    ].join("\n");
+    const full = excerpt ? `${meta}\n\`\`\`\n${excerpt}\n\`\`\`` : meta;
+    const sep = blocks.length ? 2 : 0;
+    const fullBytes = Buffer.byteLength(full, "utf8");
+    if (blocks.length === 0 || usedBytes + sep + fullBytes <= WAKE_SUMMARY_MAX_BYTES) {
+      blocks.push(full);
+      usedBytes += sep + fullBytes;
+    } else {
+      const metaBytes = Buffer.byteLength(meta, "utf8");
+      if (usedBytes + sep + metaBytes <= WAKE_SUMMARY_MAX_BYTES) {
+        blocks.push(meta);
+        usedBytes += sep + metaBytes;
+      } else {
+        const rest = withLogs.length - i;
+        blocks.push(`(${rest} more failed check${rest === 1 ? "" : "s"} omitted; inspect their saved logs)`);
+        break;
+      }
+    }
+  }
+  return blocks.join("\n\n");
+}
+
+/** Full wake prompt for one or more failed PRs: the card's Fix line first
+ *  (so `inHand` and `made` still match), any compact failing-step summaries,
+ *  and `STRUT_SENT`. Identical to `[...checksFixPrompt, STRUT_SENT].join("\n")`
+ *  when no failed check carries a log. */
+export function checksWakePrompt(statuses: ReadonlyArray<Pick<PrStatus, "repo" | "number" | "head" | "checks">>): string {
+  const parts = statuses.map((s) => {
+    const head = checksFixPrompt(s);
+    const summary = formatFailureSummary(s);
+    return summary ? `${head}\n\n${summary}` : head;
+  });
+  return [...parts, STRUT_SENT].join("\n");
 }
 
 /** What git's own log says of a commit made here: `commit`, `commit (amend)`,
@@ -194,6 +309,10 @@ export interface PrChecksDeps {
   /** Read a pull request as the person whose turn delivered it:
    *  `git/pull-request-status`, the forge's step for its host. */
   read(pr: PrRef, who: Reporter): Promise<PrStatus>;
+  /** Read a failing pull request with its failed checks' logs written to
+   *  files (`git/pull-request-status { url, logs: true }`), called only when
+   *  waking the job so passing/running PRs never download logs. */
+  readLogs?(pr: PrRef, who: Reporter): Promise<PrStatus>;
   /** Whether a run of the job is in flight now. */
   busy(job: string): boolean;
   /** Launch the job's next turn, naming the conversation; its run id. */
@@ -278,7 +397,7 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
 
     let didRead = false;
     const states: PrState[] = [];
-    const failed: Array<{ status: PrStatus; url: string; since: number | undefined; who: Reporter & { conversation: string } }> = [];
+    const failed: Array<{ pr: PrRef; status: PrStatus; url: string; since: number | undefined; who: Reporter & { conversation: string } }> = [];
     for (const { pr, id, runId } of prs) {
       const who = await deps.reporter(rec, runId);
       // Nowhere for the reply to land: the person fixes it from the card.
@@ -297,7 +416,7 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
       }
       if (outcomeOf(status) !== "failed") continue;
       const since = failedAt(status);
-      if (!(await inHand(status, since))) failed.push({ status, url: pr.url, since, who: { ...who, conversation: who.conversation } });
+      if (!(await inHand(status, since))) failed.push({ pr, status, url: pr.url, since, who: { ...who, conversation: who.conversation } });
     }
     if (!failed.length || deps.busy(job)) return { read: didRead, sent: false, states };
 
@@ -318,8 +437,22 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
       )) ?? [];
     if (!taken.length) return { read: didRead, sent: false, states };
 
+    const withLogs = deps.readLogs
+      ? await Promise.all(
+          taken.map(async (t) => {
+            const hasLog = t.status.checks.some((c) => c.status === "failed" && (c.log || c.logError));
+            if (hasLog) return t.status;
+            try {
+              return await deps.readLogs!(t.pr, t.who);
+            } catch {
+              return t.status;
+            }
+          }),
+        )
+      : taken.map((t) => t.status);
+
     const lead = taken[0]!.who;
-    const prompt = [...taken.map((t) => checksFixPrompt(t.status)), STRUT_SENT].join("\n");
+    const prompt = checksWakePrompt(withLogs);
     try {
       const runId = await deps.launch({
         job,
