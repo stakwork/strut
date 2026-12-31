@@ -38,7 +38,7 @@ import type { Prd } from "../../kit/src/folds/prd.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixLabel, fixPrompt, isPermanentPrError, prExternalLabel, prFixState, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prRefetchInterval, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
-import { acceptLook, applyDraftToEditable, conceptGraphConfig, conceptProposalTarget, inlineDocsField, isUnifiedDiffText, mergeInlineEdits, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
+import { acceptLook, applyDraftToEditable, conceptGraphConfig, conceptProposalTarget, inlineDocsField, isUncaughtError, isUnifiedDiffText, mergeInlineEdits, otherEdges, proposalErrorDisplay, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { nodeLabel, nodesOnce } from "./jamie/src/lib/about.js";
 import { ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, pickDefaultReplayRun, planConcepts, runErrors, workingLine } from "./jamie/src/lib/trace.js";
@@ -1921,6 +1921,51 @@ describe("strut/jamie — the pure parts", () => {
       editable[1],
       { ...editable[2], value: "Draft in progress" },
     ]);
+  });
+
+  it("proposalErrorDisplay & isUncaughtError: plain-language notes for handled git/proposal states, red reserved for uncaught exceptions", () => {
+    assert.equal(proposalErrorDisplay(undefined), null);
+    assert.equal(proposalErrorDisplay("   "), null);
+
+    // Non-fast-forward git push rejection (normal state needing a pull first)
+    const rawPushRejected =
+      "push_rejected: the push to main on https://github.com/stakwork/strut-canvas failed — main moved on the remote: Pull, then Commit again — To https://github.com/stakwork/strut-canvas ! [rejected] HEAD -> main (fetch first) error: failed to push some refs";
+    assert.deepEqual(proposalErrorDisplay(rawPushRejected), {
+      summary: "Remote branch main has new commits. Pull the latest changes, then commit again.",
+      detail: rawPushRejected,
+      uncaught: false,
+    });
+
+    // Other handled git/package refusal codes stay amber (uncaught: false)
+    const noPerm = proposalErrorDisplay("no_push_permission: the push to https://github.com/org/repo was refused — 403");
+    assert.equal(noPerm?.uncaught, false);
+    assert.match(noPerm?.summary ?? "", /Permission denied/);
+    assert.ok(noPerm?.detail?.includes("403"));
+
+    const merging = proposalErrorDisplay("package_repo_merging: a pull's merge waits in the working copy");
+    assert.equal(merging?.uncaught, false);
+    assert.match(merging?.summary ?? "", /merge conflicts/i);
+
+    const admin = proposalErrorDisplay("admin_required: only an admin may approve this");
+    assert.equal(admin?.uncaught, false);
+    assert.equal(admin?.summary, "An admin must approve this.");
+
+    // Generic refusal with raw technical stderr splits headline from detail and stays non-uncaught
+    const generic = proposalErrorDisplay("custom_refusal: could not apply patch — fatal: corrupt patch at line 10");
+    assert.deepEqual(generic, {
+      summary: "Could not apply patch.",
+      detail: "custom_refusal: could not apply patch — fatal: corrupt patch at line 10",
+      uncaught: false,
+    });
+
+    // Uncaught exceptions and HTTP 5xx are flagged uncaught: true (red)
+    assert.equal(isUncaughtError("TypeError: Cannot read properties of undefined"), true);
+    assert.equal(isUncaughtError("Request failed with HTTP 500 Internal Server Error"), true);
+    assert.equal(isUncaughtError("push_rejected: fetch first"), false);
+    assert.deepEqual(proposalErrorDisplay("TypeError: Cannot read properties of undefined"), {
+      summary: "TypeError: Cannot read properties of undefined",
+      uncaught: true,
+    });
   });
 
   it("parseUnifiedDiff: parses hunk headers, section anchors, line numbers, gaps, and counts", async () => {

@@ -32,6 +32,7 @@ import { Deliverables } from "./Deliverables";
 import { NodePill } from "./NodePill";
 import { ThreadCards } from "./PullRequestCard";
 import { prKey, prOf } from "../lib/pr";
+import { isUncaughtError } from "../lib/proposals";
 import { Pill, errorText } from "./bits";
 import { Timestamp } from "./Timestamp";
 import { ConceptNodeIcon } from "strut/views";
@@ -247,7 +248,7 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
           </button>
         )}
       </div>
-      {stopError && <p className="border-t px-3 py-1.5 text-xs text-rose-700 dark:text-rose-300" data-testid="job-stop-error">{stopError}</p>}
+      {stopError && <p className="border-t px-3 py-1.5 text-xs text-amber-700 dark:text-amber-300" data-testid="job-stop-error">{stopError}</p>}
       {running ? (
         <LiveStrip job={job} runId={runId} strip={strip} plan={hasPlan ? planned : null} {...(workflow ? { workflow } : {})} />
       ) : (
@@ -267,7 +268,7 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
             <ErrorCard error={friendly} compact />
           </div>
         ) : (
-          <p className="border-t px-3 py-2 text-xs text-rose-700 dark:text-rose-300">{error}</p>
+          <p className={cn("border-t px-3 py-2 text-xs", isUncaughtError(error) ? "text-rose-700 dark:text-rose-300" : "text-amber-700 dark:text-amber-300")}>{error}</p>
         )
       )}
       {!open && [...prs, ...captchas].map((a) => (
@@ -284,7 +285,7 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
             </div>
           )}
           {secretBox}
-          {error && (friendly ? <ErrorCard error={friendly} compact /> : <p className="text-xs text-rose-700 dark:text-rose-300">{error}</p>)}
+          {error && (friendly ? <ErrorCard error={friendly} compact /> : <p className={cn("text-xs", isUncaughtError(error) ? "text-rose-700 dark:text-rose-300" : "text-amber-700 dark:text-amber-300")}>{error}</p>)}
           <Deliverables
             items={artifacts.map((artifact) => ({ artifact, job }))}
             runs={runs}

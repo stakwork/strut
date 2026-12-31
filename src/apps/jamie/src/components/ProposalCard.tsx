@@ -17,11 +17,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type { Tone } from "../lib/jobs";
 import type { CardField, EditableField, Proposal, ProposalBrief, ProposalStatus } from "../lib/types";
-import { ADMIN_MUST_APPROVE, acceptLook, applyDraftToEditable, conceptProposalTarget, inlineDocsField, isUnifiedDiffText, mergeInlineEdits, stepLabel, waitingFor } from "../lib/proposals";
+import { ADMIN_MUST_APPROVE, acceptLook, applyDraftToEditable, conceptProposalTarget, inlineDocsField, isUnifiedDiffText, mergeInlineEdits, proposalErrorDisplay, stepLabel, waitingFor } from "../lib/proposals";
 import { useOpenInJamie, useReadOnly } from "../viewer";
 import { ConceptTreePreview } from "./ConceptTreePreview";
 import { DiffPreview } from "./DiffPreview";
-import { Notice, OpenInJamie, Pill, errorText } from "./bits";
+import { CopyButton, Notice, OpenInJamie, Pill, errorText } from "./bits";
 
 export { stepLabel };
 
@@ -64,13 +64,13 @@ function CodeValue({ value }: { value: string }) {
   );
 }
 
-/** A card's fields, label beside value; a danger's label in the colour of an error. */
+/** A card's fields, label beside value; a danger's label in amber. */
 function Fields({ fields }: { fields: CardField[] }) {
   return (
     <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1.5 text-xs">
       {fields.map((f, i) => (
         <div key={i} className="contents">
-          <dt className={cn("text-muted-foreground", f.danger && "text-rose-600")}>{f.label}</dt>
+          <dt className={cn("text-muted-foreground", f.danger && "text-amber-700 dark:text-amber-300")}>{f.label}</dt>
           <dd className="min-w-0 whitespace-pre-wrap break-words">
             {f.kind === "markdown" ? <Markdown text={f.value} className="text-xs" /> : f.kind === "code" || f.kind === "diff" ? <CodeValue value={f.value} /> : f.value}
           </dd>
@@ -184,6 +184,7 @@ export function ProposalCard({
   });
   const [deciding, setDeciding] = useState<"accept" | "reject" | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [showErrorDetail, setShowErrorDetail] = useState(false);
   const [editing, setEditing] = useState(false);
   const [inlineDocsDraft, setInlineDocsDraft] = useState<string | null>(null);
   const [open, setOpen] = useState(defaultOpen);
@@ -212,12 +213,20 @@ export function ProposalCard({
   ];
   const hasDetails = details.length > 0 || (summary?.length ?? 0) > SUMMARY_CLAMP;
   const edited = status === "applied" && !!(p?.decision?.edits || p?.decision?.input);
+  const errorDisplay = proposalErrorDisplay(p?.result?.error ?? note ?? undefined);
   const look =
-    status === "pending" && (readOnly || (others && accept !== "admin")) ? WAITING : status === "pending" && accept === "admin" ? WAITING_ON_ADMIN : (STATUS[status] ?? STATUS.pending);
+    status === "pending" && (readOnly || (others && accept !== "admin"))
+      ? WAITING
+      : status === "pending" && accept === "admin"
+        ? WAITING_ON_ADMIN
+        : status === "failed"
+          ? { label: "Failed", tone: (errorDisplay?.uncaught ? "failed" : "attention") as Tone }
+          : (STATUS[status] ?? STATUS.pending);
 
   const decide = async (action: "accept" | "reject", edits?: Record<string, string>) => {
     setDeciding(action);
     setNote(null);
+    setShowErrorDetail(false);
     try {
       const out = await client.run<Proposal>("proposal/decide", { id: brief.id, action, ...(edits ? { edits } : {}) });
       qc.setQueryData(key, out);
@@ -230,7 +239,7 @@ export function ProposalCard({
           void qc.invalidateQueries({ queryKey: ["strut", "concept-tree"] });
         }
       } else if (action === "accept" && out.status === "failed") {
-        setNote(out.result?.error ?? "Failed to apply proposal.");
+        if (!out.result?.error) setNote("Failed to apply proposal.");
         return;
       }
       onDecided?.(action, out);
@@ -303,9 +312,46 @@ export function ProposalCard({
               {dangers.length ? <Fields fields={dangers} /> : null}
               {diffs.length > 0 && <DiffPreview fields={diffs} fullTexts={fullTextsFor(p?.step ?? brief.step, p?.input, editable)} />}
               {reason && <p className="text-xs text-muted-foreground">Reason: {reason}</p>}
-              {p?.result?.error && <p className="text-xs text-rose-600 dark:text-rose-400">{p.result.error}</p>}
+              {errorDisplay && (
+                <div
+                  role="status"
+                  data-testid="proposal-error"
+                  className={cn(
+                    "rounded-md px-3 py-2 text-xs",
+                    errorDisplay.uncaught
+                      ? "bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                      : "bg-amber-500/10 text-amber-800 dark:text-amber-200",
+                  )}
+                >
+                  <p data-testid="proposal-error-summary">{errorDisplay.summary}</p>
+                  {errorDisplay.detail && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setShowErrorDetail((v) => !v)}
+                        aria-expanded={showErrorDetail}
+                        data-testid="proposal-error-details-toggle"
+                        className="mt-1.5 inline-flex cursor-pointer items-center gap-0.5 rounded text-[11px] opacity-80 hover:opacity-100"
+                      >
+                        <ChevronRight className={cn("size-3 transition-transform", showErrorDetail && "rotate-90")} />
+                        <span>Technical details</span>
+                      </button>
+                      {showErrorDetail && (
+                        <div className="relative mt-1.5 rounded bg-background/60 p-2 pr-8 text-muted-foreground">
+                          <pre
+                            className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px]"
+                            data-testid="proposal-error-raw"
+                          >
+                            {errorDisplay.detail}
+                          </pre>
+                          <CopyButton text={errorDisplay.detail} label="Copy details" className="absolute right-1 top-1 size-6 [&_svg]:size-3.5" />
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
               {outcome && <Markdown text={outcome} className="text-xs" />}
-              {note && <Notice tone="error">{note}</Notice>}
               {open && details.length ? (
                 <div className="border-t pt-1.5" data-testid="proposal-details">
                   <Fields fields={details} />

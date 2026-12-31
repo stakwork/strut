@@ -211,7 +211,7 @@ export function PullRequestCard({
 
       {s && s.checks.length > 0 && (
         <div className="border-t px-3 py-2" data-testid="pr-checks">
-          <div className={cn("mb-1 text-xs", s.counts.failed ? "text-rose-700 dark:text-rose-300" : "text-muted-foreground")}>{line}</div>
+          <div className={cn("mb-1 text-xs", s.counts.failed ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground")}>{line}</div>
           <ul className="space-y-0.5">
             {s.checks.map((c) => (
               <li key={c.name} className="flex items-center gap-1.5 text-xs">
