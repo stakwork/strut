@@ -714,7 +714,9 @@ edited and run again in real sandboxes, as uid 1000).
   done here: the page passes over them, reading on until it is full
   (`runsPageWhere`), so a short page still means no older run; `?trials=1`
   lists them. So does every other list of runs (`leftOutTrial`,
-  `workRuns`), docs/knowledge.md "TELLING TESTS FROM WORK".
+  `workRuns`), docs/knowledge.md "TELLING TESTS FROM WORK". A hidden task's
+  run is not there for a step that reads runs, listed or by its id
+  (`hiddenFrom`), docs/knowledge.md "A HIDDEN TASK".
 
 - **Runs launch detached; viewing is reattach-by-tail** (the
   background-job model: a run that takes hours, such as a trial batch or

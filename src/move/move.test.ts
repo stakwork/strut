@@ -334,6 +334,7 @@ describe("a move between two hosts and back", () => {
     const box4 = serving(folders);
     const link = await box4.ready;
     await assert.rejects(send(link, macFolders), /the move was refused: EEXIST/);
+    assert.ok(!existsSync(join(other, ".move", "incoming")), "what came was cleared before the sender was told");
     assert.ok(!existsSync(folders.data), "the workspace was taken back");
     assert.ok(!existsSync(folders.hostConfig!), "the host config was taken back");
     assert.equal(await readFile(folders.envFile!, "utf-8"), "BEFORE='1'\n");

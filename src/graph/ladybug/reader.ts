@@ -262,7 +262,7 @@ export class LadybugReader implements GraphReader {
       : [];
     const ns = this.scope.namespaces;
     const concepts = this.scope.concepts;
-    const cut = cutSql("ladybug", this.scope.cut);
+    const cut = cutSql("ladybug", this.scope.cut, this.scope.noTests);
     // On a branch: a node is a Concept exactly when it is in the branch's namespace.
     const branch = (a: string) =>
       concepts ? ` AND ((${a}.node_type = '${CONCEPT}' AND ${a}.namespace = $scope_concepts) OR (${a}.node_type <> '${CONCEPT}' AND ${a}.namespace <> $scope_concepts))` : "";
@@ -610,7 +610,7 @@ export class LadybugReader implements GraphReader {
       clauses.push(excluding);
       base["exclude_re"] = excludeRe;
     }
-    const linked = ladybugLinkedClause(links, (await this.engine.catalog.get()).edges, cutSql("ladybug", this.scope?.cut));
+    const linked = ladybugLinkedClause(links, (await this.engine.catalog.get()).edges, cutSql("ladybug", this.scope?.cut, this.scope?.noTests));
     if (linked) clauses.push(linked);
     // An untyped search leaves out the types that say `untyped_search:
     // false` (`untypedOut`): the vector half never reads them (a projected
@@ -1070,7 +1070,7 @@ export class LadybugReader implements GraphReader {
     // Each edge's claim evidence (plans/memory-truth-layer.md); an edge written
     // before claims has none, and is read from its sources.
     const claimOf = (type: string, subject: string, e: SlotEdge) => factClaimId(subject, type, e.target);
-    const evidence = await factEvidence(run, [...new Set(held.flatMap((h) => h.edges.map((e) => claimOf(h.type, h.subject, e))))], cutSql("ladybug", this.scope?.cut));
+    const evidence = await factEvidence(run, [...new Set(held.flatMap((h) => h.edges.map((e) => claimOf(h.type, h.subject, e))))], cutSql("ladybug", this.scope?.cut, this.scope?.noTests));
     for (const h of held) {
       for (const e of h.edges) {
         const ev = evidence.get(claimOf(h.type, h.subject, e));

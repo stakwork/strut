@@ -1246,7 +1246,7 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
       // A run the claim does not apply to (no kind asked for): the check gives no verdict, nothing is written.
       const before = await nodeCount(backend, "Evidence");
       const chat = await plan({ plan: "hello" });
-      assert.deepEqual(outcomes(chat.result), [["concept:Job", { skipped: "cannot-launch", reason: "the check returned no { supports, content }" }]]);
+      assert.deepEqual(outcomes(chat.result), [["concept:Job", { skipped: "cannot-launch", reason: "the check returned no { supports, content }", silent: true }]]);
       assert.equal(await nodeCount(backend, "Evidence"), before);
       assert.equal((await conceptStatus(JOB_ROOT))[0]![1], "supported");
     });

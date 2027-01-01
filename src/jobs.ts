@@ -64,6 +64,7 @@ import type { JobIndex } from "./job-index.js";
 import type { LedgerClaim } from "./ledger.js";
 import { writeNewFile, type Attachment } from "./ai/attachments.js";
 import { bootEnv } from "./env.js";
+import { TRIAL_JOB_ID } from "./graph/cut.js";
 import { pathInside } from "./links.js";
 import { withLock } from "./lock.js";
 import { inOwnSandbox } from "./shell.js";
@@ -366,7 +367,7 @@ export function jobRoot(dataDir: string, name: string): string {
  *  deleted once it is judged. Its nodes in the graph stay, so a reader of what
  *  was done here leaves out those that name it (`job_id`). */
 export const trialJobId = (batch: string): string => `trial-${batch}-${randomBytes(4).toString("hex")}`;
-export const isTrialJob = (job: unknown): boolean => typeof job === "string" && /^trial-t[0-9a-f]{10}-[0-9a-f]{8}$/.test(job);
+export const isTrialJob = (job: unknown): boolean => typeof job === "string" && new RegExp(`^${TRIAL_JOB_ID}$`).test(job);
 
 export async function readJobRecord(root: string): Promise<JobRecord | null> {
   try {

@@ -75,11 +75,14 @@ import {
   newestFirst,
   nodeOfSubject,
   subjectName,
+  subjectOf,
   type CheckNotEvaluated,
   type CheckResult,
   type CheckRow,
   type ClaimRow,
+  type ClaimTemplateRow,
   type ClaimsReaderDeps,
+  type DelayedStageContext,
   type EvidenceMode,
   type EvidenceRow,
   type PublishCheckSubject,
@@ -88,6 +91,25 @@ import {
   type SubjectRef,
   type VersionRef,
 } from "./graph/claims.js";
+import {
+  answersNothing,
+  computeAggregateDownsideUsd,
+  computeDelayedStageSchedule,
+  computeEvidenceBudgetUsd,
+  delayedStageEvidenceId,
+  evaluateImpactGate,
+  normalizeCollectorOutput,
+  type ClaimImpactFields,
+  type ClaimType,
+  type CollectionStage,
+  type CollectorWorkflowInput,
+  type EvidenceItem,
+  type EvidenceKind,
+  type ImpactGateDecision,
+  type ImpactTier,
+  type NormalizedCollectorOutput,
+  type TemplateImpactDefaults,
+} from "./claim-templates.js";
 import { readConceptTreeVersion, readConceptVersion } from "./graph/concept-version.js";
 import { boundedName } from "./graph/claims-writer.js";
 import type { EdgeInput } from "./graph/edge-writer.js";
@@ -98,6 +120,7 @@ import { budgetSpentMessage, jobRoot, type JobsCapability } from "./jobs.js";
 import { buildLedger, withoutSealed, type Ledger, type LedgerClaim } from "./ledger.js";
 import { runRef } from "./graph/projector.js";
 import { PREVIEW_MAX_CHARS } from "./graph/strut-schemas.js";
+import { hiddenRun, runDoorsAs, type RunsCapability } from "./runs.js";
 import { RUN_STEP_FLOW, persistRunUnder, runSingleStep, type RunStepResult } from "./run-step.js";
 import { RunLogUnreadableError, checkRunKey, generateRunId, localRuns, stepRunKey, stepTypeOfRunKey, type RunStore } from "./store.js";
 import type { WorkspaceStore } from "./workspace.js";
@@ -346,7 +369,8 @@ export function remoteConceptsIn(events: readonly RunEvent[]): Record<string, st
 
 export type MappedCheck =
   | { kind: "evidence"; supports: boolean; content: string; locator?: CheckResult["locator"]; asserted?: boolean }
-  | { kind: "cannot-run"; reason: string };
+  /** `silent`: it ran, and answered without `supports` (the claim is not about this subject). */
+  | { kind: "cannot-run"; reason: string; silent?: true };
 
 const tail = (s: string, n = PREVIEW_MAX_CHARS) => (s.length > n ? `…${s.slice(-(n - 1))}` : s);
 const bound = (s: string, n = PREVIEW_MAX_CHARS) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -373,6 +397,8 @@ function asCheckResult(v: unknown): CheckResult | null {
  *   - a bare `exec` (or a workflow that ends in one): exit 0 → supports,
  *     non-zero → refutes, content = the output tail. 126 / 127 (not executable / command not found), a kill,
  *     or a timeout is the CHECK failing, not the subject;
+ *   - `{ content }` with no `supports`, or null — it ran, and the claim is not about
+ *     this subject: nothing is written either, and `silent` says so;
  *   - anything else — the step threw, returned no verdict — cannot run:
  *     nothing is written, and the claim stays `unknown`.
  */
@@ -400,7 +426,7 @@ export function mapCheckResult(stepType: string, result: Pick<RunStepResult, "st
     if (typeof code === "number") return { kind: "evidence", supports: false, content: tail((stderr || stdout).trim()) || `exit ${code}` };
     return { kind: "cannot-run", reason: "the check process was killed" };
   }
-  return { kind: "cannot-run", reason: "the check returned no { supports, content }" };
+  return { kind: "cannot-run", reason: "the check returned no { supports, content }", ...(answersNothing(out) ? { silent: true } : {}) };
 }
 
 /** Cost a check run reported: `agent` / `llm`-style steps put `cost` in their
@@ -465,7 +491,7 @@ export function policyFires(p: PolicyInput): boolean {
  *  job check reads the live app, which would be filed under the wrong turn
  *  (plans/job-claims.md §2). Nothing about a job is backfilled. */
 export type SkipReason = "policy" | "budget" | "cannot-launch" | "unknown-version" | "denied" | "superseded";
-export type LastVerify = { pending: true } | { ran: true } | { skipped: SkipReason; reason?: string } | { planned: string };
+export type LastVerify = { pending: true } | { ran: true } | { skipped: SkipReason; reason?: string; /** It ran, and the claim is not about this subject. */ silent?: true } | { planned: string };
 
 export interface VerifiedCheck {
   subject: SubjectRef;
@@ -495,6 +521,76 @@ export interface VerifyResult {
   /** The Concept branch the observed run (a work: its root) was on: where
    *  its Concepts' status is read (`ledger`). Absent: main. */
   branch?: string;
+}
+
+export interface DelayedSweepItem {
+  evidenceId: string;
+  claimId: string;
+  stage: string;
+  status: "collected" | "skipped" | "cannot-run";
+  evidenceCount?: number;
+  costUsd?: number;
+  reason?: string;
+}
+
+export interface DelayedSweepResult {
+  due: number;
+  collected: number;
+  skipped: number;
+  cannotRun: number;
+  costUsd: number;
+  items: DelayedSweepItem[];
+}
+
+export function formatImpactGateSkipReason(
+  decision: Extract<ImpactGateDecision, { allowed: false }>,
+  detail: { downside?: number | null; minImpact?: number; spent?: number; est?: number; budget?: number | null },
+): string {
+  if (decision.reason === "below_min_impact") {
+    const d = typeof detail.downside === "number" ? `$${detail.downside.toFixed(2)}` : "unknown";
+    const m = typeof detail.minImpact === "number" ? `$${detail.minImpact.toFixed(2)}` : "min";
+    return `impact gate: below_min_impact (downside ${d} < min ${m})`;
+  }
+  const s = typeof detail.spent === "number" ? `$${detail.spent.toFixed(4)}` : "$0";
+  const e = typeof detail.est === "number" ? `$${detail.est.toFixed(4)}` : "$0";
+  const b = typeof detail.budget === "number" ? `$${detail.budget.toFixed(4)}` : "cap";
+  return `impact gate: budget_exceeded (spent ${s} + est ${e} > budget ${b})`;
+}
+
+function evidenceNodeFields(
+  item: EvidenceItem,
+  opts: {
+    paidInClosure: boolean;
+    observedAt: string;
+    defaultEvidenceKind?: string;
+    fallbackCostUsd?: number;
+    defaultConfidenceInterval?: number;
+  },
+): { node: Record<string, unknown>; costUsd: number } {
+  const mode: EvidenceMode = opts.paidInClosure || item.asserted === true ? "asserted" : "observed";
+  const kind = item.evidence_kind ?? opts.defaultEvidenceKind;
+  const cost =
+    typeof item.collection_cost_usd === "number" && Number.isFinite(item.collection_cost_usd) && item.collection_cost_usd >= 0
+      ? item.collection_cost_usd
+      : typeof opts.fallbackCostUsd === "number" && Number.isFinite(opts.fallbackCostUsd) && opts.fallbackCostUsd >= 0
+        ? opts.fallbackCostUsd
+        : undefined;
+  const ci =
+    typeof item.confidence_interval === "number" && Number.isFinite(item.confidence_interval) && item.confidence_interval >= 0 && item.confidence_interval <= 1
+      ? item.confidence_interval
+      : typeof opts.defaultConfidenceInterval === "number" && Number.isFinite(opts.defaultConfidenceInterval) && opts.defaultConfidenceInterval >= 0 && opts.defaultConfidenceInterval <= 1
+        ? opts.defaultConfidenceInterval
+        : undefined;
+  const node: Record<string, unknown> = {
+    content: item.content,
+    evidence_mode: mode,
+    evidence_status: "collected",
+    observed_at: opts.observedAt,
+    ...(kind ? { evidence_kind: kind } : {}),
+    ...(cost !== undefined ? { collection_cost_usd: cost } : {}),
+    ...(ci !== undefined ? { confidence_interval: ci } : {}),
+  };
+  return { node, costUsd: cost ?? 0 };
 }
 
 /** What a check on a package-owned node subject reads (`verifyNode`). */
@@ -664,6 +760,8 @@ export function createVerifier(deps: VerifierDeps) {
   /** App passes in flight (`verifyApp`) and node plays being recorded
    *  (`recordNodePlay`): `close` waits for them too. */
   const inflightApps = new Set<Promise<unknown>>();
+  /** Periodic delayed-stage sweep in flight (`runDueDelayedChecks`): single-flighted and awaited in `close`. */
+  let inflightDelayed: Promise<DelayedSweepResult> | null = null;
   const dataDir = () => (deps.services() as { dataDir?: string } | undefined)?.dataDir ?? join(tmpdir(), "strut");
 
   /** Each check's spend tally (src/check-spend.ts) is read and written one
@@ -747,6 +845,12 @@ export function createVerifier(deps: VerifierDeps) {
       claims: new Map<string, Promise<ClaimRow[]>>(),
       checks: new Map<string, Promise<CheckRow[]>>(),
       evidence: new Map<string, Promise<EvidenceRow[]>>(),
+      /** Linked ClaimTemplate per claim (`DERIVED_FROM`), single-flighted once per pass. */
+      templates: new Map<string, Promise<ClaimTemplateRow | null>>(),
+      /** Historical cumulative `collection_cost_usd` per claim, single-flighted before writes. */
+      claimSpendBase: new Map<string, Promise<number>>(),
+      /** Additional evidence spend incurred by THIS pass per claim (synchronous increments). */
+      claimSpendDelta: new Map<string, number>(),
       /** Historical UTC-day spend per subject, single-flighted before any
        *  `keepPaidRun` in this pass writes to disk. */
       spentTodayBase: new Map<string, Promise<number>>(),
@@ -772,6 +876,8 @@ export function createVerifier(deps: VerifierDeps) {
       /** Paid checks run one at a time in a pass, in the order their turns
        *  were taken (`laneTurn`, `runCheck`). */
       paidLane: Promise.resolve() as Promise<unknown>,
+      /** The source run's `run.start`, when it is a hidden task's (`checkServices`). */
+      hidden: undefined as RunEvent | undefined,
       /** The claims a trial is judged by (`trialClaimsOf`), once a pass. */
       trialClaims: undefined as Promise<ReadonlySet<string>> | undefined,
       /** A NODE subject's check input (`verifyNode`): what its verify was given. */
@@ -996,6 +1102,115 @@ export function createVerifier(deps: VerifierDeps) {
     return (await spentTodayBase(pass, s)) + (pass.spentTodayDelta.get(subjectKey(s)) ?? 0);
   }
 
+  const templateOf = (pass: Pass, claimId: string): Promise<ClaimTemplateRow | null> => {
+    let p = pass.templates.get(claimId);
+    if (!p) {
+      p = reader.templateForClaim(claimId, { includeSealed: true }).catch(() => null);
+      pass.templates.set(claimId, p);
+    }
+    return p;
+  };
+
+  const claimSpendBaseOf = (pass: Pass, claimId: string): Promise<number> => {
+    let p = pass.claimSpendBase.get(claimId);
+    if (!p) {
+      p = reader.claimEvidenceSpend(claimId, { includeSealed: true }).catch(() => 0);
+      pass.claimSpendBase.set(claimId, p);
+    }
+    return p;
+  };
+
+  async function claimSpent(pass: Pass, claimId: string): Promise<number> {
+    return (await claimSpendBaseOf(pass, claimId)) + (pass.claimSpendDelta.get(claimId) ?? 0);
+  }
+
+  async function recordClaimSpend(pass: Pass, claimId: string, usd: number): Promise<void> {
+    if (!Number.isFinite(usd) || usd <= 0) return;
+    await claimSpendBaseOf(pass, claimId);
+    pass.claimSpendDelta.set(claimId, (pass.claimSpendDelta.get(claimId) ?? 0) + usd);
+  }
+
+  const claimImpactFieldsOf = (claim: ClaimRow): ClaimImpactFields => ({
+    impact_unit_usd: claim.impact_unit_usd ?? null,
+    impact_frequency: claim.impact_frequency ?? null,
+    impact_total_usd: claim.impact_total_usd ?? null,
+    impact_tier: (claim.impact_tier as ImpactTier | undefined) ?? null,
+    evidence_budget_usd: claim.evidence_budget_usd ?? null,
+  });
+
+  const templateImpactDefaultsOf = (tpl: ClaimTemplateRow | null): TemplateImpactDefaults | null =>
+    tpl
+      ? {
+          default_impact_tier: (tpl.default_impact_tier as ImpactTier | undefined) ?? null,
+          budget_ratio: tpl.budget_ratio ?? null,
+        }
+      : null;
+
+  /** Pre-run impact cost gate (`plans/claim-templates.md` §7): never spend more
+   *  than a claim's evidence budget cap or run a stage below `min_impact_usd`.
+   *  Legacy claims with no impact/budget fields and no template pass through
+   *  with zero extra graph reads. */
+  async function checkImpactGate(
+    pass: Pass,
+    claim: ClaimRow,
+    stage: { estimated_cost_usd?: number; min_impact_usd?: number },
+    paidInClosure: boolean,
+  ): Promise<
+    | { allowed: true; budgetRemainingUsd: number | null; aggregateDownsideUsd: number | null; evidenceBudgetUsd: number | null; cumulativeSpentUsd: number }
+    | { allowed: false; reason: string; budgetRemainingUsd: number | null }
+  > {
+    const hasClaimImpact =
+      claim.impact_total_usd !== undefined ||
+      (claim.impact_unit_usd !== undefined && claim.impact_frequency !== undefined) ||
+      claim.impact_tier !== undefined ||
+      claim.evidence_budget_usd !== undefined;
+    const tpl = await templateOf(pass, claim.id);
+    if (!hasClaimImpact && !tpl) {
+      return { allowed: true, budgetRemainingUsd: null, aggregateDownsideUsd: null, evidenceBudgetUsd: null, cumulativeSpentUsd: 0 };
+    }
+    const claimFields = claimImpactFieldsOf(claim);
+    const tplDefaults = templateImpactDefaultsOf(tpl);
+    const aggregateDownsideUsd = computeAggregateDownsideUsd(claimFields, tplDefaults);
+    const evidenceBudgetUsd = computeEvidenceBudgetUsd(claimFields, tplDefaults);
+    if (aggregateDownsideUsd === null && evidenceBudgetUsd === null) {
+      return { allowed: true, budgetRemainingUsd: null, aggregateDownsideUsd: null, evidenceBudgetUsd: null, cumulativeSpentUsd: 0 };
+    }
+    const cumulativeSpentUsd = await claimSpent(pass, claim.id);
+    const est = typeof stage.estimated_cost_usd === "number" && Number.isFinite(stage.estimated_cost_usd) && stage.estimated_cost_usd >= 0 ? stage.estimated_cost_usd : 0;
+    // Paid check without an explicit estimated_cost_usd is still gated once the budget is exhausted.
+    if (paidInClosure && stage.estimated_cost_usd === undefined && evidenceBudgetUsd !== null && cumulativeSpentUsd >= evidenceBudgetUsd) {
+      const decision: Extract<ImpactGateDecision, { allowed: false }> = { allowed: false, reason: "budget_exceeded", budgetRemainingUsd: 0 };
+      return {
+        allowed: false,
+        reason: formatImpactGateSkipReason(decision, { spent: cumulativeSpentUsd, est: 0, budget: evidenceBudgetUsd }),
+        budgetRemainingUsd: 0,
+      };
+    }
+    const decision = evaluateImpactGate({
+      aggregateDownsideUsd,
+      evidenceBudgetUsd,
+      cumulativeSpentUsd,
+      stage: {
+        estimated_cost_usd: est,
+        ...(stage.min_impact_usd !== undefined ? { min_impact_usd: stage.min_impact_usd } : {}),
+      },
+    });
+    if (!decision.allowed) {
+      return {
+        allowed: false,
+        reason: formatImpactGateSkipReason(decision, {
+          downside: aggregateDownsideUsd,
+          minImpact: stage.min_impact_usd,
+          spent: cumulativeSpentUsd,
+          est,
+          budget: evidenceBudgetUsd,
+        }),
+        budgetRemainingUsd: decision.budgetRemainingUsd,
+      };
+    }
+    return { allowed: true, budgetRemainingUsd: decision.budgetRemainingUsd, aggregateDownsideUsd, evidenceBudgetUsd, cumulativeSpentUsd };
+  }
+
   /** The `StrutRun` evidence points at. A workflow run is projected when it
    *  ends (createStrut), so this finds its node; a kept STEP run is
    *  projected here, on first need — one that produced no evidence never
@@ -1063,16 +1278,82 @@ export function createVerifier(deps: VerifierDeps) {
     return "written";
   }
 
-  /** Run one step check over a subject. Decides deny / budget, runs it in
-   *  memory, keeps the run only if it reported cost — or, on a job, left a
-   *  file behind (plans/job-claims.md §4). */
+  /** Write one or more normalized `EvidenceItem`s from a check or collector run.
+   *  Preserves the exact deterministic `baseId` for single-item outputs, and uses
+   *  deterministic `idForIndex(i)` + shared `context.batch = baseId` when a
+   *  collector returns multiple `evidence[]` items. */
+  async function writeEvidenceItems(input: {
+    pass: Pass;
+    baseId: string;
+    idForIndex: (index: number) => string;
+    claim: ClaimRow;
+    check?: CheckRow;
+    version: VersionRef;
+    sourceRef: string;
+    items: readonly EvidenceItem[];
+    paidInClosure: boolean;
+    actualCost: number;
+    observedAt: string;
+    context: SourceContext;
+    defaultEvidenceKind?: string;
+    defaultEstimatedCostUsd?: number;
+    defaultConfidenceInterval?: number;
+    /** True when `spendAndRun` already accounted for this check's spend inside `paidLane`. */
+    spendAlreadyAccounted?: boolean;
+  }): Promise<"written" | "unknown-version"> {
+    const multi = input.items.length > 1;
+    const perItemFallbackCost =
+      input.actualCost > 0
+        ? input.actualCost / input.items.length
+        : typeof input.defaultEstimatedCostUsd === "number" && Number.isFinite(input.defaultEstimatedCostUsd) && input.defaultEstimatedCostUsd >= 0
+          ? input.defaultEstimatedCostUsd / input.items.length
+          : undefined;
+    let totalRecordedCost = 0;
+    for (let i = 0; i < input.items.length; i++) {
+      const item = input.items[i]!;
+      const id = i === 0 ? input.baseId : input.idForIndex(i);
+      const { node, costUsd } = evidenceNodeFields(item, {
+        paidInClosure: input.paidInClosure,
+        observedAt: input.observedAt,
+        defaultEvidenceKind: input.defaultEvidenceKind ?? input.check?.evidence_kind,
+        fallbackCostUsd: perItemFallbackCost,
+        defaultConfidenceInterval: input.defaultConfidenceInterval ?? input.check?.reliability_error_bar,
+      });
+      const written = await writeEvidence({
+        id,
+        claim: input.claim,
+        check: input.check,
+        version: input.version,
+        sourceRef: input.sourceRef,
+        node,
+        strength: item.supports ? 1 : -1,
+        context: multi ? { ...input.context, batch: input.baseId } : input.context,
+        locator: item.locator,
+      });
+      if (written !== "written") return "unknown-version";
+      input.pass.result.evidence++;
+      totalRecordedCost += costUsd;
+    }
+    if (totalRecordedCost > 0 && !input.spendAlreadyAccounted) {
+      await recordClaimSpend(input.pass, input.claim.id, totalRecordedCost);
+    }
+    return "written";
+  }
+
+  /** Run one step check over a subject. Decides deny / impact-gate / budget,
+   *  runs it in memory, keeps the run only if it reported cost — or, on a job,
+   *  left a file behind (plans/job-claims.md §4). */
   async function runCheck(
     pass: Pass,
+    claim: ClaimRow,
     check: CheckRow,
     subject: SubjectRef,
     input: RunCheckSubject | PublishCheckSubject | JobCheckSubject | AppCheckSubject | NodeCheckSubject,
     turn: LaneTurn = laneTurn(pass),
-  ): Promise<{ skipped: SkipReason; reason?: string } | { mapped: MappedCheck; mode: EvidenceMode; checkVersion: string; model?: string; checkRun?: string }> {
+  ): Promise<
+    | { skipped: SkipReason; reason?: string }
+    | { normalized: NormalizedCollectorOutput; paidInClosure: boolean; actualCost: number; checkVersion: string; model?: string; checkRun?: string }
+  > {
     let paid = false;
     try {
       let config: Record<string, unknown>;
@@ -1091,20 +1372,33 @@ export function createVerifier(deps: VerifierDeps) {
         const grader = sealedInClosure(closure, registry, sealedStepPatterns(env()));
         if (grader) return { skipped: "denied", reason: `reaches a sealed ${grader}` };
       }
-      paid = !closure.resolvable || PAID_STEP_TYPES.some((t) => closureIncludes(closure, t));
-      // Paid checks run one at a time in a pass, in their turns' order, the
-      // cap read and the spend counted in the lane: checks in parallel would
-      // each read the cap before any reported its cost, and spend past it
-      // together. A free check gives its turn up at once and never waits.
+      const paidInClosure = !closure.resolvable || PAID_STEP_TYPES.some((t) => closureIncludes(closure, t));
+      paid = paidInClosure || (typeof check.estimated_cost_usd === "number" && check.estimated_cost_usd > 0);
+      // Paid checks (or checks with estimated_cost_usd > 0) run one at a time in
+      // a pass, in their turns' order, the cap read and the spend counted in the
+      // lane: checks in parallel would each read the cap before any reported its
+      // cost, and spend past it together. A free check gives its turn up at once.
       if (!paid) {
         turn.done();
-        return await spendAndRun(pass, check, subject, input, type, config, registry, false);
+        return await spendAndRun(pass, claim, check, subject, input, type, config, registry, false);
       }
       await turn.ahead;
-      return await spendAndRun(pass, check, subject, input, type, config, registry, true);
+      return await spendAndRun(pass, claim, check, subject, input, type, config, registry, paidInClosure);
     } finally {
       turn.done();
     }
+  }
+
+  /** The bag a check runs with. One that judges a hidden task's run asks for
+   *  runs as that sample, whose run is there for it (src/runs.ts
+   *  `hiddenFrom`); a run it launches is its own, no trial's. */
+  function checkServices(pass: Pass): unknown {
+    const bag = pass.services ?? deps.services();
+    const start = pass.hidden;
+    if (!start || !bag || typeof bag !== "object") return bag;
+    const { runs } = bag as { runs?: RunsCapability };
+    const doors = runDoorsAs(bag, { trial: { case: start.trial!.case, claims: [] }, trialJob: start.job });
+    return { ...bag, ...doors, ...(runs ? { runs: { ...doors.runs, launch: runs.launch } } : {}) };
   }
 
   /** A check's place in its pass's paid lane, taken when the check is
@@ -1122,6 +1416,7 @@ export function createVerifier(deps: VerifierDeps) {
 
   async function spendAndRun(
     pass: Pass,
+    claim: ClaimRow,
     check: CheckRow,
     subject: SubjectRef,
     input: RunCheckSubject | PublishCheckSubject | JobCheckSubject | AppCheckSubject | NodeCheckSubject,
@@ -1129,7 +1424,20 @@ export function createVerifier(deps: VerifierDeps) {
     config: Record<string, unknown>,
     registry: StepRegistry,
     paidInClosure: boolean,
-  ): Promise<{ skipped: SkipReason; reason?: string } | { mapped: MappedCheck; mode: EvidenceMode; checkVersion: string; model?: string; checkRun?: string }> {
+  ): Promise<
+    | { skipped: SkipReason; reason?: string }
+    | { normalized: NormalizedCollectorOutput; paidInClosure: boolean; actualCost: number; checkVersion: string; model?: string; checkRun?: string }
+  > {
+    // Pre-run impact cost gate (`plans/claim-templates.md` §7): enforce the
+    // claim's aggregate downside / evidence budget cap before launching.
+    const impactGate = await checkImpactGate(
+      pass,
+      claim,
+      { estimated_cost_usd: check.estimated_cost_usd },
+      paidInClosure,
+    );
+    if (!impactGate.allowed) return { skipped: "budget", reason: impactGate.reason };
+
     // A paid check spends the job's budget when the run spends one and a
     // budget was READ for it (src/jobs.ts `budgetUsd`); otherwise the fixed
     // caps hold, failing closed: a job with no budget, or one whose budget
@@ -1150,7 +1458,7 @@ export function createVerifier(deps: VerifierDeps) {
 
     const activeStepHashes = await activeStepHashesOf(pass);
     const checkVersion = await resolveCheckVersion(check, config, activeStepHashes);
-    const run = await runSingleStep(type, registry, pass.services ?? deps.services(), {
+    const run = await runSingleStep(type, registry, checkServices(pass), {
       // A failed assertion is a result, not a crash: let `exec` return its exit code.
       config: type === "exec" && config["allowFailure"] === undefined ? { ...config, allowFailure: true } : config,
       input,
@@ -1169,13 +1477,16 @@ export function createVerifier(deps: VerifierDeps) {
       ...(activeStepHashes[type] ? { stepHashes: { [type]: activeStepHashes[type]! } } : {}),
       ...(pass.principal ? { principal: pass.principal } : {}),
     });
-    const mapped = mapCheckResult(type, run);
+    const normalized = normalizeCollectorOutput(type, run);
     const cost = reportedCost(run.events);
     // A job check that left a file behind (its evidence points into the
     // job's files) is kept too, so `context.checkRun` names a record a person
     // can open when the screenshot looks wrong. Still never a turn. So is an
     // app's: a journey's walkthrough is in its job's files, or its own.
-    const leftFiles = (subject.kind === "job" || subject.kind === "app") && mapped.kind === "evidence" && typeof mapped.locator?.path === "string";
+    const leftFiles =
+      (subject.kind === "job" || subject.kind === "app") &&
+      normalized.kind === "evidence" &&
+      normalized.items.some((i) => typeof i.locator?.path === "string");
     let checkRun: string | undefined;
     if (cost > 0) {
       const k = subjectKey(subject);
@@ -1193,12 +1504,32 @@ export function createVerifier(deps: VerifierDeps) {
       await persistRunUnder(store, checkRunKey(check.id), run);
     }
     if (cost > 0 || leftFiles) checkRun = run.runId;
+    // Account for this check's evidence spend INSIDE `paidLane` so a sibling
+    // check queued right behind it on the same claim immediately sees the
+    // updated cumulative spend before evaluating `evaluateImpactGate`.
+    let claimCostToAccount = cost;
+    if (normalized.kind === "evidence") {
+      const perItemFallback =
+        cost > 0
+          ? cost / normalized.items.length
+          : typeof check.estimated_cost_usd === "number" && Number.isFinite(check.estimated_cost_usd) && check.estimated_cost_usd >= 0
+            ? check.estimated_cost_usd / normalized.items.length
+            : 0;
+      let itemSum = 0;
+      for (const item of normalized.items) {
+        itemSum +=
+          typeof item.collection_cost_usd === "number" && Number.isFinite(item.collection_cost_usd) && item.collection_cost_usd >= 0
+            ? item.collection_cost_usd
+            : perItemFallback;
+      }
+      claimCostToAccount = Math.max(cost, itemSum);
+    }
+    if (claimCostToAccount > 0) await recordClaimSpend(pass, claim.id, claimCostToAccount);
     const model = typeof config["model"] === "string" && !config["model"].includes("{{") ? (config["model"] as string) : undefined;
     return {
-      mapped,
-      // A judgment is not an observation: anything with a model in its
-      // closure is asserted, and so is a result a model's judgment decided.
-      mode: paidInClosure || (mapped.kind === "evidence" && mapped.asserted) ? "asserted" : "observed",
+      normalized,
+      paidInClosure,
+      actualCost: cost,
       checkVersion,
       ...(model ? { model } : {}),
       ...(checkRun ? { checkRun } : {}),
@@ -1236,11 +1567,147 @@ export function createVerifier(deps: VerifierDeps) {
     return { planned: id };
   }
 
+  /** Persist a restart-safe delayed observation window as a planned `Evidence`
+   *  node (`plans/claim-templates.md` §8). Idempotent by deterministic ID
+   *  `delayedStageEvidenceId(claim.id, version, stage)`. */
+  async function scheduleDelayedStage(input: {
+    pass: Pass;
+    claim: ClaimRow;
+    check?: CheckRow;
+    subject: SubjectRef;
+    version: string;
+    baseAtIso: string;
+    sourceRef: string;
+    stage: Pick<CollectionStage, "stage" | "evidence_kind" | "trigger" | "delay_hours" | "window_hours" | "estimated_cost_usd" | "reliability_error_bar" | "min_impact_usd" | "workflow_input">;
+    baseContext: SourceContext;
+    templateId?: string;
+    workflow?: string;
+  }): Promise<LastVerify> {
+    const schedule = computeDelayedStageSchedule(input.baseAtIso, input.stage);
+    if (!schedule) return { skipped: "cannot-launch", reason: "delayed stage requires delay_hours > 0" };
+    const delayedId = delayedStageEvidenceId(input.claim.id, input.version, input.stage.stage);
+    const existing = await reader.evidenceStatus(input.claim.id, input.subject, delayedId, { includeSealed: true });
+    if (existing !== null) return existing === "planned" ? { planned: delayedId } : { ran: true };
+
+    const gate = await checkImpactGate(
+      input.pass,
+      input.claim,
+      { estimated_cost_usd: input.stage.estimated_cost_usd, min_impact_usd: input.stage.min_impact_usd },
+      input.stage.estimated_cost_usd > 0,
+    );
+    if (!gate.allowed) return { skipped: "budget", reason: gate.reason };
+
+    const delayedMeta: DelayedStageContext = {
+      stage: input.stage.stage,
+      dueAt: schedule.dueAt,
+      windowStart: schedule.windowStart,
+      windowEnd: schedule.windowEnd,
+      subject: { kind: input.subject.kind, name: subjectName(input.subject) },
+      version: input.version,
+      ...(input.check ? { checkId: input.check.id } : {}),
+      ...(input.templateId ? { templateId: input.templateId } : {}),
+      ...(input.workflow ? { workflow: input.workflow } : {}),
+      evidenceKind: input.stage.evidence_kind,
+      estimatedCostUsd: input.stage.estimated_cost_usd,
+      reliabilityErrorBar: input.stage.reliability_error_bar,
+      ...(input.stage.min_impact_usd !== undefined ? { minImpactUsd: input.stage.min_impact_usd } : {}),
+      delayHours: input.stage.delay_hours,
+      ...(input.stage.window_hours !== undefined ? { windowHours: input.stage.window_hours } : {}),
+      ...(input.stage.workflow_input ? { workflowInput: input.stage.workflow_input } : {}),
+    };
+    const version: VersionRef = { kind: input.subject.kind, name: subjectName(input.subject), content_hash: input.version };
+    const written = await writeEvidence({
+      id: delayedId,
+      claim: input.claim,
+      check: input.check,
+      version,
+      sourceRef: input.sourceRef,
+      node: {
+        evidence_status: "planned",
+        evidence_kind: input.stage.evidence_kind,
+        observed_at: schedule.dueAt,
+        description: bound(
+          `Delayed stage "${input.stage.stage}" for ${input.subject.kind} "${subjectName(input.subject)}" (window ${schedule.windowStart} .. ${schedule.windowEnd}, due ${schedule.dueAt})`,
+        ),
+      },
+      context: { ...input.baseContext, delayedStage: delayedMeta },
+    });
+    if (written !== "written") return { skipped: "unknown-version" };
+    input.pass.result.slots++;
+    return { planned: delayedId };
+  }
+
+  /** Enqueue any `trigger: "delayed"` stages declared on a claim's linked
+   *  `ClaimTemplate` (`DERIVED_FROM`) once an immediate verify pass runs. */
+  async function enqueueTemplateDelayedStages(pass: Pass, o: ObservedSubject, claim: ClaimRow): Promise<void> {
+    if (!o.version) return;
+    const tpl = await templateOf(pass, claim.id);
+    if (!tpl) return;
+    const delayedStages = tpl.collection_stages.filter((s) => s.trigger === "delayed" && s.delay_hours > 0);
+    if (delayedStages.length === 0) return;
+    const runRef = await runRefOf(pass);
+    if (!runRef) return;
+    const judged = await withTree(pass, o);
+    for (const stage of delayedStages) {
+      let lastVerify: LastVerify;
+      try {
+        lastVerify = await scheduleDelayedStage({
+          pass,
+          claim,
+          subject: o.subject,
+          version: o.version,
+          baseAtIso: o.at,
+          sourceRef: runRef,
+          stage,
+          baseContext: contextOf(judged, pass.result.branch),
+          templateId: tpl.id,
+          workflow: tpl.workflow,
+        });
+      } catch (err) {
+        lastVerify = { skipped: "cannot-launch", reason: bound(err instanceof Error ? err.message : String(err), 300) };
+      }
+      pass.result.checks.push({
+        subject: o.subject,
+        path: o.path,
+        claimId: claim.id,
+        checkId: `stage:${stage.stage}`,
+        lastVerify,
+        ...(claim.sealed ? { sealed: true as const } : {}),
+      });
+    }
+  }
+
   async function verifyOne(pass: Pass, o: ObservedSubject, claim: ClaimRow, check: CheckRow, input: RunCheckSubject | JobCheckSubject | NodeCheckSubject, turn: LaneTurn): Promise<LastVerify> {
     if (!o.version) return { skipped: "unknown-version" };
     // A job's or a node's state is measured, not a log: an explicit verify appends.
     const job = o.subject.kind === "job" || o.subject.kind === "node";
     const explicit = o.subject.kind === "job" ? pass.explicitJob : pass.explicit;
+    // Delayed Check (`collect_delay_hours > 0`): gate and schedule as a durable
+    // planned Evidence node instead of running immediately.
+    if (!isExternalCheck(check) && typeof check.collect_delay_hours === "number" && check.collect_delay_hours > 0) {
+      const runRef = await runRefOf(pass);
+      if (!runRef) return { skipped: "cannot-launch", reason: "the run could not be projected" };
+      const judged = await withTree(pass, o);
+      return scheduleDelayedStage({
+        pass,
+        claim,
+        check,
+        subject: o.subject,
+        version: o.version,
+        baseAtIso: o.at,
+        sourceRef: runRef,
+        stage: {
+          stage: check.id,
+          evidence_kind: (check.evidence_kind as EvidenceKind | undefined) ?? "delayed_derived",
+          trigger: "delayed",
+          delay_hours: check.collect_delay_hours,
+          ...(typeof check.observation_window_hours === "number" && check.observation_window_hours > 0 ? { window_hours: check.observation_window_hours } : {}),
+          estimated_cost_usd: typeof check.estimated_cost_usd === "number" && check.estimated_cost_usd >= 0 ? check.estimated_cost_usd : 0,
+          reliability_error_bar: typeof check.reliability_error_bar === "number" && check.reliability_error_bar >= 0 && check.reliability_error_bar <= 1 ? check.reliability_error_bar : 0,
+        },
+        baseContext: contextOf(judged, pass.result.branch),
+      });
+    }
     // A job's evidence path is `job:<id>#<n>` (plans/job-claims.md §2): the
     // automatic pass writes #0 and is idempotent as every pass is; an
     // explicit verify of the same turn APPENDS — n counts this check's
@@ -1285,19 +1752,25 @@ export function createVerifier(deps: VerifierDeps) {
       return openSlot(pass, judged, claim, check, id, seen);
     }
 
-    const ran = await runCheck(pass, check, o.subject, input, turn);
+    const ran = await runCheck(pass, claim, check, o.subject, input, turn);
     if ("skipped" in ran) return ran;
-    if (ran.mapped.kind === "cannot-run") return { skipped: "cannot-launch", reason: ran.mapped.reason };
+    if (ran.normalized.kind === "cannot-run") return { skipped: "cannot-launch", reason: ran.normalized.reason, ...(ran.normalized.silent ? { silent: true } : {}) };
     const runRef = await runRefOf(pass);
     if (!runRef) return { skipped: "cannot-launch", reason: "the run could not be projected" };
-    const written = await writeEvidence({
-      id,
+    const written = await writeEvidenceItems({
+      pass,
+      baseId: id,
+      idForIndex: (i) => evidenceId(check.id, pass.runId, `${path}[${i}]`),
       claim,
       check,
       version: { kind: o.subject.kind, name: subjectName(o.subject), content_hash: o.version },
       sourceRef: runRef,
-      node: { content: ran.mapped.content, evidence_mode: ran.mode, evidence_status: "collected", observed_at: o.at },
-      strength: ran.mapped.supports ? 1 : -1,
+      items: ran.normalized.items,
+      paidInClosure: ran.paidInClosure,
+      actualCost: ran.actualCost,
+      observedAt: o.at,
+      defaultEstimatedCostUsd: check.estimated_cost_usd,
+      spendAlreadyAccounted: true,
       context: {
         ...contextOf(judged, pass.result.branch),
         ...(pass.trial ? { trial: true as const, ...(replayed && typeof pass.trial.case === "string" ? { case: pass.trial.case } : {}) } : {}),
@@ -1305,10 +1778,8 @@ export function createVerifier(deps: VerifierDeps) {
         ...(ran.model ? { model: ran.model } : {}),
         ...(ran.checkRun ? { checkRun: ran.checkRun } : {}),
       },
-      locator: ran.mapped.locator,
     });
     if (written !== "written") return { skipped: "unknown-version" };
-    pass.result.evidence++;
     return { ran: true };
   }
 
@@ -1394,6 +1865,10 @@ export function createVerifier(deps: VerifierDeps) {
     // iteration) sees the newly written evidence.
     for (const claimId of dirtied) wrote(pass, claimId, o.subject);
     pass.result.checks.push(...outcomes);
+    // Enqueue any delayed stages declared on a claim's linked ClaimTemplate.
+    if (o.version) {
+      for (const claim of claims) await enqueueTemplateDelayedStages(pass, o, claim);
+    }
   }
 
   /** The runs a pass reads. One someone asked for reads the store, which
@@ -1422,6 +1897,7 @@ export function createVerifier(deps: VerifierDeps) {
     // A trial's run is judged by every claim its case tests, on the workflow
     // and the steps it ran as on the pages its work opened (`verifyWork`).
     if (launch.trial) pass.trial = launch.trial;
+    if (hiddenRun(launch)) pass.hidden = launch;
     if (!events.some((e) => e.type === "run.end" || e.type === "run.error" || e.type === "run.cancelled")) return { ...pass.result, skipped: "unfinished" };
 
     // A Concept is observed by the run's WORK, never by the run alone.
@@ -1526,6 +2002,7 @@ export function createVerifier(deps: VerifierDeps) {
         // The work is on its root's branch: every run it starts is (ruling 10).
         setBranch(pass, start.branch);
         if (start.trial) pass.trial = start.trial;
+        if (hiddenRun(start)) pass.hidden = start;
         rootCheck = observed.find((o) => o.subject.kind === "workflow" && o.path === start.path)?.check ?? {
           runId: root.runId,
           input: start.input,
@@ -1742,23 +2219,27 @@ export function createVerifier(deps: VerifierDeps) {
           if (!versionRef) lastVerify = { skipped: "unknown-version", reason: `${name} ${record.version} is not in the graph` };
           else if (isExternalCheck(check)) lastVerify = { skipped: "cannot-launch", reason: "an app's check is a journey: a step" };
           else {
-            const ran = await runCheck(pass, check, subject, input);
+            const ran = await runCheck(pass, claim, check, subject, input);
             if ("skipped" in ran) lastVerify = ran;
-            else if (ran.mapped.kind === "cannot-run") lastVerify = { skipped: "cannot-launch", reason: ran.mapped.reason };
+            else if (ran.normalized.kind === "cannot-run") lastVerify = { skipped: "cannot-launch", reason: ran.normalized.reason };
             else {
               const at = `${path}#${await reader.evidenceCount(claim.id, subject, { check: check.id, version: record.hash })}`;
-              const written = await writeEvidence({
-                id: evidenceId(check.id, record.hash, at),
+              const written = await writeEvidenceItems({
+                pass,
+                baseId: evidenceId(check.id, record.hash, at),
+                idForIndex: (i) => evidenceId(check.id, record.hash, `${at}[${i}]`),
                 claim,
                 check,
                 version,
                 sourceRef: versionRef,
-                node: { content: ran.mapped.content, evidence_mode: ran.mode, evidence_status: "collected", observed_at: new Date().toISOString() },
-                strength: ran.mapped.supports ? 1 : -1,
+                items: ran.normalized.items,
+                paidInClosure: ran.paidInClosure,
+                actualCost: ran.actualCost,
+                observedAt: new Date().toISOString(),
+                defaultEstimatedCostUsd: check.estimated_cost_usd,
+                spendAlreadyAccounted: true,
                 context: { path: at, checkVersion: ran.checkVersion, mode, ...(opts.job ? { job: opts.job } : {}), ...(ran.model ? { model: ran.model } : {}), ...(ran.checkRun ? { checkRun: ran.checkRun } : {}) },
-                locator: ran.mapped.locator,
               });
-              if (written === "written") pass.result.evidence++;
               lastVerify = written === "written" ? { ran: true } : { skipped: "unknown-version" };
             }
           }
@@ -1937,6 +2418,7 @@ export function createVerifier(deps: VerifierDeps) {
       ...[...inflight.values(), ...inflightWorks.values()].map((p) => p.promise),
       ...inflightJobs.values(),
       ...inflightApps,
+      ...(inflightDelayed ? [inflightDelayed] : []),
     ];
     for (let left = running(); left.length; left = running()) await Promise.allSettled(left);
   }
@@ -1962,29 +2444,53 @@ export function createVerifier(deps: VerifierDeps) {
         const id = evidenceId(check.id, pass.runId, "publish");
         let lastVerify: LastVerify;
         try {
-          if ((await reader.evidenceStatus(claim.id, subject, id, { includeSealed: true })) !== null) lastVerify = { ran: true };
-          else if (!versionRef) lastVerify = { skipped: "unknown-version" };
+          if (!versionRef) lastVerify = { skipped: "unknown-version" };
+          else if (typeof check.collect_delay_hours === "number" && check.collect_delay_hours > 0) {
+            lastVerify = await scheduleDelayedStage({
+              pass,
+              claim,
+              check,
+              subject,
+              version: hash,
+              baseAtIso: new Date().toISOString(),
+              sourceRef: versionRef,
+              stage: {
+                stage: check.id,
+                evidence_kind: (check.evidence_kind as EvidenceKind | undefined) ?? "delayed_derived",
+                trigger: "delayed",
+                delay_hours: check.collect_delay_hours,
+                ...(typeof check.observation_window_hours === "number" && check.observation_window_hours > 0 ? { window_hours: check.observation_window_hours } : {}),
+                estimated_cost_usd: typeof check.estimated_cost_usd === "number" && check.estimated_cost_usd >= 0 ? check.estimated_cost_usd : 0,
+                reliability_error_bar: typeof check.reliability_error_bar === "number" && check.reliability_error_bar >= 0 && check.reliability_error_bar <= 1 ? check.reliability_error_bar : 0,
+              },
+              baseContext: { path: "publish" },
+            });
+          } else if ((await reader.evidenceStatus(claim.id, subject, id, { includeSealed: true })) !== null) lastVerify = { ran: true };
           else {
             input ??= subject.kind === "step"
               ? { source: (await workspace.getStepSource(subject.type))?.code ?? "" }
               : { yaml: await workspace.getWorkflowSource(name, (await workspace.getWorkflowMetadata(name))?.active ?? "") };
-            const ran = await runCheck(pass, check, subject, input);
+            const ran = await runCheck(pass, claim, check, subject, input);
             if ("skipped" in ran) lastVerify = ran;
-            else if (ran.mapped.kind === "cannot-run") lastVerify = { skipped: "cannot-launch", reason: ran.mapped.reason };
+            else if (ran.normalized.kind === "cannot-run") lastVerify = { skipped: "cannot-launch", reason: ran.normalized.reason };
             else {
-              await writeEvidence({
-                id,
+              const written = await writeEvidenceItems({
+                pass,
+                baseId: id,
+                idForIndex: (i) => evidenceId(check.id, pass.runId, `publish[${i}]`),
                 claim,
                 check,
                 version,
                 sourceRef: versionRef,
-                node: { content: ran.mapped.content, evidence_mode: ran.mode, evidence_status: "collected", observed_at: new Date().toISOString() },
-                strength: ran.mapped.supports ? 1 : -1,
+                items: ran.normalized.items,
+                paidInClosure: ran.paidInClosure,
+                actualCost: ran.actualCost,
+                observedAt: new Date().toISOString(),
+                defaultEstimatedCostUsd: check.estimated_cost_usd,
+                spendAlreadyAccounted: true,
                 context: { path: "publish", checkVersion: ran.checkVersion, ...(ran.model ? { model: ran.model } : {}), ...(ran.checkRun ? { checkRun: ran.checkRun } : {}) },
-                locator: ran.mapped.locator,
               });
-              pass.result.evidence++;
-              lastVerify = { ran: true };
+              lastVerify = written === "written" ? { ran: true } : { skipped: "unknown-version" };
             }
           }
         } catch (err) {
@@ -2105,12 +2611,262 @@ export function createVerifier(deps: VerifierDeps) {
     return total;
   }
 
+  /**
+   * Sweep due delayed-stage planned `Evidence` nodes (`observed_at <= now`)
+   * whose Claim is still active (`plans/claim-templates.md` §8).
+   *
+   * Restart-safe: all due timestamps and stage metadata live on the planned
+   * `Evidence` node in the graph. For each due node:
+   *  1. Re-evaluates `evaluateImpactGate` against the claim's current spend.
+   *  2. If gated out, retires the planned node with the gate reason so it never
+   *     re-fires.
+   *  3. Otherwise runs the delayed Check (or linked ClaimTemplate collector
+   *     workflow) and records all returned `evidence[]` items as `collected`,
+   *     closing the planned slot in place.
+   */
+  function runDueDelayedChecks(opts: { now?: number; limit?: number } = {}): Promise<DelayedSweepResult> {
+    if (inflightDelayed) return inflightDelayed;
+    const p = sweepDelayed(opts).finally(() => {
+      if (inflightDelayed === p) inflightDelayed = null;
+    });
+    inflightDelayed = p;
+    return p;
+  }
+
+  async function sweepDelayed(opts: { now?: number; limit?: number }): Promise<DelayedSweepResult> {
+    const nowMs = opts.now ?? Date.now();
+    const nowSec = Math.floor(nowMs / 1000);
+    const nowIso = new Date(nowMs).toISOString();
+    const result: DelayedSweepResult = { due: 0, collected: 0, skipped: 0, cannotRun: 0, costUsd: 0, items: [] };
+    const due = await reader.dueDelayedEvidence(nowSec, { limit: opts.limit, includeSealed: true });
+    result.due = due.length;
+    if (due.length === 0) return result;
+
+    const pass = newPass("delayed-sweep", `delayed:${nowSec}`, true);
+    const registry = await registryOf(pass);
+
+    for (const row of due) {
+      const meta = row.evidence.source?.context?.delayedStage;
+      if (!meta) continue;
+      const subject = subjectOf(meta.subject.kind, meta.subject.name);
+      const tpl = await templateOf(pass, row.claim.id);
+      const estCost = meta.estimatedCostUsd ?? row.check?.estimated_cost_usd;
+      const gate = await checkImpactGate(
+        pass,
+        row.claim,
+        { estimated_cost_usd: estCost, min_impact_usd: meta.minImpactUsd },
+        (estCost ?? 0) > 0,
+      );
+      if (!gate.allowed) {
+        const desc = bound(`${row.evidence.description ?? `Delayed stage "${meta.stage}"`}\n\n[skipped: ${gate.reason}]`);
+        await graph.nodes.update(row.evidence.ref_id, { set: { description: desc } }).catch(() => {});
+        await graph.nodes.retirePlannedEvidence(row.evidence.ref_id, row.claim.sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : {});
+        result.skipped++;
+        result.items.push({ evidenceId: row.evidence.id, claimId: row.claim.id, stage: meta.stage, status: "skipped", reason: gate.reason });
+        continue;
+      }
+
+      let normalized: NormalizedCollectorOutput;
+      let paidInClosure = false;
+      let actualCost = 0;
+      let checkVersion: string | undefined;
+      let checkRun: string | undefined;
+
+      try {
+        if (row.check && row.check.step_type) {
+          const checkInput = {
+            windowStart: meta.windowStart,
+            windowEnd: meta.windowEnd,
+            dueAt: meta.dueAt,
+            stage: meta.stage,
+            budgetRemainingUsd: gate.budgetRemainingUsd,
+            version: meta.version,
+            subject: { kind: meta.subject.kind, name: meta.subject.name, version: meta.version },
+            claim: { id: row.claim.id, text: row.claim.claim_text },
+            ...(meta.workflowInput ?? {}),
+          } as unknown as RunCheckSubject;
+          const ran = await runCheck(pass, row.claim, row.check, subject, checkInput);
+          if ("skipped" in ran) {
+            if (ran.skipped === "budget" || ran.skipped === "denied") {
+              const reason = ran.reason ?? ran.skipped;
+              const desc = bound(`${row.evidence.description ?? `Delayed stage "${meta.stage}"`}\n\n[skipped: ${reason}]`);
+              await graph.nodes.update(row.evidence.ref_id, { set: { description: desc } }).catch(() => {});
+              await graph.nodes.retirePlannedEvidence(row.evidence.ref_id, row.claim.sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : {});
+              result.skipped++;
+              result.items.push({ evidenceId: row.evidence.id, claimId: row.claim.id, stage: meta.stage, status: "skipped", reason });
+            } else {
+              result.cannotRun++;
+              result.items.push({ evidenceId: row.evidence.id, claimId: row.claim.id, stage: meta.stage, status: "cannot-run", reason: ran.reason ?? ran.skipped });
+            }
+            continue;
+          }
+          normalized = ran.normalized;
+          paidInClosure = ran.paidInClosure;
+          actualCost = ran.actualCost;
+          checkVersion = ran.checkVersion;
+          checkRun = ran.checkRun;
+        } else {
+          const workflowName = meta.workflow ?? tpl?.workflow;
+          if (!workflowName) {
+            result.cannotRun++;
+            result.items.push({ evidenceId: row.evidence.id, claimId: row.claim.id, stage: meta.stage, status: "cannot-run", reason: "no check or collector workflow configured for delayed stage" });
+            continue;
+          }
+          const collectorInput: CollectorWorkflowInput = {
+            claim: {
+              id: row.claim.id,
+              text: row.claim.claim_text,
+              ...(row.claim.claim_type ? { claim_type: row.claim.claim_type as ClaimType } : {}),
+              ...(gate.aggregateDownsideUsd !== null ? { impact_total_usd: gate.aggregateDownsideUsd } : {}),
+              ...(row.claim.impact_tier ? { impact_tier: row.claim.impact_tier as ImpactTier } : {}),
+              ...(gate.evidenceBudgetUsd !== null ? { evidence_budget_usd: gate.evidenceBudgetUsd } : {}),
+            },
+            subject: {
+              kind: meta.subject.kind,
+              name: meta.subject.name,
+              version: meta.version,
+            },
+            stage: {
+              stage: meta.stage,
+              evidence_kind: (meta.evidenceKind as EvidenceKind | undefined) ?? "delayed_derived",
+              trigger: "delayed",
+              delay_hours: meta.delayHours ?? 0,
+              ...(meta.windowHours !== undefined ? { window_hours: meta.windowHours } : {}),
+              estimated_cost_usd: meta.estimatedCostUsd ?? 0,
+              reliability_error_bar: meta.reliabilityErrorBar ?? 0,
+            },
+            budgetRemainingUsd: gate.budgetRemainingUsd,
+            context: {
+              windowStart: meta.windowStart,
+              windowEnd: meta.windowEnd,
+              ...(meta.workflowInput ?? {}),
+            },
+          };
+          const config = { workflow: workflowName, input: collectorInput };
+          const closure = await flowClosure({ steps: [{ id: "check", type: "subflow", config }] }, workspace);
+          paidInClosure = !closure.resolvable || PAID_STEP_TYPES.some((t) => closureIncludes(closure, t));
+          const run = await runSingleStep("subflow", registry, deps.services(), {
+            config,
+            input: collectorInput,
+            workspace,
+            origin: "verify",
+            verify: { checkId: `stage:${meta.stage}`, subject: subjectKey(subject), sourceRunId: pass.runId },
+          });
+          normalized = normalizeCollectorOutput("subflow", run);
+          actualCost = reportedCost(run.events);
+          if (actualCost > 0) {
+            await persistRunUnder(store, checkRunKey(`stage:${meta.stage}`), run);
+            checkRun = run.runId;
+          }
+          const hash = await workspace.getWorkflowHash(workflowName).catch(() => null);
+          checkVersion = `${workflowName}@${hash ?? "unknown"}`;
+        }
+      } catch (err) {
+        result.cannotRun++;
+        result.items.push({ evidenceId: row.evidence.id, claimId: row.claim.id, stage: meta.stage, status: "cannot-run", reason: bound(err instanceof Error ? err.message : String(err), 300) });
+        continue;
+      }
+
+      if (normalized.kind === "cannot-run") {
+        result.cannotRun++;
+        result.items.push({ evidenceId: row.evidence.id, claimId: row.claim.id, stage: meta.stage, status: "cannot-run", reason: normalized.reason });
+        continue;
+      }
+
+      const items = normalized.items;
+      const multi = items.length > 1;
+      const perItemFallbackCost =
+        actualCost > 0
+          ? actualCost / items.length
+          : typeof estCost === "number" && Number.isFinite(estCost) && estCost >= 0
+            ? estCost / items.length
+            : undefined;
+      const defaultKind = meta.evidenceKind ?? row.check?.evidence_kind ?? "delayed_derived";
+      const defaultCi = meta.reliabilityErrorBar ?? row.check?.reliability_error_bar;
+
+      // Fill the planned Evidence slot in place for items[0].
+      const first = evidenceNodeFields(items[0]!, {
+        paidInClosure,
+        observedAt: nowIso,
+        defaultEvidenceKind: defaultKind,
+        fallbackCostUsd: perItemFallbackCost,
+        defaultConfidenceInterval: defaultCi,
+      });
+      await graph.nodes.update(row.evidence.ref_id, { set: first.node });
+      if (row.evidence.edge_ref_id) {
+        await graph.edges.update({ ref_id: row.evidence.edge_ref_id }, { set: { strength: items[0]!.supports ? 1 : -1 } });
+      }
+      const nextContext: SourceContext = {
+        ...(row.evidence.source?.context ?? {}),
+        collectedAt: nowIso,
+        ...(checkVersion ? { checkVersion } : {}),
+        ...(checkRun ? { checkRun } : {}),
+        ...(multi ? { batch: row.evidence.id } : {}),
+        ...(typeof items[0]!.locator?.path === "string" ? { file: items[0]!.locator.path } : {}),
+      };
+      if (row.evidence.source) {
+        await graph.edges.update(
+          { edge: CLAIM_EDGES.HAS_SOURCE, source_ref_id: row.evidence.ref_id, target_ref_id: row.evidence.source.ref_id },
+          {
+            set: {
+              context: JSON.stringify(nextContext),
+              ...(typeof items[0]!.locator?.url === "string" ? { post_url: items[0]!.locator.url } : {}),
+            },
+          },
+        );
+      }
+
+      let totalRecordedCost = first.costUsd;
+      // Write any additional items[1..N-1] from multi-evidence collector output.
+      if (multi && row.evidence.source) {
+        const version: VersionRef = row.evidence.about ?? { kind: meta.subject.kind, name: meta.subject.name, content_hash: meta.version };
+        for (let i = 1; i < items.length; i++) {
+          const item = items[i]!;
+          const extra = evidenceNodeFields(item, {
+            paidInClosure,
+            observedAt: nowIso,
+            defaultEvidenceKind: defaultKind,
+            fallbackCostUsd: perItemFallbackCost,
+            defaultConfidenceInterval: defaultCi,
+          });
+          await writeEvidence({
+            id: `${row.evidence.id}i${i}`,
+            claim: row.claim,
+            check: row.check ?? undefined,
+            version,
+            sourceRef: row.evidence.source.ref_id,
+            node: extra.node,
+            strength: item.supports ? 1 : -1,
+            context: nextContext,
+            locator: item.locator,
+          });
+          totalRecordedCost += extra.costUsd;
+        }
+      }
+
+      if (totalRecordedCost > 0) await recordClaimSpend(pass, row.claim.id, totalRecordedCost);
+      const itemCost = Math.max(actualCost, totalRecordedCost);
+      result.costUsd += itemCost;
+      result.collected++;
+      result.items.push({
+        evidenceId: row.evidence.id,
+        claimId: row.claim.id,
+        stage: meta.stage,
+        status: "collected",
+        evidenceCount: items.length,
+        costUsd: itemCost,
+      });
+    }
+
+    return result;
+  }
+
   /** The ledger a settled pass produced: computed statuses + per-check lastVerify. */
   const ledger = (result: VerifyResult): Promise<Ledger> => buildLedger(reader, result.subjects, { result, ...(result.branch ? { branch: result.branch } : {}) });
   /** The contract of what a launch can execute, every runnable check `pending`. */
   const pendingLedger = (subjects: readonly SubjectRef[]): Promise<Ledger> => buildLedger(reader, subjects, { pending: true });
 
-  return { reader, verifyRun, verifyJob, jobLedger, verifyApp, appLedger, recordNodePlay, verifyNode, nodeLedger, verifyPublish, addEvidence, schedule, close, ledger, pendingLedger, costOf };
+  return { reader, verifyRun, verifyJob, jobLedger, verifyApp, appLedger, recordNodePlay, verifyNode, nodeLedger, verifyPublish, addEvidence, runDueDelayedChecks, schedule, close, ledger, pendingLedger, costOf };
 }
 
 /** `step:<type>` for a step subject's kept runs; the workflow name otherwise. */

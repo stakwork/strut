@@ -29,10 +29,11 @@ name: tests
 #
 # On pull requests, `changes` runs `scripts/select-tests.mjs` against the PR's
 # changed files to choose between:
-# - `mode: full` — pushes to `main`, `workflow_dispatch`, PRs with the
-#   `run-full-ci` label, or PRs touching core/shared modules, build/dependency
-#   configs, CI workflows, unresolved dynamic imports, or >50% of either suite
-#   (runs the full 6 `test` + 6 `graph` shard matrices).
+# - `mode: full` — pushes to `main`, `merge_group` (GitHub Merge Queue),
+#   `workflow_dispatch`, PRs with the `run-full-ci` label, or PRs touching
+#   core/shared modules, build/dependency configs, CI workflows, unresolved
+#   dynamic imports, or >50% of either suite (runs the full 6 `test` + 6
+#   `graph` shard matrices).
 # - `mode: targeted` — skips the 6+6 full matrices and runs only the affected
 #   unit tests in `test-targeted` (and Neo4j graph tests in `graph-targeted`
 #   only when `graphTests` is non-empty, skipping Neo4j entirely otherwise).
@@ -46,6 +47,8 @@ name: tests
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
   workflow_dispatch:
@@ -56,7 +59,7 @@ permissions:
 
 concurrency:
   group: tests-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 jobs:
   changes:
@@ -360,11 +363,10 @@ jobs:
           STRUT_TEST_LADYBUG: "off"
           STRUT_TEST_SHARD: ${{ matrix.shard }}/6
 
-  # Single non-matrix check for GitHub branch protection. Skipping a matrix job
-  # (`test`, `graph`) via top-level `if:` skips it before matrix expansion, so
-  # requiring an individual shard check like `test (1/6)` would stay pending on
-  # targeted or docs-only PRs. Require `all-tests` instead if branch protection
-  # is enabled.
+  # Single non-matrix check for GitHub branch protection and Merge Queue.
+  # Skipping a matrix job (`test`, `graph`) via top-level `if:` skips it before
+  # matrix expansion, so requiring an individual shard check like `test (1/6)`
+  # would stay pending on targeted or docs-only PRs. Require `all-tests` instead.
   all-tests:
     name: all-tests
     needs: [changes, test, graph, test-targeted, graph-targeted]

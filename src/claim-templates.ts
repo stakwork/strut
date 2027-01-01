@@ -330,7 +330,17 @@ const tail = (s: string, n = MAX_CONTENT_CHARS) => (s.length > n ? `…${s.slice
 
 export type NormalizedCollectorOutput =
   | { kind: "evidence"; items: EvidenceItem[] }
-  | { kind: "cannot-run"; reason: string };
+  /** `silent`: it ran, and its claim is not about this subject (`answersNothing`). */
+  | { kind: "cannot-run"; reason: string; silent?: true };
+
+/** A check that ran and answered `{ content }` with no `supports`, or a null
+ *  one (directly, or under `object` / `json`): its claim is not about this subject. */
+export function answersNothing(out: Record<string, unknown> | null | undefined): boolean {
+  return [out, out?.["object"], out?.["json"]].some((o) => {
+    const v = o as { supports?: unknown; content?: unknown } | null | undefined;
+    return !!v && typeof v === "object" && (v.supports ?? null) === null && typeof v.content === "string";
+  });
+}
 
 function coerceEvidenceItem(v: unknown): EvidenceItem | null {
   if (!v || typeof v !== "object" || Array.isArray(v)) return null;
@@ -390,6 +400,7 @@ function coerceEvidenceList(v: unknown): NormalizedCollectorOutput | null {
  *   - `{ supports, content, locator?, asserted?, ... }` (direct, `object`, `json`, or `exec` stdout)
  *   - `{ notEvaluated: "<why>" }`
  *   - bare `exec` exit code
+ *   - `{ content }` with no `supports`: nothing to say (`silent`)
  */
 export function normalizeCollectorOutput(
   stepType: string,
@@ -448,7 +459,7 @@ export function normalizeCollectorOutput(
     return { kind: "cannot-run", reason: "the check process was killed" };
   }
 
-  return { kind: "cannot-run", reason: "the check returned no { supports, content } or { evidence }" };
+  return { kind: "cannot-run", reason: "the check returned no { supports, content }", ...(answersNothing(out) ? { silent: true } : {}) };
 }
 
 // ── Delayed-Stage Scheduling Helpers ────────────────────────────────────────

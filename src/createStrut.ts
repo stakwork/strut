@@ -113,7 +113,7 @@ import { applyScreenshots, screenshotsProblem, type ScreenshotEntry } from "./ap
 import { shotProblem } from "./steps/lib/app/look.js";
 import { tagArtifacts } from "./steps/lib/strut/run-workflow.js";
 import { buildProvenance } from "./provenance.js";
-import { RUN_GET_MAX_WAIT_MS, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, launchedAt, leftOutTrial, listEntryOf, matchesRunFilter, ofSample, runSeen, runsAsOf, runsPage, runsPageWhere, sinceMs, type RunCaller, type RunLaunchBy, type RunListEntry, type RunTranscript, type RunsCapability } from "./runs.js";
+import { RUN_GET_MAX_WAIT_MS, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, hiddenFrom, launchedAt, leftOutTrial, listEntryOf, matchesRunFilter, ofSample, runSeen, runsAsOf, runsPage, runsPageWhere, sinceMs, type RunCaller, type RunLaunchBy, type RunListEntry, type RunTranscript, type RunsCapability } from "./runs.js";
 import { blankSecrets, launchedBy, runSecrets, secretsReader } from "./run-secrets.js";
 import type { AppManifest } from "./apps/manifest.js";
 import type { GraphReader } from "./graph/search.js";
@@ -306,6 +306,7 @@ import { openHistory, type History, type HistoryCapability, type HistoryTouch } 
 import "./privacy/register.js";
 import { seedPrivacyWorkflows } from "./privacy/seed.js";
 import { seedMediaWorkflows } from "./media-seed.js";
+import { seedClaimTemplates } from "./claim-templates-seed.js";
 import { HOME_POSTS, homeSyncRole, homeSyncRoutes, seedHomeSyncWorkflow, type HomeSyncRole } from "./home-sync.js";
 import { VOICE_POSTS, voiceConfig, voiceRoutes, warmSpeech, type VoiceConfig } from "./voice.js";
 import { appOfDomain, createPublicSurface, normalizeSurface, signInOf, surfaceProblem, VISIT_HEADER, visitProblem, visitorOfVisit, visitorRefusal, visitorRuns, type PublicSurface } from "./public-surface.js";
@@ -702,6 +703,10 @@ export interface StrutOptions<TServices = unknown> {
    *  cases their files carry (src/trials.ts): the checks of strut's own
    *  pages are not recorded, so nothing judges work against them. */
   concepts?: false | { personal?: boolean; organization?: boolean; claims?: boolean };
+  /** Starter ClaimTemplate nodes and collector StrutWorkflows
+   *  (`src/claim-templates-seed.ts`, plans/claim-templates.md): seeded on a
+   *  graph workspace when claims are enabled. `false` seeds nothing. */
+  claimTemplates?: boolean;
   /** The `orchestrator` workflow strut ships (`src/orchestrator-seed.ts`):
    *  one conversation turn that answers with its tools and starts jobs
    *  detached. Seeded as `job` is, with the same host delta (`{ tools,
@@ -3353,6 +3358,20 @@ export async function createStrut<TServices = unknown>(
   const claimsGraph = claimsEnabled ? workspace.graph : undefined;
   // An eval's sealed claims are kept in a reserved namespace: a graph whose own namespace has that name is refused, never hidden.
   if (claimsGraph) await (await import("./graph/claims.js")).assertSealedNamespaceFree(claimsGraph);
+  // Starter ClaimTemplate nodes and their versioned collector StrutWorkflows
+  // (src/claim-templates-seed.ts, plans/claim-templates.md Step 3a).
+  if (claimsGraph && opts.claimTemplates !== false) {
+    try {
+      const seeded = await seedClaimTemplates(workspace, claimsGraph);
+      for (const t of seeded) {
+        if (t.workflowChanged || t.edgeCreated) {
+          console.log(`[claim-templates] seeded ${t.id} -> ${t.workflow}${t.workflowVersion ? ` @ ${t.workflowVersion}` : ""}`);
+        }
+      }
+    } catch (err) {
+      console.warn("[claim-templates] could not seed starter ClaimTemplates:", err instanceof Error ? err.message : err);
+    }
+  }
   // The job index (plans/job-claims.md §1–§2): a job subject's node is
   // upserted from its record, its active version is its newest turn.
   const claimsJobs = (services as Record<string, unknown>)["jobs"] as JobsCapability | undefined;
@@ -4618,7 +4637,7 @@ export async function createStrut<TServices = unknown>(
     const isWork = async (runId: string) => {
       const live = controllers.get(`${name}/${runId}`);
       const summary = live ? null : await summaryOf(runId);
-      return !leftOutTrial(live ? { trial: live.trial } : (summary ?? (await store.getRunStart(name, runId).catch(() => null))), undefined, trials);
+      return !leftOutTrial(live ? { trial: live.trial } : (summary ?? (await store.getRunStart(name, runId).catch(() => null))), { person: true }, trials);
     };
     // A link's token lists its person's own, of the newest `RUN_LIST_MAX_LIMIT` runs.
     const linked = personOf(c);
@@ -12620,12 +12639,17 @@ export async function createStrut<TServices = unknown>(
    *  sees none of a run that ended since, which was going then. */
   const statusUnended = async (workflow: string, runId: string, by: RunCaller | undefined): Promise<string> =>
     by?.trial?.cut && (await store.getRunSummary(workflow, runId)) ? "running" : liveStatus(workflow, runId);
-  /** `openFlow` for one run: a scoped caller's own runs only, and in a test
-   *  on a past job those of then — any other is not there, as a run that
-   *  does not exist is not. */
+  /** Is it a hidden task's run, and not the asker's own sample's (`hiddenFrom`)? */
+  const isHidden = async (workflow: string, runId: string, by: RunCaller | undefined): Promise<boolean> => {
+    const live = controllers.get(`${workflow}/${runId}`);
+    return hiddenFrom(live ? { trial: live.trial, job: live.job?.id } : ((await store.getRunSummary(workflow, runId)) ?? (await store.getRunStart(workflow, runId).catch(() => null))), by);
+  };
+  /** `openFlow` for one run: a scoped caller's own runs only, no hidden
+   *  task's, and in a test on a past job those of then — any other is not
+   *  there, as a run that does not exist is not. */
   const openRun = async (workflow: string, runId: string, by: RunCaller | undefined): Promise<{ flow: Flow; visible: boolean }> => {
     const { flow, scoped } = await openFlow(workflow, by);
-    return { flow, visible: (!scoped || (await ownRun(workflow, runId, by))) && (await trialSees(workflow, runId, by)) };
+    return { flow, visible: (!scoped || (await ownRun(workflow, runId, by))) && (await trialSees(workflow, runId, by)) && !(await isHidden(workflow, runId, by)) };
   };
   /** A job's runs, newest first, off its record — every workflow it ran;
    *  a sealed workflow's runs left out (a model's door). */
@@ -12964,6 +12988,8 @@ export async function createStrut<TServices = unknown>(
     draining: () => drain.refusal(),
     // A schedule for each person (`each`) runs once for each holder, as them.
     holders: (secret) => actorSecrets.holders(secret),
+    // Sweep due delayed-stage planned Evidence nodes on each scheduler tick.
+    ...(verifier ? { onTick: (now: Date) => void verifier.runDueDelayedChecks({ now: now.getTime() }).catch((err) => console.error("[verify] delayed sweep failed:", err)) } : {}),
   });
   // The schedules installed packages ship (src/packages/schedules.ts): made
   // exactly, one each, at boot and after every package write (`oneAtATime`),

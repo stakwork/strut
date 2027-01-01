@@ -18,7 +18,7 @@ import type {
   StepCounts,
 } from "./core.js";
 export type { RunEndInfo } from "./core.js";
-import type { AuthoringCapability, RunSearchOptions } from "./authoring.js";
+import type { AuthoringCapability } from "./authoring.js";
 import { assertWorkflowEnabled } from "./workspace.js";
 import { accessedNodesOf, knowsActor, messagesOf, takeUsage, TRIAL_HELD, type AccessedNode, type ModelUsage, type OnWriteMark, type PreparedJob, type RunTrial, type StartedBy, type WakeMark } from "./core.js";
 import { resolveConfig } from "./expr.js";
@@ -35,7 +35,7 @@ import { budgetSpentMessage, type JobsCapability } from "./jobs.js";
 import { conceptFilesAsOf, conversationsAsOf, doorsAsOf, jobsAsOf, pastTestRefusal } from "./job-case.js";
 import type { ConceptFiles } from "./concept-seed.js";
 import type { PeersCapability } from "./peers.js";
-import type { RunsCapability } from "./runs.js";
+import { runDoorsAs, type RunsCapability } from "./runs.js";
 import { graphCutOf, refuseInReplay } from "./graph/cut.js";
 import { mcpOrigins } from "./mcp-servers.js";
 import { resolveSettings } from "./extensions.js";
@@ -602,7 +602,7 @@ function parkRefusalFor(services: unknown, opts: Pick<RunOptions, "noPark" | "or
  *  another strut) its steps hold themselves, from `ctx.trial`. */
 function bindTrial<TServices>(services: TServices, trial: RunTrial | undefined, job: string | undefined, store: RunStore): TServices {
   if (services == null || typeof services !== "object") return services;
-  const bag = services as { automations?: { api?: Record<string, unknown> }; graph?: GraphBackend; trials?: { isEvalJob?(job: string): boolean }; jobs?: JobsCapability; conversations?: ConversationsCapability; knowledge?: KnowledgeCapability; graphChanges?: object; history?: object; conceptFiles?: ConceptFiles; runs?: RunsCapability; peers?: PeersCapability };
+  const bag = services as { automations?: { api?: Record<string, unknown> }; graph?: GraphBackend; trials?: { isEvalJob?(job: string): boolean }; jobs?: JobsCapability; conversations?: ConversationsCapability; knowledge?: KnowledgeCapability; graphChanges?: object; history?: object; conceptFiles?: ConceptFiles; runs?: RunsCapability; authoring?: AuthoringCapability; peers?: PeersCapability };
   const trials = bag.trials;
   const evalRun = trial ? () => true : job && typeof trials?.isEvalJob === "function" ? () => trials.isEvalJob!(job) : undefined;
   if (!trial && !evalRun) return services;
@@ -614,15 +614,13 @@ function bindTrial<TServices>(services: TServices, trial: RunTrial | undefined, 
   // and the conversations (src/job-case.ts). What reads the graph's past or
   // its writes beside those, or another strut, is off.
   const cut = graphCutOf(trial);
-  // Which sample asks: every list of runs leaves a trial's out but for that
-  // sample's own (src/runs.ts `leftOutTrial`), which its later turns read back.
-  const asks = trial ? { trial, ...(job ? { trialJob: job } : {}) } : undefined;
-  // Each of the runs capability's methods is asked `(what, by)`.
-  const runsAsked = (runs: RunsCapability, by: object) =>
-    Object.fromEntries(
-      Object.entries(runs as unknown as Record<string, (q: unknown, by?: object) => unknown>).map(([k, f]) => [k, typeof f === "function" ? (q: unknown, given?: object) => f(q, { ...given, ...by }) : f]),
-    );
-  if (trial?.cut && cut && asks) {
+  // Which sample asks, for a job's run none, whatever its step says: a list of
+  // runs leaves a trial's out but for that sample's own, which its later turns
+  // read back, and a hidden task's run is that sample's alone (src/runs.ts
+  // `leftOutTrial`, `hiddenFrom`).
+  const asks = { trial, trialJob: trial ? job : undefined };
+  const doors = runDoorsAs(bag, asks);
+  if (trial?.cut && cut) {
     if (bag.graph) out["graph"] = withCut(out["graph"] as GraphBackend, cut);
     if (bag.knowledge) out["knowledge"] = bag.knowledge.asOf?.(cut);
     if (bag.graph && bag.conceptFiles) out["conceptFiles"] = conceptFilesAsOf(bag.conceptFiles, bag.graph, cut);
@@ -630,7 +628,7 @@ function bindTrial<TServices>(services: TServices, trial: RunTrial | undefined, 
     // Its own sample's runs are told by the case and the job.
     // Nor does it write to the server or publish on it (`withCut` holds the graph's own writes).
     Object.assign(out, doorsAsOf(services, asks, store));
-    if (bag.runs) out["runs"] = runsAsked(bag.runs, asks);
+    if (doors.runs) out["runs"] = doors.runs;
     if (bag.conversations) out["conversations"] = conversationsAsOf(bag.conversations, trial.cut);
     const off = (what: string, instead = "read the graph with graph/graph-search, graph/graph-get, graph/graph-neighbors or graph/find") => async () => {
       throw new Error(pastTestRefusal(what, instead));
@@ -638,17 +636,7 @@ function bindTrial<TServices>(services: TServices, trial: RunTrial | undefined, 
     if (bag.peers) out["peers"] = { ...bag.peers, fetch: off("reading another strut (`peer`)", "read this one, without `peer`") };
     if (bag.graphChanges) out["graphChanges"] = { ...bag.graphChanges, read: off("graph/changes") };
     if (bag.history) out["history"] = { ...bag.history, settle: off("history/read"), sync: off("history/read"), git: off("history/read") };
-  } else if (asks) {
-    if (bag.runs) out["runs"] = runsAsked(bag.runs, asks);
-    const authoring = (services as { authoring?: AuthoringCapability }).authoring;
-    if (authoring) {
-      out["authoring"] = {
-        ...authoring,
-        listRuns: (name: string, limit?: number, _by?: unknown, trials?: boolean) => authoring.listRuns(name, limit, asks, trials),
-        searchRuns: (name: string, pattern: string, opts?: RunSearchOptions) => authoring.searchRuns(name, pattern, opts, asks),
-      } satisfies AuthoringCapability;
-    }
-  }
+  } else Object.assign(out, doors);
   const automations = bag.automations;
   if (trial && automations?.api) {
     const refuse = async () => {

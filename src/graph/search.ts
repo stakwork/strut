@@ -168,6 +168,8 @@ export interface ReadScope {
   /** A run that replays a past job: no node and no edge made after its cut
    *  (./cut.ts). */
   cut?: GraphCut;
+  /** A job's run, or a trial's: no test case, and nothing a trial left (`cutSql`). */
+  noTests?: boolean;
 }
 
 /** The namespace a read of ONE type asks for, under a scope whose Concepts
@@ -973,7 +975,7 @@ export class Neo4jReader implements GraphReader {
     private readonly opts: GraphReaderOptions = {},
     private readonly scope?: ReadScope,
   ) {
-    this.cut = cutSql("neo4j", scope?.cut);
+    this.cut = cutSql("neo4j", scope?.cut, scope?.noTests);
   }
 
   withScope(scope: ReadScope): Neo4jReader {

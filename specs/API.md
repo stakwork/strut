@@ -633,7 +633,8 @@ carries the ledger as `claims`; `GET /jobs/:id/claims` serves it alone:
   what the check pointed at — a screenshot the job's files serve (`GET
   /jobs/:id/files/<path>`), an endpoint's url.
 - `lastVerify` is per check, from the latest pass: `{ ran }`,
-  `{ skipped: policy | budget | cannot-launch | superseded | denied, reason? }`
+  `{ skipped: policy | budget | cannot-launch | superseded | denied, reason?, silent? }`
+  (`silent`: the check ran, and its claim is not about this work)
   — `superseded` is a verify of a turn that is no longer the newest; nothing
   about a job is backfilled — or `{ planned: <evidence id> }`, an external
   check waiting on a person.
@@ -895,20 +896,28 @@ a trainer's renderer reads with the system prompt and tools apart.
 
 `TrialView` is `{ id, at, ended?, by?, status: "running" | "done", claim?,
 package?, n, record?: true, dataset?: DatasetInfo, budget?: { usd, spentUsd,
-leftUsd, job }, arms, claims, cases, left }`. Each of `arms` is `{ branch, samples, passed, judged, done, lost,
-unrun, left, ms, cost, compare? }`: `judged` the samples a check judged,
-`passed` those every check held on, `lost` the samples what they run on
+leftUsd, job }, arms, claims, cases, failed, left }`. Each of `arms` is `{ branch, samples, passed, judged, done, lost,
+unrun, left, ms, cost, compare? }`: `judged` the samples that passed or
+failed, `passed` those that passed, `lost` the samples what they run on
 failed (the model's provider answered 429 or 5xx or was overloaded, a
 connection broke or could not be made, the run was cancelled, nothing ran), `unrun` those not run
 (the budget), `left` those still to come, `ms` the done ones' time and `cost`
 every one's; `compare`, on each arm but the first, is `{ outcome: "better" |
 "worse" | "same" | "unmeasured", p, shareDelta }` over samples, two-sided
-Fisher exact, `better` or `worse` only when p < 0.05. Lost and unrun samples
+Fisher exact, `better` or `worse` only when p < 0.05. A sample
+FAILED when its run ended on an error of its own work, or any check said no; it
+PASSED when every check that had something to say held; one that none failed and
+a check could not run on is `done` and not `judged`. Lost and unrun samples
 are left out of every count, and a lost one leaves no verdict. `claims` is
 each claim that judged a sample, `{ id, text?, sealed?, arms: [{ passed,
 judged, compare? }] }` (`text` always here: an admin's), `cases` each case
-by arm, `{ id, request, arms: [{ passed, judged, lost }] }`, and `left` the
-samples left out, `{ arm, case, state, run?, why? }`. `TrialSummary` is `{
+by arm, `{ id, request?, sealed?, arms: [{ passed, judged, lost }] }`
+(`sealed`: a hidden task, which sealed claims alone test), `failed` each sample
+that failed, `{ arm, case, workflow, run, error?, said: [{ claim, content }] }`
+(`error`: the one its run ended on; `said`: what each check that failed it
+said), and `left` each sample with no verdict, `{ arm, case, state,
+workflow?, run?, why? }` (`state`: `lost`, `unrun`, or `done` when a check
+could not run or none judged it; `why`: the reason). `TrialSummary` is `{
 id, at, ended?, by?, status, claim?, package?, n, arms, cases, samples,
 done, lost, left, cost, budget? }`, newest first.
 
@@ -917,7 +926,9 @@ The same, as steps: `knowledge/trial` (`package`, `branches`, `record`, and
 one, or the list with the task sets and branches) and `knowledge/dataset`
 (`{ trial, arms?, cases?, holdOut?, into?, split? }`, answering `DatasetInfo`), for the
 Knowledge app's Experiments and a job with a budget, which reads a sealed
-claim's sentence never. With `into` (a path relative inside the run's
+claim's sentence never, nor what its check said, and of a hidden task the
+counts alone: no `request`, no `failed` row, no `run` or `why`, and
+`knowledge/sample` refuses its runs. With `into` (a path relative inside the run's
 own folder) and `split?`, `knowledge/dataset` also writes the file it
 built, or that split's lines alone, there, for a program the run starts
 next (a package's trainer, stadeum/tinker), and answers `file: { path,
@@ -1733,7 +1744,7 @@ are kept encrypted; no token has a read route.
 | GET    | `/peers` | `{ peers: [{ id, baseUrl, token?: true, label?, description?, repos?, ca?: true }] }` — never a token: `token: true` when the box has one, and nothing about the people who hold their own. A peer's credential (`peer`, `peer:person`) gets only the records with a box token, without the mark |
 | PUT    | `/peers/:id` | `{ baseUrl, token?, label?, description?, repos? }` → `{ ok, id, baseUrl, token?: true, label?, description?, repos? }` (`repos`: the workspace's repository URLs — what `strut/list-peers` shows an agent choosing a peer); replaces the record and the box's token — with no `token`, a record only people hold their own for — and keeps the people's tokens; 400 for a bad id (`[A-Za-z0-9][A-Za-z0-9._-]*`, ≤ 64), a non-http(s) URL or an empty token |
 | DELETE | `/peers/:id` | `{ ok, id }`; the record and every person's token on it; 404 |
-| PUT    | `/peers/:id/people/:actor` | `{ token }` → `{ ok, id, actor }` — `:actor`'s OWN bearer for the peer (percent-encoded; this strut's actor id, what a run's principal is): their runs, their builder chat and their requests through the read-through reach the peer with it in place of the box's. Replaces theirs. Full scope (a peer is 403). 404 when no record is on file (`PUT /peers/:id` first); 400 for a bad id, an actor that is empty, over 256 characters or has a control character, or a missing token |
+| PUT    | `/peers/:id/people/:actor` | `{ token }` → `{ ok, id, actor }` — `:actor`'s OWN bearer for the peer (percent-encoded; this strut's actor id, what a run's principal is): their runs, their builder chat and their requests through the read-through reach the peer with it in place of the box's. Replaces theirs. Full scope (a peer is 403). 404 when no record is on file, or a package's step put the one that is (`PUT /peers/:id` first); 400 for a bad id, an actor that is empty, over 256 characters or has a control character, or a missing token |
 | DELETE | `/peers/:id/people/:actor` | `{ ok, id, actor }`; they reach the peer with the box's token again, or not at all; 404 when they held none |
 | GET    | `/peers/:id/jobs/:job/files[/<path>]`, `/peers/:id/artifacts/:runId[/<path>]`, `/peers/:id/apps`, `/peers/:id/apps/:name/usage`, `/peers/:id/apps/:name/:version/files[/<path>]` | READ-THROUGH: that peer's job files, run artifacts and apps (its app list, an app's usage — counted where its calls run, §14.6 — an app version's listing and files, the document among them — §14.3, "A peer's app"), fetched with THIS strut's token for it — the request's actor's own, else the box's — the listing (JSON) or the file, the peer's status passed on; a host's `If-None-Match` goes along and the peer's `ETag` comes back, so a 304 passes through. Prefix `peers/<id>/` for one more hop: `/peers/acme/peers/billing/jobs/<job>/files/report.md` reads `billing`'s file through `acme`, each hop with its own token — how an entry tagged `{ peer, via, job }` opens (`CALLBACKS.md` §4). Those paths only (anything else 404); a peer not on file for the request's actor 404 (`peer_unknown:`), unreachable 502. Served under this strut's artifact headers (sandboxed, no scripts); this strut's `?key=` is never forwarded. A read like any other: a peer may call it |
 | POST   | `/peers/:id/mcp` | An app page's tools/call, relayed to that peer's `/mcp` with THIS strut's token for it — the request's actor's own, else the box's (a person token: the peer answers with `step_run` alone, as that person — §14.3, "A peer's app"). The JSON-RPC body as it came, `accept`, `mcp-protocol-version` and `mcp-session-id`; the answer streams back with its own content type (JSON or an event stream). A peer of this strut is 403 (a POST); a peer not on file for the request's actor 404 |
@@ -3832,10 +3843,11 @@ the graph and publishes nothing: each is refused, saying so),
 `knowledge/test { concept, docs, n }` or `{ test, n }` (the page against a
 changed wording; nothing on the page changes; `cases`, ids, runs those
 alone, else the cases that read a changed page; it answers with
-`cases: [{ id, request }]` and `skipped`), `knowledge/use { test }`
+`cases: [{ id, request? }]`, no `request` for a hidden task but to an admin,
+and `skipped`), `knowledge/use { test }`
 (the page takes the other wording: `{ ok, landed }`, or `{ ok, proposed }`
 for a page whose text comes from git) and `knowledge/sample { workflow, run
-}` (a trial run's input and output). Trials return at once; the page reads
+}` (a trial run's input and output; a hidden task's only for an admin). Trials return at once; the page reads
 `knowledge/checks` again while `running` is not empty. Where the page may
 not read the namespace the tree is kept in (a personal strut, whose pages
 read `shared`) or the server keeps no claims, the step refuses and the

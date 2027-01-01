@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { caseSchema } from "../../../claims-schemas.js";
 import { defineStep, type StepContext } from "../../../core.js";
-import { requireAdminOrBudget, requireTrials } from "./_shared.js";
+import { requireAdminOrBudget, requireTrials, sealedCaller } from "./_shared.js";
 
 export default defineStep({
   type: "knowledge/cases",
@@ -26,6 +26,7 @@ export default defineStep({
       ...(cfg.cases ? { cases: cfg.cases } : {}),
       ...(cfg.fromJobs?.length ? { fromJobs: cfg.fromJobs } : {}),
       ...(ctx.budgetJob ? { budgetJob: ctx.budgetJob } : {}),
+      ...(sealedCaller(ctx) ? {} : { openOnly: true }),
     });
     if (!("ok" in r)) throw new Error(r.error);
     return r;

@@ -1,0 +1,70 @@
+name: collect-deterministic
+description: Starter evidence collector for Deterministic / Contract claims — executes free HTTP endpoint verification or shell command checks and emits typed literal_immediate evidence.
+# Collector StrutWorkflow linked via USES_WORKFLOW from ClaimTemplate `starter-deterministic`.
+# Input follows CollectorWorkflowInput (plans/claim-templates.md §6):
+#   { claim, subject, stage, budgetRemainingUsd, context?: { url?, method?, headers?, body?, expect?, cmd?, args?, script?, cwd? } }
+# Output follows collectorWorkflowOutputSchema:
+#   { evidence: [{ supports, evidence_kind, content, collection_cost_usd, confidence_interval, locator? }] } | { notEvaluated }
+steps:
+  - id: has_url
+    type: if
+    config:
+      cond: "{{ !!input.context?.url }}"
+
+  - id: http_check
+    type: http/verify
+    depends: has_url
+    when: true
+    config:
+      url: "{{ input.context.url }}"
+      method: "{{ input.context.method || 'GET' }}"
+      headers: "{{ input.context.headers }}"
+      body: "{{ input.context.body }}"
+      expect: "{{ input.context.expect }}"
+
+  - id: http_evidence
+    type: pack
+    depends: http_check
+    config:
+      evidence:
+        - supports: "{{ http_check.supports }}"
+          evidence_kind: "{{ input.stage?.evidence_kind || 'literal_immediate' }}"
+          content: "{{ http_check.content }}"
+          locator: "{{ http_check.locator }}"
+          collection_cost_usd: 0
+          confidence_interval: "{{ input.stage?.reliability_error_bar ?? 0 }}"
+
+  - id: has_cmd
+    type: if
+    depends: has_url
+    when: false
+    config:
+      cond: "{{ !!(input.context?.cmd || input.context?.script) }}"
+
+  - id: exec_check
+    type: exec
+    depends: has_cmd
+    when: true
+    config:
+      cmd: "{{ input.context.cmd || 'sh' }}"
+      args: "{{ input.context.args }}"
+      script: "{{ input.context.script }}"
+      cwd: "{{ input.context.cwd }}"
+
+  - id: exec_evidence
+    type: pack
+    depends: exec_check
+    config:
+      evidence:
+        - supports: "{{ exec_check.code === 0 }}"
+          evidence_kind: "{{ input.stage?.evidence_kind || 'literal_immediate' }}"
+          content: "{{ exec_check.stdout || exec_check.stderr || ('exit ' + exec_check.code) }}"
+          collection_cost_usd: 0
+          confidence_interval: "{{ input.stage?.reliability_error_bar ?? 0 }}"
+
+  - id: result
+    type: pack
+    depends: [has_url, http_evidence, exec_evidence]
+    config:
+      evidence: "{{ http_evidence?.evidence ?? exec_evidence?.evidence }}"
+      notEvaluated: "{{ !http_evidence && !exec_evidence ? 'No deterministic target (context.url, context.cmd, or context.script) provided' : undefined }}"
