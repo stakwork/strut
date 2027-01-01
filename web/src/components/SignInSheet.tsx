@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { qrSvg } from "./PaymentSheet";
 import { signInNote, type SignInAsk } from "../native-pay";
+import { PeelUpgradeApiError, peelUpgradeErrorText } from "../peel-upgrade";
 import { signInWithKey, signInWithNostr, signInWithSphinx, startLnurl, type LnurlLogin, type SignInMethod, type VisitorSession } from "../visitor-signin";
 import { useHostWords } from "../use-host-words";
 
@@ -32,6 +33,10 @@ export function SignInSheet(props: {
   /** Another server's app: its base, and its host to name. */
   from?: string;
   seller?: string;
+  /** Signed upgrade token captured from `?upgrade_token=` when landing in Peel. */
+  upgradeToken?: string;
+  /** Called once `upgradeToken` is linked so the host can strip it from the URL. */
+  onUpgradeLinked?: () => void;
 }) {
   const words = useHostWords();
   const LABELS: Record<SignInMethod, string> = {
@@ -41,7 +46,7 @@ export function SignInSheet(props: {
     sphinx: words.withWallet("Sphinx"),
     ticket: "",
   };
-  const { methods, onDone, sphinx, from } = props;
+  const { methods, onDone, sphinx, from, upgradeToken, onUpgradeLinked } = props;
   const [busy, setBusy] = useState<SignInMethod | null>(null);
   const [error, setError] = useState<string | null>(props.note ?? null);
   const [lnurl, setLnurl] = useState<LnurlLogin | null>(null);
@@ -83,12 +88,14 @@ export function SignInSheet(props: {
     try {
       if (m === "lnurl") setLnurl(await startLnurl(from));
       else if (m === "sphinx" && sphinx) {
-        const r = await signInWithSphinx(sphinx, from);
-        if (r.outcome === "signed") onDone(r.session);
-        else setError(signInNote(r, sphinx.name, words));
+        const r = await signInWithSphinx(sphinx, from, upgradeToken);
+        if (r.outcome === "signed") {
+          if (upgradeToken) onUpgradeLinked?.();
+          onDone(r.session);
+        } else setError(signInNote(r, sphinx.name, words));
       } else onDone(m === "nostr" ? await signInWithNostr(from) : await signInWithKey(from));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(err instanceof PeelUpgradeApiError ? peelUpgradeErrorText(err, words) : err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(null);
     }

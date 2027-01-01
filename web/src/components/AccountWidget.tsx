@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { workerOf, type CreditView, type PlacementController, type WorkerView } from "../account-widget";
 import { hostWallet, type AccountApi } from "../app-host";
 import { copyText, inviteCodeOf, inviteUrlOf, urlQrSvg, webAccountMode } from "../link-safety";
-import { signOutVisitor, visitorInfo } from "../visitor-signin";
-import { fiatOfMsat, fiatText } from "@strut/kit/folds";
+import { peelUpgradePanelView, type PeelUpgradeStatus } from "../peel-upgrade";
+import { fetchPeelUpgradeStatus, signOutVisitor, visitorInfo } from "../visitor-signin";
+import { fiatOfMsat, fiatText, type FiatRate } from "@strut/kit/folds";
 import { useHostFormats, useHostWords } from "../use-host-words";
 
 // ── The visitor's account widget ───────────────────────────────────────────
@@ -30,6 +31,8 @@ export function AccountWidget(props: {
   tick: number;
   /** The widget signed the visitor in or out: the page starts again as the new viewer. */
   onSession: () => void;
+  /** Open the host-level Move-to-Peel confirmation/handoff sheet. */
+  onMoveToPeel?: (status: PeelUpgradeStatus, rate?: FiatRate) => void;
 }) {
   const words = useHostWords();
   const fmt = useHostFormats();
@@ -46,6 +49,7 @@ export function AccountWidget(props: {
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [walletName, setWalletName] = useState<string | undefined>(undefined);
+  const [upgradeStatus, setUpgradeStatus] = useState<PeelUpgradeStatus | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -88,17 +92,29 @@ export function AccountWidget(props: {
       on = false;
     };
   }, [from, props.tick]);
-  // Credit and earnings: read when the panel opens (and who changed).
+  // Credit, earnings, and Move-to-Peel eligibility: read when the panel opens (and who changed).
   useEffect(() => {
     if (!open) return;
     let on = true;
     api.credit().then((c) => on && setCredit(c), () => on && setCredit(null));
-    if (actor) void readWorker();
-    else setWorker(null);
+    if (actor) {
+      void readWorker();
+      if (actor.startsWith("p256:") && walletName?.trim() !== "Peel") {
+        fetchPeelUpgradeStatus(from).then(
+          (s) => on && setUpgradeStatus(s),
+          () => on && setUpgradeStatus(null),
+        );
+      } else {
+        setUpgradeStatus(null);
+      }
+    } else {
+      setWorker(null);
+      setUpgradeStatus(null);
+    }
     return () => {
       on = false;
     };
-  }, [open, actor, props.tick, walletName]);
+  }, [open, actor, props.tick, walletName, from]);
   // A collapse by the app closes the panel.
   useEffect(() => {
     if (state.collapsed) setOpen(false);
@@ -144,6 +160,7 @@ export function AccountWidget(props: {
   const inviteCode = from ? undefined : inviteCodeOf(appName);
   const inviteUrl = from ? undefined : inviteUrlOf(appName);
   const webMode = webAccountMode({ visitor: true, actor, walletName, inviteCode });
+  const peelView = peelUpgradePanelView(upgradeStatus, { actor, walletName });
   const qrMarkup = useMemo(() => (qrOpen && inviteUrl ? urlQrSvg(inviteUrl) : ""), [qrOpen, inviteUrl]);
   const workerFiat = useMemo(() => {
     if (!worker) return null;
@@ -240,6 +257,62 @@ export function AccountWidget(props: {
                 </div>
               )}
               {note && <div class="account-note">{note}</div>}
+              {peelView.kind !== "hidden" && upgradeStatus && props.onMoveToPeel && (
+                <div class="account-peel" data-testid="account-peel" data-state={peelView.kind}>
+                  <div class="account-recovery-head">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M5 12h14" />
+                      <path d="m12 5 7 7-7 7" />
+                    </svg>
+                    <span>{words.peelUpgradeTitle}</span>
+                  </div>
+                  {peelView.kind === "active" ? (
+                    <>
+                      <p class="account-recovery-text">{words.peelUpgradeActiveBody(fmt.sats(peelView.active.msat))}</p>
+                      <button
+                        type="button"
+                        class="btn btn-primary account-peel-btn"
+                        data-testid="account-peel-continue"
+                        onClick={() => {
+                          setOpen(false);
+                          props.onMoveToPeel!(upgradeStatus, worker?.rate);
+                        }}
+                      >
+                        {words.peelUpgradeContinue}
+                      </button>
+                    </>
+                  ) : peelView.kind === "eligible" ? (
+                    <>
+                      <p class="account-recovery-text">{words.peelUpgradeReadyBody}</p>
+                      <button
+                        type="button"
+                        class="btn btn-primary account-peel-btn"
+                        data-testid="account-peel-start"
+                        onClick={() => {
+                          setOpen(false);
+                          props.onMoveToPeel!(upgradeStatus, worker?.rate);
+                        }}
+                      >
+                        {words.peelUpgradeAction}
+                      </button>
+                    </>
+                  ) : peelView.kind === "payout_out" ? (
+                    <p class="account-recovery-text" data-testid="account-peel-payout-out">{words.peelUpgradePayoutOut}</p>
+                  ) : (
+                    <>
+                      <div class="account-peel-progress" data-testid="account-peel-progress">
+                        <div class="account-peel-progress-bar" role="progressbar" aria-valuenow={peelView.percent} aria-valuemin={0} aria-valuemax={100}>
+                          <div class="account-peel-progress-fill" style={{ width: `${peelView.percent}%` }} />
+                        </div>
+                        <div class="account-peel-progress-label">
+                          {words.peelUpgradeProgress(fmt.sats(peelView.currentMsat), fmt.sats(peelView.neededMsat))}
+                        </div>
+                      </div>
+                      <p class="account-recovery-text">{words.peelUpgradeProgressNote(fmt.sats(peelView.remainingMsat))}</p>
+                    </>
+                  )}
+                </div>
+              )}
               {webMode && (
                 <div class="account-recovery" data-testid="account-recovery" data-mode={webMode}>
                   <div class="account-recovery-head">

@@ -82,7 +82,7 @@ import { INVITE_CODE, NO_INVITES, type InviteStatus, type Payer, type WalletInvi
 import { INVITE_SATS_MAX, type LedgerStore } from "./ledger.js";
 import { publicAppLinks } from "../public-routes.js";
 import { JOIN_LANGS, type JoinLang } from "../public-join.js";
-import { inviteOf, inviteToken } from "../auth.js";
+import { inviteOf, inviteToken, upgradeToken } from "../auth.js";
 import { TASKS_APP } from "../apps/tasks-link.js";
 
 /** How long an invite's token lets its worker in. */
@@ -146,6 +146,10 @@ export interface InviteNote {
   /** A customer's Sphinx invite: the starting sats taken from their account (keyed `invite:<short>`), and when they went back to it. */
   chargedMsat?: number;
   returnedAt?: string;
+  /** Self-serve web-to-Peel upgrade: the `p256:…` actor upgrading, and the
+   *  ledger payout key reserving their balance while the invite is open. */
+  upgradeFrom?: string;
+  payoutKey?: string;
 }
 
 /** A no-Peel invite's `note`: at most this many characters. */
@@ -388,15 +392,23 @@ export function createInvites(deps: InvitesDeps): Invites {
   const notes = deps.notes ?? memoryInviteNotes();
   /** Is an invite (by its note) `package`'s: one it made, or strut's own (made by no package) when they count as its. */
   const ofPackage = (note: InviteNote | undefined, o: { package?: string; strutOwn?: boolean }): boolean =>
-    !o.package || note?.package === o.package || (o.strutOwn === true && !note?.package);
+    note?.upgradeFrom ? !o.package : !o.package || note?.package === o.package || (o.strutOwn === true && !note?.package);
   const view = (inv: WalletInvite, base: string, apps: string[], note: InviteNote | undefined): InviteView => {
     const types = noteTypes(note);
     const singleType = types && types.length === 1 ? types[0] : undefined;
     // Its app offline (Tasks, or a package's), no link: one that opened nothing after the sign-up would mislead.
-    const link =
-      inv.link && apps.includes(note?.app ?? TASKS_APP)
-        ? joinLink(base, inv.link, invitedAppUrl(base, inv.code, { createdAt: inv.createdAt, type: singleType, types, ...(note?.app ? { app: note.app } : {}) }))
-        : undefined;
+    const appName = note?.app ?? TASKS_APP;
+    let appUrl: string | undefined;
+    if (inv.link && apps.includes(appName)) {
+      if (note?.upgradeFrom) {
+        const made = inv.createdAt ? Date.parse(inv.createdAt) : NaN;
+        const tok = upgradeToken(note.upgradeFrom, inv.code, (Number.isFinite(made) ? made : Date.now()) + INVITE_TOKEN_DAYS * 86_400_000);
+        if (tok) appUrl = `${publicAppLinks(base, appName).link}&upgrade_token=${encodeURIComponent(tok)}`;
+      } else {
+        appUrl = invitedAppUrl(base, inv.code, { createdAt: inv.createdAt, type: singleType, types, ...(note?.app ? { app: note.app } : {}) });
+      }
+    }
+    const link = inv.link && appUrl ? joinLink(base, inv.link, appUrl) : undefined;
     return {
       code: inv.code,
       ...(link ? { link } : {}),

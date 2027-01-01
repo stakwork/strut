@@ -979,6 +979,9 @@ export interface LedgerStore {
    *  reserve back to the worker's balance. One already ended answers as it
    *  stands; an unknown one throws. */
   payoutFailed(input: PayoutFailedInput): Promise<Payout>;
+  /** Update the `address` of an `out` payout (e.g. once a Peel upgrade
+   *  invite returns its code from the daemon). */
+  setPayoutAddress(key: string, address: string): Promise<void>;
   payoutOf(key: string): Promise<Payout | undefined>;
   /** Payouts newest first, a page at a time. */
   payouts(q?: PayoutListQuery): Promise<Payout[]>;

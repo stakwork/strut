@@ -293,11 +293,16 @@ create index if not exists payouts_worker_day on payouts(worker, day) where stat
 create index if not exists payouts_day on payouts(day) where state != 'failed';
 create index if not exists payouts_by_worker on payouts(worker);
 create index if not exists payouts_by_state on payouts(state);
-create trigger if not exists payouts_end_once before update on payouts
-  when old.state is not 'out' or new.state not in ('paid', 'failed')
-    or new.key is not old.key or new.worker is not old.worker or new.address is not old.address
+drop trigger if exists payouts_end_once;
+create trigger payouts_end_once before update on payouts
+  when old.state is not 'out'
+    or new.key is not old.key or new.worker is not old.worker
     or new.msat is not old.msat or new.max_fee_msat is not old.max_fee_msat
     or new.at is not old.at or new.day is not old.day
+    or not (
+      (new.state in ('paid', 'failed') and new.address is old.address)
+      or (new.state = 'out' and old.address = 'peel-invite:pending' and new.address like 'peel-invite:%' and new.address is not 'peel-invite:pending')
+    )
   begin select raise(abort, 'a payout changes only from out to paid or failed, once'); end;
 create trigger if not exists payouts_kept before delete on payouts
   begin select raise(abort, 'payouts are kept'); end;
@@ -589,6 +594,7 @@ export class SqliteLedgerStore implements LedgerStore {
       insertPayout: p("insert into payouts (key, worker, address, msat, max_fee_msat, state, at, day) values (?, ?, ?, ?, ?, 'out', ?, ?)"),
       payoutPaid: p("update payouts set state = 'paid', fee_msat = ?, payment_hash = ?, ended = ?, resolved_by = ? where key = ? and state = 'out'"),
       payoutFailed: p("update payouts set state = 'failed', why = ?, ended = ?, resolved_by = ? where key = ? and state = 'out'"),
+      setPayoutAddress: p("update payouts set address = ? where key = ? and state = 'out'"),
       payeeOut: p("update payees set out = out + ? where worker = ?"),
       payeePaidOut: p("update payees set out = out - ?, withdrawn = withdrawn + ? where worker = ?"),
       account: p("select * from accounts where owner = ?"),
@@ -1230,6 +1236,12 @@ export class SqliteLedgerStore implements LedgerStore {
       this.s.payeeOut.run(-(p.msat + p.maxFeeMsat), p.worker);
       return payoutRow(this.s.payoutOf.get(p.key) as Row);
     }, true);
+  }
+
+  async setPayoutAddress(key: string, address: string): Promise<void> {
+    need("key", key);
+    need("address", address);
+    this.live().s.setPayoutAddress.run(address, key);
   }
 
   async payoutOf(key: string): Promise<Payout | undefined> {

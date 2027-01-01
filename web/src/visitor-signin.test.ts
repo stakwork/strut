@@ -4,7 +4,8 @@
 import { after, afterEach, before, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import type { SignInAnswerOf, SignInAsk } from "./native-pay";
-import { setVisitorSession, signInSilently, visitorInfo, visitorSession } from "./visitor-signin";
+import { PeelUpgradeApiError } from "./peel-upgrade";
+import { fetchPeelUpgradeStatus, setVisitorSession, signInSilently, signInWithSphinx, visitorInfo, visitorSession } from "./visitor-signin";
 
 /** The seller's two routes, answered as strut answers them. */
 function seller(o: { session?: { status: number; body: unknown } } = {}) {
@@ -81,3 +82,57 @@ describe("visitorInfo: an answer naming no one ends only the session it was aske
     assert.equal(visitorSession(), null);
   });
 });
+
+describe("upgradeToken forwarding & peel upgrade status", () => {
+  it("signInWithSphinx and signInSilently forward upgradeToken to POST /visitors/session", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/visitors/challenge")) {
+        return new Response(JSON.stringify({ challenge: "strut-visitor.c.u" }), { status: 200 });
+      }
+      bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      return new Response(JSON.stringify({ actor: "p256:linked", token: "t2", exp: 9e15 }), { status: 200 });
+    });
+
+    const r1 = await signInWithSphinx(wallet(GRANTED), undefined, "upg-tok-1");
+    assert.equal(r1.outcome, "signed");
+    if (r1.outcome === "signed") assert.equal(r1.session.actor, "p256:linked");
+    assert.equal(bodies[0]?.["upgradeToken"], "upg-tok-1");
+    assert.equal(bodies[0]?.["method"], "sphinx");
+
+    const s2 = await signInSilently(["sphinx"], wallet(GRANTED), undefined, "upg-tok-2");
+    assert.equal(s2?.actor, "p256:linked");
+    assert.equal(bodies[1]?.["upgradeToken"], "upg-tok-2");
+  });
+
+  it("signInSilently reports PeelUpgradeApiError (account_has_history) via onError", async () => {
+    mock.method(globalThis, "fetch", async (url: string) => {
+      if (String(url).endsWith("/visitors/challenge")) {
+        return new Response(JSON.stringify({ challenge: "strut-visitor.c.e" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: "account_has_history: already has work", code: "account_has_history" }), { status: 409 });
+    });
+
+    let caught: unknown;
+    const s = await signInSilently(["sphinx"], wallet(GRANTED), undefined, "upg-tok-3", (err) => {
+      caught = err;
+    });
+    assert.equal(s, null);
+    assert.ok(caught instanceof PeelUpgradeApiError);
+    assert.equal((caught as PeelUpgradeApiError).code, "account_has_history");
+  });
+
+  it("fetchPeelUpgradeStatus returns parsed status or null on 401", async () => {
+    mock.method(globalThis, "fetch", async () =>
+      new Response(JSON.stringify({ available: true, linked: false, eligible: true, minSats: 2000 }), { status: 200 }),
+    );
+    const ok = await fetchPeelUpgradeStatus();
+    assert.equal(ok?.available, true);
+    assert.equal(ok?.minSats, 2000);
+
+    mock.restoreAll();
+    mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 }));
+    assert.equal(await fetchPeelUpgradeStatus(), null);
+  });
+});
+
