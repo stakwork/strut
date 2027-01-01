@@ -268,7 +268,7 @@ index. A change in this area updates this file, not AGENTS.md.
     whole result, long arrays kept head + tail with a `{ omitted, from, to
     }` gap; file parts left whole): before 2026-11-02 nothing bounded it
     but the 8 MB output cap. On a chat-completions
-    model (`openai.chat`: xai and google routed through the gateway) the
+    model (`openai.chat`: xai and google routed through the gateway; `tinker.chat`) the
     AI SDK would send a tool result as one string, the image as base64 text,
     so `resolveModel` wraps that model to move the images to a user message
     right after the results (`moveToolResultImages`, `src/llm.ts`) — what

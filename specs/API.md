@@ -878,8 +878,8 @@ out (a check failed, none judged it, it did not end done, it kept no calls).
 `GET` reads it back, `split` for one side. A `DatasetLine` is `{ sample,
 case, arm, split, run, step, model, system, tools: [{ name, description,
 parameters }], messages }`: the OpenAI chat format (`messages` are `{ role:
-"user" | "system", content }`, `{ role: "assistant", content, tool_calls?:
-[{ id, type: "function", function: { name, arguments } }], trainable }` and
+"user" | "system", content }`, `{ role: "assistant", content, reasoning_content?, tool_calls?:
+[{ id, type: "function", function: { name, arguments } }], trainable }`, `reasoning_content` the model's reasoning where it gave any, and
 `{ role: "tool", tool_call_id, name, content }`, every `content` text), what
 a trainer's renderer reads with the system prompt and tools apart.
 

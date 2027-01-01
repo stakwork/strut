@@ -45,7 +45,7 @@ const kept = () => {
 };
 
 describe("chatOf: an AI SDK prompt in the chat format", () => {
-  it("keeps the system prompt apart, says each file in a line, leaves out reasoning and a call the provider ran, and writes each tool output as the chat converter does", () => {
+  it("keeps the system prompt apart, says each file in a line, keeps reasoning as reasoning_content, leaves out a call the provider ran, and writes each tool output as the chat converter does", () => {
     const { system, messages } = chatOf([
       { role: "system", content: "You build apps." },
       { role: "user", content: [{ type: "text", text: "Make it blue." }, { type: "file", mediaType: "image/png", data: new Uint8Array([1, 2]) }], providerOptions: { anthropic: { cacheControl: { type: "ephemeral" } } } },
@@ -70,7 +70,7 @@ describe("chatOf: an AI SDK prompt in the chat format", () => {
     assert.equal(system, "You build apps.");
     assert.deepEqual(messages, [
       { role: "user", content: "Make it blue.\n[image/png]" },
-      { role: "assistant", content: "Looking.", tool_calls: [{ id: "c1", type: "function", function: { name: "look", arguments: '{"at":"home"}' } }] },
+      { role: "assistant", content: "Looking.", reasoning_content: "thinking…", tool_calls: [{ id: "c1", type: "function", function: { name: "look", arguments: '{"at":"home"}' } }] },
       { role: "tool", tool_call_id: "c1", name: "look", content: '{"saw":"blue"}' },
       { role: "tool", tool_call_id: "c2", name: "bash", content: '{"error":"exit 1"}' },
       { role: "tool", tool_call_id: "c3", name: "shot", content: "the page\n[image/png]" },
@@ -125,6 +125,34 @@ describe("recording: a loop's calls, kept", () => {
     const loops = [...records.values()].sort((a, b) => a.at - b.at);
     assert.deepEqual(loops.map((l) => [l.calls, l.from, l.messages.length]), [[2, 1, 4], [1, 2, 3]]);
     assert.deepEqual(loops[1]!.messages.at(-1), { role: "assistant", content: "ok" });
+  });
+
+  it("keeps a streamed answer's reasoning, and an earlier answer's where the next request carries less of it back", async () => {
+    const { records, calls } = kept();
+    let n = 0;
+    const thinker = new MockLanguageModelV4({
+      doStream: async () =>
+        (++n === 1
+          ? stream([{ type: "reasoning-start", id: "r" }, { type: "reasoning-delta", id: "r", delta: "Look " }, { type: "reasoning-delta", id: "r", delta: "first." }, { type: "reasoning-end", id: "r" }, { type: "tool-call", toolCallId: "c1", toolName: "look", input: '{"at":"home"}' }, finish("tool-calls")])
+          : stream([{ type: "reasoning-start", id: "r" }, { type: "reasoning-delta", id: "r", delta: "It is fine." }, { type: "reasoning-end", id: "r" }, ...said("done"), finish("stop")])) as any,
+    });
+    const r = streamText({ model: await recording(thinker, { calls, run: "r1", step: "work", model: "test/mock" }), system: "sys", prompt: "Check the home page.", tools, stopWhen: isStepCount(3) });
+    assert.equal(await r.text, "done");
+    assert.equal(records.size, 1);
+    assert.deepEqual([...records.values()][0]!.messages.filter((m) => m.role === "assistant").map((m) => (m as { reasoning_content?: string }).reasoning_content), ["Look first.", "It is fine."]);
+
+    // A host that sends the history back without the reasoning: still one loop, the reasoning kept.
+    const { records: kept2, calls: calls2 } = kept();
+    const model = await recording(new MockLanguageModelV4({ doGenerate: async () => ({ content: [{ type: "reasoning", text: "Say ok." }, { type: "text", text: "ok" }], finishReason: { unified: "stop", raw: "stop" }, usage, warnings: [] }) as any }), { calls: calls2, run: "r1", step: "work", model: "test/mock" });
+    await generateText({ model, system: "sys", messages: [{ role: "user", content: "one" }] });
+    await generateText({ model, system: "sys", messages: [{ role: "user", content: "one" }, { role: "assistant", content: "ok" }, { role: "user", content: "two" }] });
+    assert.equal(kept2.size, 1);
+    assert.deepEqual([...kept2.values()][0]!.messages, [
+      { role: "user", content: "one" },
+      { role: "assistant", content: "ok", reasoning_content: "Say ok." },
+      { role: "user", content: "two" },
+      { role: "assistant", content: "ok", reasoning_content: "Say ok." },
+    ]);
   });
 
   it("records nothing of a call that failed, and a write that fails fails no call", async () => {

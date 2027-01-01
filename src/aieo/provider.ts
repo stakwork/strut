@@ -4,6 +4,7 @@ import {
   GoogleGenerativeAIProviderOptions,
 } from "@ai-sdk/google";
 import { createOpenAI, OpenAIResponsesProviderOptions } from "@ai-sdk/openai";
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createXai } from "@ai-sdk/xai";
 import { Experimental_DecisionModel, ImageModel, LanguageModel, wrapImageModel, wrapLanguageModel } from "ai";
 import { Logger } from "./logger.js";
@@ -1372,25 +1373,42 @@ export function getModel(
       });
       return xai(modelId);
     }
+    case "tinker": {
+      // Chat Completions through the OpenAI-compatible provider, not
+      // `@ai-sdk/openai`'s chat converter: it reads the model's thinking
+      // (`reasoning_content`) into reasoning parts and sends it back on the
+      // next request's assistant messages, which Tinker Serving puts in the
+      // prompt (Inkling's template keeps earlier turns' thinking). The
+      // model's provider is "tinker.chat"; a host that treats chat-completions
+      // models alike (strut moves tool-result images beside the results)
+      // counts it with "openai.chat". Through a gateway (a caller's baseUrl)
+      // the model id names the provider, as for xai. Effort is always high
+      // (tinkerFetch); a cost the response reports is put back on the call's
+      // usage (withReportedCost).
+      const costs = new Map<string, number>();
+      const client = createOpenAICompatible({
+        name: "tinker",
+        apiKey,
+        baseURL: baseURL!,
+        ...(extraHeaders && { headers: extraHeaders }),
+        includeUsage: true,
+        fetch: reportedCostFetch(tinkerFetch(timeoutFetch), costs),
+      });
+      return withReportedCost(client.chatModel(routed ? `${provider}/${modelId}` : modelId), costs);
+    }
     case "maple":
     case "numes":
-    case "tokenfactory":
-    case "tinker": {
-      // Chat Completions (`.chat`): neither Maple's proxy, Numes, Token
-      // Factory nor Tinker Serving speaks the Responses API, which is what
-      // `createOpenAI()(id)` calls. The model's provider stays "openai.chat",
-      // so a host that treats chat-completions models alike (strut moves
-      // tool-result images beside the results) does the same here. Through a
-      // gateway (a caller's baseUrl) the model id names the provider, as for
-      // xai: Bifrost picks its custom provider of that name. A cost the
-      // response reports is put back on the call's usage (withReportedCost).
+    case "tokenfactory": {
+      // Chat Completions (`.chat`): neither Maple's proxy, Numes nor Token
+      // Factory speaks the Responses API, which is what `createOpenAI()(id)`
+      // calls. The model's provider stays "openai.chat", so a host that
+      // treats chat-completions models alike (strut moves tool-result images
+      // beside the results) does the same here. Through a gateway (a caller's
+      // baseUrl) the model id names the provider, as for xai: Bifrost picks
+      // its custom provider of that name. A cost the response reports is put
+      // back on the call's usage (withReportedCost).
       const costs = new Map<string, number>();
-      const providerFetch =
-        provider === "maple"
-          ? mapleFetch(timeoutFetch)
-          : provider === "tinker"
-            ? tinkerFetch(timeoutFetch)
-            : timeoutFetch;
+      const providerFetch = provider === "maple" ? mapleFetch(timeoutFetch) : timeoutFetch;
       const client = createOpenAI({
         apiKey,
         baseURL,
@@ -2236,8 +2254,9 @@ export function getProviderOptions(
       return { openai: { reasoningEffort: fast ? "none" : "high" } };
     case "tinker":
       // Tinker models always run at high effort (Qwen4 rejects "medium", and
-      // callers should not need a separate effort option for Tinker).
-      return { openai: { reasoningEffort: "high" } };
+      // callers should not need a separate effort option for Tinker). The
+      // OpenAI-compatible client reads its options under its own name.
+      return { tinker: { reasoningEffort: "high" } };
     default:
       throw new Error(`Unsupported provider: ${provider}`);
   }

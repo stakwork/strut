@@ -20,7 +20,8 @@ import type { ChatMessage, RecordedLoop, ToolSpec } from "./model-calls.js";
 
 /** One conversation, a line of the dataset's file: the OpenAI chat format
  *  (the system prompt, the tools as functions, the messages), each assistant
- *  message marked `trainable` or not, and where it came from. `sample` (the
+ *  message marked `trainable` or not and carrying its reasoning as
+ *  `reasoning_content` where the model gave any, and where it came from. `sample` (the
  *  sample's run) is what a trainer holds whole samples out by. */
 export interface DatasetLine {
   sample: string;
@@ -99,10 +100,13 @@ export function conversationsOf(s: DatasetSample, split: "train" | "test", scrub
 function scrubbed(line: DatasetLine, scrub: (text: string) => string): DatasetLine {
   const messages = line.messages.map((m) => {
     const content = scrub(m.content);
-    if (m.role === "assistant" && m.tool_calls?.length) {
-      return { ...m, content, tool_calls: m.tool_calls.map((c) => ({ ...c, function: { ...c.function, arguments: scrub(c.function.arguments) } })) };
-    }
-    return { ...m, content };
+    if (m.role !== "assistant") return { ...m, content };
+    return {
+      ...m,
+      content,
+      ...(m.reasoning_content !== undefined ? { reasoning_content: scrub(m.reasoning_content) } : {}),
+      ...(m.tool_calls?.length ? { tool_calls: m.tool_calls.map((c) => ({ ...c, function: { ...c.function, arguments: scrub(c.function.arguments) } })) } : {}),
+    };
   });
   return { ...line, system: scrub(line.system), messages };
 }

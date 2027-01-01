@@ -365,9 +365,12 @@ or a job asks; an admin says yes. It is on the orchestrator's and the job's
   are the same with it on (model-calls.test.ts). A call is written in the
   OpenAI chat format strut sends an OpenAI-compatible model (`chatOf`,
   `answerOf`: `@ai-sdk/openai`'s chat converter's tool outputs, every
-  `content` text, a file or an image a line naming it, reasoning and a call
-  the provider ran left out), so a dataset is the same whatever provider
-  answered. One `RecordedLoop` per agent loop (`{ run, step, model, at,
+  `content` text, a file or an image a line naming it, a call the provider
+  ran left out, a model's reasoning kept as the message's
+  `reasoning_content`, as the OpenAI-compatible converter sends it back), so
+  a dataset is the same whatever provider answered. Whether a call carries
+  on from the loop's last is read without the reasoning, and an earlier
+  answer keeps its reasoning where the next request carries less of it back. One `RecordedLoop` per agent loop (`{ run, step, model, at,
   last, calls, system, tools, messages, from }`, `from` where the loop's own
   messages begin), named `<step path>@<first call ms>` and written whole at
   each call through `RunStore.putModelCalls`; a call whose request does not
