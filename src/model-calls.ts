@@ -10,8 +10,10 @@
  * a Tinker model is served through). So a dataset is the same whatever
  * provider answered: a Sonnet sample trains Inkling on what Inkling is sent.
  * What a text model cannot be sent is a line naming it: a file or an image
- * is `[image/png]`, a model's reasoning is left out (the chat format sends
- * none back), and so is a call a provider ran itself.
+ * is `[image/png]`, and a call a provider ran itself is left out. A model's
+ * reasoning is kept, as `reasoning_content` on its message: the
+ * OpenAI-compatible chat format sends it back that way (Tinker's), and a
+ * trainer renders it as the model's thinking.
  *
  * One record per AGENT LOOP, written whole at each of its calls: a loop's
  * history only grows, so its last call holds every turn before it. A call
@@ -36,11 +38,12 @@ export interface ChatToolCall {
   function: { name: string; arguments: string };
 }
 
-/** A message in the OpenAI chat format, its content always text. */
+/** A message in the OpenAI chat format, its content always text. An
+ *  assistant's `reasoning_content` is its reasoning's text, where it had any. */
 export type ChatMessage =
   | { role: "system"; content: string }
   | { role: "user"; content: string }
-  | { role: "assistant"; content: string; tool_calls?: ChatToolCall[] }
+  | { role: "assistant"; content: string; reasoning_content?: string; tool_calls?: ChatToolCall[] }
   | { role: "tool"; tool_call_id: string; name: string; content: string };
 
 /** One agent loop's calls, as its last call had them. */
@@ -91,17 +94,28 @@ function outputText(output: any): string {
 
 const argumentsOf = (input: unknown): string => (typeof input === "string" ? input : JSON.stringify(input ?? {}));
 
-/** An answer's or a prompt's assistant content as one message: its text, and
- *  the calls the model asked of strut's tools (a call the provider ran
- *  itself has no result here). */
+/** An answer's or a prompt's assistant content as one message: its text, its
+ *  reasoning's text (a redacted one has none), and the calls the model asked
+ *  of strut's tools (a call the provider ran itself has no result here). */
 function assistantOf(parts: any[]): ChatMessage {
   let text = "";
+  let reasoning = "";
   const calls: ChatToolCall[] = [];
   for (const p of parts) {
     if (p?.type === "text") text += String(p.text ?? "");
+    else if (p?.type === "reasoning") reasoning += String(p.text ?? "");
     else if (p?.type === "tool-call" && !p.providerExecuted) calls.push({ id: String(p.toolCallId), type: "function", function: { name: String(p.toolName), arguments: argumentsOf(p.input) } });
   }
-  return { role: "assistant", content: text, ...(calls.length ? { tool_calls: calls } : {}) };
+  return { role: "assistant", content: text, ...(reasoning ? { reasoning_content: reasoning } : {}), ...(calls.length ? { tool_calls: calls } : {}) };
+}
+
+/** A message without its reasoning: what says whether a call carries on from
+ *  the loop's last, so a host that sends less of a model's reasoning back
+ *  than it answered with still has one loop. */
+function withoutReasoning(m: ChatMessage): ChatMessage {
+  if (m.role !== "assistant" || m.reasoning_content === undefined) return m;
+  const { reasoning_content: _, ...rest } = m;
+  return rest;
 }
 
 /** Pure: an AI SDK prompt (`LanguageModelV4Prompt`) in the chat format: the
@@ -171,7 +185,7 @@ export async function recording(
     }
     return out;
   };
-  let loop: { name: string; at: number; calls: number; from: number; sig: string[] } | undefined;
+  let loop: { name: string; at: number; calls: number; from: number; sig: string[]; messages: ChatMessage[] } | undefined;
   let writes: Promise<void> = Promise.resolve();
   const warn = (err: unknown) => {
     const key = `${o.run} ${o.step}`;
@@ -180,17 +194,25 @@ export async function recording(
   };
   const keep = (params: any, answer: ChatMessage): Promise<void> => put(params, answer).catch(warn);
   const put = async (params: any, answer: ChatMessage): Promise<void> => {
-    const { system, messages } = chatOf(params?.prompt ?? []);
-    const sig = [hash(system), ...messages.map((m) => hash(JSON.stringify(m)))];
+    const chat = chatOf(params?.prompt ?? []);
+    const { system } = chat;
+    const sig = [hash(system), ...chat.messages.map((m) => hash(JSON.stringify(withoutReasoning(m))))];
     // The same request again (a retry) carries on too: its answer replaces the last.
     const carries = loop && sig.length >= loop.sig.length && loop.sig.every((s, i) => s === sig[i]);
     if (!carries) {
       const at = stamp();
-      loop = { name: `${o.step}@${at}`, at, calls: 0, from: messages.length, sig };
+      loop = { name: `${o.step}@${at}`, at, calls: 0, from: chat.messages.length, sig, messages: [] };
     }
     const l = loop!;
+    // An earlier answer keeps the reasoning it came with where this request
+    // carries less of it back.
+    const messages = chat.messages.map((m, i) => {
+      const was = l.messages[i];
+      return m.role === "assistant" && m.reasoning_content === undefined && was?.role === "assistant" && was.reasoning_content !== undefined ? { ...m, reasoning_content: was.reasoning_content } : m;
+    });
     l.calls++;
     l.sig = sig;
+    l.messages = [...messages, answer];
     const record: RecordedLoop = {
       run: o.run,
       step: o.step,
@@ -200,7 +222,7 @@ export async function recording(
       calls: l.calls,
       system,
       tools: await toolsOf(params?.tools),
-      messages: [...messages, answer],
+      messages: l.messages,
       from: l.from,
     };
     // One write at a time, in call order; one that fails leaves the next to try.
@@ -220,16 +242,18 @@ export async function recording(
         const r = await doStream();
         const parts: any[] = [];
         let text = "";
+        let reasoning = "";
         let failed = false;
         const watch = new TransformStream<any, any>({
           transform(part, ctrl) {
             if (part?.type === "text-delta") text += String(part.delta ?? "");
+            else if (part?.type === "reasoning-delta") reasoning += String(part.delta ?? "");
             else if (part?.type === "tool-call") parts.push(part);
             else if (part?.type === "error") failed = true;
             ctrl.enqueue(part);
           },
           async flush() {
-            if (!failed) await keep(params, answerOf([{ type: "text", text }, ...parts]));
+            if (!failed) await keep(params, answerOf([{ type: "reasoning", text: reasoning }, { type: "text", text }, ...parts]));
           },
         });
         return { ...r, stream: r.stream.pipeThrough(watch) };

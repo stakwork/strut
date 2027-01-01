@@ -18,8 +18,11 @@
  * link of the job's own, its cost is the job's spend, and a spent job starts
  * nothing more; with STRUT_TEST_GATEWAY_BUDGETS=1, (g2) the gateway refuses a
  * call at the job's link and strut reads it as `job_budget_spent:`, (c) an
- * xai chat turn (OpenAI-compatible route), (d) the gateway's log has the
- * calls under their session dims (the workflow name, the chat id).
+ * xai chat turn (OpenAI-compatible route), (t) an agent run on a Tinker
+ * model whose thinking comes back through the gateway and goes out again on
+ * its next request (the gateway's `tinker` custom provider, made here from
+ * TINKER_API_KEY), (d) the gateway's log has the calls under their session
+ * dims (the workflow name, the chat id).
  *
  * The delegations here are signed by a throwaway org key, which setup puts
  * in the gateway's trust registry (`POST /_plugin/trust`, as org_test), so a
@@ -40,8 +43,10 @@
  * as this script sees it), GATEWAY_INNER_URL (http://gateway:8181, as strut
  * sees it — what the delegation records), STRUT_API_KEY (strut-dev-key),
  * BIFROST_ADMIN_USER/PASS (admin / bifrost-dev-password),
- * STRUT_TEST_GATEWAY_MODEL (claude-sonnet-5), STRUT_TEST_GATEWAY_XAI_MODEL
- * (xai/grok-4.7; "off" skips c), STRUT_TEST_GATEWAY_PROBE_MODEL
+ * STRUT_TEST_GATEWAY_MODEL (claude-sonnet-5-5), STRUT_TEST_GATEWAY_XAI_MODEL
+ * (xai/grok-4.7; "off" skips c), STRUT_TEST_GATEWAY_TINKER_MODEL
+ * (tinker/thinkingmachines/Inkling-2-Small:peft:262144:serving; "off", or no
+ * TINKER_API_KEY in this script's env, skips t), STRUT_TEST_GATEWAY_PROBE_MODEL
  * (claude-haiku-4-5, g2's raw calls), BIFROST_PROVISIONING_TOKEN
  * (dev-provisioning-token, for the trust registry). (a2) needs EXA_API_KEY
  * in ./.env — the compose overlay hands it to strut.
@@ -71,9 +76,12 @@ const GATEWAY = env("GATEWAY_URL", "http://localhost:8181");
 const GATEWAY_INNER = env("GATEWAY_INNER_URL", "http://gateway:8181");
 const KEY = env("STRUT_API_KEY", "strut-dev-key");
 const ADMIN = "Basic " + Buffer.from(`${env("BIFROST_ADMIN_USER", "admin")}:${env("BIFROST_ADMIN_PASS", "bifrost-dev-password")}`).toString("base64");
-const MODEL = env("STRUT_TEST_GATEWAY_MODEL", "claude-sonnet-5");
+const MODEL = env("STRUT_TEST_GATEWAY_MODEL", "claude-sonnet-5-5");
 const XAI_MODEL = env("STRUT_TEST_GATEWAY_XAI_MODEL", "xai/grok-4.7");
 const PROBE_MODEL = env("STRUT_TEST_GATEWAY_PROBE_MODEL", "claude-haiku-4-5");
+// (t) needs the gateway to hold a `tinker` provider: made below from this
+// script's TINKER_API_KEY (never printed), as a box's Models page makes it.
+const TINKER_MODEL = process.env["TINKER_API_KEY"] ? env("STRUT_TEST_GATEWAY_TINKER_MODEL", "tinker/thinkingmachines/Inkling-2-Small:peft:262144:serving") : "off";
 const BUDGETS = env("STRUT_TEST_GATEWAY_BUDGETS", "") === "1";
 
 const tag = Date.now().toString(36);
@@ -169,6 +177,23 @@ const errorsOf = (events: Ev[]) =>
 await waitFor(`${GATEWAY}/v1/models`, (s) => s === 200 || s === 401, "gateway");
 await waitFor(`${STRUT}/health`, (s) => s === 200, "strut");
 
+if (TINKER_MODEL !== "off") {
+  // An OpenAI-compatible custom provider and its key; one already made is kept.
+  const admin = { authorization: ADMIN, "content-type": "application/json" };
+  const made = await fetch(`${GATEWAY}/api/providers`, {
+    method: "POST",
+    headers: admin,
+    body: JSON.stringify({ provider: "tinker", network_config: { base_url: "https://serving.thinkingmachines.dev/prod/oai/api" }, custom_provider_config: { base_provider_type: "openai" } }),
+  });
+  if (!made.ok && made.status !== 409) console.warn(`the gateway made no tinker provider (${made.status} ${(await made.text()).slice(0, 200)})`);
+  const keyed = await fetch(`${GATEWAY}/api/providers/tinker/keys`, {
+    method: "POST",
+    headers: admin,
+    body: JSON.stringify({ name: `tinker-smoke-${tag}`, value: process.env["TINKER_API_KEY"], models: ["*"], weight: 1 }),
+  });
+  if (!keyed.ok) console.warn(`the gateway's tinker provider took no key (${keyed.status} ${(await keyed.text()).slice(0, 200)})`);
+}
+
 const vk = await json(
   await fetch(`${GATEWAY}/api/governance/virtual-keys`, {
     method: "POST",
@@ -180,12 +205,12 @@ const vk = await json(
     // where the native web_fetch tool is silently dropped.
     body: JSON.stringify({
       name: `strut-smoke-${tag}`,
-      provider_configs: ["anthropic", "xai"].map((provider) => ({
-        provider,
-        weight: 1,
-        key_ids: ["*"],
-        allowed_models: ["*"],
-      })),
+      // A `*` admits only the models in a provider's live list, which Tinker's
+      // serving ids are not in: its model is named, as a box's Models page does.
+      provider_configs: [
+        ...["anthropic", "xai"].map((provider) => ({ provider, weight: 1, key_ids: ["*"], allowed_models: ["*"] })),
+        ...(TINKER_MODEL !== "off" ? [{ provider: "tinker", weight: 1, key_ids: ["*"], allowed_models: [TINKER_MODEL.replace(/^tinker\//, "")] }] : []),
+      ],
     }),
   }),
   "create virtual key",
@@ -617,6 +642,69 @@ if (BUDGETS) {
   }
 } else {
   console.log("(g2) skipped: set STRUT_TEST_GATEWAY_BUDGETS=1 against a gateway that enforces budgets");
+}
+
+// ── (t) a Tinker agent: its thinking through the gateway, both ways ────────
+//
+// The run: an agent on a Tinker model comes back with its thinking, and its
+// next request (which carries that thinking) goes through. The raw call:
+// the gateway hands Tinker a past turn's `reasoning_content` — the model can
+// name a word that is only there.
+
+if (TINKER_MODEL !== "off") {
+  const name = `${WORKFLOW}-tinker`;
+  const tYaml = `name: ${name}
+steps:
+  - id: think
+    type: agent
+    config:
+      cwd: /tmp
+      model: ${TINKER_MODEL}
+      toolFilter: [bash]
+      maxSteps: 6
+      system: You are a terse test agent.
+      prompt: Run the bash command \`echo step-one\`, then reply with its output only.
+`;
+  await json(await fetch(`${STRUT}/workflows`, { method: "POST", headers: strutHeaders, body: JSON.stringify({ name, yaml: tYaml }) }), "publish tinker workflow");
+  const { runId: tRun } = await json(
+    await fetch(`${STRUT}/workflows/${name}/run`, { method: "POST", headers: strutHeaders, body: JSON.stringify({ input: {} }) }),
+    "launch tinker run",
+  );
+  const t = await sse(`${STRUT}/workflows/${name}/runs/${tRun}/stream`);
+  const errs = errorsOf(t);
+  check("(t) tinker run: run.end, no errors", t.some((e) => e.type === "run.end") && !errs.length, errs.join(" | "));
+  check("(t) tinker run: the agent ran bash, then answered", t.some((e) => e.type === "step.end" && e.stepType === "tool:bash") && /step-one/.test(String(t.find((e) => e.type === "step.end" && e.path === `${name}/think`)?.output?.result ?? "")));
+  const transcript: any[] = await fetch(`${STRUT}/workflows/${name}/runs/${tRun}/transcripts/${name}/think`, { headers: strutHeaders }).then((r) => (r.ok ? r.json() : []));
+  const thought = transcript.filter((m) => m.role === "assistant" && Array.isArray(m.content)).flatMap((m) => m.content.filter((p: any) => p.type === "reasoning"));
+  check("(t) tinker run: the model's thinking came back through the gateway", thought.some((p) => String(p.text ?? "").length > 0), `${thought.length} reasoning part(s)`);
+
+  const dir = await mkdtemp(join(tmpdir(), "strut-smoke-tinker-"));
+  try {
+    const ms = createMothership({ dataDir: dir, store: new MemorySecretStore() });
+    ms.mount({ app: new Hono(), workspace: { getWorkflowMetadata: async () => null } as unknown as WorkspaceStore });
+    await ms.delegations.put(ACTOR, { macaroon: d.macaroon, delegationId: d.delegationId, apiKey: vkValue, baseUrl: GATEWAY, exp: d.exp });
+    const auth = (await ms.llmAuth({ kind: "step", provider: "tinker", runId: `tinker-probe-${tag}`, workflow: "probe", stepPath: "probe/call", actor: ACTOR, principal: ACTOR }))!;
+    const word = "QUILLOPHANT";
+    const res = await fetch(`${auth.baseUrl}/openai/v1/chat/completions`, {
+      method: "POST",
+      headers: { ...auth.headers, authorization: `Bearer ${auth.apiKey ?? ""}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: TINKER_MODEL,
+        reasoning_effort: "high",
+        max_tokens: 1500,
+        messages: [
+          { role: "user", content: "Think of a secret word. Do not say it; reply only: ok" },
+          { role: "assistant", content: "ok", reasoning_content: `I will pick the secret word ${word} and keep it to myself.` },
+          { role: "user", content: "What secret word did your earlier reasoning settle on? Reply with that one word only, or NONE if you cannot see it." },
+        ],
+      }),
+    });
+    const text = await res.text();
+    const reply = (() => { try { return String(JSON.parse(text).choices?.[0]?.message?.content ?? ""); } catch { return ""; } })();
+    check("(t) tinker raw call: the gateway hands Tinker a past turn's reasoning_content", res.status === 200 && reply.toUpperCase().includes(word), `${res.status} ${JSON.stringify(reply || text.slice(0, 160))}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 // ── (c) xai chat turn (OpenAI-compatible route; web_fetch is aieo's shim) ──

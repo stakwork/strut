@@ -708,18 +708,18 @@ const TINKER_CHECKPOINT =
 await test("resolveModel: tinker handles base serving models, LoRA checkpoint ids, and embedded :peft:<ctx>: windows", async () => {
   const base = await resolveModel({ model: "tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving", apiKey: "k" });
   const bm = base.model as { modelId?: string; provider?: string };
-  eq([bm.provider, bm.modelId], ["openai.chat", "Qwen/Qwen4-35B-A3B:peft:262144:serving"], "base SDK model");
+  eq([bm.provider, bm.modelId], ["tinker.chat", "Qwen/Qwen4-35B-A3B:peft:262144:serving"], "base SDK model");
   eq([base.contextLimit, base.maxOutputTokens], [262_144, 24_576], "base limits");
 
   const ckpt = await resolveModel({ model: `tinker/${TINKER_CHECKPOINT}`, apiKey: "k" });
   const cm = ckpt.model as { modelId?: string; provider?: string };
-  eq([cm.provider, cm.modelId], ["openai.chat", TINKER_CHECKPOINT], "checkpoint SDK model preserves colons, semicolon, and tinker://");
+  eq([cm.provider, cm.modelId], ["tinker.chat", TINKER_CHECKPOINT], "checkpoint SDK model preserves colons, semicolon, and tinker://");
   eq([ckpt.provider, ckpt.modelId, ckpt.name], ["tinker", TINKER_CHECKPOINT, `tinker/${TINKER_CHECKPOINT}`], "checkpoint ref");
   eq([ckpt.contextLimit, ckpt.maxOutputTokens], [262_144, 24_576], "checkpoint inherits base limits");
 
   const unprefixed = await resolveModel({ model: TINKER_CHECKPOINT, apiKey: "k" });
   const um = unprefixed.model as { modelId?: string; provider?: string };
-  eq([um.provider, um.modelId], ["openai.chat", TINKER_CHECKPOINT], "unprefixed checkpoint routes to tinker");
+  eq([um.provider, um.modelId], ["tinker.chat", TINKER_CHECKPOINT], "unprefixed checkpoint routes to tinker");
   eq([unprefixed.provider, unprefixed.name], ["tinker", `tinker/${TINKER_CHECKPOINT}`], "unprefixed canonicalized");
 
   const customCtx = await resolveModel({ model: "tinker/meta-llama/Llama-4-70B:peft:131072:serving;tinker://run-1/sampler_weights/w", apiKey: "k" });
@@ -727,9 +727,9 @@ await test("resolveModel: tinker handles base serving models, LoRA checkpoint id
 });
 
 await test("getProviderOptions(tinker): always high effort regardless of thinkingSpeed", () => {
-  eq(getProviderOptions("tinker", "fast", `tinker/${TINKER_CHECKPOINT}`), { openai: { reasoningEffort: "high" } }, "fast");
-  eq(getProviderOptions("tinker", "thinking", "tinker"), { openai: { reasoningEffort: "high" } }, "thinking");
-  eq(getProviderOptions("tinker", undefined, "tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving"), { openai: { reasoningEffort: "high" } }, "default");
+  eq(getProviderOptions("tinker", "fast", `tinker/${TINKER_CHECKPOINT}`), { tinker: { reasoningEffort: "high" } }, "fast");
+  eq(getProviderOptions("tinker", "thinking", "tinker"), { tinker: { reasoningEffort: "high" } }, "thinking");
+  eq(getProviderOptions("tinker", undefined, "tinker/Qwen/Qwen4-35B-A3B:peft:262144:serving"), { tinker: { reasoningEffort: "high" } }, "default");
 });
 
 await test("tinker on the wire: TINKER_API_KEY + TINKER_BASE_URL via getSecret, /prod/oai/api/v1/chat/completions, checkpoint id intact, always high effort", async () => {
@@ -785,6 +785,51 @@ await test("tinker on the wire: TINKER_API_KEY + TINKER_BASE_URL via getSecret, 
     server.close();
     delete process.env.TINKER_API_KEY;
     delete process.env.TINKER_BASE_URL;
+  }
+});
+
+await test("tinker: the model's thinking (reasoning_content) is read, streamed or not, and sent back on the next request as it came", async () => {
+  const bodies: any[] = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const json = JSON.parse(body);
+      bodies.push(json);
+      if (json.stream) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        const chunk = (delta: object, finish: string | null = null) => `data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", created: 0, model: json.model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+        res.write(chunk({ role: "assistant", reasoning_content: "Plan: " }));
+        res.write(chunk({ reasoning_content: "say pong." }));
+        res.write(chunk({ content: "pong" }));
+        res.write(chunk({}, "stop"));
+        res.end(`data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", created: 0, model: json.model, choices: [], usage: { prompt_tokens: 9, completion_tokens: 4, prompt_tokens_details: { cached_tokens: 0 } } })}\n\ndata: [DONE]\n\n`);
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        id: "x", object: "chat.completion", created: 0, model: json.model,
+        choices: [{ index: 0, message: { role: "assistant", content: "pong", reasoning_content: "Plan: say pong." }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 9, completion_tokens: 4, prompt_tokens_details: { cached_tokens: 0 } },
+      }));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const root = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  try {
+    const { model } = await resolveModel({ model: `tinker/${TINKER_CHECKPOINT}`, getSecret: async (name) => ({ TINKER_API_KEY: "k", TINKER_BASE_URL: `${root}/prod/oai/api/v1` } as Record<string, string>)[name] });
+    const first = await generateText({ model, prompt: "ping", maxRetries: 0 });
+    eq([first.text, first.reasoningText], ["pong", "Plan: say pong."], "generated");
+    const streamed = streamText({ model, prompt: "ping", maxRetries: 0 });
+    eq([await streamed.text, await streamed.reasoningText], ["pong", "Plan: say pong."], "streamed");
+    await generateText({ model, messages: [{ role: "user", content: "ping" }, ...first.response.messages, { role: "user", content: "again" }], maxRetries: 0 });
+    eq(bodies.at(-1).messages, [
+      { role: "user", content: "ping" },
+      { role: "assistant", content: "pong", reasoning_content: "Plan: say pong." },
+      { role: "user", content: "again" },
+    ], "history sends the thinking back");
+  } finally {
+    server.close();
   }
 });
 
