@@ -67,7 +67,7 @@ import {
   type CauseFixDrafter,
   type RouteCausesBatchResult,
 } from "./graph/cause-router.js";
-import { isSealedNamespace } from "./graph/claims.js";
+import { isSealedNamespace, type ClaimTemplateRow, type ClaimsReader } from "./graph/claims.js";
 import {
   pollDiagnosisQueue,
   type DiagnosisQueueItem,
@@ -120,6 +120,8 @@ export type EpistemicDiagnoser = (
 export interface EpistemicLoopDeps {
   /** Graph backend used for intake, Cause dedup, clustering, and routing (never sealed). */
   causeBackend: CauseBackend;
+  /** Optional ClaimsReader for resolving governing `ClaimTemplate`s across work kinds. */
+  claimsReader?: Pick<ClaimsReader, "templateForWorkflow" | "getTemplate">;
   /** Optional Concept source registry for enforcing "Edit Repo-Backed Concepts in Git". */
   conceptSources?: Pick<ConceptSources, "fromGit" | "fromGitByRef">;
   /** Optional 5 Whys diagnoser turning intake items into Cause chains. */
@@ -174,6 +176,8 @@ export interface EpistemicLoopOptions {
   rootKind?: RootKind;
   targetRef?: string;
   minCausedCount?: number;
+  /** Optional `ClaimTemplate.id` scoping this loop pass (standardizes checks, impact gating, and Tinker routing). */
+  templateId?: string;
   /** Execute isolated before/after trials when `trialDeps` or `runTrial` is present (default true). */
   executeTrials?: boolean;
   /** Paired samples per `TestCase` during trials (default 4). */
@@ -220,6 +224,8 @@ export interface EpistemicLoopResult {
   clusters: RunCauseClusteringPassResult | null;
   cases: GenerateRefutedCasesResult | null;
   routing: RouteCausesBatchResult | null;
+  /** Governing `ClaimTemplate` when `templateId` was specified and resolved. */
+  template?: ClaimTemplateRow | null;
   proposals: EpistemicLoopProposalRef[];
   summary: string;
 }
@@ -272,6 +278,10 @@ export async function runEpistemicLoop(
   const maxNewCauses = clampPositiveInt(opts.maxNewCauses, DEFAULT_EPISTEMIC_MAX_NEW_CAUSES, MAX_NEW_CAUSES_PER_RUN_LIMIT, "maxNewCauses");
   const maxSignals = clampPositiveInt(opts.maxSignals, DEFAULT_EPISTEMIC_MAX_SIGNALS, MAX_EPISTEMIC_MAX_SIGNALS, "maxSignals");
   const maxRoots = clampPositiveInt(opts.maxRoots, DEFAULT_EPISTEMIC_MAX_ROOTS, MAX_EPISTEMIC_MAX_ROOTS, "maxRoots");
+  const template: ClaimTemplateRow | null | undefined =
+    opts.templateId && deps.claimsReader
+      ? await deps.claimsReader.getTemplate(opts.templateId)
+      : undefined;
 
   let spentUsd = 0;
   let stoppedByBudget = false;
@@ -393,6 +403,7 @@ export async function runEpistemicLoop(
       routing = await routeRootCauses(
         {
           causeBackend: deps.causeBackend,
+          ...(deps.claimsReader ? { claimsReader: deps.claimsReader } : {}),
           ...(deps.conceptSources ? { conceptSources: deps.conceptSources } : {}),
           ...(deps.drafter ? { drafter: deps.drafter } : {}),
           ...(deps.trialDeps ? { trialDeps: deps.trialDeps } : {}),
@@ -481,6 +492,7 @@ export async function runEpistemicLoop(
     clusters,
     cases,
     routing,
+    ...(template !== undefined ? { template } : {}),
     proposals,
     summary: `Epistemic loop (${diagnosisRunId}): ${summaryParts.join(", ")}`,
   };

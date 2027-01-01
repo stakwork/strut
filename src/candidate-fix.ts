@@ -67,11 +67,16 @@ export interface PromptFixDiff {
   params: Record<string, unknown>;
 }
 
-/** Diff payload for the `model` lever: model routing override via workflow `params`. */
+/** Diff payload for the `model` lever: model routing override via workflow `params`,
+ *  optionally scoped to a `ClaimTemplate` (`tinker_enabled` / `tinker_model_id`). */
 export interface ModelFixDiff {
   model?: string;
   param?: string;
   params?: Record<string, unknown>;
+  /** Optional `ClaimTemplate.id` whose `tinker_model_id` / `tinker_enabled` is updated on human approval. */
+  template_id?: string;
+  /** Optional `ClaimTemplate.tinker_enabled` flag applied on human approval (defaults to `true` when `template_id` is set). */
+  tinker_enabled?: boolean;
 }
 
 /** Diff payload for the `tool` lever: updated custom step TypeScript source or exact-match edits. */
@@ -164,6 +169,8 @@ export const modelFixDiffSchema = z
     model: z.string().min(1).optional(),
     param: z.string().min(1).optional(),
     params: z.record(z.string(), z.unknown()).optional(),
+    template_id: z.string().min(1).optional(),
+    tinker_enabled: z.boolean().optional(),
   })
   .refine((d) => d.model !== undefined || (d.params !== undefined && Object.keys(d.params).length > 0), {
     message: "model diff must specify model or non-empty params",
@@ -506,7 +513,22 @@ async function isolateParamsFix<L extends "prompt" | "model">(
   const meta = await workspace.getWorkflowMetadata(fix.target_ref);
   if (!meta) throw new CandidateFixError(`workflow "${fix.target_ref}" not found in workspace`);
   const flow = await workspace.getWorkflow(fix.target_ref);
-  const widened = grantWidenedBy(flow, knobs, deps.strut.getRegistry());
+  const effectiveKnobs: Record<string, unknown> = { ...knobs };
+  if (fix.lever === "model") {
+    const modelDiff = fix.diff as ModelFixDiff;
+    const modelKey = modelDiff.param ?? "model";
+    const modelVal = effectiveKnobs[modelKey];
+    if (
+      typeof modelVal === "string" &&
+      modelVal.startsWith("tinker/") &&
+      flow.params &&
+      "reasoning" in flow.params &&
+      effectiveKnobs["reasoning"] === undefined
+    ) {
+      effectiveKnobs["reasoning"] = "high";
+    }
+  }
+  const widened = grantWidenedBy(flow, effectiveKnobs, deps.strut.getRegistry());
   if (widened) {
     throw new CandidateFixError(
       `candidate ${fix.lever} fix may not widen what workflow "${fix.target_ref}" allows: ${widened}`,
@@ -517,7 +539,7 @@ async function isolateParamsFix<L extends "prompt" | "model">(
     name: branch_id,
     from: "main",
     by: actor,
-    params: { [fix.target_ref]: knobs },
+    params: { [fix.target_ref]: effectiveKnobs },
   });
 
   let cleaned = false;

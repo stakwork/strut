@@ -926,6 +926,30 @@ export {
   type SeededCollectorWorkflow,
   type SeededClaimTemplateOutcome,
 } from "./claim-templates-seed.js";
+export {
+  GENERALIZED_WORK_KINDS,
+  normalizeWorkKind,
+  isTemplateApplicableToSubject,
+  isDeterministicCheck,
+  assessTemplateTinkerReadiness,
+  buildTemplateDatasetLines,
+  exportTemplateDataset,
+  resolveTemplateTinkerRouting,
+  buildTemplateTinkerCandidateFix,
+  type GeneralizedWorkKind,
+  type TemplateTinkerReadiness,
+  type AssessTemplateReadinessOptions,
+  type TemplateDatasetLine,
+  type TemplateDatasetSample,
+  type TemplateDatasetSummary,
+  type BuildTemplateDatasetOptions,
+  type ExportTemplateDatasetDeps,
+  type ExportTemplateDatasetOptions,
+  type ExportTemplateDatasetResult,
+  type TemplateTinkerRoutingInput,
+  type TemplateTinkerRoutingDecision,
+  type BuildTemplateTinkerFixOptions,
+} from "./claim-template-tinker.js";
 // The `orchestrator` workflow strut ships, seeded the same way; a host's
 // delta rides on `createStrut({ orchestrator })`.
 export {
