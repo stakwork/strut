@@ -7,9 +7,10 @@ import { requireJobCancel } from "./_shared.js";
  * Stop a running (or waiting) JOB (`job/cancel`): the job's live top-level
  * run, else its newest turn where it is parked, cancelled as `run/cancel`
  * cancels a run (`controlLiveRun`), and the trials and tests it started
- * (`trials.stop`), which go on while no run of it is in flight. Cooperative
- * by default; `force: true` also abandons a step body that never returns.
- * Refused for the caller's own job and for a run another person launched.
+ * (`trials.stop`), which go on while no run of it is in flight; it gets no
+ * turn about those. Cooperative by default; `force: true` also abandons a
+ * step body that never returns. Refused for the caller's own job and for a
+ * run another person launched.
  */
 export default defineStep({
   type: "job/cancel",

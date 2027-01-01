@@ -1741,7 +1741,7 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
       output: z.any(),
       async run({ prompt }, ctx: StepContext) {
         const input = prompt.startsWith("{") ? JSON.parse(prompt) : null;
-        return input ? ctx.registry!["knowledge/trial"]!.run(input, ctx as never) : {};
+        return input ? ctx.registry![input.concept ? "knowledge/test" : "knowledge/trial"]!.run(input, ctx as never) : {};
       },
     });
     const steps = [wait, spend, good, go] as AnyStepDef[];
@@ -1766,9 +1766,9 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     };
     const record = async (job: string) => (await readJobRecord(jobRoot(dir, job)))!;
     /** The job's turn, run as its person would start it: what its first step was answered. */
-    const start = async (job: string, n: number) => {
+    const start = async (job: string, n: number, what: object = { claim }) => {
       await (strut.services as unknown as { jobs: JobsCapability }).jobs.setBudget!(job, 40);
-      const { runId } = await strut.run("job", { prompt: JSON.stringify({ claim, n }) }, { job, actor: "bob" });
+      const { runId } = await strut.run("job", { prompt: JSON.stringify({ ...what, n }) }, { job, actor: "bob" });
       const { started } = (await store.getRunSummary("job", runId))!.output as { started: { batch: { id: string }; followUp: boolean } };
       assert.equal(started.followUp, true, JSON.stringify(started));
       return started.batch.id;
@@ -1841,10 +1841,10 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
   });
 
   it("a job cancelled stops the trial it started, though no run of the job is in flight: its person's call, and nobody else's", async () => {
-    const { strut, start, held, letGo, ended } = await tuning();
+    const { strut, record, start, held, letGo, ended } = await tuning();
     const id = await start("tuner", 6);
     await held(4);
-    const cancel = (actor: string) => strut.run(flow("stop", { input: z.any(), steps: [step("s", "job/cancel", { job: "tuner" })] }), {}, { actor });
+    const cancel = (actor: string, job = "tuner") => strut.run(flow("stop", { input: z.any(), steps: [step("s", "job/cancel", { job })] }), {}, { actor });
     assert.match((await cancel("eve")).error?.message ?? "", /started by someone else/);
     assert.equal((await trialsOf(strut).record(id))!.status, "running");
     const r = await cancel("bob");
@@ -1854,6 +1854,57 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     const v = await ended(strut, id);
     assert.deepEqual([v.status, v.stopped, v.arms[0]!.lost, v.arms[0]!.unrun], ["stopped", "its job was cancelled", 4, 2]);
     assert.match((await cancel("bob")).error?.message ?? "", /./, "nothing is left to stop");
+    // One whose trial just ended, and which is still to be told: the turn is what is left to stop.
+    const early = await start("early", 1);
+    await held(1);
+    letGo();
+    assert.equal((await ended(strut, early)).status, "done");
+    assert.equal((await record("early")).followUps?.length, 1);
+    assert.equal((await cancel("bob", "early")).status, "success");
+    assert.equal((await record("early")).followUps, undefined);
+  });
+
+  it("a job cancelled gets no turn when what it started stops, a trial or a page's test, after a restart too; what another step follows up stays", async () => {
+    const { strut, steps, until, record, start, held, letGo, ended } = await tuning();
+    await backend.nodes.writeMany([{ type: "Concept", data: { name: "Tone", description: "how replies sound", docs: "Be polite." } }]);
+    const rule = ok(await trialsOf(strut).addCheck({ concept: "Tone", text: POLITE }, asAdmin("ada")));
+    ok(await trialsOf(strut).setCases({ claim: rule.id, cases: [{ workflow: "slow", input: {} }] }));
+    const id = await start("tuner", 2);
+    await start("tuner", 1, { concept: "Tone", docs: "Be curt." });
+    await held(4);
+    const before = (await record("tuner")).runs!;
+    // Another step's: a build that is not done yet.
+    let looks = 0;
+    const bake = defineStep({ type: "trialtest/bake", input: z.object({}), output: z.any(), run: async () => ({ settled: false, looks: ++looks }) }) as AnyStepDef;
+    await (strut.services as unknown as { jobs: JobsCapability }).jobs.followUp!({ job: "tuner", runId: before[0]!.runId, id: "bake", look: { type: "trialtest/bake", input: {} } });
+    assert.equal((await record("tuner")).followUps!.length, 3);
+
+    const r = await strut.run(flow("stop", { input: z.any(), steps: [step("s", "job/cancel", { job: "tuner" })] }), {}, { actor: "bob" });
+    assert.equal(r.status, "success", r.error?.message);
+    letGo();
+    assert.equal((await ended(strut, id)).status, "stopped");
+    await settled(strut, "Tone");
+    await strut.close();
+    struts.splice(struts.indexOf(strut), 1);
+    // A strut started again looks at once at all that is pending.
+    await boot([...steps, bake]);
+    await until(() => looks || undefined, "the look at the build");
+    await new Promise((r) => setTimeout(r, 500));
+    const after = await record("tuner");
+    assert.deepEqual([after.runs!.map((x) => x.runId), after.followUps?.map((f) => f.id)], [before.map((x) => x.runId), ["bake"]]);
+  });
+
+  it("a job deleted while its trial runs: the trial stops, and what it had under way does not bring the job back", async () => {
+    const { strut, start, held, letGo, waiting, ended } = await tuning();
+    const id = await start("tuner", 12);
+    await held(4);
+    const res = await strut.app.request("/jobs/tuner", { method: "DELETE" });
+    assert.equal(res.status, 200, await res.clone().text());
+    const pump = setInterval(letGo, 10);
+    const v = await ended(strut, id).finally(() => clearInterval(pump));
+    assert.equal(waiting.length, 0);
+    assert.deepEqual([v.status, v.stopped, v.arms[0]!.lost, v.arms[0]!.unrun], ["stopped", "its job was deleted", 4, 8], JSON.stringify(v.arms[0]));
+    assert.equal(await readJobRecord(jobRoot(dir, "tuner")), null);
   });
 });
 

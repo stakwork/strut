@@ -65,6 +65,20 @@ export function timedOutPrompt(f: FollowUp, last?: { answer?: unknown; error?: s
   return head;
 }
 
+/** What a job's follow-up on a trial, or on a page's test, looks with (`tellJob`). */
+const TRIAL_LOOKS: readonly string[] = ["knowledge/trials", "knowledge/test-result"];
+
+/** Take a job's follow-ups on its trials and tests off its record, ready or
+ *  not: a cancelled job is not told how those ended, which would start it
+ *  again. Another step's stay. How many went. */
+export async function dropTrialFollowUps(root: string): Promise<number> {
+  const gone = await editFollowUps(root, (list) => {
+    const others = list.filter((f) => !TRIAL_LOOKS.includes(f.look.type));
+    return list.splice(0, list.length, ...others).length - others.length;
+  });
+  return gone ?? 0;
+}
+
 export interface FollowUpsDeps {
   dataDir: string;
   /** Who ran one of the job's runs, and where its end went: its `run.start`. */

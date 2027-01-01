@@ -1336,7 +1336,11 @@ index. A change in this area updates this file, not AGENTS.md.
   run, `POST /trials/:id/stop`); a job with a budget, only what it started
   (`knowledge/trial { stop }`, by the job whose budget it spends); and
   cancelling a job (`job/cancel`, by the person who started it) stops
-  everything it has running. Cancelling one turn of a job does not.
+  everything it has running, and takes the follow-ups on it (`dropTrialFollowUps`)
+  off the job's record first: a cancelled job gets no turn about it, which
+  would start it again. Cancelling one turn of a job does neither. Deleting a
+  job (`DELETE /jobs/:id`) stops its trials and tests too: their cap is the
+  budget on the record that goes.
   A HIDDEN TASK (2026-12-31, plans/experiments.md) is a case sealed claims
   alone test. A job that runs trials must not learn it, or it would tune the
   work to the answers, so any caller but `sealedCaller` (strut's admin page,

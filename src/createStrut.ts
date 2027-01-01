@@ -284,7 +284,7 @@ import { inOwnSandbox, type RunSandbox, type SandboxFor } from "./shell.js";
 import { CARRIED_INPUTS, JOB_WORKFLOWS, archiveIdleJobs, deleteJob, isWorkflowBuilderJob, jobBudgetOf, jobBudgetProblem, jobFileExists, jobFilePath, jobRoot, jobsCapability, jobsStay, listJobFiles, openJobFiles, useJobArchive, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, settleJobChecklist, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobRun, type JobsCapability } from "./jobs.js";
 import { createPrChecks, type Reporter } from "./pr-checks.js";
 import type { PullRequestStatus as PrStatus } from "./steps/lib/git/_forge.js";
-import { createFollowUps } from "./follow-ups.js";
+import { createFollowUps, dropTrialFollowUps } from "./follow-ups.js";
 import { createJobIndex, holdUrls } from "./job-index.js";
 import { transcriptUrl } from "./job-threads.js";
 import { bootTiming } from "./boot-timing.js";
@@ -9860,6 +9860,8 @@ export async function createStrut<TServices = unknown>(
     const shell = ((services as Record<string, unknown>)["shell"] as ShellCapability | undefined) ?? shellCapability();
     try {
       const { released } = await deleteJob(shell, at.root, at.id, releaseWith(registry, services));
+      // The budget its trials spend went with its record: nothing would cap them.
+      await ((services as Record<string, unknown>)["trials"] as TrialsCapability | undefined)?.stop({ job: at.id, why: "its job was deleted" });
       return c.json({ ok: true, job: at.id, released });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -12321,7 +12323,8 @@ export async function createStrut<TServices = unknown>(
     // parked and refuses once it has ended. Only the person who launched
     // that run stops it, the rule `run/cancel` keeps (`ownRun`). The trials
     // it started stop with it: they are the job's work, on its budget, and
-    // what it waits for while no run of it is in flight.
+    // what it waits for while no run of it is in flight. Nor is it told of
+    // them (src/follow-ups.ts): that turn would start the job again.
     launchCap.cancel = async ({ job, force, actor }) => {
       const problem = idProblem(job);
       if (problem) return { ok: false, error: `job "${job}" ${problem}` };
@@ -12330,9 +12333,10 @@ export async function createStrut<TServices = unknown>(
       if (!target) return { ok: false, error: `job "${job}" has no run to stop` };
       const start = (await store.getRunStart(target.workflow, target.runId)) ?? (live ? launchedAs.get(live) : undefined);
       if ((start?.actor ?? "") !== (actor ?? "")) return { ok: false, error: `job "${job}" was started by someone else: only they stop it` };
+      const untold = await dropTrialFollowUps(jobRoot(dataDir, job));
       const trials = await ((services as Record<string, unknown>)["trials"] as TrialsCapability | undefined)?.stop({ job, why: "its job was cancelled" });
       const r = await controlLiveRun(target.workflow, target.runId, "cancel", false, force === true);
-      if (!r.ok && !(trials && "ok" in trials && trials.stopped.length)) return { ok: false, error: `job "${job}": ${r.error}` };
+      if (!r.ok && !untold && !(trials && "ok" in trials && trials.stopped.length)) return { ok: false, error: `job "${job}": ${r.error}` };
       return { ok: true, job, workflow: target.workflow, runId: target.runId, state: r.ok ? r.state : "cancelled" };
     };
   }
