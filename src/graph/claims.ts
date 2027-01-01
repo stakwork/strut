@@ -1761,6 +1761,132 @@ export class ClaimsReader {
     return tpl;
   }
 
+  /** Read one `ClaimTemplate` by id (active by default), with its linked
+   *  `USES_WORKFLOW` collector workflow name (if any). Never reads sealed. */
+  async getTemplate(id: string, opts: { includeRetired?: boolean } = {}): Promise<ClaimTemplateRow | null> {
+    if (isSealedNamespace(this.ns)) return null;
+    const d = this.d;
+    const retiredFilter = opts.includeRetired ? "" : " AND t.retired_at IS NULL";
+    const rows = await this.graph.query(
+      `MATCH ${d.node("t", CLAIM_TEMPLATE_TYPE, { id: "$id", namespace: "$ns" })}
+       WHERE ${d.live("t")}${retiredFilter}
+       RETURN ${d.project("t", CLAIM_TEMPLATE_FIELDS)} AS tpl LIMIT 1`,
+      { id, ns: this.ns },
+    );
+    const raw = rows[0]?.["tpl"] as Record<string, unknown> | undefined;
+    if (!raw) return null;
+    const tpl = templateRow(raw);
+    const wfRows = await this.graph.query(
+      `MATCH ${d.node("t", CLAIM_TEMPLATE_TYPE, { ref_id: "$ref" })}-[uw:\`${CLAIM_EDGES.USES_WORKFLOW}\`]->${d.node("w", "StrutWorkflow", { namespace: "$ns" })}
+       WHERE ${d.live("t")} AND ${d.edgeLive("uw")} AND ${d.live("w")}
+       RETURN w.name AS workflow LIMIT 1`,
+      { ref: tpl.ref_id, ns: this.ns },
+    );
+    const wf = wfRows[0]?.["workflow"];
+    if (typeof wf === "string" && wf) tpl.workflow = wf;
+    return tpl;
+  }
+
+  /** List `ClaimTemplate` nodes in this reader's namespace (never sealed),
+   *  with each template's linked `USES_WORKFLOW` collector workflow name. */
+  async listTemplates(
+    opts: { claimType?: string; tinkerEnabled?: boolean; includeRetired?: boolean } = {},
+  ): Promise<ClaimTemplateRow[]> {
+    if (isSealedNamespace(this.ns)) return [];
+    const d = this.d;
+    const filters = [d.live("t")];
+    const params: Record<string, unknown> = { ns: this.ns };
+    if (!opts.includeRetired) filters.push("t.retired_at IS NULL");
+    if (opts.claimType) {
+      filters.push("t.claim_type = $claimType");
+      params["claimType"] = opts.claimType;
+    }
+    if (opts.tinkerEnabled !== undefined) {
+      filters.push("t.tinker_enabled = $tinkerEnabled");
+      params["tinkerEnabled"] = opts.tinkerEnabled;
+    }
+    const rows = await this.graph.query(
+      `MATCH ${d.node("t", CLAIM_TEMPLATE_TYPE, { namespace: "$ns" })}
+       WHERE ${filters.join(" AND ")}
+       RETURN ${d.project("t", CLAIM_TEMPLATE_FIELDS)} AS tpl`,
+      params,
+    );
+    const templates = rows
+      .map((r) => r["tpl"] as Record<string, unknown> | undefined)
+      .filter((r): r is Record<string, unknown> => !!r)
+      .map(templateRow);
+    if (templates.length === 0) return [];
+    const wfRows = await this.graph.query(
+      `MATCH ${d.node("t", CLAIM_TEMPLATE_TYPE, { namespace: "$ns" })}-[uw:\`${CLAIM_EDGES.USES_WORKFLOW}\`]->${d.node("w", "StrutWorkflow", { namespace: "$ns" })}
+       WHERE ${d.live("t")} AND ${d.edgeLive("uw")} AND ${d.live("w")}
+       RETURN t.ref_id AS ref_id, w.name AS workflow`,
+      { ns: this.ns },
+    );
+    const wfByRef = new Map<string, string>();
+    for (const r of wfRows) {
+      const ref = typeof r["ref_id"] === "string" ? r["ref_id"] : "";
+      const wf = typeof r["workflow"] === "string" ? r["workflow"] : "";
+      if (ref && wf && !wfByRef.has(ref)) wfByRef.set(ref, wf);
+    }
+    for (const tpl of templates) {
+      const wf = wfByRef.get(tpl.ref_id);
+      if (wf) tpl.workflow = wf;
+    }
+    return templates.sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  /** Active, strictly non-sealed `Claim` nodes derived from a `ClaimTemplate`
+   *  (`Claim -[:DERIVED_FROM]-> ClaimTemplate`). Sealed claims are always excluded. */
+  async claimsForTemplate(templateId: string, opts: { includeRetired?: boolean } = {}): Promise<ClaimRow[]> {
+    if (isSealedNamespace(this.ns)) return [];
+    const d = this.d;
+    const activeFilter = opts.includeRetired ? "" : " AND c.belief_valid_to IS NULL";
+    const rows = await this.graph.query(
+      `MATCH ${d.node("c", CLAIM_TYPE, { namespace: "$ns" })}-[df:\`${CLAIM_EDGES.DERIVED_FROM}\`]->${d.node("t", CLAIM_TEMPLATE_TYPE, { id: "$id", namespace: "$ns" })}
+       WHERE ${d.live("c")}${activeFilter} AND ${d.edgeLive("df")} AND ${d.live("t")}
+       RETURN ${d.project("c", CLAIM_FIELDS)} AS claim`,
+      { id: templateId, ns: this.ns },
+    );
+    return rows
+      .map((r) => r["claim"] as Record<string, unknown> | undefined)
+      .filter((r): r is Record<string, unknown> => !!r)
+      .map(claimRow)
+      .filter((c) => !c.sealed);
+  }
+
+  /** Resolve the active `ClaimTemplate` governing `workflowName`, checking
+   *  direct `ClaimTemplate -[:USES_WORKFLOW]-> StrutWorkflow` links first and
+   *  falling back to templates of active non-sealed Claims about that workflow. */
+  async templateForWorkflow(workflowName: string): Promise<ClaimTemplateRow | null> {
+    if (isSealedNamespace(this.ns) || !workflowName.trim()) return null;
+    const d = this.d;
+    const direct = await this.graph.query(
+      `MATCH ${d.node("t", CLAIM_TEMPLATE_TYPE, { namespace: "$ns" })}-[uw:\`${CLAIM_EDGES.USES_WORKFLOW}\`]->${d.node("w", "StrutWorkflow", { name: "$wf", namespace: "$ns" })}
+       WHERE ${d.live("t")} AND t.retired_at IS NULL AND ${d.edgeLive("uw")} AND ${d.live("w")}
+       RETURN ${d.project("t", CLAIM_TEMPLATE_FIELDS)} AS tpl LIMIT 1`,
+      { wf: workflowName, ns: this.ns },
+    );
+    const directRaw = direct[0]?.["tpl"] as Record<string, unknown> | undefined;
+    if (directRaw) {
+      const tpl = templateRow(directRaw);
+      tpl.workflow = workflowName;
+      return tpl;
+    }
+    const viaClaims = await this.graph.query(
+      `MATCH ${d.node("c", CLAIM_TYPE, { namespace: "$ns" })}-[ab:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("w", "StrutWorkflow", { name: "$wf", namespace: "$ns" })}
+       WHERE ${d.live("c")} AND c.belief_valid_to IS NULL AND ${d.edgeLive("ab")} AND ${d.live("w")}
+       RETURN c.id AS claim_id LIMIT 10`,
+      { wf: workflowName, ns: this.ns },
+    );
+    for (const row of viaClaims) {
+      const cid = typeof row["claim_id"] === "string" ? row["claim_id"] : "";
+      if (!cid) continue;
+      const tpl = await this.templateForClaim(cid, { includeSealed: false });
+      if (tpl) return tpl;
+    }
+    return null;
+  }
+
   /** Total recorded `collection_cost_usd` across all live collected `Evidence`
    *  nodes for a claim (`Claim -[:EVIDENCED_BY]-> Evidence`). Used by the
    *  pre-run impact cost gate (`evaluateImpactGate`). */

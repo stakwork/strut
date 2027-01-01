@@ -61,11 +61,16 @@ import {
   type RootCauseFrequencySummary,
   type RootKind,
 } from "./cause-dedup.js";
-import { SEALED_CLAIMS_NAMESPACE, isSealedNamespace } from "./claims.js";
+import {
+  SEALED_CLAIMS_NAMESPACE,
+  isSealedNamespace,
+  type ClaimTemplateRow,
+  type ClaimsReader,
+} from "./claims.js";
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
-export type TargetArtifactKind = "concept" | "workflow" | "step" | "app" | "unknown";
+export type TargetArtifactKind = "concept" | "workflow" | "step" | "app" | "job" | "node" | "unknown";
 
 /** High-level routing classification for a single Root Cause. */
 export type CauseRoutingAction =
@@ -87,6 +92,8 @@ export interface ResolvedRouteTarget {
   git_backed: boolean;
   git_source?: PageSource;
   git_target?: GitArtifactTarget;
+  /** Governing active `ClaimTemplate` when resolved for this Root Cause's workflow or claim. */
+  template?: ClaimTemplateRow;
   /** Non-empty when automatic single-lever routing cannot proceed safely. */
   blocked_reason?: string;
 }
@@ -106,6 +113,8 @@ export interface RouteCauseContext {
   git_backed: boolean;
   git_source?: PageSource;
   git_target?: GitArtifactTarget;
+  /** Governing active `ClaimTemplate` standardizing checks, impact gating, and narrow Tinker routing. */
+  template?: ClaimTemplateRow;
 }
 
 /** One drafted fix ready for isolated trial and approval-gated proposal. */
@@ -154,6 +163,8 @@ export interface RouteRootCauseResult {
   git_target?: GitArtifactTarget;
   multi_artifact: boolean;
   suggested_levers: FixLever[];
+  /** Governing active `ClaimTemplate` when resolved for this Root Cause. */
+  template?: ClaimTemplateRow;
   cause_chain: ReviewCardCauseNode[];
   fixes: RoutedFixOutcome[];
   reason?: string;
@@ -177,6 +188,8 @@ export interface RouteCauseDeps {
   causeBackend: Pick<CauseBackend, "query" | "namespace" | "dialect">;
   /** Optional Concept source registry for enforcing "Edit Repo-Backed Concepts in Git". */
   conceptSources?: Pick<ConceptSources, "fromGit" | "fromGitByRef">;
+  /** Optional ClaimsReader for resolving the governing `ClaimTemplate` (checks, impact gating, narrow Tinker routing). */
+  claimsReader?: Pick<ClaimsReader, "templateForWorkflow" | "getTemplate">;
   /** Pluggable drafter that generates `CandidateFix` payloads for a resolved Root Cause. */
   drafter?: CauseFixDrafter;
   /** Optional trial runner dependencies (when omitted, trials are skipped unless `runTrial` override is given). */
@@ -211,7 +224,7 @@ export interface RouteCausesBatchOptions extends RouteCauseOptions {
 
 // ── Target & Lever Resolution Helpers ───────────────────────────────────────
 
-const TARGET_PREFIX_RE = /^(concept|workflow|step|tool|app|prompt|model)\s*:\s*/i;
+const TARGET_PREFIX_RE = /^(concept|workflow|step|tool|app|prompt|model|job|node)\s*:\s*/i;
 
 /** Strip a leading artifact type prefix (`Concept:Foo` -> `Foo`) and trim. */
 export function stripTargetPrefix(raw: string): { prefix?: string; name: string } {
@@ -232,6 +245,8 @@ export function artifactKindFromNodeType(nodeType?: string): TargetArtifactKind 
       return "step";
     case "StrutApp":
       return "app";
+    case "StrutJob":
+      return "job";
     default:
       return "unknown";
   }
@@ -246,6 +261,7 @@ export function defaultLeverForArtifactKind(kind: TargetArtifactKind): FixLever 
       return "tool";
     case "workflow":
     case "app":
+    case "job":
       return "workflow";
     default:
       return undefined;
@@ -254,7 +270,7 @@ export function defaultLeverForArtifactKind(kind: TargetArtifactKind): FixLever 
 
 /** Check whether a `TargetArtifactKind` is compatible with a given `FixLever`. */
 export function isTargetKindCompatibleWithLever(kind: TargetArtifactKind, lever: FixLever): boolean {
-  if (kind === "unknown") return true;
+  if (kind === "unknown" || kind === "job" || kind === "node") return true;
   switch (lever) {
     case "concept":
       return kind === "concept";
@@ -310,6 +326,7 @@ async function resolveConceptGitSource(
 export async function resolveRootCauseTarget(
   summary: RootCauseFrequencySummary,
   conceptSources?: RouteCauseDeps["conceptSources"],
+  claimsReader?: RouteCauseDeps["claimsReader"],
 ): Promise<ResolvedRouteTarget | { rejected_non_root: true; reason: string }> {
   // Strictly enforce Root Cause targeting: intermediate & symptom Causes never carry root_kind.
   if (!isRootKind(summary.root_kind)) {
@@ -380,6 +397,19 @@ export async function resolveRootCauseTarget(
     }
   }
 
+  // Resolve governing ClaimTemplate when a ClaimsReader is provided and the
+  // Root Cause targets a workflow (or links directly to a ClaimTemplate).
+  let template: ClaimTemplateRow | undefined;
+  if (claimsReader && targetRef) {
+    const templateAbout = distinctAbout.find((a) => a.type === "ClaimTemplate");
+    if (templateAbout?.name) {
+      template = (await claimsReader.getTemplate(templateAbout.name).catch(() => null)) ?? undefined;
+    }
+    if (!template && targetKind === "workflow") {
+      template = (await claimsReader.templateForWorkflow(targetRef).catch(() => null)) ?? undefined;
+    }
+  }
+
   return {
     lever,
     target_ref: targetRef,
@@ -391,6 +421,7 @@ export async function resolveRootCauseTarget(
     git_backed: !!gitSource,
     ...(gitSource ? { git_source: gitSource } : {}),
     ...(gitTarget ? { git_target: gitTarget } : {}),
+    ...(template ? { template } : {}),
     ...(blockedReason ? { blocked_reason: blockedReason } : {}),
   };
 }
@@ -577,7 +608,7 @@ async function routeLoadedRootCause(
   remainingTotalBudget?: number,
 ): Promise<{ result: RouteRootCauseResult; costUsd: number }> {
   const causeChain = flattenCauseChain(tree);
-  const resolved = await resolveRootCauseTarget(summary, deps.conceptSources);
+  const resolved = await resolveRootCauseTarget(summary, deps.conceptSources, deps.claimsReader);
 
   if ("rejected_non_root" in resolved) {
     return {
@@ -635,6 +666,7 @@ async function routeLoadedRootCause(
         ...(resolved.git_target ? { git_target: resolved.git_target } : {}),
         multi_artifact: resolved.multi_artifact,
         suggested_levers: resolved.suggested_levers,
+        ...(resolved.template ? { template: resolved.template } : {}),
         cause_chain: causeChain,
         fixes: [],
         ...(resolved.multi_artifact
@@ -660,6 +692,7 @@ async function routeLoadedRootCause(
     git_backed: resolved.git_backed,
     ...(resolved.git_source ? { git_source: resolved.git_source } : {}),
     ...(resolved.git_target ? { git_target: resolved.git_target } : {}),
+    ...(resolved.template ? { template: resolved.template } : {}),
   };
 
   const draftedOutcome = await deps.drafter(ctx);
@@ -784,6 +817,7 @@ async function routeLoadedRootCause(
       ...(resolved.git_target ? { git_target: resolved.git_target } : {}),
       multi_artifact: resolved.multi_artifact,
       suggested_levers: resolved.suggested_levers,
+      ...(resolved.template ? { template: resolved.template } : {}),
       cause_chain: causeChain,
       fixes: outcomes,
       ...(draftedOutcome.action === "multi_lever" && draftedOutcome.reason ? { reason: draftedOutcome.reason } : {}),

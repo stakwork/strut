@@ -43,6 +43,7 @@ import type { ConceptSources } from "./concept-sources.js";
 import type { CardField, StepContext, StepRegistry } from "./core.js";
 import type { GraphBackend } from "./graph/backend.js";
 import { composeNodeKey } from "./graph/node-writer.js";
+import { CLAIM_TEMPLATE_TYPE } from "./claim-templates.js";
 import { CONCEPT_TYPE } from "./graph/seed-types.js";
 import { applyTextEdits } from "./graph/text-edits.js";
 import { buildCard, formatDiff, type ProposalCard } from "./proposal-card.js";
@@ -184,6 +185,13 @@ export type CauseRollbackSnapshot =
       workflow: string;
       previousVersion: string;
       previousParams: Record<string, unknown>;
+      /** Present when a `model` fix also updated a `ClaimTemplate`'s narrow Tinker routing. */
+      template?: {
+        id: string;
+        ref_id: string;
+        previousTinkerEnabled?: boolean;
+        previousTinkerModelId?: string;
+      };
     }
   | {
       kind: "tool";
@@ -762,7 +770,22 @@ async function applyParamsFix<L extends "prompt" | "model">(
       ? { ...(doc["params"] as Record<string, unknown>) }
       : {};
 
-  const nextParams: Record<string, unknown> = { ...existingParams, ...knobs };
+  const effectiveKnobs: Record<string, unknown> = { ...knobs };
+  if (fix.lever === "model") {
+    const modelDiff = fix.diff as ModelFixDiff;
+    const modelKey = modelDiff.param ?? "model";
+    const modelVal = effectiveKnobs[modelKey];
+    if (
+      typeof modelVal === "string" &&
+      modelVal.startsWith("tinker/") &&
+      "reasoning" in existingParams &&
+      effectiveKnobs["reasoning"] === undefined
+    ) {
+      effectiveKnobs["reasoning"] = "high";
+    }
+  }
+
+  const nextParams: Record<string, unknown> = { ...existingParams, ...effectiveKnobs };
   const nextDoc = { ...doc, params: nextParams };
   const nextYaml = dumpYaml(nextDoc);
 
@@ -787,12 +810,58 @@ async function applyParamsFix<L extends "prompt" | "model">(
     version = published.version;
   }
 
+  let templateSnapshot:
+    | { id: string; ref_id: string; previousTinkerEnabled?: boolean; previousTinkerModelId?: string }
+    | undefined;
+  let templateApplied: Record<string, unknown> | undefined;
+  if (fix.lever === "model" && deps.graph) {
+    const modelDiff = fix.diff as ModelFixDiff;
+    if (modelDiff.template_id) {
+      const tplSchema = await deps.graph.schemas.schema(CLAIM_TEMPLATE_TYPE);
+      if (!tplSchema) {
+        throw new CauseApplyError("INVALID", "graph has no ClaimTemplate schema");
+      }
+      const key = composeNodeKey(tplSchema, { id: modelDiff.template_id });
+      const tplNode = await deps.graph.reader.getNodeByKey(CLAIM_TEMPLATE_TYPE, key, deps.graph.namespace);
+      if (!tplNode) {
+        throw new CauseApplyError("NOT_FOUND", `ClaimTemplate "${modelDiff.template_id}" not found on main`);
+      }
+      const prevEnabled =
+        typeof tplNode.properties?.["tinker_enabled"] === "boolean"
+          ? (tplNode.properties["tinker_enabled"] as boolean)
+          : undefined;
+      const prevModelId =
+        typeof tplNode.properties?.["tinker_model_id"] === "string"
+          ? (tplNode.properties["tinker_model_id"] as string)
+          : undefined;
+      templateSnapshot = {
+        id: modelDiff.template_id,
+        ref_id: tplNode.ref_id,
+        ...(prevEnabled !== undefined ? { previousTinkerEnabled: prevEnabled } : {}),
+        ...(prevModelId !== undefined ? { previousTinkerModelId: prevModelId } : {}),
+      };
+      const nextEnabled = modelDiff.tinker_enabled ?? true;
+      const nextModelId =
+        modelDiff.model ??
+        (typeof effectiveKnobs[modelDiff.param ?? "model"] === "string"
+          ? (effectiveKnobs[modelDiff.param ?? "model"] as string)
+          : undefined);
+      const setProps: Record<string, unknown> = {
+        tinker_enabled: nextEnabled,
+        ...(nextModelId !== undefined ? { tinker_model_id: nextModelId } : {}),
+      };
+      await deps.graph.nodes.update(tplNode.ref_id, { set: setProps });
+      templateApplied = { id: modelDiff.template_id, ref_id: tplNode.ref_id, ...setProps };
+    }
+  }
+
   const snapshot: CauseRollbackSnapshot = {
     kind: "params",
     lever: fix.lever,
     workflow: fix.target_ref,
     previousVersion,
     previousParams: existingParams,
+    ...(templateSnapshot ? { template: templateSnapshot } : {}),
   };
 
   return {
@@ -802,7 +871,11 @@ async function applyParamsFix<L extends "prompt" | "model">(
     target_ref: fix.target_ref,
     applied_at: appliedAt,
     ...(appliedBy ? { applied_by: appliedBy } : {}),
-    applied: { version, params: knobs },
+    applied: {
+      version,
+      params: effectiveKnobs,
+      ...(templateApplied ? { template: templateApplied } : {}),
+    },
     snapshot,
   };
 }
@@ -1211,9 +1284,31 @@ export async function rollbackCauseFix(
     case "concept":
       restored = await rollbackConcept(snapshot, applyReceipt.applied, deps);
       break;
-    case "params":
-      restored = await rollbackWorkflowVersion(snapshot.workflow, snapshot.previousVersion, deps);
+    case "params": {
+      const wfRestored = await rollbackWorkflowVersion(snapshot.workflow, snapshot.previousVersion, deps);
+      if (snapshot.template && deps.graph) {
+        const set: Record<string, unknown> = {};
+        const remove: string[] = [];
+        if (snapshot.template.previousTinkerEnabled !== undefined) {
+          set["tinker_enabled"] = snapshot.template.previousTinkerEnabled;
+        } else {
+          set["tinker_enabled"] = false;
+        }
+        if (snapshot.template.previousTinkerModelId !== undefined) {
+          set["tinker_model_id"] = snapshot.template.previousTinkerModelId;
+        } else {
+          remove.push("tinker_model_id");
+        }
+        await deps.graph.nodes.update(snapshot.template.ref_id, {
+          ...(Object.keys(set).length ? { set } : {}),
+          ...(remove.length ? { remove } : {}),
+        });
+        restored = { ...wfRestored, template: { id: snapshot.template.id, restored: true } };
+      } else {
+        restored = wfRestored;
+      }
       break;
+    }
     case "tool":
       restored = await rollbackTool(snapshot, deps);
       break;
