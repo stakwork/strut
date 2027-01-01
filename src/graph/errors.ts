@@ -201,8 +201,17 @@ interface Sighting {
   version?: string;
 }
 
+/** Display name for an `Error` node: its `title`, falling back to `error_key`
+ *  when `title` is missing or empty. */
+export function errorName(title: string | undefined, errorKey: string): string {
+  const trimmed = title?.trim();
+  return trimmed ? title! : errorKey;
+}
+
 interface HeldError {
   ref_id: string;
+  error_key: string;
+  title?: string;
   error_message: string;
   last_seen_at: number;
   seen_count: number;
@@ -218,7 +227,7 @@ interface HeldError {
   fixed_at?: number;
 }
 
-const HELD = ["ref_id", "error_message", "last_seen_at", "seen_count", "last_version", "newest_version", "open_seen_at", "longest_gap", "caused_at", "fixed_at"];
+const HELD = ["ref_id", "error_key", "title", "error_message", "last_seen_at", "seen_count", "last_version", "newest_version", "open_seen_at", "longest_gap", "caused_at", "fixed_at"];
 
 /** Does this graph hold `Error` as strut seeds it? One with a type of its
  *  own under that name gets none. */
@@ -301,39 +310,45 @@ const DATED = { CAUSED: "caused_at", FIXED: "fixed_at" } as const;
 /** Source node types whose `CAUSED` edges `errors.ts` manages (never `Cause`). */
 const ERROR_CAUSED_SOURCES = ["StrutJob", "StrutArtifact"] as const;
 
+type ErrorRef = Pick<HeldError, "ref_id" | "error_key" | "title">;
+
 /** Take back every `edge` into an error managed by `errors.ts`. */
-async function unlink(b: GraphBackend, edge: keyof typeof DATED, error: string, tx: GraphTx): Promise<void> {
+async function unlink(b: GraphBackend, edge: keyof typeof DATED, error: ErrorRef, tx: GraphTx): Promise<void> {
   const sourceFilter = edge === "CAUSED" ? ` WHERE ${b.dialect.isType("x", ERROR_CAUSED_SOURCES)}` : "";
   await tx.run(
     `MATCH (x)-[r:${edge}]->${b.dialect.node("e", ERROR_TYPE, { namespace: "$ns", ref_id: "$e" })}${sourceFilter} DELETE r`,
-    { ns: b.namespace, e: error },
+    { ns: b.namespace, e: error.ref_id },
   );
-  await b.nodes.update(error, { remove: [DATED[edge]] }, { tx });
+  await b.nodes.update(error.ref_id, { set: { name: errorName(error.title, error.error_key) }, remove: [DATED[edge]] }, { tx });
 }
 
 /** Write `edge` into an error from each of `from` that has none, dated on both. */
-async function link(b: GraphBackend, edge: keyof typeof DATED, error: string, from: { by: string; how: string }[], at: number, tx: GraphTx): Promise<void> {
-  const links = await b.edges.writeMany(from.map((c) => ({ edge, source_ref_id: c.by, target_ref_id: error, properties: { how: c.how, at } })), tx);
-  if (links.some((l) => l.created)) await b.nodes.update(error, { set: { [DATED[edge]]: at } }, { tx });
+async function link(b: GraphBackend, edge: keyof typeof DATED, error: ErrorRef, from: { by: string; how: string }[], at: number, tx: GraphTx): Promise<void> {
+  const links = await b.edges.writeMany(from.map((c) => ({ edge, source_ref_id: c.by, target_ref_id: error.ref_id, properties: { how: c.how, at } })), tx);
+  if (links.some((l) => l.created)) await b.nodes.update(error.ref_id, { set: { name: errorName(error.title, error.error_key), [DATED[edge]]: at } }, { tx });
 }
 
 /** The error as this sighting leaves it, `ABOUT` where it happened, no
  *  longer fixed, and what is known to have caused it, in one transaction. */
 async function write(b: GraphBackend, { s, held, instead }: Known, about: string, causes: { by: string; how: string }[], open: Pick<HeldError, "newest_version" | "open_seen_at"> = {}): Promise<void> {
   await b.tx(async (tx) => {
-    let ref = held?.ref_id;
+    let error: ErrorRef;
     let known = causes;
-    if (held && ref) {
+    if (held) {
+      error = held;
       const gap = s.at - held.last_seen_at;
       const latest = gap < 0 ? {} : { last_seen_at: s.at, longest_gap: Math.max(gap, held.longest_gap ?? 0), ...(s.version ? { last_version: s.version } : {}) };
-      await b.nodes.update(ref, { set: { seen_count: held.seen_count + 1, ...latest, ...open } }, { tx });
-      if (held.fixed_at !== undefined) await unlink(b, "FIXED", ref, tx);
+      await b.nodes.update(held.ref_id, { set: { name: errorName(held.title, held.error_key), seen_count: held.seen_count + 1, ...latest, ...open } }, { tx });
+      if (held.fixed_at !== undefined) await unlink(b, "FIXED", held, tx);
     } else {
       if (instead) await b.nodes.deleteNode(instead, { reason: "a new error took its place", tx });
       const message = stripMessage(s.message);
+      const error_key = createHash("sha256").update([s.place, message].join("\0")).digest("hex").slice(0, 32);
+      const title = cap(s.title ?? message, TITLE_MAX_CHARS);
       const data = {
-        error_key: createHash("sha256").update([s.place, message].join("\0")).digest("hex").slice(0, 32),
-        title: cap(s.title ?? message, TITLE_MAX_CHARS),
+        error_key,
+        name: errorName(title, error_key),
+        title,
         error_kind: s.kind,
         error_place: s.place,
         error_message: message,
@@ -347,16 +362,16 @@ async function write(b: GraphBackend, { s, held, instead }: Known, about: string
         ...open,
       };
       const w = await writeAnew(b, ERROR_TYPE, data, ["CAUSED", "FIXED"], tx);
-      ref = w.ref;
+      error = { ref_id: w.ref, error_key, title };
       // One that was deleted, back again: this is not its first time.
       if (!w.created) known = [];
     }
-    await b.edges.write({ edge: "ABOUT", source_ref_id: ref, target_ref_id: about }, tx);
-    await link(b, "CAUSED", ref, known, s.at, tx);
+    await b.edges.write({ edge: "ABOUT", source_ref_id: error.ref_id, target_ref_id: about }, tx);
+    await link(b, "CAUSED", error, known, s.at, tx);
   });
 }
 
-async function writeFix(b: GraphBackend, error: string, jobRef: string, how: string, at: number): Promise<void> {
+async function writeFix(b: GraphBackend, error: ErrorRef, jobRef: string, how: string, at: number): Promise<void> {
   await b.tx((tx) => link(b, "FIXED", error, [{ by: jobRef, how }], at, tx));
 }
 
@@ -509,8 +524,8 @@ async function used(b: GraphBackend, t: Thing, at: number, jobRef: JobRefOf): Pr
     const job = over ? null : fix && (await fixOf(versions, last, fix, e, at, parts));
     if (job === undefined) continue;
     const by = job && (await jobRef(job));
-    if (by) await writeFix(b, e.ref_id, by, "stopped after", at);
-    else await b.nodes.update(e.ref_id, { remove: ["open_seen_at"] });
+    if (by) await writeFix(b, e, by, "stopped after", at);
+    else await b.nodes.update(e.ref_id, { set: { name: errorName(e.title, e.error_key) }, remove: ["open_seen_at"] });
   }
 }
 
@@ -679,14 +694,14 @@ export function noteChecks(b: GraphBackend, r: ChecksRead, jobRef: JobRefOf): Pr
   return inTurn(b, async () => {
     const here = await errorsAt(b, status.url);
     const passes = here.filter((e) => e.caused_at !== undefined && passed.has(e.error_message));
-    for (const e of passes) if (e.last_version === commit) await b.tx((tx) => unlink(b, "CAUSED", e.ref_id, tx));
+    for (const e of passes) if (e.last_version === commit) await b.tx((tx) => unlink(b, "CAUSED", e, tx));
 
     if (status.counts.failed === 0) {
       const green = passes.filter((e) => e.fixed_at === undefined && e.last_version !== commit);
       const made = green.length ? await r.made(r.job) : undefined;
       const fixed = made?.fixing ? green.filter((e) => made.at >= e.last_seen_at) : [];
       const by = fixed.length ? await jobRef(r.job) : null;
-      if (by) for (const e of fixed) await writeFix(b, e.ref_id, by, "check", passed.get(e.error_message)!.at ?? now);
+      if (by) for (const e of fixed) await writeFix(b, e, by, "check", passed.get(e.error_message)!.at ?? now);
       return;
     }
     if (status.state === "merged") return;
