@@ -272,8 +272,9 @@ export async function resolveModel(opts: ResolveModelOptions = {}): Promise<Reso
     );
   }
   // Every chat-completions model aieo builds: xai and google through a
-  // gateway, maple, numes and tokenfactory always, and a provider only a gateway has.
-  if (model?.provider === "openai.chat") model = await imagesBesideToolResults(model);
+  // gateway, maple, numes, tokenfactory and tinker always, and a provider
+  // only a gateway has.
+  if (model?.provider === "openai.chat" || model?.provider === "tinker.chat") model = await imagesBesideToolResults(model);
   if (grant?.explainError) model = await explaining(model, grant.explainError);
   if (grant?.baseUrl) model = await idleTimeoutOnce(model);
   model = await applyModelWrappers(model, { provider: r.provider, modelId: r.modelId, baseUrl: grant?.baseUrl, routed: !!grant?.baseUrl, ctx: opts.ctx, session: opts.session });
@@ -705,7 +706,8 @@ async function idleTimeoutOnce(model: any): Promise<any> {
 /**
  * Images a TOOL returned (`withMedia`), moved to where a chat-completions
  * API can see them. The AI SDK's `openai.chat` converter — what aieo builds
- * for xai and google routed through a gateway, and for maple, numes and tokenfactory — sends a tool result
+ * for xai and google routed through a gateway, and for maple, numes and tokenfactory — and
+ * the OpenAI-compatible one aieo builds for tinker send a tool result
  * as one string, so an image in it reached the model as base64 TEXT (a
  * screenshot is ~300k characters). Each one now goes to a user message right
  * after the tool results, which that API reads as an image, and the result
