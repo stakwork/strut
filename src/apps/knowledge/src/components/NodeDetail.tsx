@@ -20,6 +20,7 @@ import { cn } from "@/lib/utils";
 import { useDeleteNode, useEditNode, useLinks } from "../lib/read";
 import { isRichAttribute } from "../lib/content";
 import { isSystemType, textOf } from "../lib/ontology";
+import { CLAIM_TEMPLATE_TYPE } from "../lib/claim-template";
 import { TREE_TYPE, type ConceptTree } from "../lib/tree";
 import {
   attrLabel,
@@ -39,6 +40,7 @@ import { ChecksSection } from "./Checks";
 import { ConceptCycles } from "./Cycles";
 import { AttributeInputs } from "./NodeForm";
 import { Docs, EditText, WithParents } from "./ConceptText";
+import { ClaimTemplatePanel } from "./ClaimTemplatePanel";
 
 export interface NodeDetailProps {
   id: string;
@@ -430,6 +432,10 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
             {!history && !parents && !editing && concept && n.name && <ChecksSection id={id} name={n.name} admin={admin} wide={wide} onWide={onWide} />}
 
             {!history && !parents && !editing && concept && n.name && <ConceptCycles name={n.name} tree={tree} wide={wide} />}
+
+            {!history && !parents && !editing && n.node_type === CLAIM_TEMPLATE_TYPE && (
+              <ClaimTemplatePanel id={id} properties={n.properties} onSelect={onSelect} wide={wide} />
+            )}
 
             {wide && !history && !parents && !editing && (t.docs || concept) && (
               <section className="space-y-2">
