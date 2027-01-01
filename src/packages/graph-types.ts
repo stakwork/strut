@@ -47,6 +47,7 @@
 import { z } from "zod";
 import { checkAgainstGraph, registerTypes, reservedAppType } from "../apps/graph-types.js";
 import type { GraphBackend } from "../graph/backend.js";
+import { mapLimit } from "../graph/claims.js";
 import type { NodeSchemaInput } from "../graph/schema-crud.js";
 import { SEED_TYPES } from "../graph/seed-types.js";
 import { PACKAGE_STAMPS, THING_TYPE, isStrutType, typeValue } from "../graph/strut-schemas.js";
@@ -258,6 +259,8 @@ export async function allTypeFiles(graph: GraphBackend, warnings: string[]): Pro
     edges.set(r.source_type, (edges.get(r.source_type) ?? new Set()).add(`${r.edge_type} ${r.target_type}`));
   }
   const left = new Set<string>();
+  // Each type's schema is three reads the resolver then keeps: several at a time, not one by one.
+  await mapLimit(carried, 8, (s) => graph.schemas.schema(s.type));
   for (const env of carried) {
     const one = await typeFile(graph, env.type, env, edges.get(env.type), left);
     if ("problem" in one) left.add(one.problem);

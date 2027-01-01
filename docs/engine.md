@@ -669,7 +669,10 @@ edited and run again in real sandboxes, as uid 1000).
   imports (`hashedUrl`, src/strut-resolve-hook.ts), the hash the resolve hook
   also puts on each of those imports — so a republished step or helper
   reaches every step that imports it at the next registry build, with no
-  restart, and an unchanged file keeps its module.
+  restart, and an unchanged file keeps its module. The hook is a
+  synchronous one (`registerHooks`, on the importing thread): on Node's hooks
+  thread each import waited for an answer from there, and a boot imports
+  every step.
 
 - **A registry is built again only when a step has changed.** Building one
   reads and hashes every step's file, and a boot, an install and each

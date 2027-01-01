@@ -277,6 +277,9 @@ export async function seedStrutDomain(e: EngineLike): Promise<SeedReport> {
      FOR (n:Node) REQUIRE (n.node_key, n.namespace) IS UNIQUE`,
   );
   await ddl(`CREATE CONSTRAINT IF NOT EXISTS FOR (n:Data_Bank) REQUIRE n.ref_id IS UNIQUE`);
+  // A type keyed by its `id` is looked up by it (claims.ts): without this,
+  // each lookup reads every node of the type.
+  for (const t of SEED_TYPES.filter((t) => t.key_spec.endsWith("-id"))) await ddl(`CREATE INDEX IF NOT EXISTS FOR (n:\`${t.type}\`) ON (n.id)`);
 
   // 6. Edge schemas — one relationship per registry row between Schema nodes.
   for (const e of STRUT_EDGES.filter((e) => !e.ladybugOnly && !notOurs.has(e.target))) {

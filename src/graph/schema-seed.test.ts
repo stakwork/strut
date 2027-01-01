@@ -209,6 +209,9 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
       (c) => JSON.stringify(c["labelsOrTypes"]) === '["Data_Bank"]' && JSON.stringify(c["properties"]) === '["ref_id"]',
     );
     assert.ok(dataBankRefId, "Data_Bank ref_id uniqueness");
+    // What is looked up by its `id` has an index on it: a lookup never reads every node of the type.
+    const byId = (snap1.indexes as Array<Record<string, unknown>>).filter((i) => JSON.stringify(i["properties"]) === '["id"]').map((i) => (i["labelsOrTypes"] as string[])[0]);
+    assert.deepEqual(byId.sort(), ["Check", "Claim", "ClaimTemplate", "Evidence", "TestCase"]);
 
     // Every edge the claim layer and the Concept tree write is allowed.
     const resolver = new SchemaResolver(bolt);

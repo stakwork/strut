@@ -113,12 +113,12 @@ describe("custom steps in the sandbox: the runner (offline, a local child)", () 
   it("inspect: a step's definition as data, its schemas as JSON Schema, its functions named", async () => {
     const box = sandboxFor({ run: "inspect-1" });
     const runner = startRunner(box.start, box.folders[0]!, ROOT);
-    const def = await runner.inspect(await hashedUrl(pathToFileURL(join(steps, "echo.ts"))));
+    const def = await runner.inspect(hashedUrl(pathToFileURL(join(steps, "echo.ts"))));
     assert.equal(def.type, "echo");
     assert.equal(def.description, "Says what it got.");
     assert.deepEqual([def.secrets, def.effect, def.fns], [["ECHO_TOKEN"], "read", ["describe"]]);
     assert.deepEqual((def.input as any).properties, { name: { type: "string", description: "who to greet" }, times: { type: "number", default: 2 } });
-    await assert.rejects(runner.inspect(await hashedUrl(pathToFileURL(join(steps, "broken.ts")))), /broken on purpose/);
+    await assert.rejects(runner.inspect(hashedUrl(pathToFileURL(join(steps, "broken.ts")))), /broken on purpose/);
     await box.remove();
   });
 

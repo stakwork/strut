@@ -27,14 +27,16 @@
  * step and pinned version that imports it, as before. An import of strut's
  * own modules or of an installed package is never versioned.
  *
- * Registered once by `registerStrutResolver()` (strut-resolver.ts). Runs on
- * Node's hooks thread, and the registry calls `hashedUrl` on the main
- * thread; keep it dependency-free. Everything else falls through to the
- * next resolver (tsx in dev, Node's default in prod) as before.
+ * Registered once by `registerStrutResolver()` (strut-resolver.ts), as a
+ * synchronous hook on the importing thread: on Node's hooks thread every
+ * import waited for an answer from there, a third of the time a boot spent
+ * loading steps. Everything else falls through to the next resolver (tsx's,
+ * then Node's own).
  */
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { dirname, resolve as resolvePath, sep } from "node:path";
+import type { ResolveHookSync } from "node:module";
 import { fileURLToPath } from "node:url";
 
 let entry = "";
@@ -50,22 +52,19 @@ const OWN = dirname(fileURLToPath(import.meta.url)) + sep;
 /** A relative specifier in an import, an `export … from` or an `import()`. */
 const RELATIVE_IMPORT = /\b(?:from|import)\s*\(?\s*(["'])(\.\.?\/[^"'\n]+)\1/g;
 
-export function initialize(data: { entry: string }): void {
-  entry = data.entry;
+/** Where `import "strut"` goes: the running strut's entry module. */
+export function strutEntry(url: string): void {
+  entry = url;
 }
 
-type ResolveContext = { parentURL?: string; conditions: string[]; importAttributes: Record<string, string> };
-type ResolveResult = { url: string; format?: string | null; shortCircuit?: boolean };
-type NextResolve = (specifier: string, context: ResolveContext) => Promise<ResolveResult>;
-
-export async function resolve(specifier: string, context: ResolveContext, next: NextResolve): Promise<ResolveResult> {
+export const resolve: ResolveHookSync = (specifier, context, next) => {
   if (entry && SELF_SPECIFIERS.has(specifier)) return { url: entry, shortCircuit: true };
-  const resolved = await next(specifier, context);
+  const resolved = next(specifier, context);
   const parent = context.parentURL;
   if (!/^\.\.?\//.test(specifier) || !parent?.startsWith("file:") || !resolved.url.startsWith("file:")) return resolved;
   if (!new URL(parent).searchParams.has(HASH) || !versioned(fileURLToPath(resolved.url))) return resolved;
-  return { ...resolved, url: await hashedUrl(new URL(resolved.url)) };
-}
+  return { ...resolved, url: hashedUrl(new URL(resolved.url)) };
+};
 
 /**
  * `url` (a module's file URL) with `?hash=`: a hash of the module's source
@@ -73,9 +72,9 @@ export async function resolve(specifier: string, context: ResolveContext, next: 
  * transitively — strut's own modules and packages left out — so the URL
  * changes exactly when something the module runs changes.
  */
-export async function hashedUrl(url: URL): Promise<string> {
+export function hashedUrl(url: URL): string {
   const reached = new Map<string, string>();
-  await reach(fileURLToPath(url), reached);
+  reach(fileURLToPath(url), reached);
   const hash = createHash("sha256");
   for (const [file, digest] of [...reached].sort(([a], [b]) => (a < b ? -1 : 1))) hash.update(`${file}\0${digest}\n`);
   url.searchParams.set(HASH, hash.digest("hex").slice(0, 16));
@@ -86,11 +85,11 @@ export async function hashedUrl(url: URL): Promise<string> {
  *  the first that reads of a `.js` naming a `.ts` file (tsx), the path as
  *  written, or no extension. False when `file` does not read — not recorded,
  *  so one published later changes the hash. */
-async function reach(file: string, reached: Map<string, string>): Promise<boolean> {
+function reach(file: string, reached: Map<string, string>): boolean {
   if (reached.has(file)) return true;
   let source: string;
   try {
-    source = await readFile(file, "utf8");
+    source = readFileSync(file, "utf8");
   } catch {
     return false;
   }
@@ -98,7 +97,7 @@ async function reach(file: string, reached: Map<string, string>): Promise<boolea
   for (const [, , specifier] of source.matchAll(RELATIVE_IMPORT)) {
     const base = resolvePath(dirname(file), specifier!.replace(/[?#].*/, ""));
     for (const candidate of [base.replace(/\.js$/, ".ts"), base, `${base}.ts`]) {
-      if (!versioned(candidate) || (await reach(candidate, reached))) break;
+      if (!versioned(candidate) || reach(candidate, reached)) break;
     }
   }
   return true;
