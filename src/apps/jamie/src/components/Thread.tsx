@@ -108,6 +108,10 @@ export interface ThreadProps {
   onShowList?: () => void;
   /** Show this job's newest card (a click on it in the list). */
   focusJob?: { job: string; at: number };
+  /** Focus this proposal's approval card in "For you" triage (a `proposal=<id>` deep link). */
+  focusProposal?: string | null;
+  /** Called when the focused proposal is closed or resolved. */
+  onFocusProposalClear?: () => void;
 }
 
 function prefersReducedMotion(): boolean {
@@ -137,7 +141,7 @@ function spawnExitGhost(el: HTMLElement | null, pane: HTMLElement | null, dirCla
   setTimeout(() => ghost.remove(), 300);
 }
 
-export function Thread({ session, draft, embed, conversations = [], isAdmin = false, everyone = false, onReadAsAdmin, solo = false, about, onStarted, onOpen, onTriageChange, onShowList, focusJob }: ThreadProps) {
+export function Thread({ session, draft, embed, conversations = [], isAdmin = false, everyone = false, onReadAsAdmin, solo = false, about, onStarted, onOpen, onTriageChange, onShowList, focusJob, focusProposal, onFocusProposalClear }: ThreadProps) {
   const host = useHost();
   const client = useStrutClient();
   const qc = useQueryClient();
@@ -415,7 +419,7 @@ export function Thread({ session, draft, embed, conversations = [], isAdmin = fa
   /** Nothing said in it yet: a draft, or a chat an app named before its first turn. */
   const unsaid = draft || conv.notFound;
   const isEmptyMode = (!session || unsaid) && !showingOptimistic;
-  const inbox = useForYouState({ conversations, enabled: !embed && isEmptyMode });
+  const inbox = useForYouState({ conversations, enabled: !embed && isEmptyMode, focusProposal, onFocusProposalClear });
   const greeting = useMemo(
     () => greetingParts(new Date(now), viewer ? viewerNames.data?.[viewer] : undefined, host.timeZone),
     [now, viewer, viewerNames.data, host.timeZone],

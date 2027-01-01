@@ -189,18 +189,20 @@ export function visibleTo(scope: Scope, actor: string | undefined, p: Pick<Propo
  *  `proposal/decide`, a first-party page's own call): their own, as their
  *  person token sees them (`visibleTo`), and, when the viewer is an ADMIN
  *  here, a proposal made in NO conversation — an automation's, such as the
- *  dream's changes to the Concept tree. One of those belongs to no thread, so
- *  it shows where the people who run this strut keep what it changes; an
- *  admin's session already lists and decides it at `/proposals`. A member
- *  sees what they did before. */
-export function pageSees(p: Pick<Proposal, "by">, viewer: { actor?: string; admin?: boolean }): boolean {
+ *  dream's changes to the Concept tree — or any admin-gated proposal
+ *  (`approver: "admin"`), wherever it was made (an embedded app chat, a
+ *  scheduled workflow, or another person's thread). An admin's session
+ *  already lists and decides it at `/proposals`. A member sees what they
+ *  did before. */
+export function pageSees(p: Pick<Proposal, "by" | "approver">, viewer: { actor?: string; admin?: boolean }): boolean {
   return seesInList({ scope: "peer:person", ...viewer }, p);
 }
 
 /** A list's viewer check (`ProposalFilter.viewer`): `visibleTo`, and for an
- *  admin on strut's own page what no conversation made. */
-function seesInList(viewer: NonNullable<ProposalFilter["viewer"]>, p: Pick<Proposal, "by">): boolean {
-  return visibleTo(viewer.scope, viewer.actor, p, { host: viewer.host }) || (viewer.admin === true && !threadOf(p));
+ *  admin on strut's own page what no conversation made or what requires an
+ *  admin's approval (`approver: "admin"`). */
+function seesInList(viewer: NonNullable<ProposalFilter["viewer"]>, p: Pick<Proposal, "by" | "approver">): boolean {
+  return visibleTo(viewer.scope, viewer.actor, p, { host: viewer.host }) || (viewer.admin === true && (!threadOf(p) || p.approver === "admin"));
 }
 
 /** The thread a proposal shows in (`visibleTo`), and the conversation its
@@ -284,13 +286,14 @@ async function mapLimited<T, R>(items: T[], fn: (t: T) => Promise<R>): Promise<R
 // ── the index: what a list filters on, in memory, loaded once per root ─────
 
 /** What a list filters on: the record less its payloads (`input`, `card`,
- *  `summary`, `result`). `by` whole, so `visibleTo` runs on the index. */
+ *  `summary`, `result`). `by` whole and `approver`, so `seesInList` runs on the index. */
 interface IndexEntry {
   id: string;
   step: string;
   status: ProposalStatus;
   createdAt: string;
   by: Proposal["by"];
+  approver?: "admin";
   reportedAt?: string;
 }
 interface RootIndex {
@@ -307,6 +310,7 @@ const entryOf = (p: Proposal): IndexEntry => ({
   status: p.status,
   createdAt: p.createdAt,
   by: p.by ?? ({} as Proposal["by"]),
+  ...(p.approver ? { approver: p.approver } : {}),
   ...(p.reportedAt ? { reportedAt: p.reportedAt } : {}),
 });
 

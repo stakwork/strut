@@ -43,7 +43,7 @@ import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js
 import { nodeLabel, nodesOnce } from "./jamie/src/lib/about.js";
 import { ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, pickDefaultReplayRun, planConcepts, runErrors, workingLine } from "./jamie/src/lib/trace.js";
 import { GAP_HEADER_MS, actorDisplayName, calendarDaysBetween, formatClockTime, formatDayDivider, formatDuration, formatExactDate, formatExactDateTime, hasUserMessage, isTurnVisible, localDayKey, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "./jamie/src/lib/time.js";
-import { FOR_YOU_INITIAL_CAP, NEW_CHAT_PLACEHOLDER, buildForYouItems, candidateInboxPrs, deliverableVisualKind, firstNameOf, greetingLine, greetingParts, nextTriageSelection, prRowDetail, pruneSuppressed, timeOfDayGreeting } from "./jamie/src/lib/inbox.js";
+import { FOR_YOU_INITIAL_CAP, NEW_CHAT_PLACEHOLDER, approvalForYouItem, buildForYouItems, candidateInboxPrs, deliverableVisualKind, firstNameOf, greetingLine, greetingParts, nextTriageSelection, prRowDetail, proposalBriefFromRecord, pruneSuppressed, timeOfDayGreeting } from "./jamie/src/lib/inbox.js";
 
 /**
  * `strut/jamie` (plans/jamie-app.md §5): the person's assistant as a
@@ -2204,6 +2204,27 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(items[2]?.kind === "pr" ? items[2].mergeable : false, true);
     // Plain recent chats and read prototypes never appear
     assert.deepEqual(buildForYouItems({ proposals: [], conversations: [conversations[0]!, conversations[2]!], now, timeZone: "UTC" }), []);
+
+    // Deep-linked proposal record (`proposal/get`) converts cleanly to a ForYouApproval item
+    const brief = proposalBriefFromRecord({
+      id: "UWSBToIpXmpy",
+      step: "cause/apply-fix",
+      title: "Concept fix: Add sequencing gate",
+      summary: "Updates Requirements First",
+      approver: "admin",
+      status: "pending",
+      input: { lever: "concept" },
+      createdAt: "2026-12-18T09:00:00.000Z",
+      by: { actor: "paul", conversation: "app/stadeum/canvas/canvas/paul/c1", job: "j-canvas" },
+    });
+    assert.equal(brief.session, "app/stadeum/canvas/canvas/paul/c1");
+    assert.equal(brief.job, "j-canvas");
+    assert.equal(brief.url, "/proposals/UWSBToIpXmpy");
+    const item = approvalForYouItem(brief, now, "UTC");
+    assert.equal(item.id, "approval:UWSBToIpXmpy");
+    assert.equal(item.kind, "approval");
+    assert.equal(item.title, "Concept fix: Add sequencing gate");
+    assert.equal(item.session, "app/stadeum/canvas/canvas/paul/c1");
   });
 
   it("For you inbox: hides PRs/items while backing job or conversation is running, clears temporary suppression when server reflects it, and lets PR reappear when done", () => {

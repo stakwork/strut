@@ -2,15 +2,16 @@
 // with a smooth "Show N more / Show less" toggle. Clicking any row opens the
 // split-pane triage panel (ForYouTriagePanel) on the right.
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppWindow, Check, ChevronDown, ChevronRight, ChevronUp, FileText, Film, GitPullRequest, Globe, HelpCircle, Image as ImageIcon, ShieldCheck, Table2, Video } from "lucide-react";
-import { useHost } from "@strut/kit";
+import { useHost, useStrutClient } from "@strut/kit";
 import { cn } from "@/lib/utils";
-import { FOR_YOU_INITIAL_CAP, buildForYouItems, candidateInboxPrs, forYouRowTag, nextTriageSelection, pruneSuppressed, type DeliverableVisualKind, type ForYouItem } from "../lib/inbox";
+import { FOR_YOU_INITIAL_CAP, approvalForYouItem, buildForYouItems, candidateInboxPrs, forYouRowTag, nextTriageSelection, proposalBriefFromRecord, pruneSuppressed, type DeliverableVisualKind, type ForYouItem } from "../lib/inbox";
 import { prKey } from "../lib/pr";
-import type { ConversationListItem, ConversationPr } from "../lib/types";
+import type { ConversationListItem, ConversationPr, Proposal } from "../lib/types";
 import { useNow, usePendingProposals } from "../hooks";
 import { useViewer } from "../viewer";
+import { errorText } from "./bits";
 import { prQueryKey, usePullRequestStatuses } from "./PullRequestCard";
 
 const DONE_BEAT_MS = 300;
@@ -30,8 +31,19 @@ export interface ForYouRow {
   settled?: SettledEntry;
 }
 
-export function useForYouState({ conversations, enabled }: { conversations: readonly ConversationListItem[]; enabled: boolean }) {
+export function useForYouState({
+  conversations,
+  enabled,
+  focusProposal,
+  onFocusProposalClear,
+}: {
+  conversations: readonly ConversationListItem[];
+  enabled: boolean;
+  focusProposal?: string | null;
+  onFocusProposalClear?: () => void;
+}) {
   const host = useHost();
+  const client = useStrutClient();
   const qc = useQueryClient();
   const viewer = useViewer();
   const now = useNow();
@@ -42,6 +54,20 @@ export function useForYouState({ conversations, enabled }: { conversations: read
   const liveItems = useMemo(
     () => (enabled ? buildForYouItems({ proposals: proposals.data?.proposals, conversations, prStatuses, viewer, now, timeZone: host.timeZone }) : []),
     [enabled, proposals.data?.proposals, conversations, prStatuses, viewer, now, host.timeZone],
+  );
+
+  const focusApprovalId = focusProposal ? `approval:${focusProposal}` : null;
+  const focusInLive = !!focusApprovalId && liveItems.some((it) => it.id === focusApprovalId);
+  const focusedProposalQuery = useQuery({
+    queryKey: ["assistant", "proposal", focusProposal ?? ""] as const,
+    queryFn: () => client.run<Proposal>("proposal/get", { id: focusProposal! }),
+    enabled: enabled && !!focusProposal && !focusInLive,
+    staleTime: 10_000,
+    retry: false,
+  });
+  const focusedItem = useMemo(
+    () => (focusProposal && !focusInLive && focusedProposalQuery.data ? approvalForYouItem(proposalBriefFromRecord(focusedProposalQuery.data), now, host.timeZone) : null),
+    [focusProposal, focusInLive, focusedProposalQuery.data, now, host.timeZone],
   );
 
   const [settled, setSettled] = useState<Record<string, SettledEntry>>({});
@@ -134,8 +160,37 @@ export function useForYouState({ conversations, enabled }: { conversations: read
   const rowsRef = useRef(allRows);
   rowsRef.current = allRows;
 
-  const selectedItem = selectedId ? (allRows.find((r) => r.item.id === selectedId)?.item ?? null) : null;
+  const selectedItem = selectedId
+    ? (allRows.find((r) => r.item.id === selectedId)?.item ?? (selectedId === focusApprovalId ? focusedItem : null))
+    : null;
   if (selectedItem) lastSelectedRef.current = selectedItem;
+
+  const appliedFocusRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!enabled || !focusProposal || !focusApprovalId) {
+      if (!focusProposal) appliedFocusRef.current = null;
+      return;
+    }
+    const rowIdx = allRows.findIndex((r) => r.item.id === focusApprovalId);
+    if (rowIdx >= 0) {
+      if (appliedFocusRef.current !== focusProposal) {
+        appliedFocusRef.current = focusProposal;
+        if (rowIdx >= FOR_YOU_INITIAL_CAP) setExpandedAll(true);
+        setSelectedId(focusApprovalId);
+      }
+      return;
+    }
+    if (focusedItem && appliedFocusRef.current !== focusProposal) {
+      appliedFocusRef.current = focusProposal;
+      setSelectedId(focusApprovalId);
+    }
+  }, [enabled, focusProposal, focusApprovalId, allRows, focusedItem]);
+
+  useEffect(() => {
+    if (!enabled || !focusProposal || focusInLive || !focusedProposalQuery.isError) return;
+    showToast(errorText(focusedProposalQuery.error));
+    onFocusProposalClear?.();
+  }, [enabled, focusProposal, focusInLive, focusedProposalQuery.isError, focusedProposalQuery.error, showToast, onFocusProposalClear]);
 
   useEffect(() => {
     if (!enabled) {
@@ -144,9 +199,10 @@ export function useForYouState({ conversations, enabled }: { conversations: read
       return;
     }
     if (selectedId && !allRows.some((r) => r.item.id === selectedId)) {
+      if (selectedId === focusApprovalId && (focusedItem || focusedProposalQuery.isPending)) return;
       setSelectedId(pendingRows[0]?.item.id ?? null);
     }
-  }, [enabled, selectedId, allRows, pendingRows]);
+  }, [enabled, selectedId, allRows, pendingRows, focusApprovalId, focusedItem, focusedProposalQuery.isPending]);
 
   const selectItem = useCallback((id: string) => {
     if (rowsRef.current.findIndex((r) => r.item.id === id) >= FOR_YOU_INITIAL_CAP) setExpandedAll(true);
@@ -162,7 +218,8 @@ export function useForYouState({ conversations, enabled }: { conversations: read
   const closeTriage = useCallback(() => {
     setSelectedId(null);
     setSwitching(false);
-  }, []);
+    onFocusProposalClear?.();
+  }, [onFocusProposalClear]);
 
   const stepSelection = useCallback(
     (delta: -1 | 1) => {
@@ -178,7 +235,19 @@ export function useForYouState({ conversations, enabled }: { conversations: read
   const resolveAndAdvance = useCallback(
     (item: ForYouItem, note: string) => {
       const current = rowsRef.current;
-      const orderIndex = Math.max(0, current.findIndex((r) => r.item.id === item.id));
+      const foundIndex = current.findIndex((r) => r.item.id === item.id);
+      if (foundIndex < 0) {
+        showToast(note);
+        onFocusProposalClear?.();
+        const next = current.find((r) => !r.settled)?.item.id;
+        if (next) selectItem(next);
+        else {
+          setSelectedId(null);
+          setSwitching(false);
+        }
+        return;
+      }
+      const orderIndex = foundIndex;
       const nextId = nextTriageSelection(current.filter((r) => !r.settled).map((r) => r.item.id), item.id);
       showToast(note);
       setSettled((prev) => ({ ...prev, [item.id]: { item, phase: "done", orderIndex } }));
@@ -212,7 +281,7 @@ export function useForYouState({ conversations, enabled }: { conversations: read
         }, closingAll ? SECTION_EXIT_MS : ROW_EXIT_MS);
       }, DONE_BEAT_MS);
     },
-    [schedule, selectItem, closeTriage, showToast],
+    [schedule, selectItem, closeTriage, showToast, onFocusProposalClear],
   );
 
   return {
