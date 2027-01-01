@@ -43,6 +43,17 @@ import {
 } from "./knowledge/src/lib/schema-delete.js";
 import { groupEdgeTypes, groupLinks, isSystemType, linkLabel, matchEdgeTypes, matchNodeTypes, orderTypes, parseSearchQuery, textOf, typeDescription, typePlural } from "./knowledge/src/lib/ontology.js";
 import {
+  countDerivedClaims,
+  extractCollectorWorkflows,
+  formatDuration,
+  formatRelativeTime,
+  formatUsd,
+  normalizeTimestamp,
+  parseClaimTypes,
+  parseSubjectKinds,
+  summarizeTemplateRuns,
+} from "./knowledge/src/lib/claim-template.js";
+import {
   buildRawOntology,
   edgesForSchema,
   filterRawSchemas,
@@ -300,6 +311,101 @@ describe("strut/knowledge: the ontology and a node's links", () => {
     assert.deepEqual(mishearingGroups.map((g) => [g.label, g.nodes.map((m) => m.ref_id)]), [
       ["Mishearing of", ["l1"]],
     ]);
+
+    // USES_WORKFLOW links to StrutWorkflow are surfaced while other Strut* system links stay hidden.
+    assert.equal(linkLabel("USES_WORKFLOW", "forward"), "Uses workflow");
+    assert.equal(linkLabel("USES_WORKFLOW", "reverse"), "Used by");
+    const templateGroups = groupLinks([
+      n("wf1", "StrutWorkflow", "USES_WORKFLOW", "forward"),
+      n("c1", "Claim", "DERIVED_FROM", "reverse"),
+      n("r1", "StrutRun", "IN_RUN", "reverse"),
+    ]);
+    assert.deepEqual(templateGroups.map((g) => [g.label, g.nodes.map((m) => m.ref_id)]), [
+      ["Uses workflow", ["wf1"]],
+    ]);
+  });
+
+  it("parses ClaimTemplate claim types, subject kinds, workflows, and derives live run/cost telemetry from StrutRun nodes", () => {
+    assert.deepEqual(parseClaimTypes("deterministic"), [{ key: "deterministic", label: "Deterministic" }]);
+    assert.deepEqual(parseClaimTypes('["ui_journey","data_log","ui_journey"]'), [
+      { key: "ui_journey", label: "UI Journey" },
+      { key: "data_log", label: "Data / Log" },
+    ]);
+    assert.deepEqual(parseClaimTypes("behavioral, custom_check"), [
+      { key: "behavioral", label: "Behavioral" },
+      { key: "custom_check", label: "Custom Check" },
+    ]);
+    assert.deepEqual(parseClaimTypes(undefined), []);
+
+    assert.deepEqual(parseSubjectKinds('["StrutWorkflow","StrutStep","StrutWorkflow"]'), ["StrutWorkflow", "StrutStep"]);
+    assert.deepEqual(parseSubjectKinds(["StrutApp", "StrutJob"]), ["StrutApp", "StrutJob"]);
+    assert.deepEqual(parseSubjectKinds(null), []);
+
+    const neighbors = [
+      { ref_id: "wf-1", node_type: "StrutWorkflow", name: "collect-deterministic", edge_type: "USES_WORKFLOW", direction: "forward" as const },
+      { ref_id: "wf-1", node_type: "StrutWorkflow", name: "collect-deterministic", edge_type: "USES_WORKFLOW", direction: "forward" as const },
+      { ref_id: "cl-1", node_type: "Claim", name: "c1", edge_type: "DERIVED_FROM", direction: "reverse" as const },
+      { ref_id: "cl-2", node_type: "Claim", name: "c2", edge_type: "DERIVED_FROM", direction: "reverse" as const },
+    ];
+    assert.deepEqual(extractCollectorWorkflows(neighbors).map((w) => w.name), ["collect-deterministic"]);
+    assert.equal(countDerivedClaims(neighbors), 2);
+
+    assert.equal(normalizeTimestamp(1700000000), 1700000000000);
+    assert.equal(normalizeTimestamp("2027-01-01T12:00:00.000Z"), Date.parse("2027-01-01T12:00:00.000Z"));
+    assert.equal(normalizeTimestamp(null), null);
+
+    const summary = summarizeTemplateRuns(
+      [
+        {
+          ref_id: "r-old",
+          properties: {
+            run_id: "run-1",
+            workflow_name: "collect-deterministic",
+            run_status: "error",
+            started_at: "2027-01-01T10:00:00.000Z",
+            duration_ms: 1500,
+            cost_usd: 0.0025,
+            error_message: "exit code 1",
+          },
+        },
+        {
+          ref_id: "r-new",
+          properties: {
+            run_id: "run-2",
+            workflow_name: "collect-deterministic",
+            run_status: "completed",
+            started_at: "2027-01-01T12:00:00.000Z",
+            duration_ms: 420,
+            cost_usd: 0.0075,
+            summary: "All checks passed",
+          },
+        },
+      ],
+      10,
+      5,
+    );
+    assert.equal(summary.totalRuns, 10);
+    assert.equal(summary.sampledRuns, 2);
+    assert.equal(summary.truncated, true);
+    assert.equal(summary.succeeded, 1);
+    assert.equal(summary.failed, 1);
+    assert.equal(summary.running, 0);
+    assert.equal(summary.lastRun?.runId, "run-2");
+    assert.equal(summary.lastRun?.status, "completed");
+    assert.ok(Math.abs(summary.totalCostUsd - 0.01) < 1e-9);
+    assert.ok(summary.avgCostUsd !== null && Math.abs(summary.avgCostUsd - 0.005) < 1e-9);
+    assert.deepEqual(summary.recentRuns.map((r) => r.runId), ["run-2", "run-1"]);
+
+    assert.equal(formatUsd(null), "—");
+    assert.equal(formatUsd(0), "$0.00");
+    assert.equal(formatUsd(0.0042), "$0.0042");
+    assert.equal(formatUsd(1.25), "$1.25");
+    assert.equal(formatDuration(420), "420ms");
+    assert.equal(formatDuration(1800), "1.8s");
+    assert.equal(formatDuration(125_000), "2m 5s");
+    assert.equal(formatRelativeTime(null), "Never");
+    assert.equal(formatRelativeTime(1000, 30_000), "just now");
+    assert.equal(formatRelativeTime(0, 5 * 60_000), "5m ago");
   });
 
   it("a node's text: description (or summary) and docs (or body), blank as none", () => {
