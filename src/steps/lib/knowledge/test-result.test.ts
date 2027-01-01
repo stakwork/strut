@@ -3,16 +3,20 @@
  * knowledge/test's follow-up): per check, how often it held without the
  * change and with it; settled once none of the test's runs is going; and in
  * a budgeted job's turn, knowledge/test asks strut to follow up with that
- * read, so the job gets a turn with the result instead of waiting.
+ * read, so the job gets a turn with the result instead of waiting. And a
+ * trial's the same: knowledge/trial's follow-up is knowledge/trials, in brief.
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { StepContext } from "../../../core.js";
 import type { FollowUpAsk } from "../../../jobs.js";
-import type { Batch, ChecksView, Sample, TestView } from "../../../trials.js";
+import { ANSWER_MAX, LIMIT_MAX_MINUTES } from "../../../follow-ups.js";
+import type { Batch, ChecksView, Sample, TestView, TrialView } from "../../../trials.js";
 import addCheck from "./add-check.js";
 import testResult from "./test-result.js";
 import testStep from "./test.js";
+import trialStep from "./trial.js";
+import trialsStep from "./trials.js";
 
 const verdicts = (held: number, failed: number, cost = 0.5): Sample[] => [
   ...Array.from({ length: held }, (_, i) => ({ run: `h${i}`, supports: true, cost })),
@@ -113,6 +117,80 @@ describe("knowledge/test in a job's turn", () => {
   it("is refused in a job with no budget", async () => {
     const none = { ...services([]), jobs: { budget: async () => undefined } };
     await assert.rejects(async () => testStep.run(input, ctxWith(none, { job: "job-1", budgetJob: "job-1" })), /a budgeted job's/);
+  });
+});
+
+describe("knowledge/trial in a job's turn", () => {
+  const batch = { id: "b1", total: 8, done: 0, errors: [] };
+  const services = (followUp?: (a: FollowUpAsk) => Promise<unknown>, stopped: unknown[] = []) => ({
+    trials: {
+      trial: async () => ({ ok: true as const, batch }),
+      stop: async (o: { id?: string }) => (stopped.push(o), { ok: true as const, stopped: [o.id] }),
+      markEval: async () => {},
+    },
+    jobs: { budget: async () => ({ usd: 20, spentUsd: 0, leftUsd: 20 }), ...(followUp ? { followUp } : {}) },
+  });
+  const input = trialStep.input.parse({ claim: "c1", n: 2 });
+  const inJob = { job: "job-1", budgetJob: "job-1" };
+  const page = { path: "__run_step__", app: { name: "strut/knowledge", version: "v1", firstParty: true, admin: true } } as Partial<StepContext>;
+
+  it("asks strut to follow up with the trial in brief, for as long as strut looks at all", async () => {
+    const asked: FollowUpAsk[] = [];
+    const out = await trialStep.run(input, ctxWith(services(async (a) => asked.push(a)), inJob));
+    assert.deepEqual(out, { ok: true, batch, followUp: true });
+    assert.deepEqual(asked, [{ job: "job-1", runId: "run-1", id: "knowledge-trial-b1", look: { type: "knowledge/trials", input: { trial: "b1", brief: true } }, everySeconds: 60, limitMinutes: LIMIT_MAX_MINUTES }]);
+  });
+
+  it("still runs it when strut will not follow up, and says how to read it; an admin's page asks for nothing", async () => {
+    const refused = (await trialStep.run(input, ctxWith(services(async () => Promise.reject(new Error("a trial's run asks for no follow-up"))), inJob))) as Record<string, unknown>;
+    assert.equal(refused["followUp"], false);
+    assert.match(String(refused["note"]), /a trial's run asks for no follow-up.*knowledge\/trials/);
+    assert.deepEqual(await trialStep.run(input, ctxWith(services(async () => assert.fail("asked")), page)), { ok: true, batch });
+  });
+
+  it("stops one: a job names itself, an admin's page stops any, and a trial's own run neither", async () => {
+    const stopped: unknown[] = [];
+    const stop = trialStep.input.parse({ stop: "b1" });
+    assert.deepEqual(await trialStep.run(stop, ctxWith(services(undefined, stopped), inJob)), { ok: true, stopped: ["b1"] });
+    await trialStep.run(stop, ctxWith(services(undefined, stopped), page));
+    assert.deepEqual(stopped, [{ id: "b1", job: "job-1", why: "the job stopped it" }, { id: "b1", why: "a person stopped it" }]);
+    await assert.rejects(async () => trialStep.run(stop, ctxWith(services(), { ...inJob, trial: { case: "c", claims: [] } })), /inside a trial/);
+  });
+});
+
+describe("knowledge/trials as a job hears it", () => {
+  const read = (view: TrialView | null, input: Record<string, unknown> = { trial: "b1", brief: true }) =>
+    trialsStep.run(trialsStep.input.parse(input), ctxWith({ trials: { record: async () => view, markEval: async () => {} } })) as Promise<Record<string, any>>;
+  const long = "a word of a long answer, ".repeat(400);
+  const arms = Array.from({ length: 8 }, (_, arm) => ({ branch: `${arm}-`.padEnd(56, "branch"), samples: 100_000, done: 100_000, lost: 100_000, unrun: 100_000, left: 0, passed: 40_000, judged: 90_000, ms: 123_456_789, cost: 12345.678901234, compare: { outcome: "same" as const, p: 0.12345678901234567, shareDelta: -0.12345678901234567 } }));
+  /** As big as one gets: eight arms, a thousand cases, and a long word about every sample. */
+  const big = (status: TrialView["status"]): TrialView => ({
+    id: "t0123456789",
+    at: "2026-12-31T00:00:00.000Z",
+    status,
+    package: "a-long-publisher-name/a-long-package-name",
+    n: 100,
+    budget: { usd: 1000, spentUsd: 912.3456789, leftUsd: 87.6543211, job: "a-job-with-a-long-name" },
+    arms,
+    cases: Array.from({ length: 1000 }, (_, i) => ({ id: `case-${i}`, request: long, workflow: "solve", arms })) as unknown as TrialView["cases"],
+    claims: [],
+    failed: Array.from({ length: 500 }, (_, i) => ({ arm: arms[i % 8]!.branch, case: `case-${i}`, workflow: "a-workflow-with-a-long-name", run: `run-${i}`, said: [{ claim: "c1", content: `${i} ${long}` }] })),
+    left: Array.from({ length: 500 }, (_, i) => ({ arm: arms[i % 8]!.branch, case: `case-${i}`, state: "lost" as const, why: `${i} ${long}` })),
+  });
+
+  it("fits the turn that carries it, however big the trial, and whole is there to read", async () => {
+    const brief = await read(big("done"));
+    const size = JSON.stringify(brief).length;
+    assert.ok(size < ANSWER_MAX, `${size} characters of ${ANSWER_MAX}`);
+    assert.deepEqual([brief["settled"], brief["status"], brief["arms"].length, brief["failed"].count, brief["failed"].first.length, brief["noVerdict"].why.length, brief["cases"]], [true, "done", 8, 400_000, 5, 3, 1000]);
+    assert.equal((await read(big("done"), { trial: "b1" }))["cases"].length, 1000);
+  });
+
+  it("has settled once it ended, done or stopped, and when there is no such trial, so nothing waits on it for ever", async () => {
+    for (const [status, is] of [["running", false], ["done", true], ["stopped", true]] as const) {
+      for (const brief of [true, false]) assert.equal((await read(big(status), { trial: "b1", brief }))["settled"], is, status);
+    }
+    assert.deepEqual(await read(null), { settled: true, error: 'no trial "b1" here' });
   });
 });
 

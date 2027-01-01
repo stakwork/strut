@@ -30,6 +30,10 @@
  * from a run on one of that page's own tests. Status keeps reading per side
  * (plans/concept-evals.md ruling 4); this is the count beside it.
  *
+ * A trial or a test under way can be STOPPED (`stop`): nothing more of it
+ * starts, its runs in flight are cancelled, and it ends with the verdicts
+ * it has.
+ *
  * On disk, under `<dataDir>/trials/`: `tests/<id>.json`. What is running is
  * in memory only: a restart forgets the samples not yet started, and
  * `sweep` drops the branch they left.
@@ -97,8 +101,8 @@ export const SET_CASES_MAX = 1000;
  *  runs on failed — a provider that did not answer, a connection that
  *  broke, nothing to run it in — so it says nothing of the work and is left
  *  out of every count (`why`). `unrun`: it was not run (the budget was
- *  spent, a page it needs is gone). `queued` and `running`: not ended;
- *  either one a restart finds is run again. */
+ *  spent, a page it needs is gone, the trial was stopped). `queued` and
+ *  `running`: not ended; either one a restart finds is run again. */
 export type TrialSampleState = "queued" | "running" | "done" | "lost" | "unrun";
 
 /** A sample's end, as `sampleRun` answers it; `queued`: it did not start
@@ -152,7 +156,10 @@ export interface TrialRecord {
   /** Each case it runs, by id: its request in a line and its workflow. */
   cases: Record<string, { request: string; workflow: string }>;
   samples: TrialSampleRecord[];
-  status: "running" | "done";
+  /** `stopped`: it ended before every sample was run, for `stopped`. */
+  status: "running" | "done" | "stopped";
+  /** Who stopped it, in a line (`stop`): from then on no sample of it starts, after a restart too. */
+  stopped?: string;
   /** Its samples keep their model calls (`RunTrial.record`, src/model-calls.ts). */
   record?: true;
   /** The dataset last built from it (src/datasets.ts), what it holds. */
@@ -184,7 +191,8 @@ export interface TrialView {
   at: string;
   ended?: string;
   by?: string;
-  status: "running" | "done";
+  status: TrialRecord["status"];
+  stopped?: string;
   claim?: string;
   package?: string;
   n: number;
@@ -256,7 +264,7 @@ export interface TrialSummary {
   at: string;
   ended?: string;
   by?: string;
-  status: "running" | "done";
+  status: TrialRecord["status"];
   claim?: string;
   package?: string;
   n: number;
@@ -357,6 +365,7 @@ export function trialView(rec: TrialRecord, { texts = new Map(), hidden = new Se
     ...(rec.ended ? { ended: rec.ended } : {}),
     ...(rec.by ? { by: rec.by } : {}),
     status: rec.status,
+    ...(rec.stopped ? { stopped: rec.stopped } : {}),
     ...(rec.claim ? { claim: rec.claim } : {}),
     ...(rec.package ? { package: rec.package } : {}),
     n: rec.n,
@@ -644,6 +653,13 @@ export interface TrialsCapability {
     /** Keep every model call of its samples (`RunTrial.record`), for a dataset (`dataset`). */
     record?: boolean;
   }): Promise<{ ok: true; batch: Batch } | Fail>;
+  /** STOP a trial, or a page's test, by its batch's id: no sample still to
+   *  come is run, the runs in flight are cancelled and left out of the
+   *  counts (`lostOf`), a run already ended is still judged, and it ends
+   *  with the verdicts it has. Answers before those runs have ended. `job`:
+   *  the job that asks, which stops only what it started; without an id,
+   *  everything it has running. `why`: who stopped it, in a line. */
+  stop(o: { id?: string; job?: string; why: string }): Promise<{ ok: true; stopped: string[] } | Fail>;
   /** A kept trial (`TrialRecord`, the batch's id), read: verdicts by arm, time, cost, each arm against the first. Null: no such trial. */
   record(id: string, opts?: { includeSealed?: boolean }): Promise<TrialView | null>;
   /** The kept trials, newest first, a line each (at most `limit`, default 50). */
@@ -750,8 +766,9 @@ export interface TrialsDeps {
    *  cannot be read, is held to the caps. */
   budget?(job: string): Promise<JobBudget | undefined>;
   /** Run a workflow to its end, as a trial; `job`: as that job's turn;
-   *  `budgetJob`: spending that job's budget; `params`: param overrides. */
-  run(workflow: string, input: unknown, o: { actor?: string; branch?: string; trial: RunTrial; job?: string; budgetJob?: string; params?: Record<string, unknown> }): Promise<RunResult>;
+   *  `budgetJob`: spending that job's budget; `params`: param overrides;
+   *  `signal`: aborted, the run is cancelled. */
+  run(workflow: string, input: unknown, o: { actor?: string; branch?: string; trial: RunTrial; job?: string; budgetJob?: string; params?: Record<string, unknown>; signal?: AbortSignal }): Promise<RunResult>;
   /** A case with `start` runs FRESH (specs/EVAL_SPEC.md §3): each sample in
    *  a throwaway strut holding what it starts from and the case's workflow
    *  as this server runs it (and those it reaches), made for it alone. Its
@@ -1128,10 +1145,22 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
    *  whoever is told "done" finds it done on disk too, with no write to come. */
   const readRecord = async (id: string): Promise<TrialRecord | null> => {
     const live = kept.get(id);
-    if (live?.status === "done") await recordWrites.get(id);
+    if (live && live.status !== "running") await recordWrites.get(id);
     if (live) return live;
     const file = fileOf(id);
     return file ? readJson<TrialRecord>(join(runsDir, file)) : null;
+  };
+  /** A trial with nothing left to come ends; one that was stopped, whatever was. */
+  const endTrial = async (rec: TrialRecord): Promise<void> => {
+    const toCome = rec.samples.filter((x) => x.state === "queued" || x.state === "running");
+    if (rec.stopped) for (const x of toCome) Object.assign(x, { state: "unrun", why: rec.stopped });
+    // A sample a drain held stays queued, and the trial running, for the restart to pick up.
+    if (rec.stopped || !toCome.length) {
+      rec.status = rec.stopped ? "stopped" : "done";
+      rec.ended = (deps.now?.() ?? new Date()).toISOString();
+    }
+    await saveRecord(rec);
+    kept.delete(rec.id);
   };
   /** A trial's dataset, beside its record: `<dataDir>/trials/datasets/<id>.jsonl`. */
   const datasetsDir = join(deps.dataDir, "trials", "datasets");
@@ -1800,6 +1829,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
 
   /** Who started each batch: whose run each sample is. Never on what a page is shown. */
   const actors = new Map<string, string>();
+  /** What stops each batch running here (`stop`): aborted with who stopped it. */
+  const stops = new Map<string, AbortController>();
   /** The job whose budget each batch's samples spend: the asking run's (`trial`'s `budgetJob`). */
   const budgets = new Map<string, string>();
   /** Each batch's samples as they ran: the claims judging it, the run and its case, to see which
@@ -1889,6 +1920,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     } catch (err) {
       return notRun(errorText(err));
     }
+    const signal = stops.get(batch.id)!.signal;
+    if (signal.aborted) return notRun(String(signal.reason));
     let runId: string | undefined;
     let output: unknown;
     let fresh: Awaited<ReturnType<NonNullable<TrialsDeps["fresh"]>>> | undefined;
@@ -1918,6 +1951,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           ...(s.c.params ? { params: s.c.params } : {}),
           ...(job ? { job } : {}),
           ...(budgetJob ? { budgetJob } : {}),
+          signal,
         });
       const res = await turn(s.c.input);
       runId = res.runId;
@@ -2026,6 +2060,10 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   const start = async (batch: Batch, from: { by?: string; budgetJob?: string }, samples: Sampled[], after?: () => Promise<void>) => {
     await markEval(from.budgetJob);
     batch.total = samples.length;
+    const rec = kept.get(batch.id);
+    const halt = new AbortController();
+    if (rec?.stopped) halt.abort(rec.stopped);
+    stops.set(batch.id, halt);
     batches.set(batch.id, batch);
     ran.set(batch.id, []);
     if (batch.concept) problems.delete(batch.concept);
@@ -2036,28 +2074,31 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     }
     if (from.budgetJob) budgets.set(batch.id, from.budgetJob);
     // A trial's record hears each sample's end, as it comes.
-    const rec = kept.get(batch.id);
     const each = async (s: Sampled) => {
       if (rec && s.slot !== undefined) rec.samples[s.slot]!.state = "running";
       const o = await sampleRun(batch, s);
       if (rec && s.slot !== undefined) await noteSample(rec, s, o).catch((err) => console.warn(`[trials] ${batch.id}: sample ${s.slot} was not recorded: ${errorText(err)}`));
     };
-    void Promise.all(samples.map((s) => limit(() => each(s))))
+    // Stopped, it ends with the samples under way: one still in line, maybe
+    // behind another trial's, never starts and is not waited for.
+    const underWay: Promise<void>[] = [];
+    const all = samples.map((s) =>
+      limit(async () => {
+        if (halt.signal.aborted) return;
+        const one = each(s);
+        underWay.push(one);
+        await one;
+      }),
+    );
+    const stopped = new Promise<void>((go) => (halt.signal.aborted ? go() : halt.signal.addEventListener("abort", () => go())));
+    void Promise.race([Promise.all(all), stopped.then(() => Promise.all(underWay))])
       .then(() => after?.())
-      .then(async () => {
-        if (!rec) return;
-        // A sample a drain held stays queued, and the trial running, for the restart to pick up.
-        if (!rec.samples.some((x) => x.state === "queued" || x.state === "running")) {
-          rec.status = "done";
-          rec.ended = (deps.now?.() ?? new Date()).toISOString();
-        }
-        await saveRecord(rec);
-        kept.delete(rec.id);
-      })
+      .then(() => (rec ? endTrial(rec) : undefined))
       .then(() => unjudged(batch))
       .catch((err) => console.error(`[trials] ${batch.id}:`, err))
       .finally(() => {
         batches.delete(batch.id);
+        stops.delete(batch.id);
         actors.delete(batch.id);
         budgets.delete(batch.id);
         ran.delete(batch.id);
@@ -2105,6 +2146,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   /** Run again what a restart cut short of a kept trial: each sample not
    *  ended, on its arm's branch, judged by the claims its case tests now. */
   const resume = async (rec: TrialRecord) => {
+    kept.set(rec.id, rec);
     const open = rec.samples.map((x, slot) => ({ x, slot })).filter(({ x }) => x.state === "queued" || x.state === "running");
     const byId = await reader.testCasesByIds([...new Set(open.map(({ x }) => x.case))]);
     const samples: Sampled[] = [];
@@ -2112,7 +2154,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     for (const { x, slot } of open) {
       const row = byId.get(x.case);
       const branch = rec.arms[x.arm] === "main" ? undefined : rec.arms[x.arm];
-      const gone = !row ? "its case is no longer kept" : branch && !(await deps.branches?.get(branch)) ? `its branch "${branch}" is gone` : undefined;
+      const gone = rec.stopped ?? (!row ? "its case is no longer kept" : branch && !(await deps.branches?.get(branch)) ? `its branch "${branch}" is gone` : undefined);
       if (gone) {
         Object.assign(x, { state: "unrun", why: gone });
         continue;
@@ -2124,7 +2166,6 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     const concept = rec.claim ? ((await conceptOf(rec.claim)) ?? undefined) : undefined;
     const batch: Batch = { id: rec.id, ...(concept ? { concept } : {}), ...(rec.claim ? { claim: rec.claim } : {}), ...(rec.package ? { package: rec.package } : {}), ...(rec.record ? { record: true as const } : {}), total: 0, done: 0, errors: [] };
     if (!concept) touches.set(batch.id, [...new Set(Object.values(rec.cases).map((c) => c.workflow))].map((name) => ({ kind: "workflow" as const, name })));
-    kept.set(rec.id, rec);
     await saveRecord(rec);
     console.log(`[trials] the trial ${rec.id}: ${samples.length} sample(s) a restart cut short run again`);
     await start(batch, { ...(rec.by ? { by: rec.by } : {}), ...(rec.budgetJob ? { budgetJob: rec.budgetJob } : {}) }, samples);
@@ -2443,6 +2484,29 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       await saveRecord(rec);
       await start(batch, { by, ...(budgetJob ? { budgetJob } : {}) }, samples);
       return { ok: true, batch };
+    },
+
+    async stop({ id, job, why }) {
+      const rec = id ? await readRecord(id) : null;
+      if (id && !rec && !batches.has(id)) return { error: `no trial "${id}" here` };
+      if (id && job !== undefined && (rec ? rec.budgetJob : budgets.get(id)) !== job) return { error: `the trial "${id}" is not this job's: a job stops only what it started` };
+      if (rec && rec.status !== "running") return { error: `the trial "${id}" has ended` };
+      const ids = id ? [id] : job ? [...batches.keys()].filter((b) => budgets.get(b) === job) : [];
+      for (const one of ids) {
+        const of = kept.get(one) ?? rec;
+        const halt = stops.get(one);
+        // The record first, so a restart from here on finds it stopped.
+        if (of && !of.stopped) {
+          of.stopped = why;
+          for (const x of of.samples) if (x.state === "queued") Object.assign(x, { state: "unrun", why });
+          // None of it is running here (a restart or a drain left it): it ends now.
+          await (kept.has(one) ? saveRecord(of) : endTrial(of));
+        }
+        if (!halt || halt.signal.aborted) continue;
+        batches.get(one)?.errors.unshift(why);
+        halt.abort(why);
+      }
+      return { ok: true, stopped: ids };
     },
 
     async test(input) {
@@ -3288,6 +3352,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         try {
           await resume(rec);
         } catch (err) {
+          kept.delete(rec.id);
           console.warn(`[trials] the trial ${rec.id} was not resumed: ${errorText(err)}`);
         }
       }

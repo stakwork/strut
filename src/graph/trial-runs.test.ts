@@ -3,9 +3,10 @@
  * items 2, 4 and 5): a task set's cases on two arms, each a branch, `n`
  * samples of every case on each; each sample's end heard and kept; a sample
  * lost to its provider left out of every count; the compare of each arm
- * with the first; a restart that runs again what it cut short; and, asked
- * to, every model call of its samples kept and a dataset built from the
- * ones that passed.
+ * with the first; a restart that runs again what it cut short; the job that
+ * started one told once when it ends; one stopped part way; and, asked to,
+ * every model call of its samples kept and a dataset built from the ones
+ * that passed.
  */
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -15,11 +16,11 @@ import { join } from "node:path";
 import { z } from "zod";
 import { generateText } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
-import { defineStep, type StepRegistry } from "../core.js";
+import { defineStep, type StepContext, type StepRegistry } from "../core.js";
 import { recording } from "../model-calls.js";
 import { coreRegistry } from "../steps/registry.js";
 import { runWorkflow } from "../runner.js";
-import { MemoryRunStore } from "../store.js";
+import { MemoryRunStore, generateRunId } from "../store.js";
 import { buildClaimsAuthoring, type ClaimsAuthoring } from "../claims-authoring.js";
 import { createVerifier } from "../verify.js";
 import { createBranches } from "../branches.js";
@@ -27,7 +28,11 @@ import { createTrials, lostOf, trialView, type TrialRecord, type TrialsCapabilit
 import type { ClaimSet } from "../claims-schemas.js";
 import type { GraphBackend } from "./backend.js";
 import { findNodes } from "./find.js";
-import { trialJobId } from "../jobs.js";
+import { createFollowUps } from "../follow-ups.js";
+import { jobRoot, jobsCapability, setJobBudget, trialJobId } from "../jobs.js";
+import { RunController } from "../run-control.js";
+import trialStep from "../steps/lib/knowledge/trial.js";
+import trialsStep from "../steps/lib/knowledge/trials.js";
 import { withEval } from "./scope.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
 import { seedConceptSchema, testBackends } from "./test-util.js";
@@ -62,6 +67,17 @@ const sayStep = defineStep({
       await generateText({ model: await recording(mock, { calls: ctx.calls, run: ctx.runId, step: ctx.path, model: "test/mock" }), system: "Say how you feel.", prompt: cfg.prompt });
     }
     return { text: mood };
+  },
+});
+/** The runs that wait here until the test lets them go (`gates.shift()!()`): work under way. */
+const gates: Array<() => void> = [];
+const holdStep = defineStep({
+  type: "test/hold",
+  input: z.object({}),
+  output: z.any(),
+  async run() {
+    await new Promise<void>((go) => gates.push(go));
+    return {};
   },
 });
 /** The check: the reply is good. */
@@ -103,6 +119,9 @@ steps:
     config: { mood: "{{ params.mood }}", prompt: "{{ input.prompt }}" }
 `;
 
+/** `solve`, held before it says anything. */
+const SLOW = SOLVE.replace("name: solve", "name: slow").replace("steps:\n", "steps:\n  - id: hold\n    type: test/hold\n");
+
 const SETS: ClaimSet[] = [
   {
     path: "claims/one.yaml",
@@ -122,7 +141,7 @@ const SETS: ClaimSet[] = [
 const settled = async (trials: TrialsCapability, id: string) => {
   for (let i = 0; i < 300; i++) {
     const v = await trials.record(id, { includeSealed: true });
-    if (v?.status === "done") return v;
+    if (v && v.status !== "running") return v;
     await new Promise((r) => setTimeout(r, 50));
   }
   throw new Error(`the trial ${id} never ended`);
@@ -197,25 +216,31 @@ for (const tb of testBackends()) describe(`kept trials of a task set, on ${tb.na
     dir = await mkdtemp(join(tmpdir(), "strut-trial-runs-"));
     ws = new GraphWorkspaceStore(backend, { materializeDir: join(dir, "steps") });
     store = new MemoryRunStore();
-    registry = { ...coreRegistry(), [sayStep.type]: sayStep, [goodCheck.type]: goodCheck, [brokenCheck.type]: brokenCheck, [asideCheck.type]: asideCheck } as StepRegistry;
+    registry = { ...coreRegistry(), [sayStep.type]: sayStep, [holdStep.type]: holdStep, [goodCheck.type]: goodCheck, [brokenCheck.type]: brokenCheck, [asideCheck.type]: asideCheck } as StepRegistry;
     branches = createBranches({ dataDir: dir, graph: backend });
     claims = buildClaimsAuthoring({ graph: backend, workspace: ws, branches, getRegistry: async () => registry });
     await ws.publishWorkflow("solve", "v1", SOLVE, "solve", undefined, "person", { source: "api" });
+    await ws.publishWorkflow("slow", "v1", SLOW, "slow", undefined, "person", { source: "api" });
     budgets.clear();
     said.clear();
+    gates.length = 0;
   });
   afterEach(async () => {
     await rm(dir, { recursive: true, force: true, maxRetries: 5 });
   });
 
   /** A trials capability over this graph and store: a run on a branch takes its params, as createStrut's does. */
-  const trialsOf = (verifies = (v: TrialsDeps["verifier"]) => v): TrialsCapability => {
+  const trialsOf = (verifies = (v: TrialsDeps["verifier"]) => v, more: Partial<TrialsDeps> = {}): TrialsCapability => {
     const services = { dataDir: dir, graph: backend };
     const verifier = verifies(createVerifier({ graph: backend, store, workspace: ws, branches, services: () => services, getRegistry: async () => registry }));
     const run: TrialsDeps["run"] = async (name, input, opts) => {
       const flow = await ws.getWorkflow(name);
       const on = opts.branch ? (await branches.get(opts.branch))?.params : undefined;
+      const controller = new RunController(generateRunId(), name);
+      opts.signal?.addEventListener("abort", () => controller.cancel());
       return runWorkflow(flow, input, registry, {
+        runId: controller.runId,
+        controller,
         store,
         workspace: ws,
         services: { dataDir: dir, graph: backend, branches },
@@ -240,6 +265,7 @@ for (const tb of testBackends()) describe(`kept trials of a task set, on ${tb.na
       fresh: async () => ({ run, services, close: async () => {} }),
       // A case's person says once what they know.
       person: async ({ knows, thread }) => (thread.includes(knows) ? null : knows),
+      ...more,
     });
   };
 
@@ -475,6 +501,158 @@ for (const tb of testBackends()) describe(`kept trials of a task set, on ${tb.na
     const after = JSON.parse(await readFile(file, "utf8")) as TrialRecord;
     assert.ok(after.samples[1]!.run && after.samples[1]!.run !== was, "a new run of the sample");
     assert.equal(after.samples[0]!.run, rec.samples[0]!.run, "what had ended is kept as it was");
+  });
+
+  /** The strut a job's turn starts a trial in: the real steps over `trials`, and the follow-ups on a clock of the test's. */
+  const turnOn = async (trials: TrialsCapability, job = "tuning") => {
+    const jobs = jobsCapability(dir);
+    await jobs.recordRun(job, { workflow: "job", runId: `${job}-run`, actor: "bob" });
+    await setJobBudget(jobRoot(dir, job), job, 50);
+    /** What strut sent the job, and when it is. */
+    const turns: string[] = [];
+    const clock = { t: Date.now() };
+    const ctx = (extra: Partial<StepContext>) => ({ runId: `${job}-run`, path: "job/agent", scope: {}, input: undefined, emit: async () => {}, job, services: { dataDir: dir, trials }, ...extra }) as StepContext;
+    const followUps = createFollowUps({
+      dataDir: dir,
+      person: async () => ({ actor: "bob", principal: "bob" }),
+      look: async (_job, f) => trialsStep.run(trialsStep.input.parse(f.look.input), ctx({})),
+      busy: () => false,
+      launch: async (o) => `turn-${turns.push(o.prompt)}`,
+      now: () => clock.t,
+    });
+    const call = (input: Record<string, unknown>) =>
+      trialStep.run(trialStep.input.parse(input), ctx({ budgetJob: job, services: { dataDir: dir, trials, jobs: { ...jobs, followUp: followUps.ask } } })) as Promise<{ batch: { id: string }; followUp?: boolean; note?: string; stopped?: string[] }>;
+    /** A minute passes, and strut looks. */
+    const minute = async () => {
+      clock.t += 60_000;
+      await followUps.tick();
+      return turns.length;
+    };
+    return { call, turns, minute, followUps };
+  };
+  /** The trial a turn carries: whole, since an answer cut short is no JSON. */
+  const told = (turn: string) => JSON.parse(turn.slice(turn.indexOf("\n") + 1, turn.indexOf("\n\n"))) as Record<string, any>;
+  /** Once `n` runs wait in `test/hold`. */
+  const held = async (n: number) => {
+    for (let i = 0; gates.length < n; i++) {
+      if (i > 200) throw new Error(`${gates.length} of ${n} runs are under way`);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  };
+  const letGo = () => gates.splice(0).forEach((go) => go());
+  const slow = (path: string, prompt: string): ClaimSet => ({ ...task(path, prompt, [GOOD]), workflow: "slow" });
+
+  it("gives the job that started it one turn when it ends, with an answer that is not cut and says nothing of a hidden task", async () => {
+    const trials = trialsOf();
+    await trials.claimSets([slow("slow", "A slow question"), task("open", "An open question", [GOOD]), task("hidden", "A secret question", [GOOD], true)], "acme/tasks");
+    await branches.create({ name: "better", params: { solve: { mood: "good" }, slow: { mood: "good" } } });
+    const turn = await turnOn(trials);
+    const started = await turn.call({ package: "acme/tasks", branches: ["main", "better"], n: 1 });
+    assert.equal(started.followUp, true, JSON.stringify(started));
+    await held(2);
+    assert.equal(await turn.minute(), 0, "it has not ended: no turn");
+    letGo();
+    const all = await settled(trials, started.batch.id);
+    assert.equal(await turn.minute(), 1);
+    for (let i = 0; i < 5; i++) await turn.minute();
+    assert.equal(turn.turns.length, 1, "one turn, never again");
+
+    const [text] = turn.turns;
+    assert.ok(text!.startsWith(`knowledge/trials {"trial":"${started.batch.id}","brief":true} settled. Its answer:\n`), text);
+    const said = told(text!);
+    assert.equal(said["status"], "done");
+    assert.deepEqual(said["arms"].map((a: any) => [a.branch, a.passed, a.judged, a.compare?.outcome]), [["main", 0, 3, undefined], ["better", 3, 3, "same"]], "a hidden task is in the counts");
+    assert.equal(said["failed"].count, 3);
+    assert.deepEqual(said["failed"].first.map((f: any) => [f.arm, f.workflow, f.why]).sort(), [["main", "slow", "it said bad"], ["main", "solve", "it said bad"]], "the two it may read");
+    assert.deepEqual(said["noVerdict"], { count: 0, why: [] });
+    const hidden = all.failed.find((f) => all.cases.find((c) => c.id === f.case)!.request === "A secret question")!;
+    for (const s of ["secret", hidden.run, hidden.case]) assert.ok(!text!.includes(s), s);
+  });
+
+  it("gives that turn once after a restart in the middle, when the trial really ends", async () => {
+    // The process that goes: nothing it has under way ever ends.
+    const dead = trialsOf(undefined, { run: () => new Promise(() => {}) });
+    await dead.claimSets([slow("slow", "A slow question")], "acme/tasks");
+    const before = await turnOn(dead);
+    const started = await before.call({ package: "acme/tasks", n: 2 });
+    assert.equal(started.followUp, true);
+    assert.equal(await before.minute(), 0);
+    await before.followUps.stop();
+
+    const trials = trialsOf();
+    const turn = await turnOn(trials);
+    // Before the sweep has read it, on the first look of the new process.
+    await turn.followUps.tick();
+    await trials.sweep();
+    await held(2);
+    assert.equal(await turn.minute(), 0, "a trial cut short has not ended");
+    letGo();
+    await settled(trials, started.batch.id);
+    for (let i = 0; i < 5; i++) await turn.minute();
+    assert.equal(turn.turns.length, 1);
+    assert.deepEqual(told(turn.turns[0]!)["arms"].map((a: any) => [a.done, a.judged]), [[2, 2]]);
+    await turn.followUps.stop();
+  });
+
+  it("stopped, keeps the verdicts it has, cancels what runs, leaves the rest unrun, says who stopped it, and tells the job; a job stops only its own", async () => {
+    const trials = trialsOf(undefined, { env: { STRUT_TRIAL_CONCURRENCY: "2" } });
+    await trials.claimSets([slow("slow", "A slow question")], "acme/tasks");
+    const turn = await turnOn(trials);
+    const { batch } = await turn.call({ package: "acme/tasks", n: 6 });
+    await held(2);
+    letGo();
+    await held(2);
+    const other = await turnOn(trials, "another");
+    await assert.rejects(other.call({ stop: batch.id }), new RegExp(`the trial "${batch.id}" is not this job's`));
+    await assert.rejects(turn.call({ stop: "tnope" }), /no trial "tnope" here/);
+    assert.equal((await trials.record(batch.id))!.status, "running", "neither stopped it");
+
+    assert.deepEqual(await turn.call({ stop: batch.id }), { ok: true, stopped: [batch.id] });
+    const stopping = (await trials.record(batch.id))!;
+    assert.deepEqual([stopping.status, stopping.stopped, stopping.arms[0]!.unrun], ["running", "the job stopped it", 2], "what was queued never runs; what runs is ending");
+    assert.equal(await turn.minute(), 0);
+    letGo();
+    const v = await settled(trials, batch.id);
+    const { samples, done, passed, judged, lost, unrun, left } = v.arms[0]!;
+    assert.deepEqual({ samples, done, passed, judged, lost, unrun, left }, { samples: 6, done: 2, passed: 0, judged: 2, lost: 2, unrun: 2, left: 0 });
+    assert.deepEqual([v.status, v.stopped, !!v.ended], ["stopped", "the job stopped it", true]);
+    assert.deepEqual(new Set(v.left.map((l) => `${l.state}: ${l.why}`)), new Set(["lost: the run was cancelled", "unrun: the job stopped it"]));
+    assert.equal(gates.length, 0, "nothing more started");
+    for (let i = 0; i < 3; i++) await turn.minute();
+    assert.equal(turn.turns.length, 1, "the job is told, once");
+    const said = told(turn.turns[0]!);
+    assert.deepEqual([said["status"], said["stopped"], said["failed"].count, said["noVerdict"].count], ["stopped", "the job stopped it", 2, 4]);
+    await assert.rejects(turn.call({ stop: batch.id }), /has ended/);
+
+    // After a restart it is as it was: nothing of it runs again.
+    const again = trialsOf();
+    await again.sweep();
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(gates.length, 0);
+    assert.deepEqual(await again.record(batch.id, { includeSealed: true }), v);
+  });
+
+  it("stays stopped when strut goes before what it cancelled has ended, and one behind another trial in line ends at once", async () => {
+    const dead = trialsOf(undefined, { run: () => new Promise(() => {}), env: { STRUT_TRIAL_CONCURRENCY: "1" } });
+    await dead.claimSets([slow("slow", "A slow question")], "acme/tasks");
+    const turn = await turnOn(dead);
+    const first = await turn.call({ package: "acme/tasks", n: 2 });
+    const behind = await turn.call({ package: "acme/tasks", n: 2 });
+    await turn.call({ stop: behind.batch.id });
+    assert.deepEqual((await settled(dead, behind.batch.id)).arms[0]!.unrun, 2, "it waits for no place in the line");
+    await turn.call({ stop: first.batch.id });
+    assert.equal((await dead.record(first.batch.id))!.status, "running", "a run of it never ends");
+    await turn.followUps.stop();
+
+    const again = trialsOf();
+    await again.sweep();
+    const v = await settled(again, first.batch.id);
+    assert.deepEqual([v.status, v.stopped, v.arms[0]!.unrun], ["stopped", "the job stopped it", 2]);
+    assert.equal(gates.length, 0, "nothing of it ran again");
+    const after = await turnOn(again);
+    await after.followUps.tick();
+    assert.equal(after.turns.length, 1, "both ends, as one turn");
+    for (const b of [first, behind]) assert.ok(after.turns[0]!.includes(b.batch.id), b.batch.id);
   });
 
   it("keeps its samples' model calls when asked, and builds a dataset of the samples whose checks all passed", async () => {

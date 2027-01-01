@@ -31,8 +31,10 @@ import { idProblem } from "./session-store.js";
 export const FOLLOW_UP_TICK_MS = 15_000;
 /** The turn's last line: for the agent, and for whoever reads the thread. */
 export const FOLLOW_UP_SENT = "Strut sent this: a step of an earlier turn asked it to follow up. The person didn't type it.";
-/** An answer as the prompt carries it, at most. */
-const ANSWER_MAX = 6_000;
+/** An answer as the prompt carries it, at most: a look that can say more answers in brief. */
+export const ANSWER_MAX = 6_000;
+/** The longest strut looks, in minutes (14 days): what a trial of thousands of runs can take. */
+export const LIMIT_MAX_MINUTES = 14 * 24 * 60;
 /** A look that takes longer has failed: the ticks wait for each look. */
 const LOOK_MAX_MS = 5 * 60_000;
 
@@ -129,7 +131,7 @@ export function createFollowUps(deps: FollowUpsDeps): FollowUps {
       look: { type: a.look.type, input: a.look.input ?? {} },
       everyMs: clamp(a.everySeconds ?? 60, 30, 3600) * 1000,
       at: new Date(t).toISOString(),
-      until: new Date(t + clamp(a.limitMinutes ?? 60, 1, 1440) * 60_000).toISOString(),
+      until: new Date(t + clamp(a.limitMinutes ?? 60, 1, LIMIT_MAX_MINUTES) * 60_000).toISOString(),
       by: { runId: a.runId, ...who },
     };
     await editFollowUps(root, (list) => {

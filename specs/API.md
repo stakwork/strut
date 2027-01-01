@@ -846,6 +846,7 @@ next }`.
 | POST   | `/trials` | `{ claim \| package, n, branches?: string[], budgetUsd?, root?, record?: boolean }` | 202 `{ trial: TrialView }` |
 | GET    | `/trials?limit=` | — | 200 `{ trials: TrialSummary[], sets: [{ package, claims, cases, workflows }] }` |
 | GET    | `/trials/:id` | — | 200 `TrialView`; 404 with none |
+| POST   | `/trials/:id/stop` | — | 202 `{ ok: true }`; 404 with none; 409 once it has ended |
 | POST   | `/trials/:id/dataset` | `{ arms?: string[], cases?: string[], holdOut?: number }` | 201 `DatasetInfo`; 400 (it kept no model calls, an arm or case it lacks); 404 with no such trial |
 | GET    | `/trials/:id/dataset?split=train\|test` | — | 200 `application/x-ndjson`, one `DatasetLine` a line; 404 with none built |
 
@@ -883,14 +884,20 @@ parameters }], messages }`: the OpenAI chat format (`messages` are `{ role:
 `{ role: "tool", tool_call_id, name, content }`, every `content` text), what
 a trainer's renderer reads with the system prompt and tools apart.
 
-`TrialView` is `{ id, at, ended?, by?, status: "running" | "done", claim?,
-package?, n, record?: true, dataset?: DatasetInfo, budget?: { usd, spentUsd,
+`POST /trials/:id/stop` ends a trial, or a page's test by its batch id: no
+sample still to come is run (`unrun`), the runs in flight are cancelled
+(`lost`), and it ends with the verdicts it has, `status: "stopped"` (a test
+keeps no status). It answers before those runs have ended; until then the
+trial reads `running` with `stopped` set. A restart does not pick it up again.
+
+`TrialView` is `{ id, at, ended?, by?, status: "running" | "done" | "stopped",
+stopped?, claim?, package?, n, record?: true, dataset?: DatasetInfo, budget?: { usd, spentUsd,
 leftUsd, job }, arms, claims, cases, failed, left }`. Each of `arms` is `{ branch, samples, passed, judged, done, lost,
 unrun, left, ms, cost, compare? }`: `judged` the samples that passed or
 failed, `passed` those that passed, `lost` the samples what they run on
 failed (the model's provider answered 429 or 5xx or was overloaded, a
 connection broke or could not be made, the run was cancelled, nothing ran), `unrun` those not run
-(the budget), `left` those still to come, `ms` the done ones' time and `cost`
+(the budget, a stop), `left` those still to come, `ms` the done ones' time and `cost`
 every one's; `compare`, on each arm but the first, is `{ outcome: "better" |
 "worse" | "same" | "unmeasured", p, shareDelta }` over samples, two-sided
 Fisher exact, `better` or `worse` only when p < 0.05. A sample
@@ -911,13 +918,21 @@ id, at, ended?, by?, status, claim?, package?, n, arms, cases, samples,
 done, lost, left, cost, budget? }`, newest first.
 
 The same, as steps: `knowledge/trial` (`package`, `branches`, `record`, and
-`budgetUsd` from strut's own admin page), `knowledge/trials` (`{ trial? }`:
-one, or the list with the task sets and branches) and `knowledge/dataset`
+`budgetUsd` from strut's own admin page; or `{ stop: <id> }`, a job's only
+for what it started, answering `{ ok, stopped: [id] }`), `knowledge/trials`
+(`{ trial?, brief? }`: one, with `settled` once it has ended, or the list with
+the task sets and branches) and `knowledge/dataset`
 (`{ trial, arms?, cases?, holdOut?, into?, split? }`, answering `DatasetInfo`), for the
 Knowledge app's Experiments and a job with a budget, which reads a sealed
 claim's sentence never, nor what its check said, and of a hidden task the
 counts alone: no `request`, no `failed` row, no `run` or `why`, and
-`knowledge/sample` refuses its runs. With `into` (a path relative inside the run's
+`knowledge/sample` refuses its runs. In a job's turn `knowledge/trial` also
+answers `followUp`: `true` when strut will send the job one turn once the
+trial ends, `false` with a `note` when it will not. That turn carries
+`knowledge/trials { trial, brief: true }`: `{ settled, trial, status,
+stopped?, claim?, package?, n, cases, budget?, arms, failed: { count, first:
+[{ arm, case, workflow, run, why }] }, noVerdict: { count, why: [{ why,
+samples }] }, more }`, `cases` how many, `first` at most five. With `into` (a path relative inside the run's
 own folder) and `split?`, `knowledge/dataset` also writes the file it
 built, or that split's lines alone, there, for a program the run starts
 next (a package's trainer, stadeum/tinker), and answers `file: { path,

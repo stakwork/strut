@@ -1258,7 +1258,7 @@ index. A change in this area updates this file, not AGENTS.md.
   a connection that broke, a cancelled run, or nothing ran at all, a fresh
   strut that would not start — and it is NOT VERIFIED, so it leaves no
   verdict anywhere; a run the work ended badly, a 400 or too many steps,
-  counts), `unrun` (the budget, a page it needs gone), or `queued` /
+  counts), `unrun` (the budget, a page it needs gone, a stop), or `queued` /
   `running` (a sample a DRAIN refuses, `draining:`, goes back to `queued`
   and the trial stays running, so an update's restart runs it). A RESTART
   (`sweep`, at boot) runs again every sample of a
@@ -1305,9 +1305,38 @@ index. A change in this area updates this file, not AGENTS.md.
   opens one (under its tables "Failed" and "No verdict": a row a sample, a click
   on it the sample's message, reply and files); `POST /trials`, `GET /trials[/:id]`
   are an admin's doors (specs/API.md). A job with a budget holds `knowledge/trial` and
-  `knowledge/trials` (job.yaml). Not built: a job told when its trial ends
-  (it reads `knowledge/trials` on its next turn), stopping a trial, and a
-  test's samples kept the same way.
+  `knowledge/trials` (job.yaml). Not built: a test's samples kept the same way.
+  A JOB IS TOLD WHEN ITS TRIAL ENDS (2026-12-31, plans/experiments.md): in a
+  job's turn `knowledge/trial` asks strut to follow up (`tellJob`,
+  knowledge/_shared.ts, `knowledge/test`'s too; docs/jobs.md
+  `src/follow-ups.ts`) and answers `followUp: true`, or `false` with a `note`
+  when refused. Strut reads `knowledge/trials { trial, brief: true }` every
+  minute until `settled` (the trial ended, or there is none by that id) and
+  sends the job ONE turn with it; the record is on disk, so a restart, and the
+  samples it runs again, delay the turn and never end it early. It looks for
+  14 days (`LIMIT_MAX_MINUTES`), then says it stopped and how far the trial
+  was. `brief` (`briefOf`) fits that turn's 6,000 characters (`ANSWER_MAX`)
+  whatever the trial's size: the status, the arms, how many failed and the
+  first five of them, how many have no verdict and the three commonest whys.
+  It is read as the job reads, outside any frame, so of a hidden task it has
+  the counts alone. A budget that runs out ends the trial with a tenth left
+  (`REPORT_SHARE`), which the turn spends. An admin's page or `POST /trials`
+  has no job, so nothing is sent; a trial's own run asks for nothing.
+  STOPPING ONE: `trials.stop({ id?, job?, why })`, for a trial or a page's
+  test, by its batch's id. Nothing more of it starts (what was queued is
+  `unrun`, its why who stopped it); its runs in flight are cancelled, each
+  batch's one `AbortSignal` handed to `strut.run` (`StrutRunOptions.signal`,
+  the cancel of `POST …/cancel`; a fresh sample's too) and are `lost`; a run that had already ended is still
+  judged. It then ends as any trial does, so its job is told, with the
+  verdicts it has and `status: "stopped"`, `stopped: <who>`. The record says
+  so before anything is cancelled, so a restart finds it stopped and runs none
+  of it. A cancel is cooperative: a step that never returns holds the end. A
+  test keeps no such mark (its page's `problem` says why, until a restart).
+  WHO MAY: an admin, any (Experiments' Stop, a page's checks' Stop while they
+  run, `POST /trials/:id/stop`); a job with a budget, only what it started
+  (`knowledge/trial { stop }`, by the job whose budget it spends); and
+  cancelling a job (`job/cancel`, by the person who started it) stops
+  everything it has running. Cancelling one turn of a job does not.
   A HIDDEN TASK (2026-12-31, plans/experiments.md) is a case sealed claims
   alone test. A job that runs trials must not learn it, or it would tune the
   work to the answers, so any caller but `sealedCaller` (strut's admin page,

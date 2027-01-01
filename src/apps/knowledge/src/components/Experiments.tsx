@@ -3,8 +3,8 @@
 // or a check run on its arms (branches), and one opened: each arm's samples
 // judged and passed, lost, time and cost, against the first; each case by
 // arm; each sample that failed or has no verdict, with why, opened. An admin
-// starts one from a task set, the arms and a budget (`knowledge/trial`);
-// `knowledge/trials` reads them.
+// starts one from a task set, the arms and a budget, and stops one that runs
+// (`knowledge/trial`); `knowledge/trials` reads them.
 import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FlaskConical, Loader2, X } from "lucide-react";
@@ -63,7 +63,7 @@ export function ExperimentsView({ onClose, lead }: { onClose: () => void; lead?:
                       {t.lost ? `, ${t.lost} lost` : ""}
                     </span>
                     <span className="tabular-nums text-muted-foreground">{t.budget ? `${money(t.budget.spentUsd)} of ${money(t.budget.usd)}` : money(t.cost)}</span>
-                    <span className={cn("text-xs", t.status === "running" ? "text-amber-600" : "text-muted-foreground")}>{t.status === "running" ? "running" : "done"}</span>
+                    <span className={cn("text-xs", t.status === "running" ? "text-amber-600" : "text-muted-foreground")}>{t.status}</span>
                   </button>
                   {open === t.id && <TrialDetail id={t.id} />}
                 </div>
@@ -169,12 +169,28 @@ function SampleRows({ view, label, rows, testId }: { view: TrialView; label: str
   );
 }
 
-/** One run: each arm against the first, each case by arm, then its samples that failed or have no verdict. */
+/** One run: each arm against the first, each case by arm, then its samples that failed or have no verdict; `Stop` while it runs. */
 function TrialDetail({ id }: { id: string }) {
   const client = useStrutClient();
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const stop = async () => {
+    setBusy(true);
+    setNote(null);
+    try {
+      answer(await client.run("knowledge/trial", { stop: id }));
+    } catch (err) {
+      setNote(errorText(err));
+    } finally {
+      await qc.invalidateQueries({ queryKey: ["knowledge", "trial", id] });
+      await qc.invalidateQueries({ queryKey: ["knowledge", "trials"] });
+      setBusy(false);
+    }
+  };
   const q = useQuery({
     queryKey: ["knowledge", "trial", id],
-    refetchInterval: (query) => ((query.state.data as TrialView | undefined)?.status === "done" ? false : 10_000),
+    refetchInterval: (query) => ((query.state.data as TrialView | undefined)?.status ?? "running") === "running" ? 10_000 : false,
     retry: false,
     queryFn: async () => answer<TrialView>(await client.run("knowledge/trials", { trial: id })),
   });
@@ -183,6 +199,14 @@ function TrialDetail({ id }: { id: string }) {
   const v = q.data;
   return (
     <div className="space-y-3 border-t p-3 text-sm" data-testid="experiment-detail">
+      {v.status === "running" && (
+        <div className="flex items-center justify-end gap-2">
+          {note && <p className="text-xs text-rose-700 dark:text-rose-300">{note}</p>}
+          <Button size="sm" variant="outline" disabled={busy || !!v.stopped} onClick={stop} data-testid="experiment-stop">
+            {v.stopped ? "Stopping" : "Stop"}
+          </Button>
+        </div>
+      )}
       <table className="w-full text-left">
         <thead className="text-xs text-muted-foreground">
           <tr>

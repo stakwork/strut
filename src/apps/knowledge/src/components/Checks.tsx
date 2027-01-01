@@ -469,6 +469,11 @@ export function ChecksSection({ id, name, admin, wide, onWide }: { id: string; n
             {going}
           </span>
         )}
+        {going && admin && (
+          <Button size="sm" variant="ghost" className="h-7" disabled={busy} onClick={() => void act(async () => void (await Promise.all(view.running.map((b) => client.run("knowledge/trial", { stop: b.id })))))} data-testid="checks-stop">
+            Stop
+          </Button>
+        )}
         <span className="flex-1" />
         {admin && (
           <>

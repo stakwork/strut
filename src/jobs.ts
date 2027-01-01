@@ -177,8 +177,8 @@ export interface FollowUpAsk {
   look: { type: string; input?: unknown };
   /** How often to look: 30 to 3600 seconds, default 60. */
   everySeconds?: number;
-  /** When to stop looking and send the job a turn saying so: 1 to 1440
-   *  minutes, default 60. */
+  /** When to stop looking and send the job a turn saying so: 1 minute to
+   *  14 days, default 60 minutes. */
   limitMinutes?: number;
 }
 

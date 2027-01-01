@@ -1240,6 +1240,8 @@ export interface StrutRunOptions<TServices = unknown> {
   /** The job whose budget the run spends, when not `job`
    *  (`RunOptions.budgetJob`): a trial's sample started by a job's run. */
   budgetJob?: string;
+  /** Aborted, the run is cancelled, as `POST …/cancel` cancels one. */
+  signal?: AbortSignal;
 }
 
 // ── Run-output helpers ─────────────────────────────────────────────────────
@@ -12317,7 +12319,9 @@ export async function createStrut<TServices = unknown>(
     // Stop the job's run in flight (`job/cancel`): its live top-level run,
     // else its newest turn, which `controlLiveRun` cancels where it is
     // parked and refuses once it has ended. Only the person who launched
-    // that run stops it, the rule `run/cancel` keeps (`ownRun`).
+    // that run stops it, the rule `run/cancel` keeps (`ownRun`). The trials
+    // it started stop with it: they are the job's work, on its budget, and
+    // what it waits for while no run of it is in flight.
     launchCap.cancel = async ({ job, force, actor }) => {
       const problem = idProblem(job);
       if (problem) return { ok: false, error: `job "${job}" ${problem}` };
@@ -12326,8 +12330,10 @@ export async function createStrut<TServices = unknown>(
       if (!target) return { ok: false, error: `job "${job}" has no run to stop` };
       const start = (await store.getRunStart(target.workflow, target.runId)) ?? (live ? launchedAs.get(live) : undefined);
       if ((start?.actor ?? "") !== (actor ?? "")) return { ok: false, error: `job "${job}" was started by someone else: only they stop it` };
+      const trials = await ((services as Record<string, unknown>)["trials"] as TrialsCapability | undefined)?.stop({ job, why: "its job was cancelled" });
       const r = await controlLiveRun(target.workflow, target.runId, "cancel", false, force === true);
-      return r.ok ? { ok: true, job, workflow: target.workflow, runId: target.runId, state: r.state } : { ok: false, error: `job "${job}": ${r.error}` };
+      if (!r.ok && !(trials && "ok" in trials && trials.stopped.length)) return { ok: false, error: `job "${job}": ${r.error}` };
+      return { ok: true, job, workflow: target.workflow, runId: target.runId, state: r.ok ? r.state : "cancelled" };
     };
   }
 
@@ -13439,6 +13445,15 @@ export async function createStrut<TServices = unknown>(
     if (at instanceof Response) return at;
     const view = await at.trials.record(c.req.param("id"), { includeSealed: true });
     return view ? c.json(view) : c.json({ error: `no trial "${c.req.param("id")}" here` }, 404);
+  });
+  // A person stops one: it ends with the verdicts it has (`TrialsCapability.stop`).
+  app.post("/trials/:id/stop", async (c) => {
+    const at = await trialsRoute(c);
+    if (at instanceof Response) return at;
+    const id = c.req.param("id");
+    const r = await at.trials.stop({ id, why: "a person stopped it" });
+    if ("error" in r) return c.json(r, /^no trial /.test(r.error) ? 404 : 409);
+    return c.json({ ok: true }, 202);
   });
   // A DATASET from a trial that recorded its calls (src/datasets.ts; the
   // knowledge/dataset step is the same for the Knowledge app and a budgeted
@@ -15440,6 +15455,9 @@ export async function createStrut<TServices = unknown>(
       runOpts?.branch,
       runOpts?.trial,
     );
+    const onAbort = () => void controlLiveRun(flow.name, runId, "cancel").catch((err) => console.error(`[run-control] ${flow.name}/${runId} was not cancelled:`, err));
+    if (runOpts?.signal?.aborted) controller.cancel();
+    else runOpts?.signal?.addEventListener("abort", onAbort);
     try {
       const workflowHash =
         typeof workflow === "string"
@@ -15468,6 +15486,7 @@ export async function createStrut<TServices = unknown>(
         ...(controller.trial ? { trial: controller.trial } : {}),
       });
     } finally {
+      runOpts?.signal?.removeEventListener("abort", onAbort);
       untrack();
     }
   }
