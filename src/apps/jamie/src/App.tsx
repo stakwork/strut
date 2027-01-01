@@ -52,17 +52,20 @@ export default function App() {
   /** Read once at load, under Connect's own key: whether to offer it. */
   const connectOffered = offersConnect(useLinks(false).data);
   const viewer = list.data?.viewer;
-  const input = useToolInput<{ session?: string; about?: string }>();
+  const input = useToolInput<{ session?: string; about?: string; proposal?: string }>();
   const host = useHost();
   const link = useAppLink();
   /** The conversation whose link the page last opened itself: when the host
    *  hands it back as the page's input, it is already open as it was. */
   const followed = useRef<string | null>(null);
   /** The host's address to this conversation (none: a new one). */
-  const follow = (id: string | null) => {
-    followed.current = id;
-    void host.openLink(link(id ? { session: id } : undefined)).catch(() => undefined);
-  };
+  const follow = useCallback(
+    (id: string | null) => {
+      followed.current = id;
+      void host.openLink(link(id ? { session: id } : undefined)).catch(() => undefined);
+    },
+    [host, link],
+  );
   const [active, setActive] = useState("");
   /** The open conversation is an admin's read as a reader (`everyone`):
    *  opened from Everyone, or a link they may not read as themselves. */
@@ -119,20 +122,42 @@ export default function App() {
     }, 380);
   }, []);
 
+  /** A proposal deep-linked via `?app=strut/jamie&input=proposal%3D<id>`. */
+  const [focusProposal, setFocusProposal] = useState<string | null>(null);
+  const inputProposalRef = useRef<string | undefined>(undefined);
+  inputProposalRef.current = input?.proposal;
+  const clearFocusProposal = useCallback(() => {
+    setFocusProposal(null);
+    if (inputProposalRef.current) follow(null);
+  }, [follow]);
+
   // A deep link opens its conversation, as the viewer's own read; the page's
   // own link coming back keeps how it was opened.
   useEffect(() => {
     if (input?.session) {
       setDraft(null);
+      setFocusProposal(null);
       setActive(input.session);
       if (input.session !== followed.current) setEveryone(false);
     }
   }, [input?.session]);
 
+  // A deep link to a proposal opens New chat / "For you" triage focused on it.
+  useEffect(() => {
+    if (!input?.proposal) return;
+    setActive("");
+    setDraftAbout(null);
+    setEveryone(false);
+    setConnect(false);
+    setDrawer(false);
+    setFocusProposal(input.proposal);
+  }, [input?.proposal]);
+
   // A link about a node opens a new conversation about it.
   useEffect(() => {
     if (!input?.about || !viewer) return;
     setActive("");
+    setFocusProposal(null);
     setDraft(newConversationId(viewer));
     setDraftAbout(input.about);
     setEveryone(false);
@@ -155,6 +180,7 @@ export default function App() {
   const open = (id: string, job?: string, asReader = false) => {
     setDraft(null);
     setDraftAbout(null);
+    setFocusProposal(null);
     setActive(id);
     setEveryone(asReader);
     follow(id);
@@ -168,6 +194,7 @@ export default function App() {
     if (!viewer) return;
     setDraft(newConversationId(viewer));
     setDraftAbout(null);
+    setFocusProposal(null);
     setEveryone(false);
     follow(null);
     setDrawer(false);
@@ -254,9 +281,11 @@ export default function App() {
               solo={!!list.data?.solo}
               {...(list.data?.admin && !list.data.solo ? { onReadAsAdmin: () => setEveryone(true) } : {})}
               {...(focusJob ? { focusJob } : {})}
+              {...(focusProposal ? { focusProposal, onFocusProposalClear: clearFocusProposal } : {})}
               {...(draft && draftAbout ? { about: draftAbout } : {})}
               onStarted={(id) => {
                 setDraftAbout(null);
+                setFocusProposal(null);
                 setDraft(null);
                 setActive(id);
                 setEveryone(false);

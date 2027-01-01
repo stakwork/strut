@@ -85,6 +85,30 @@ describe("proposals", () => {
     assert.deepEqual((await c.list({ workflow: "dream" })).map((p) => p.id), [b.id]);
     assert.deepEqual((await c.list({ workflow: "orchestrator", status: "pending" })).map((p) => p.id), [a.id]);
     assert.deepEqual(await c.list({ workflow: "nope" }), []);
+
+    // Admin-gated proposals (`approver: "admin"`) are visible to admins in `proposal/list`
+    // regardless of thread (embedded app chats `app/...`, scheduled workflows, or other users' threads),
+    // while non-admins still only see their own threads and admins never see non-admin proposals from other users.
+    const appChat = { workflow: "orchestrator", runId: "3", path: "o/a", actor: "alice", conversation: "app/stadeum/canvas/canvas/alice/c1" };
+    const scheduled = { workflow: "epistemic-template-learning", runId: "4", path: "etl/propose", session: "sched/run-4" };
+    const adminApp = await c.propose({ step: "cause/apply-fix", input: { x: 1 }, title: "Concept fix", approver: "admin", by: appChat });
+    const adminSched = await c.propose({ step: "cause/apply-fix", input: { x: 2 }, title: "Refine template", approver: "admin", by: scheduled });
+    const adminOther = await c.propose({ step: "package/install", input: { x: 3 }, title: "Install pkg", approver: "admin", by: theirs });
+
+    assert.equal(pageSees(adminApp, { actor: "bob", admin: true }), true);
+    assert.equal(pageSees(adminApp, { actor: "bob" }), false);
+    assert.equal(pageSees(adminApp, { actor: "alice" }), false, "app chat thread is not alice's personal Jamie thread");
+    assert.equal(pageSees(adminSched, { actor: "bob", admin: true }), true);
+    assert.equal(pageSees(adminSched, { actor: "bob" }), false);
+    assert.equal(pageSees(adminOther, { actor: "bob", admin: true }), true);
+    assert.equal(pageSees(adminOther, { actor: "bob" }), false);
+
+    const adminList = (await c.list({ status: "pending", viewer: { scope: "peer:person", actor: "bob", admin: true } })).map((p) => p.id);
+    assert.deepEqual(new Set(adminList), new Set([b.id, adminApp.id, adminSched.id, adminOther.id]));
+    assert.ok(!adminList.includes(a.id), "non-admin proposal from alice's thread stays hidden from bob");
+
+    const memberList = (await c.list({ status: "pending", viewer: { scope: "peer:person", actor: "bob" } })).map((p) => p.id);
+    assert.deepEqual(memberList, []);
   });
   const root = () => proposalsRoot(dir);
 

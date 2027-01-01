@@ -32,8 +32,9 @@ export default defineStep({
     // An app's page (and what it launched) sees its viewer's own, as their
     // person token does (`visibleTo`): a page never lists another person's.
     // Strut's own page, called by the page itself, also shows an admin what
-    // no conversation made (`pageSees`): the dream's. Decided on the index,
-    // like the limit, so only the page returned is read (one more, for `more`).
+    // no conversation made (the dream's) and any admin-gated proposal
+    // (`approver: "admin"`), wherever it was made (`pageSees`). Decided on the
+    // index, like the limit, so only the page returned is read (one more, for `more`).
     const admin = isAdminPage(ctx);
     const listed = await cap.list({
       ...(cfg.job ? { job: cfg.job } : {}),

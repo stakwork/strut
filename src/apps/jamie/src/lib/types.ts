@@ -223,7 +223,8 @@ export interface Proposal extends Omit<ProposalBrief, "url" | "decidedAt"> {
   /** `outcome`: what the apply did, in a line of markdown (the step's `outcome`). */
   result?: { output?: unknown; outcome?: string; error?: string; at: string };
   /** Whose ask made it (`by.actor`): who decides it, unless only an admin accepts it. */
-  by?: { actor?: string };
+  by?: { actor?: string; job?: string; session?: string; conversation?: string };
+  url?: string;
   /** Whether the page's viewer is an admin here, and whether they decide this
    *  one (`proposal/get`, a page's call): theirs, or an admin on a card only
    *  an admin accepts. `decides` is absent from a server before it. */

@@ -6,7 +6,7 @@ import { cardWord, servedFile } from "./artifacts";
 import { canMerge, checksLine, mergeBlock, prKey, type PrStatus } from "./pr";
 import { stepLabel } from "./proposals";
 import { relativeTime } from "./time";
-import type { ConversationDeliverable, ConversationListItem, ConversationPr, ProposalBrief } from "./types";
+import type { ConversationDeliverable, ConversationListItem, ConversationPr, Proposal, ProposalBrief } from "./types";
 
 export const NEW_CHAT_PLACEHOLDER = "Ask Jamie to build, check, or explain something";
 export const REPLY_PLACEHOLDER = "Reply to Jamie";
@@ -231,6 +231,45 @@ export function candidateInboxPrs(conversations: readonly ConversationListItem[]
   return out;
 }
 
+/** Build a `ProposalBrief` from a full `proposal/get` record (used when deep-linking
+ *  directly to a proposal that is not in the viewer's pending list). */
+export function proposalBriefFromRecord(p: Proposal): ProposalBrief {
+  const session = p.session ?? p.by?.conversation ?? p.by?.session;
+  const job = p.job ?? p.by?.job;
+  return {
+    id: p.id,
+    step: p.step,
+    title: p.title,
+    ...(p.summary ? { summary: p.summary } : {}),
+    ...(p.card ? { card: p.card } : {}),
+    ...(p.approver ? { approver: p.approver } : {}),
+    status: p.status,
+    url: p.url ?? `/proposals/${encodeURIComponent(p.id)}`,
+    ...(p.rationale ? { rationale: p.rationale } : {}),
+    createdAt: p.createdAt,
+    ...(p.decision?.at ? { decidedAt: p.decision.at } : {}),
+    ...(p.replacedBy ? { replacedBy: p.replacedBy } : {}),
+    ...(session ? { session } : {}),
+    ...(job ? { job } : {}),
+  };
+}
+
+/** Build a single `ForYouApproval` item from a `ProposalBrief`. */
+export function approvalForYouItem(p: ProposalBrief, now: number, timeZone?: string): ForYouApproval {
+  const rel = relativeTime(p.createdAt, now, { timeZone });
+  const when = rel ? (rel === "Just now" ? "Proposed just now" : `Proposed ${rel}`) : undefined;
+  return {
+    id: `approval:${p.id}`,
+    kind: "approval",
+    proposal: p,
+    title: p.card?.title || p.title,
+    subtitle: [p.card?.summary || p.summary || stepLabel(p.step), when].filter(Boolean).join(" · "),
+    ...(p.session ? { session: p.session } : {}),
+    ...(p.job ? { job: p.job } : {}),
+    at: p.createdAt,
+  };
+}
+
 /** Build the deduplicated, prioritized "For you" action list from pending
  *  proposals and conversation summaries (never a generic recent-chats list). */
 export function buildForYouItems(opts: {
@@ -246,18 +285,7 @@ export function buildForYouItems(opts: {
 
   for (const p of opts.proposals ?? []) {
     if (p.status !== "pending" || p.replacedBy) continue;
-    const rel = relativeTime(p.createdAt, now, { timeZone });
-    const when = rel ? (rel === "Just now" ? "Proposed just now" : `Proposed ${rel}`) : undefined;
-    items.push({
-      id: `approval:${p.id}`,
-      kind: "approval",
-      proposal: p,
-      title: p.card?.title || p.title,
-      subtitle: [p.card?.summary || p.summary || stepLabel(p.step), when].filter(Boolean).join(" · "),
-      ...(p.session ? { session: p.session } : {}),
-      ...(p.job ? { job: p.job } : {}),
-      at: p.createdAt,
-    });
+    items.push(approvalForYouItem(p, now, timeZone));
   }
 
   const seenPrs = new Set<string>();
