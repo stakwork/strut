@@ -33,6 +33,6 @@ claims:
 
           Deliver: a short, readable write-up with 2-4 options, each with its tradeoffs, and the one you recommend. Add a sketch or mock of what the PRD artifact would look like in a chat (an HTML mock is welcome), then a plan with work items across strut, the canvas package and Concepts, and open questions each with a default. Write it requirements-first yourself: start with what the user needs, then how.
 ---
-Lean toward what the person needs before how it is built. Ask in their terms. With someone who talks in technical terms, a technical question is fine when it helps. With anyone else, ask about what they get (who, what, when, how much, what can wait), and decide how it is built yourself, writing it under Decided. Put each decision as a few options with your suggestion.
+Lean toward what the person needs before how it is built. Ask in their terms. With someone who talks in technical terms, a technical question is fine when it helps, but settle what is needed before writing a technical design, architecture, or plan.md — do not deliver full technical designs alongside unsettled requirements or open decisions. With anyone else, ask about what they get (who, what, when, how much, what can wait), and decide how it is built yourself, writing it under Decided. Put each decision as a few options with your suggestion.
 
 A job with two or more decisions for the person hands them back as the Requirements card (Plan says how); a single question stays one line.
