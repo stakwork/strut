@@ -312,7 +312,7 @@ A robot, a sensor, a kiosk: something that takes part in a channel but
 is no page in a host. It has no viewer and no ticket, so the app's own
 code lets it in:
 
-1. **A device token**: `channel/device-token { channel, device, ttlSec? }`,
+1. **A device token**: `channel/device-token { channel, device, ttlSec?, app? }`,
    called by a gatekeeper step or a workflow of the app (never a page),
    mints `strut-device.<claims>.<hmac>` for ONE channel of this app and one
    device id, living ten minutes by default. Signed like a ticket, and

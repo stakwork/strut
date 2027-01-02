@@ -148,7 +148,7 @@ describe("the channel steps", () => {
   });
 });
 
-describe("cross-app channel/send and channel/derive", () => {
+describe("cross-app channel/send, channel/derive and channel/device-token", () => {
   const adminApp: AppRef = { name: "stakwork/stakwork/admin", version: "v1" };
   const tasksApp: AppRef = { name: "stakwork/stakwork/tasks", version: "v1" };
   const scannerApp: AppRef = { name: "dissertation-scanner", version: "v3" };
@@ -321,7 +321,29 @@ describe("cross-app channel/send and channel/derive", () => {
     );
   });
 
-  it("refuses cross-app push and derive to unrelated apps, apps of another worker package, or unknown apps", async () => {
+  it("package workflow lets a device into its own app's room, or a worker app's, whichever app launched it", async () => {
+    const room = (app: string) =>
+      flow("stakwork/stakwork/room", [
+        { id: "room", type: "channel/derive", config: { app, scope: "r1" } },
+        { id: "device", type: "channel/device-token", config: { app, channel: "{{ room.channel }}", device: "rover-7" } },
+      ]);
+    // Another package's app launched it (a robot paired there), and nobody's did (a schedule).
+    for (const by of [{ app: unrelatedApp }, {}]) {
+      for (const target of [tasksApp, scannerApp]) {
+        const res = await runWorkflow(room(target.name), {}, pkgRegistry, { services: pkgServices, store: new MemoryRunStore(), ...by });
+        assert.equal(res.status, "success", res.error?.message);
+        const claims = verifyDeviceToken((res.output as { token: string }).token);
+        assert.equal(claims?.app, target.name);
+        assert.equal(claims?.version, target.version, "the app's live version, which the device socket checks");
+        assert.equal(claims?.device, "rover-7");
+      }
+    }
+    const gone = await runWorkflow(room("stakwork/stakwork/gone"), {}, pkgRegistry, { services: pkgServices, store: new MemoryRunStore() });
+    assert.equal(gone.status, "error");
+    assert.match(gone.error?.message ?? "", /no app "stakwork\/stakwork\/gone"/);
+  });
+
+  it("refuses cross-app push, derive and device tokens for unrelated apps, apps of another worker package, or unknown apps", async () => {
     for (const target of [unrelatedApp.name, otherWorkerApp.name, "other/pkg/admin", "nonexistent-app"]) {
       const sendRes = await runWorkflow(
         flow("stakwork/stakwork/notify", [{ id: "s", type: "channel/send", config: { app: target, channel: "g1", data: 1 } }]),
@@ -340,6 +362,15 @@ describe("cross-app channel/send and channel/derive", () => {
       );
       assert.equal(deriveRes.status, "error", `derive for ${target} must fail`);
       assert.match(deriveRes.error?.message ?? "", /outside package stakwork\/stakwork/, target);
+
+      const tokenRes = await runWorkflow(
+        flow("stakwork/stakwork/notify", [{ id: "t", type: "channel/device-token", config: { app: target, channel: "g1", device: "rover-7" } }]),
+        {},
+        pkgRegistry,
+        { services: pkgServices, store: new MemoryRunStore(), app: adminApp },
+      );
+      assert.equal(tokenRes.status, "error", `a device token for ${target} must fail`);
+      assert.match(tokenRes.error?.message ?? "", /outside package stakwork\/stakwork/, target);
     }
   });
 
@@ -362,6 +393,15 @@ describe("cross-app channel/send and channel/derive", () => {
     );
     assert.equal(wfRes.status, "error");
     assert.match(wfRes.error?.message ?? "", /only allowed from a step or workflow belonging to a package/);
+
+    const tokenRes = await runWorkflow(
+      flow("loose", [{ id: "t", type: "channel/device-token", config: { app: tasksApp.name, channel: "g1", device: "rover-7" } }]),
+      {},
+      pkgRegistry,
+      { services: pkgServices, store: new MemoryRunStore(), app: adminApp },
+    );
+    assert.equal(tokenRes.status, "error");
+    assert.match(tokenRes.error?.message ?? "", /only allowed from a step or workflow belonging to a package/);
   });
 
   it("fenced third-party package step inside a stakwork/stakwork workflow cannot impersonate stakwork/stakwork", async () => {

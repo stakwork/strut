@@ -289,6 +289,45 @@ describe("the channel socket", () => {
       }
     });
 
+    it("opens with a token a package's workflow minted for its app, which no app launched", async () => {
+      const src = join(dir, "src", "garden");
+      for (const [rel, text] of Object.entries({ "app.yaml": "title: Garden\nworker: acme/robots\n", "src/App.tsx": "export default function App() { return <p>garden</p>; }\n" })) {
+        await mkdir(join(src, dirname(rel)), { recursive: true });
+        await writeFile(join(src, rel), text, "utf8");
+      }
+      const published = await strut.apps.publish(src, "garden", { surface: "person" });
+      assert.ok(published.ok, published.ok ? "" : published.errors.join("\n"));
+      await strut.workspace.publishWorkflow(
+        "acme/robots/room",
+        "v1",
+        "name: acme/robots/room\nsteps:\n  - { id: device, type: channel/device-token, config: { app: garden, channel: yard, device: rover-7 } }\n",
+      );
+      const headers = { authorization: "Bearer deploy-key", "content-type": "application/json" };
+      const launched = await fetch(`http://${base}/workflows/${encodeURIComponent("acme/robots/room")}/run`, { method: "POST", headers, body: JSON.stringify({ input: {} }) });
+      const { runId } = (await launched.json()) as { runId: string };
+      let token: string | undefined;
+      for (let i = 0; i < 400 && !token; i++) {
+        const end = (await strut.store.getRunEvents("acme/robots/room", runId)).find((e) => e.type === "step.end" && e.path?.endsWith("/device"));
+        token = ((end as { output?: { token?: string } } | undefined)?.output ?? {}).token;
+        if (!token) await sleep(10);
+      }
+      assert.ok(token, "the run minted a token");
+
+      const device = await open(`ws://${base}/channels/device?token=${encodeURIComponent(token)}`);
+      const page = await open(socket("app=garden@v1"), { authorization: "Bearer deploy-key", "x-strut-actor": "alice" });
+      try {
+        await device.until("the device's joined", (f) => f.op === "joined" && f.channel === "yard");
+        page.send({ op: "join", channel: "yard" });
+        await page.until("the page's joined", (f) => f.op === "joined");
+        device.send({ op: "send", messages: [{ key: "status", data: { battery: 80 } }] });
+        const status = await page.until("the device's status", (f) => f.op === "message" && f.message.key === "status");
+        assert.deepEqual(status.message.from, { device: "rover-7" });
+      } finally {
+        device.ws.close();
+        page.ws.close();
+      }
+    });
+
     it("the socket closes when its token ends, and when the app's code revokes the device", async () => {
       const short = await open(deviceSocket({ device: "short" }, 300));
       await short.until("joined", (f) => f.op === "joined");
