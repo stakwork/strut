@@ -160,6 +160,7 @@ describe("a repo", () => {
     assert.equal(opened.status, 201, await opened.clone().text());
     const view = (await opened.json()) as RepoView;
     assert.equal(view.package, "acme/moon");
+    assert.equal(view.version, "0.1.0");
     assert.equal(view.branch, "main");
     // A host's Commit… for a strut home names the repository's own route instead.
     for (const res of [await req("/packages/acme/moon/commit"), await req("/packages/acme/moon/commit", json({ message: "x" }))]) {
@@ -207,6 +208,7 @@ describe("a repo", () => {
     assert.equal(meta.versions[meta.active]?.source, "repo");
     const after = (await (await req("/packages/repos/acme/moon")).json()) as RepoView;
     assert.equal(after.commit, done.commit);
+    assert.equal(after.version, "0.1.0");
     assert.equal(after.onBranch, true, "a straight commit is on the branch it follows");
     assert.equal(after.pushedTo, undefined);
     // Nothing more to commit.
@@ -283,9 +285,12 @@ describe("a repo", () => {
   it("pulls a remote change into the workspace with no conflict, and retires what the remote deleted", async () => {
     const remote = await moonRemote();
     await req("/packages/repos", json({ url: remote.url }));
-    await pushElsewhere(remote.url, { "workflows/score.yaml": SCORE("acme/moon/score", "three"), "workflows/more.yaml": SCORE("acme/moon/more", "m") }, "three");
+    await pushElsewhere(remote.url, { "strut.yaml": "package: acme/moon\nversion: 0.2.0\n", "workflows/score.yaml": SCORE("acme/moon/score", "three"), "workflows/more.yaml": SCORE("acme/moon/more", "m") }, "three");
     let p = (await (await req("/packages/repos/acme/moon/pull", json({}))).json()) as PullResult;
     assert.equal(p.local, undefined, "nothing was edited here, so nothing was committed first");
+    const listed = ((await (await req("/packages/repos")).json()) as { repos: RepoView[] }).repos;
+    assert.equal(listed.find((r) => r.package === "acme/moon")?.version, "0.2.0", "GET /packages/repos reflects the pulled version");
+    assert.equal(((await (await req("/packages/repos/acme/moon")).json()) as RepoView).version, "0.2.0");
     const meta = (await strut.workspace.getWorkflowMetadata("acme/moon/score"))!;
     assert.match(await strut.workspace.getWorkflowSource("acme/moon/score", meta.active), /"three"/);
     assert.ok(await strut.workspace.getWorkflowMetadata("acme/moon/more"));

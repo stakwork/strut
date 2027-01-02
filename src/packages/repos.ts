@@ -126,6 +126,8 @@ export interface RepoItem {
 /** A repo as a person reads it: the record, where its working copy is, what
  *  the workspace changed since the commit installed, and a merge waiting. */
 export interface RepoView extends RepoRecord {
+  /** The package's version from `strut.yaml` at `commit` (from the cached tree). */
+  version?: string;
   workdir: string;
   /** Is `commit` on the followed branch, as this strut last fetched it
    *  (Open, Pull, or its own push)? False: a Commit pushed it to a new
@@ -688,9 +690,10 @@ export function createRepos(deps: ReposDeps): Repos {
 
   const view = async (rec: RepoRecord): Promise<RepoView> => {
     const work = workdirOf(rec.package);
-    const { added, forked, deleted } = await edits(rec);
+    const { added, forked, deleted, baseline } = await edits(rec);
+    const version = baseline?.manifest.version;
     const waiting = existsSync(join(work, ".git")) && (await merging(work)) ? await unmerged(work) : undefined;
-    return { ...rec, workdir: work, ...(await placeOf(rec)), added, forked, deleted, ...(waiting?.length ? { conflict: waiting } : {}) };
+    return { ...rec, ...(version ? { version } : {}), workdir: work, ...(await placeOf(rec)), added, forked, deleted, ...(waiting?.length ? { conflict: waiting } : {}) };
   };
 
   /** Where the commit installed is, from the cache's refs (no fetch): on
