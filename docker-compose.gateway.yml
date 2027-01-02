@@ -1,4 +1,4 @@
-# Overlay: strut behind OUR LLM gateway (stakgraph-gateway = Bifrost + the
+# Overlay: strut behind OUR LLM gateway (stakwork/mothership = Bifrost + the
 # governance plugin), with the Mothership on. strut holds NO provider keys —
 # every LLM call must go through the gateway with a delegated macaroon, so a
 # passing test proves the gateway path.
@@ -7,16 +7,15 @@
 #   STRUT_TEST_GATEWAY=1 npm run test:gateway
 #
 # Provider keys (ANTHROPIC_API_KEY, XAI_API_KEY, …) go in ./.env; only the
-# gateway reads them. The gateway is built from ${STAKGRAPH_DIR:-../stakgraph}/gateway.
-# Swap in another gateway build (e.g. the v1.6.2 negative control) without
-# rebuilding it:
-#   GATEWAY_IMAGE=stakgraph-gateway:v1.6.2 docker compose -f docker-compose.yml \
+# gateway reads them. The gateway is built from ${MOTHERSHIP_DIR:-../mothership}.
+# Run the image boxes run instead, or any other build, without building one:
+#   GATEWAY_IMAGE=ghcr.io/stakwork/mothership:stable docker compose -f docker-compose.yml \
 #     -f docker-compose.gateway.yml up -d --no-deps --no-build gateway
 services:
   gateway:
-    image: ${GATEWAY_IMAGE:-stakgraph-gateway:dev}
+    image: ${GATEWAY_IMAGE:-mothership:dev}
     build:
-      context: ${STAKGRAPH_DIR:-../stakgraph}/gateway
+      context: ${MOTHERSHIP_DIR:-../mothership}
     ports:
       - "${STRUT_GATEWAY_PORT:-8181}:8181"
     env_file:

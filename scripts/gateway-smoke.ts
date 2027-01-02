@@ -1,5 +1,5 @@
 /**
- * End-to-end: strut → Mothership → stakgraph-gateway (Bifrost) → provider,
+ * End-to-end: strut → Mothership → the gateway (Bifrost) → provider,
  * against `docker compose -f docker-compose.yml -f docker-compose.gateway.yml
  * up`. strut there holds NO provider keys, so everything passing here went
  * through the gateway. Opt-in: `STRUT_TEST_GATEWAY=1 npm run test:gateway`.
@@ -20,8 +20,8 @@
  * call at the job's link and strut reads it as `job_budget_spent:`, (c) an
  * xai chat turn (OpenAI-compatible route), (t) an agent run on a Tinker
  * model whose thinking comes back through the gateway and goes out again on
- * its next request (the gateway's `tinker` custom provider, made here from
- * TINKER_API_KEY), (d) the gateway's log has the calls under their session
+ * its next request, which reaches Tinker with it (the gateway's `tinker`
+ * custom provider, made here from TINKER_API_KEY), (d) the gateway's log has the calls under their session
  * dims (the workflow name, the chat id).
  *
  * The delegations here are signed by a throwaway org key, which setup puts
@@ -647,9 +647,12 @@ if (BUDGETS) {
 // ── (t) a Tinker agent: its thinking through the gateway, both ways ────────
 //
 // The run: an agent on a Tinker model comes back with its thinking, and its
-// next request (which carries that thinking) goes through. The raw call:
-// the gateway hands Tinker a past turn's `reasoning_content` — the model can
-// name a word that is only there.
+// next request (which carries that thinking) goes through. The raw calls:
+// the gateway hands Tinker a past turn's `reasoning_content`. The model's
+// answer is no test of that (asked for a word that is only in its earlier
+// thinking, it names it about 5 times in 8), so the check weighs the prompt:
+// the same history costs Tinker more prompt tokens with the thinking than
+// without it, and the same count on both means the gateway dropped it.
 
 if (TINKER_MODEL !== "off") {
   const name = `${WORKFLOW}-tinker`;
@@ -684,24 +687,32 @@ steps:
     ms.mount({ app: new Hono(), workspace: { getWorkflowMetadata: async () => null } as unknown as WorkspaceStore });
     await ms.delegations.put(ACTOR, { macaroon: d.macaroon, delegationId: d.delegationId, apiKey: vkValue, baseUrl: GATEWAY, exp: d.exp });
     const auth = (await ms.llmAuth({ kind: "step", provider: "tinker", runId: `tinker-probe-${tag}`, workflow: "probe", stepPath: "probe/call", actor: ACTOR, principal: ACTOR }))!;
-    const word = "QUILLOPHANT";
-    const res = await fetch(`${auth.baseUrl}/openai/v1/chat/completions`, {
-      method: "POST",
-      headers: { ...auth.headers, authorization: `Bearer ${auth.apiKey ?? ""}`, "content-type": "application/json" },
-      body: JSON.stringify({
-        model: TINKER_MODEL,
-        reasoning_effort: "high",
-        max_tokens: 1500,
-        messages: [
-          { role: "user", content: "Think of a secret word. Do not say it; reply only: ok" },
-          { role: "assistant", content: "ok", reasoning_content: `I will pick the secret word ${word} and keep it to myself.` },
-          { role: "user", content: "What secret word did your earlier reasoning settle on? Reply with that one word only, or NONE if you cannot see it." },
-        ],
-      }),
-    });
-    const text = await res.text();
-    const reply = (() => { try { return String(JSON.parse(text).choices?.[0]?.message?.content ?? ""); } catch { return ""; } })();
-    check("(t) tinker raw call: the gateway hands Tinker a past turn's reasoning_content", res.status === 200 && reply.toUpperCase().includes(word), `${res.status} ${JSON.stringify(reply || text.slice(0, 160))}`);
+    const promptTokens = async (thinking: boolean) => {
+      const res = await fetch(`${auth.baseUrl}/openai/v1/chat/completions`, {
+        method: "POST",
+        headers: { ...auth.headers, authorization: `Bearer ${auth.apiKey ?? ""}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          model: TINKER_MODEL,
+          reasoning_effort: "high",
+          max_tokens: 16,
+          messages: [
+            { role: "user", content: "Think of a secret word. Do not say it; reply only: ok" },
+            { role: "assistant", content: "ok", ...(thinking ? { reasoning_content: "I will pick the secret word QUILLOPHANT and keep it to myself." } : {}) },
+            { role: "user", content: "Reply with one word." },
+          ],
+        }),
+      });
+      const text = await res.text();
+      const tokens = (() => { try { return Number(JSON.parse(text).usage?.prompt_tokens); } catch { return NaN; } })();
+      return { tokens, note: res.status === 200 && Number.isFinite(tokens) ? "" : ` (${res.status} ${JSON.stringify(text.slice(0, 160))})` };
+    };
+    const withIt = await promptTokens(true);
+    const without = await promptTokens(false);
+    check(
+      "(t) tinker raw calls: the gateway hands Tinker a past turn's reasoning_content",
+      withIt.tokens > without.tokens,
+      `prompt tokens: ${withIt.tokens} with the thinking${withIt.note}, ${without.tokens} without${without.note}`,
+    );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
