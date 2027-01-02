@@ -114,15 +114,16 @@ export interface RunCaller {
   trial?: RunTrial;
   /** With `trial`: the asking run's job, each sample's own. */
   trialJob?: string;
+  /** The asking run's Concept branch (`ctx.branch`): a workflow is the
+   *  version it is at there, and a run it launches is on it too
+   *  (src/branches.ts). */
+  branch?: string;
 }
 
 export interface RunLaunchBy extends RunCaller {
   principal?: string;
   /** The caller's MCP servers, handed on (`ctx.mcp`). */
   mcp?: McpServer[];
-  /** The launching run's Concept branch (`ctx.branch`): the run it
-   *  launches is on it too (src/branches.ts). */
-  branch?: string;
 }
 
 export interface RunLaunchResult {

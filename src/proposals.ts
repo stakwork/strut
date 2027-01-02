@@ -9,7 +9,8 @@ import { globToRegExp } from "./closure.js";
 import { reachPolicyOf, withinReach } from "./reach.js";
 import type { JobUpdateInput } from "./jobs.js";
 import { bindGraph } from "./graph-writes.js";
-import { bindBranch, type BranchesCapability } from "./branches.js";
+import { registryAt } from "./branch-versions.js";
+import { bindBranch, branchRecord, type BranchesCapability } from "./branches.js";
 import { inOwnSandbox } from "./shell.js";
 import type { Scope } from "./auth.js";
 import { hostOfSession } from "./session-store.js";
@@ -856,6 +857,12 @@ export async function decideProposal(root: string, id: string, decision: Decisio
   const rec = await readProposal(root, id);
   if (!rec) return { status: 404, body: { error: `No proposal "${id}"` } };
   if (decision.scope === "peer") return { status: 403, body: { error: "forbidden: a peer without a person cannot decide a proposal" } };
+  // Made on a branch: the step is the version it is at there (src/branch-versions.ts).
+  if (rec.by.branch) {
+    const at = await registryAt(deps.registry, await branchRecord(deps.services, rec.by.branch)).catch((err: Error) => err);
+    if (!(at instanceof Error)) deps = { ...deps, registry: at };
+    else if (decision.action === "accept") return { status: 409, body: { error: at.message, proposal: rec } };
+  }
   // `stepFor` first: a name it answers for is never a registry step's.
   const def = (await deps.stepFor?.(rec.step)) ?? deps.registry[rec.step];
   if ((decision.scope === "peer:person" || decision.scope === "host") && !decides(rec, { ...(decision.by ? { actor: decision.by } : {}), ...(decision.scope === "peer:person" && decision.admin ? { admin: true } : {}) }, def)) {

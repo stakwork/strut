@@ -27,7 +27,7 @@ rule every change here is held to.
 | **Check** | Any step or workflow that judges work and answers supports or refutes. Its policy (`always`, `on_change`, `sample`, `manual`) says when it fires. A journey is one kind of check (`app/journey`) | built |
 | **Evidence** | One verdict: about one version of one subject, from one run, observed by code or asserted by a model or a person | built |
 | **Case** | What to run: a workflow, its input, optional `params`, what it starts from, and who it is for. A package ships cases with its claims (§6, task sets) | built |
-| **Branch** | A candidate: the Concept pages and the `params` that differ from main | built |
+| **Branch** | A candidate: the Concept pages, the `params` and the versions of workflows and steps that differ from main | built |
 | **Trial** | Run cases on one or more branches (its arms) `n` times; every claim a case tests judges each sample; kept, so a restart runs again what it cut short | built |
 | **Compare** | The verdicts on two branches, with each side's pass rate and a p-value; a trial's arms, each against its first | built |
 
@@ -143,9 +143,30 @@ the branch's, as an entry run's `params` win over `paramOverrides`. They
 follow a case's rule: they narrow what a workflow may do, never widen
 it. (Not the engine's `$settings`, which is another thing.)
 
-**Not branched:** apps, workflows, steps, packages, and the rest of the
-graph. A candidate that changes one of those is a new version of it,
-measured as itself, or work that runs in a fresh strut (§3).
+**Versions**. A branch may also name other versions of workflows and steps
+(`src/branch-versions.ts`):
+
+```yaml
+versions:
+  workflows: { solve: v7 }
+  steps: { sheets/recalculate: v3 }
+```
+
+A run on it that asks for `solve` gets v7, however it gets there: the run
+itself, a `subflow`, a step an agent is granted, a run or a job it starts.
+Every other run gets the live version, and nothing live changes. A workflow
+that names a version itself (`type@vN`, a `subflow`'s `version`) keeps it.
+Each run records the version it ran, so a verdict is about that one. The
+checks that judge a sample always run at the live versions.
+
+The list, like `params`, is fixed when the branch is made, and each version
+must be there then. One that is gone when a run needs it fails that run; the
+live one never stands in. Two things do not follow the list yet, and refuse
+such a branch: a merge, and a trial with a case that starts fresh (§3).
+
+**Not branched:** apps, packages, and the rest of the graph. A candidate
+that changes one of those is a new version of it, measured as itself, or
+work that runs in a fresh strut (§3).
 
 **Verdicts count where they were made.** A branch's evidence counts on
 that branch, and main's on main, so a bad sample on a branch never

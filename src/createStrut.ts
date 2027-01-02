@@ -218,8 +218,9 @@ import type { AppRelease, Upstream } from "./workspace.js";
 import type { CassetteMode } from "./cassette.js";
 // Type-only: the graph backend stays a lazy, opt-in dependency.
 import type { GraphBackend } from "./graph/backend.js";
-import { BranchError, branchNameProblem, createBranches, overridesOn, type BranchesCapability, type BranchParams } from "./branches.js";
-import { createTrials, SEED_SPEAKER, type TrialsCapability } from "./trials.js";
+import { BranchError, branchNameProblem, branchOfServices, createBranches, overridesOn, type BranchesCapability, type BranchParams } from "./branches.js";
+import { parseVersions, workspaceAt } from "./branch-versions.js";
+import { createTrials, freshOnVersions, SEED_SPEAKER, type TrialsCapability } from "./trials.js";
 import type { PageClaim } from "./claims-schemas.js";
 import { MergeConflict, MergeRefused } from "./branch-merge.js";
 import { createConceptSources, DEV_CONCEPTS_ENV, devConcepts, type ConceptSources } from "./concept-sources.js";
@@ -1516,6 +1517,9 @@ export async function createStrut<TServices = unknown>(
     : undefined;
   // Before anything reads: a read on main leaves the branches out while there are any.
   await branchesCap?.load();
+  /** The workspace as a run on `branch` reads it (src/branch-versions.ts):
+   *  what a launch loads its workflow, and that version's hashes, from. */
+  const workspaceOn = async (branch: string | undefined): Promise<WorkspaceStore> => (branch ? workspaceAt(workspace, await branchesCap?.get(branch)) : workspace);
   // Parked runs (src/park.ts, plans/human-steps.md §2): a run that waits
   // leaves memory as `waiting`; a source wakes it, and the wake is the
   // durable resume (§5) marked `woken`. The waiting runs are kept beside the
@@ -3544,7 +3548,7 @@ export async function createStrut<TServices = unknown>(
       setBudget: async (job, usd) => void (await setJobBudget(jobRoot(dataDir, job), job, parseBudgetUsd(usd))),
       run: async (workflow, input, o) => {
         if (o.params && Object.keys(o.params).length) {
-          const flow = await workspace.getWorkflow(workflow);
+          const flow = await (await workspaceOn(o.branch)).getWorkflow(workflow);
           const widened = grantWidenedBy(flow, o.params, registry);
           if (widened) throw new Error(`params may not widen what the workflow "${workflow}" allows — more tools, or fewer approvals: ${widened}`);
         }
@@ -3566,6 +3570,7 @@ export async function createStrut<TServices = unknown>(
         // branch's wording as its pages, and its runs take the params.
         const on = branch ? await branchesCap?.get(branch) : undefined;
         if (branch && !on) throw new Error(`no branch "${branch}" here`);
+        if (on?.versions) throw new Error(freshOnVersions(on.name));
         const pages = branch ? await branchesCap!.changes(branch) : [];
         // Whom its runs are: the person the case's work is for, the
         // throwaway's admin, holding their own secrets there.
@@ -4892,8 +4897,10 @@ export async function createStrut<TServices = unknown>(
 
     let flow: Flow;
     let version: string | undefined;
+    // On its branch, "active" is the version the branch names.
+    const at = await workspaceOn(runStart.branch);
     try {
-      flow = await workspace.getWorkflow(name);
+      flow = await at.getWorkflow(name);
     } catch (err) {
       return { ok: false, status: 404, error: err instanceof Error ? err.message : String(err) };
     }
@@ -4909,7 +4916,7 @@ export async function createStrut<TServices = unknown>(
       // workflow reaches a run that failed. The two versions are compared
       // step by step: what changed re-runs with everything downstream of
       // it, the rest replays.
-      const meta = await workspace.getWorkflowMetadata(name);
+      const meta = await at.getWorkflowMetadata(name);
       const label = body.version === "active" ? meta?.active : body.version;
       if (!label || !meta?.versions[label]) {
         return { ok: false, status: 404, error: `Workflow "${name}" has no version "${body.version}"` };
@@ -4940,7 +4947,7 @@ export async function createStrut<TServices = unknown>(
     // dead-end on "content changed"); refuse only when no stored version
     // matches, unless forced. A resume that names a `version` (above)
     // decided already.
-    const currentHash = body.version !== undefined ? undefined : await workspace.getWorkflowHash(name);
+    const currentHash = body.version !== undefined ? undefined : await at.getWorkflowHash(name);
     if (runStart.workflowHash && currentHash && runStart.workflowHash !== currentHash) {
       const pinned = await findWorkflowVersionByHash(name, runStart.workflowHash);
       if (pinned) {
@@ -4965,7 +4972,7 @@ export async function createStrut<TServices = unknown>(
 
     if (body.from) {
       try {
-        const inv = await invalidateFrom(journal, body.from, flow, workspace);
+        const inv = await invalidateFrom(journal, body.from, flow, at);
         journal = inv.journal;
         for (const w of inv.warnings) console.warn(`[run ${runId}] resume from=${body.from}: ${w}`);
       } catch (err) {
@@ -11647,9 +11654,10 @@ export async function createStrut<TServices = unknown>(
       const attachments =
         extra?.savedAttachments ??
         (extra?.attachments?.length ? await saveRunAttachments(requireRunFiles(), runId, extra.attachments) : undefined);
+      const at = await workspaceOn(body.branch);
       const workflowHash =
-        (await workspace.getWorkflowHash(flow.name, extra?.version)) ?? undefined;
-      const stepHashes = await stepHashesFor(workspace, flow);
+        (await at.getWorkflowHash(flow.name, extra?.version)) ?? undefined;
+      const stepHashes = await stepHashesFor(at, flow);
       // An admin's first-party app's run sends as Support (§4); no other does.
       const bag = (await sendsAsSupport(extra?.app)) ? { ...services, sphinx } : services;
       // A public run's actor is a stranger who signed in (a key they hold):
@@ -11899,9 +11907,9 @@ export async function createStrut<TServices = unknown>(
     holder: (id) => sessions.holder(id),
     liveOn: (id) => [...(liveSessions.get(id) ?? [])],
     isLive: (workflow, runId) => controllers.has(`${workflow}/${runId}`),
-    getWorkflow: async (name) => {
+    getWorkflow: async (name, branch) => {
       await assertWorkflowEnabled(workspace, name);
-      return workspace.getWorkflow(name);
+      return (await workspaceOn(branch)).getWorkflow(name);
     },
     launch: (flow, run) =>
       launchDetached(
@@ -12256,7 +12264,9 @@ export async function createStrut<TServices = unknown>(
         const self = await peersCap.self();
         if (self?.id) input = { ...input, workspace: self.id };
       }
-      const flow = await workspace.getWorkflow(workflow).catch((e: unknown) => {
+      // The launching run's Concept branch: a job a run on a branch starts is on it (src/branches.ts).
+      const branch = controllersByRunId.get(from)?.branch;
+      const flow = await (await workspaceOn(branch)).getWorkflow(workflow).catch((e: unknown) => {
         throw new Error(`no_workflow: this strut server has no "${workflow}" workflow to run the job on (${(e as Error).message})`);
       });
       await assertWorkflowEnabled(workspace, workflow);
@@ -12289,8 +12299,6 @@ export async function createStrut<TServices = unknown>(
       if (running) {
         throw new Error(`job_busy: job "${job}" has a run in flight (${running.workflow} ${running.runId}); its result comes when it ends — continue it then`);
       }
-      // The launching run's Concept branch: a job a run on a branch starts is on it (src/branches.ts).
-      const branch = controllersByRunId.get(from)?.branch;
       const runId = launchDetached(flow, { input, job, ...(title ? { title } : {}), ...(Object.keys(jobParams).length ? { params: jobParams } : {}), ...(branch ? { branch } : {}) }, {
         ...(actor ? { actor } : {}),
         ...(principal ? { principal } : {}),
@@ -12558,15 +12566,19 @@ export async function createStrut<TServices = unknown>(
    *  needs no grant: it opens the viewer's own runs, whoever launched them.
    *  A PAIRED DEVICE (src/devices.ts) is scoped on every workflow, sealed or
    *  not: it reaches only the runs it launched, so one robot's token never
-   *  reads or cancels another robot's session, or a person's run. */
-  const openFlow = async (name: string, by?: RunCaller): Promise<{ flow: Flow; scoped: boolean }> => {
-    const flow = await workspace.getWorkflow(name);
-    if (!flow.sealed) return { flow, scoped: by?.host === DEVICE_HOST };
-    if (isFirstParty(by?.app) && by?.actor) return { flow, scoped: true };
+   *  reads or cancels another robot's session, or a person's run.
+   *  On a branch that names another version (src/branch-versions.ts), sealed
+   *  if either is: what opens is every run of the workflow, the live one's too. */
+  const openFlow = async (name: string, by?: RunCaller): Promise<{ flow: Flow; sealed: boolean; scoped: boolean }> => {
+    const at = await workspaceOn(by?.branch);
+    const flow = await at.getWorkflow(name);
+    const sealed = !!flow.sealed || (at !== workspace && !!(await workspace.getWorkflow(name)).sealed);
+    if (!sealed) return { flow, sealed, scoped: by?.host === DEVICE_HOST };
+    if (isFirstParty(by?.app) && by?.actor) return { flow, sealed, scoped: true };
     // Granted by its name, or by the one the app's page has for it: a
     // workflow of the app's own package, bare (src/packages/publish-app.ts).
     const own = by?.app && packagePrefixOf(by.app.name);
-    if (by?.app && ((await appGrants.has(by.app.name, name)) || (own && name.startsWith(`${own}/`) && (await appGrants.has(by.app.name, name.slice(own.length + 1)))))) return { flow, scoped: true };
+    if (by?.app && ((await appGrants.has(by.app.name, name)) || (own && name.startsWith(`${own}/`) && (await appGrants.has(by.app.name, name.slice(own.length + 1)))))) return { flow, sealed, scoped: true };
     throw new Error(
       by?.app
         ? `workflow "${name}" is sealed — a person grants it to an app (app/grant, approved by them); ${by.app.name} holds no grant of it`
@@ -12825,7 +12837,7 @@ export async function createStrut<TServices = unknown>(
       return r.ok ? { ok: true, runId: r.runId, state: r.state } : { ok: false, error: r.error };
     },
     async workflow(q, by) {
-      const [meta, { flow }] = await Promise.all([workspace.getWorkflowMetadata(q.workflow), openFlow(q.workflow, by)]);
+      const [meta, { flow, sealed }] = await Promise.all([(await workspaceOn(by?.branch)).getWorkflowMetadata(q.workflow), openFlow(q.workflow, by)]);
       const description = meta?.versions[meta.active]?.description;
       return {
         name: q.workflow,
@@ -12834,7 +12846,7 @@ export async function createStrut<TServices = unknown>(
         ...(meta?.active ? { activeVersion: meta.active } : {}),
         ...(flow.inputBlock != null ? { input: flow.inputBlock as Record<string, unknown> } : {}),
         ...(flow.params != null ? { params: flow.params } : {}),
-        ...(flow.sealed ? { sealed: true as const } : {}),
+        ...(sealed ? { sealed: true as const } : {}),
         ...(flow.peer ? { peer: flow.peer } : {}),
       };
     },
@@ -13333,8 +13345,12 @@ export async function createStrut<TServices = unknown>(
     if (refused) return refused;
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body || typeof body["name"] !== "string" || (body["from"] !== undefined && body["from"] !== "main" && body["from"] !== "empty")) {
-      return c.json({ error: 'body must be { name, from?: "main" | "empty", params?: { <workflow>: { <param>: value } } }' }, 400);
+      return c.json({ error: 'body must be { name, from?: "main" | "empty", params?: { <workflow>: { <param>: value } }, versions?: { workflows?: { <workflow>: <version> }, steps?: { <step type>: <version> } } }' }, 400);
     }
+    // The workflows and steps at another version on it (src/branch-versions.ts).
+    const named = await parseVersions(body["versions"], workspace, registry);
+    if ("error" in named) return c.json({ error: named.error }, 400);
+    const at = workspaceAt(workspace, { name: body["name"], ...named });
     // A branch's params (specs/EVAL_SPEC.md §4): each a workflow here, and
     // each narrows what it may do, never widens it, as a case's params.
     const params = body["params"];
@@ -13342,7 +13358,7 @@ export async function createStrut<TServices = unknown>(
       const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
       if (!isMap(params) || !Object.values(params).every(isMap)) return c.json({ error: "params is { <workflow>: { <param>: value } }" }, 400);
       for (const [name, knobs] of Object.entries(params)) {
-        const flow = await workspace.getWorkflow(name).catch(() => null);
+        const flow = await at.getWorkflow(name).catch(() => null);
         if (!flow) return c.json({ error: `params name the workflow "${name}", which is not here` }, 400);
         const widened = grantWidenedBy(flow, knobs as Record<string, unknown>, registry);
         if (widened) return c.json({ error: `params may not widen what the workflow "${name}" allows — more tools, or fewer approvals: ${widened}` }, 400);
@@ -13356,6 +13372,7 @@ export async function createStrut<TServices = unknown>(
           ...(body["from"] ? { from: body["from"] as "main" | "empty" } : {}),
           ...(by ? { by } : {}),
           ...(params ? { params: params as Record<string, Record<string, unknown>> } : {}),
+          ...named,
         }),
         201,
       );
@@ -13571,7 +13588,7 @@ export async function createStrut<TServices = unknown>(
     if (branchRefused) return c.json({ error: branchRefused.error }, branchRefused.status);
     let flow;
     try {
-      flow = await workspace.getWorkflow(name);
+      flow = await (await workspaceOn(body.branch)).getWorkflow(name);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 404);
     }
@@ -15417,11 +15434,13 @@ export async function createStrut<TServices = unknown>(
     input: unknown = {},
     runOpts?: StrutRunOptions<TServices>,
   ): Promise<RunResult> {
+    // The branch the run is on: named, its parent's, or the one its bag is on.
+    const at = await workspaceOn(runOpts?.branch ?? controllersByRunId.get(runOpts?.parentRunId ?? "")?.branch ?? branchOfServices(runOpts?.services));
     const flow =
       typeof workflow === "string"
         ? runOpts?.version
-          ? await workspace.getWorkflowVersion(workflow, runOpts.version)
-          : await workspace.getWorkflow(workflow)
+          ? await at.getWorkflowVersion(workflow, runOpts.version)
+          : await at.getWorkflow(workflow)
         : workflow;
     await assertWorkflowEnabled(workspace, flow.name);
 
@@ -15443,9 +15462,9 @@ export async function createStrut<TServices = unknown>(
     try {
       const workflowHash =
         typeof workflow === "string"
-          ? ((await workspace.getWorkflowHash(workflow, runOpts?.version)) ?? undefined)
+          ? ((await at.getWorkflowHash(workflow, runOpts?.version)) ?? undefined)
           : undefined;
-      const stepHashes = await stepHashesFor(workspace, flow);
+      const stepHashes = await stepHashesFor(at, flow);
       const principal = runOpts?.principal ?? (await principalFor(flow.name, runOpts?.actor));
       return await runWorkflow(flow, input, registry, {
         runId,

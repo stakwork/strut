@@ -651,7 +651,10 @@ edited and run again in real sandboxes, as uid 1000).
   (stats, claims, colors are pin-blind); the executed version is
   `step.start.stepVersion: { version, hash }`, the twin of
   `step.start.subflow`, which verify prefers over `run.start.stepHashes`
-  (still "what was active at launch"). `closure.types` strips pins. **UI:**
+  (still "what was active at launch"). `closure.types` strips pins. A run on
+  a Concept branch that names a version of the step (`src/branch-versions.ts`,
+  docs/knowledge.md) has that one as its ACTIVE version, recorded the same
+  way; a pin still wins. **UI:**
   a pinned node shows a pin in its bottom-right corner (`renderPinIndicator`,
   header = the bare type); the step editor (`StepEditFlyout`) has a
   **Version** select for custom steps — *Active (vN)* writes a bare type,

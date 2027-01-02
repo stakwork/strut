@@ -884,7 +884,7 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
           });
         }
       };
-      // A workflow's or a step's claims: what a run does, the same version on both sides.
+      // A workflow's or a step's claims: what a run does, each side at its own version (a branch may name another).
       if (input.workflow) take(await claims.reader.compareFor({ kind: "workflow", name: input.workflow }, branch, cap, sides), { subject: { kind: "workflow", name: input.workflow } });
       else if (input.step) take(await claims.reader.compareFor({ kind: "step", type: input.step }, branch, cap, sides), { subject: { kind: "step", name: input.step } });
       else
