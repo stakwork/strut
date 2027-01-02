@@ -8,6 +8,7 @@ import { conceptPagePath, useStrutClient, type StrutClient } from "@strut/kit";
 import { getEdges, getNeighbors, readLog, type GraphHit } from "strut/views";
 import { buildTree, conceptOf, TREE_TYPE, type Concept, type ConceptTree } from "./tree";
 import { groupEdgeTypes, groupLinks, orderTypes, typeDescription, type OntologyEdgeType, type OntologyType } from "./ontology";
+import { countDerivedClaims, extractCollectorWorkflows, summarizeTemplateRuns, type TemplateRunSummary } from "./claim-template";
 import { buildRawOntology, type GetOntologyRawPayload, type RawOntologyData } from "./raw-ontology";
 import type { DeleteSchemaMode, DeleteSchemaResult, SchemaImpact } from "./schema-delete";
 import type { EditPayload, TypeSchema } from "./attributes";
@@ -323,15 +324,79 @@ export function useTypeNodes(type: string, pageSize: number) {
   });
 }
 
+/** A node's raw neighbours (shared cache for `useLinks` and type-specific panels). */
+export function useRawNeighbors(refId: string | null) {
+  const client = useStrutClient();
+  return useQuery({
+    queryKey: ["knowledge", "neighbors", refId],
+    enabled: !!refId,
+    staleTime: 60_000,
+    queryFn: () => getNeighbors(client, refId!),
+  });
+}
+
 /** A node's neighbours, grouped by how they are linked. */
 export function useLinks(refId: string | null) {
   const client = useStrutClient();
   return useQuery({
-    queryKey: ["knowledge", "links", refId],
+    queryKey: ["knowledge", "neighbors", refId],
     enabled: !!refId,
     staleTime: 60_000,
-    queryFn: async () => groupLinks(await getNeighbors(client, refId!)),
+    queryFn: () => getNeighbors(client, refId!),
+    select: groupLinks,
   });
+}
+
+const TEMPLATE_RUN_FIELDS = [
+  "run_id",
+  "workflow_name",
+  "run_status",
+  "started_at",
+  "finished_at",
+  "duration_ms",
+  "cost_usd",
+  "error_message",
+  "summary",
+  "trial",
+];
+
+/** Live execution telemetry for a `ClaimTemplate`, derived from its linked `USES_WORKFLOW` collector workflow's `StrutRun` nodes. */
+export function useClaimTemplateTelemetry(refId: string | null, enabled: boolean) {
+  const client = useStrutClient();
+  const neighbors = useRawNeighbors(enabled ? refId : null);
+  const workflows = extractCollectorWorkflows(neighbors.data ?? []);
+  const derivedClaimsCount = countDerivedClaims(neighbors.data ?? []);
+  const workflowNames = workflows.map((w) => w.name).filter(Boolean);
+  const runs = useQuery({
+    queryKey: ["knowledge", "claim-template-runs", refId, workflowNames],
+    enabled: enabled && !!refId && workflowNames.length > 0,
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async (): Promise<TemplateRunSummary> => {
+      const where =
+        workflowNames.length === 1
+          ? { workflow_name: workflowNames[0]! }
+          : { workflow_name: { in: workflowNames } };
+      const r = await client.run(FIND, {
+        node_type: "StrutRun",
+        where,
+        orderBy: "started_at",
+        desc: true,
+        limit: 200,
+        count: true,
+        fields: TEMPLATE_RUN_FIELDS,
+      });
+      if (typeof r === "string") return summarizeTemplateRuns([], 0);
+      const page = r as FindPage & { total?: number };
+      return summarizeTemplateRuns(page.nodes ?? [], page.total);
+    },
+  });
+  return {
+    workflows,
+    derivedClaimsCount,
+    neighborsLoading: neighbors.isLoading,
+    runs,
+  };
 }
 
 /** How often the checks are read again while samples are being judged. */

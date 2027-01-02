@@ -27,7 +27,7 @@ import { p256Key, p256Sign } from "../test-util/public-door.js";
 import { TEST_HEADER } from "../tests.js";
 import { FileWorkspaceStore } from "../workspace.js";
 import type { GraphBackend } from "./backend.js";
-import { CRASH_KEY, ERRORS_PER_PLACE, SAMPLE_MAX_CHARS, errorsSettled, noteChecks, noteCrash, noteRun, noteUse, stripMessage, type ChecksRead } from "./errors.js";
+import { CRASH_KEY, ERRORS_PER_PLACE, SAMPLE_MAX_CHARS, errorName, errorsSettled, noteChecks, noteCrash, noteRun, noteUse, stripMessage, type ChecksRead } from "./errors.js";
 import { importFileWorkspace } from "./fs-import.js";
 import { composeNodeKey } from "./node-writer.js";
 import { ensureJobNode, jobNodeRef, projectRunOnce, projectRuns, projectionsSettled } from "./projector.js";
@@ -123,6 +123,13 @@ describe("one error or two (stripMessage)", () => {
     assert.equal(stripMessage(`it broke: ${"word ".repeat(500)}`).length, 200);
     for (const m of ["open '/a/b' failed 3 times for req_011CUabCdEfGh1234", 'say "hi" to ada@example.com']) assert.equal(stripMessage(stripMessage(m)), stripMessage(m));
   });
+
+  it("errorName uses title and falls back to error_key when title is empty or missing", () => {
+    assert.equal(errorName("order <n> not found", "abc123"), "order <n> not found");
+    assert.equal(errorName("", "abc123"), "abc123");
+    assert.equal(errorName("   ", "abc123"), "abc123");
+    assert.equal(errorName(undefined, "abc123"), "abc123");
+  });
 });
 
 for (const tb of testBackends()) describe(`errors on ${tb.name}`, { skip: tb.skip }, () => {
@@ -178,7 +185,7 @@ for (const tb of testBackends()) describe(`errors on ${tb.name}`, { skip: tb.ski
     return noteRun(b, { workflow, runId: `r${++ids}`, ...(version ? { version } : {}), success, startedAt: at, ...(message ? { failure: { stepType, path: `${workflow}/a`, message, ...(stack ? { stack } : {}), at } } : {}) }, jobRef);
   };
 
-  const FIELDS = ["ref_id", "title", "error_kind", "error_place", "step_type", "error_message", "error_sample", "log_ref", "first_seen_at", "last_seen_at", "seen_count", "first_version", "last_version"];
+  const FIELDS = ["ref_id", "error_key", "name", "title", "error_kind", "error_place", "step_type", "error_message", "error_sample", "log_ref", "first_seen_at", "last_seen_at", "seen_count", "first_version", "last_version"];
   const errors = async () => {
     const d = b.dialect;
     const rows = await b.query(`MATCH ${d.node("e", "Error")} WHERE ${d.live("e")} RETURN ${d.project("e", FIELDS)} AS e ORDER BY e.first_seen_at, e.title`);
@@ -205,8 +212,9 @@ for (const tb of testBackends()) describe(`errors on ${tb.name}`, { skip: tb.ski
       await ran("orders", v2, T0 + 2 * DAY, "order 3 not found in /data/c.json");
       const [e, ...rest] = await errors();
       assert.equal(rest.length, 0);
-      const { ref_id: _, log_ref, ...kept } = e!;
+      const { ref_id: _, error_key: __, log_ref, ...kept } = e!;
       assert.deepEqual(kept, {
+        name: "order <n> not found in <path>",
         title: "order <n> not found in <path>",
         error_kind: "run",
         error_place: "workflow:orders",
@@ -311,11 +319,45 @@ for (const tb of testBackends()) describe(`errors on ${tb.name}`, { skip: tb.ski
       await ran("orders", v1, T0 + HOUR, "it broke");
       const [e] = await errors();
       const node = await b.reader.getNode(e!["ref_id"]);
-      assert.deepEqual([node?.node_type, node?.properties["seen_count"]], ["Error", 1]);
+      assert.deepEqual([node?.node_type, node?.properties["name"], node?.properties["seen_count"]], ["Error", "it broke", 1]);
       const near = await b.reader.neighbors(e!["ref_id"], { limit: 10 });
       const edges = near.edges.map((x) => [x.edge_type, x.properties?.["how"], x.properties?.["at"]]).sort();
       assert.deepEqual(edges, [["ABOUT", undefined, undefined], ["CAUSED", "first version", T0 + HOUR]]);
       assert.deepEqual((await b.reader.search({ q: "broke", types: ["Error"] })).nodes.map((n) => n.ref_id), [e!["ref_id"]], "found by its words");
+    });
+
+    it("name is populated from title on create, restore, and update, falling back to error_key when title is empty", async () => {
+      const v1 = await publish("workflow", "orders", 1, T0, "maker");
+      await ran("orders", v1, T0 + HOUR, "order 17 failed");
+      let [e] = await errors();
+      assert.equal(e!["name"], "order <n> failed");
+      const key = e!["error_key"] as string;
+
+      // Legacy Error node without name: updated sighting backfills name from title.
+      await b.nodes.update(e!["ref_id"], { remove: ["name"] });
+      assert.equal((await errors())[0]!["name"], undefined);
+      await ran("orders", v1, T0 + 2 * HOUR, "order 18 failed");
+      [e] = await errors();
+      assert.equal(e!["name"], "order <n> failed");
+
+      // Blank title on an existing Error node: update falls back to error_key.
+      await b.nodes.update(e!["ref_id"], { set: { title: "   " }, remove: ["name"] });
+      await ran("orders", v1, T0 + 3 * HOUR, "order 19 failed");
+      [e] = await errors();
+      assert.equal(e!["name"], key);
+
+      // Update via used() (clearing open_seen_at / marking fixed) also preserves/backfills name.
+      await b.nodes.update(e!["ref_id"], { set: { title: "order <n> failed" }, remove: ["name"] });
+      const v2 = await publish("workflow", "orders", 2, T0 + 4 * HOUR, "fixer");
+      await daily("orders", v2, T0 + 4 * HOUR);
+      [e] = await errors();
+      assert.equal(e!["name"], "order <n> failed");
+
+      // Restored after soft-delete via writeAnew also populates name.
+      await b.nodes.deleteNode(e!["ref_id"], { reason: "test" });
+      await ran("orders", v2, T0 + 12 * DAY, "order 20 failed");
+      [e] = await errors();
+      assert.equal(e!["name"], "order <n> failed");
     });
   });
 
@@ -382,7 +424,7 @@ for (const tb of testBackends()) describe(`errors on ${tb.name}`, { skip: tb.ski
       await noteCrash(b, store, "no-such-run", jobRef);
       const [e, ...rest] = await errors();
       assert.equal(rest.length, 0);
-      assert.deepEqual([e!["error_kind"], e!["error_place"], e!["seen_count"], e!["first_version"], e!["log_ref"]], ["page", "app:shop", 2, "v1", `${CRASH_KEY}/1`]);
+      assert.deepEqual([e!["name"], e!["error_kind"], e!["error_place"], e!["seen_count"], e!["first_version"], e!["log_ref"]], ["order <n> has no total", "page", "app:shop", 2, "v1", `${CRASH_KEY}/1`]);
       assert.equal(e!["error_sample"], "Error: order 7 has no total\n  at App.tsx");
       assert.deepEqual(await about(), ["shop"]);
     });
@@ -943,9 +985,9 @@ for (const tb of testBackends()) describe(`errors on ${tb.name}`, { skip: tb.ski
       const shard: Check[] = [["build", "failed", T0], ["test (1/2)", "passed", T0 + 5], ["test (2/2)", "failed", T0 + 9]];
       for (const checks of [failing, failing, shard, shard]) await read(A, checks, made("j1", T0 - 60));
       const all = await errors();
-      assert.deepEqual(all.map((e) => [e["title"], e["error_kind"], e["error_place"], e["error_message"], e["seen_count"], e["last_seen_at"], e["last_version"]]), [
-        ["build failed on acme/shop#7", "check", PR, "build failed", 1, T0, "aaaaaaa"],
-        ["test (2/2) failed on acme/shop#7", "check", PR, "test (<n>/<n>) failed", 1, T0 + 9, "aaaaaaa"],
+      assert.deepEqual(all.map((e) => [e["name"], e["title"], e["error_kind"], e["error_place"], e["error_message"], e["seen_count"], e["last_seen_at"], e["last_version"]]), [
+        ["build failed on acme/shop#7", "build failed on acme/shop#7", "check", PR, "build failed", 1, T0, "aaaaaaa"],
+        ["test (2/2) failed on acme/shop#7", "test (2/2) failed on acme/shop#7", "check", PR, "test (<n>/<n>) failed", 1, T0 + 9, "aaaaaaa"],
       ]);
       assert.equal(all[0]!["error_sample"], `build failed on acme/shop#7, at ${A}\nhttps://ci.example.com/build`);
       assert.deepEqual(await links("CAUSED"), [

@@ -154,6 +154,7 @@ const READS: Record<string, [forward: string, reverse: string]> = {
   DESCRIBES: ["Describes", "Described in"],
   BUILT_BY: ["Built by", "Built"],
   MISHEARING_OF: ["Mishearing of", "Mishearings"],
+  USES_WORKFLOW: ["Uses workflow", "Used by"],
 };
 const words = (edge: string) => edge.toLowerCase().replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 
@@ -179,11 +180,14 @@ export interface LinkGroup {
   nodes: Neighbor[];
 }
 
-/** A node's neighbours grouped by how they are linked (strut's own nodes left out, except dictation mishearings), the biggest group first. */
+/** System-type edges intentionally surfaced in the Knowledge links list. */
+const VISIBLE_SYSTEM_EDGES = new Set(["MISHEARING_OF", "USES_WORKFLOW"]);
+
+/** A node's neighbours grouped by how they are linked (strut's own nodes left out, except dictation mishearings and linked workflows), the biggest group first. */
 export function groupLinks(neighbors: Neighbor[]): LinkGroup[] {
   const groups = new Map<string, LinkGroup>();
   for (const n of neighbors) {
-    if (isSystemType(n.node_type) && n.edge_type !== "MISHEARING_OF") continue;
+    if (isSystemType(n.node_type) && !VISIBLE_SYSTEM_EDGES.has(n.edge_type)) continue;
     const key = `${n.edge_type}:${n.direction}`;
     const g = groups.get(key) ?? { key, label: linkLabel(n.edge_type, n.direction), edge: n.edge_type, nodes: [] };
     if (!g.nodes.some((x) => x.ref_id === n.ref_id)) g.nodes.push(n);

@@ -402,13 +402,13 @@ export function ProposalCard({
                       {accept === "accept" && (
                         <Button size="sm" variant="ghost" className="h-7 text-emerald-700 dark:text-emerald-300" disabled={deciding !== null} onClick={() => void decide("accept", mergeInlineEdits(editable, "docs", inlineDocsDraft))} data-testid="proposal-accept-btn">
                           {deciding === "accept" ? <Loader2 className="animate-spin" /> : status === "failed" ? <RotateCcw /> : <Check />}
-                          {status === "failed" ? "Accept again" : (card?.actions.accept ?? "Approve")}
+                          {status === "failed" ? "Accept again" : (card?.actions?.accept ?? "Approve")}
                         </Button>
                       )}
                       {status === "pending" && (
                         <Button size="sm" variant="ghost" className="h-7 text-muted-foreground hover:text-foreground" disabled={deciding !== null} onClick={() => void decide("reject")} data-testid="proposal-reject-btn">
                           {deciding === "reject" ? <Loader2 className="animate-spin" /> : <X />}
-                          {card?.actions.reject ?? "Reject"}
+                          {card?.actions?.reject ?? "Reject"}
                         </Button>
                       )}
                     </span>
