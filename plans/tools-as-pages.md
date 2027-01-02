@@ -171,8 +171,8 @@ list of 35, not 22.
 ## What it needs first
 
 Three things about trials, one about cases, and two outside this
-repository. The first three are rows of `plans/experiments.md`'s "What
-strut needs".
+repository. The first three are built since, the third for a case that
+starts fresh (`plans/experiments.md`, "What is left").
 
 | # | Need | Today |
 | --- | --- | --- |
