@@ -1649,9 +1649,17 @@ export async function createStrut<TServices = unknown>(
     controllers.set(key, controller);
     controllersByRunId.set(runId, controller);
     const untrack = () => {
+      const cancelling = controller.state === "cancelling";
       controllers.delete(key);
       if (controllersByRunId.get(runId) === controller) controllersByRunId.delete(runId);
       controller.detach();
+      // A cancel that came while the run was being written down as waiting,
+      // after the runner's last look (runner.ts): cancelled where it waits.
+      // Before a held wake, which takes the same lock. Any other run that was
+      // cancelling has ended, and nothing is done.
+      if (cancelling) {
+        void cancelWaitingRun(workflow, runId).catch((err) => console.error(`[parking] cancelling ${key} as it parked failed:`, err));
+      }
       // A wake held while the run was live goes now (src/park.ts).
       parking.released(workflow, runId);
     };
