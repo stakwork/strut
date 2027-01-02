@@ -83,8 +83,14 @@ The copy's `app.yaml` is theirs, rewritten:
   `grants.workflows` are kept beside the copy, not in its `app.yaml`.
 - **Nothing else.** `sqlite`, `automations`, `data`, `hosts`, `wallet`,
   `csp` (so the page loads from no host but ours), `tasks`, `admin` and
-  `workers` are dropped, and so is the `live-video` permission. A shared
-  state here would be every worker's at once.
+  `workers` are dropped. A shared state here would be every worker's at once.
+- **Live video from our server alone** (2027-01-02). A page whose app.yaml
+  asks for `live-video` keeps it when the package that answers `human` here
+  names a video server (`provides.human.video`, the secret that holds its
+  address): the copy's `csp.resourceDomains` is that one origin, never what
+  theirs lists, which would be a way out for what a worker sees and types.
+  With no server named the permission is dropped, as before. The copy is made
+  again when the server moves.
 - **Their files alone.** The copy takes their app's files but `dist/`
   (built here), `journeys/` and `db/` (2026-12-15, Evan: "Yes, fix
   strut"). Their journeys are played on their box, in practice mode, and

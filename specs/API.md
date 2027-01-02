@@ -5034,10 +5034,12 @@ provides:
     settled: settled    # steps/settled.ts
     cancel: cancel      # steps/cancel.ts, optional
     declare: declare    # steps/declare.ts, optional
+    video: LIVEKIT_URL  # a secret that holds its live video server's address, optional
 ```
 
-Each is the package's own step by its name inside the package (else
-`bad_package`). One package answers on a server: installing a second is
+Each but `video` is the package's own step by its name inside the package
+(else `bad_package`); `video` is a secret it may read (`requires`), and a
+linked box's page copied here joins live video rooms on that server alone. One package answers on a server: installing a second is
 `409 package_conflict: <it> answers the human step (provides.human), which
 <the first> answers here already`. `GET /packages` lists the steps by their
 full types under `provides.human`.
@@ -6277,8 +6279,10 @@ page is served, and their box out of reach serves the copy here. The copy's
 `app.yaml` is theirs with its worker steps this server's (`worker:` the
 package that answers `human` here, each worker job their grants reach
 under their `worker:` granted as ours), and nothing that reaches out
-(`sqlite`, `automations`, `data`, `hosts`, `wallet`, `csp`, `tasks`, the
-`live-video` permission). Their files come over but `dist/` (built here),
+(`sqlite`, `automations`, `data`, `hosts`, `wallet`, `csp`, `tasks`). A page
+that joins live video (`live-video`) joins it on the worker package's own
+server (`provides.human.video`), its `csp.resourceDomains` that one origin;
+with none named the permission is dropped. Their files come over but `dist/` (built here),
 `journeys/` (played on their box; theirs open apps this server may not
 have) and `db/` (the copy has no database). A page whose code imports
 another app of theirs does not build here. The steps and workflows their app grants are

@@ -408,7 +408,17 @@ const manifestSchema = z
         // The package answers the `human` step (src/human-provider.ts):
         // its own steps strut calls, each by its name inside the package.
         human: z
-          .object({ ask: z.string().min(1), settled: z.string().min(1), cancel: z.string().min(1).optional(), declare: z.string().min(1).optional() })
+          .object({
+            ask: z.string().min(1),
+            settled: z.string().min(1),
+            cancel: z.string().min(1).optional(),
+            declare: z.string().min(1).optional(),
+            // The secret that holds the address of its live video server
+            // (wss://…), for work a person watches as it happens: a linked
+            // box's page copied here joins rooms on that server alone
+            // (src/apps/peer-pages.ts).
+            video: z.string().min(1).optional(),
+          })
           .strict()
           .optional(),
         // Its WORKER steps (`worker: true` on each, src/core.ts): the ones a
@@ -767,7 +777,9 @@ export async function readPackage(dir: string): Promise<PackageInfo> {
       if (ownSteps.has(`${pkg}/${name}`)) named[field] = `${pkg}/${name}`;
       else problems.push(`${MANIFEST_FILE}: provides.human.${field}: ${JSON.stringify(name)} is not a step of the package — name one of its own by <name> (steps/<name>.ts)`);
     }
-    if (named.ask && named.settled) human = { ask: named.ask, settled: named.settled, ...(named.cancel ? { cancel: named.cancel } : {}), ...(named.declare ? { declare: named.declare } : {}) };
+    const video = manifest.provides.human.video;
+    if (video && !readable.includes(video)) problems.push(`${MANIFEST_FILE}: provides.human.video: ${video} is not in requires.secrets or requires.optional — name the secret that holds the video server's address`);
+    if (named.ask && named.settled) human = { ask: named.ask, settled: named.settled, ...(named.cancel ? { cancel: named.cancel } : {}), ...(named.declare ? { declare: named.declare } : {}), ...(video ? { video } : {}) };
   }
   // Its worker steps: the package's own, by their full types.
   const workerSteps: string[] = [];

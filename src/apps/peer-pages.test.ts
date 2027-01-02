@@ -19,7 +19,7 @@ import { loadYaml } from "../yaml.js";
 import { existsSync } from "node:fs";
 import { UPLOADS_DIR, UPLOAD_PART_BYTES } from "../ai/attachments.js";
 import { identityIn, uploadsNamed, withUploads } from "./app-calls.js";
-import { copiedFile, copiedManifest, createPeerPages, PEER_PAGE_CHECK_MS, relayed, type PeerPagesDeps } from "./peer-pages.js";
+import { copiedFile, copiedManifest, createPeerPages, PEER_PAGE_CHECK_MS, relayed, videoOrigin, type PeerPagesDeps } from "./peer-pages.js";
 
 const isRecord = (v: unknown): v is Record<string, any> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -58,6 +58,23 @@ describe("the copy's app.yaml", () => {
       grants: { workflows: [], steps: ["stakwork/stakwork/next", "stakwork/stakwork/withdraw", "stakwork/stakwork/save"], sqlite: false, automations: [] },
     });
     assert.deepEqual(relay, { steps: theirs.grants.steps, workflows: ["title-online-check"], worker: "stakwork/client" });
+  });
+
+  it("joins live video rooms only on our worker package's own server, whatever servers theirs names", () => {
+    const ours = copiedManifest(theirs, "stakwork/stakwork", "https://video.ours").manifest;
+    assert.deepEqual(ours["permissions"], ["camera", "live-video"]);
+    assert.deepEqual(ours["csp"], { resourceDomains: ["https://video.ours"] });
+    const quiet = copiedManifest({ ...theirs, permissions: ["camera"] }, "stakwork/stakwork", "https://video.ours").manifest;
+    assert.deepEqual([quiet["permissions"], quiet["csp"]], [["camera"], undefined], "one that asks for no video gets no server");
+    assert.equal(copiedManifest(theirs, undefined, "https://video.ours").manifest["csp"], undefined, "nor one with no worker here");
+    const { worker: _w, ...alone } = theirs;
+    assert.equal(copiedManifest(alone, "stakwork/stakwork", "https://video.ours").manifest["csp"], undefined, "nor one with no worker of its own");
+  });
+
+  it("reads a video server's address as the origin a page may reach", () => {
+    assert.equal(videoOrigin("wss://rooms.example"), "https://rooms.example");
+    assert.equal(videoOrigin(" https://rooms.example:7443/rtc?x=1 "), "https://rooms.example:7443");
+    for (const bad of [undefined, "", "ws://rooms.example", "rooms.example", "javascript:alert(1)"]) assert.equal(videoOrigin(bad), undefined, String(bad));
   });
 
   it("a glob over their worker grants each job it reaches; with no worker here, none", () => {
@@ -157,6 +174,33 @@ function store(existing?: string) {
 }
 
 describe("the copy, kept fresh", () => {
+  it("a page that joins rooms is copied again when our video server moves; another page is not", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "strut-peer-video-"));
+    try {
+      for (const joins of [true, false]) {
+        const box = theirBox();
+        if (joins) box.state.yaml += "permissions: [live-video]\ncsp: { resourceDomains: [https://theirs.example] }\n";
+        const { apps, versions } = store();
+        let t = 1_000;
+        let video: string | undefined;
+        const pages = createPeerPages({ file: join(dir, `${joins}.json`), fetch: box.fetch, apps, worker: () => "ours/work", video: async () => video, now: () => t });
+        const look = async () => {
+          t += PEER_PAGE_CHECK_MS;
+          await pages.ensure("bco/scan", "bco");
+          return versions.length;
+        };
+        assert.equal(await look(), 1);
+        assert.doesNotMatch(versions[0]!.yaml, /live-video|theirs\.example/);
+        video = "https://video.ours";
+        assert.equal(await look(), joins ? 2 : 1);
+        if (joins) assert.match(versions[1]!.yaml, /live-video[\s\S]*https:\/\/video\.ours/);
+        assert.equal(await look(), joins ? 2 : 1, "and once");
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   let root = "";
   before(async () => {
     root = await mkdtemp(join(tmpdir(), "strut-peer-pages-"));

@@ -12,6 +12,7 @@
  *       settled: settled    # steps/settled.ts
  *       cancel: cancel      # steps/cancel.ts, optional
  *       declare: declare    # steps/declare.ts, optional
+ *       video: LIVEKIT_URL  # a secret, optional
  *
  * - `ask` is handed the `human` step's ask (`HumanAsk`) each time that step
  *   runs: when the run first reaches it, and again each time the run wakes.
@@ -36,6 +37,11 @@
  *   app's fields it changed; a throw refuses the publish with its message.
  *   Which fields an app may write, and what a new one starts as, are the
  *   package's to say. Without it, an app on this package declares none.
+ *
+ * - `video` is not a step: it names the secret that holds the address of the
+ *   package's live video server, for work a person watches as it happens. A
+ *   linked box's page copied here may join rooms on that server, and no other
+ *   (src/apps/peer-pages.ts).
  *
  * When an ask leaves `open`, the package's step wakes its run:
  * `ctx.services.parking.wake(workflow, runId)`. The run replays, its `human`
@@ -82,6 +88,8 @@ export interface HumanProvider {
   settled: string;
   cancel?: string;
   declare?: string;
+  /** The secret that holds its live video server's address. */
+  video?: string;
 }
 
 /** What a `declare` step is handed: the app, by its full name, its title
