@@ -48,8 +48,12 @@ job it was done in, once there is one. Keep the block as the plan changes.
 Below it, the file holds:
 
 - **Overview.** What will exist when the plan is done, in a few lines.
-  First look for a smaller plan (what already exists, what can wait,
-  what nobody asked for): plan that one, and say what it leaves out.
+  First look for a smaller plan, the smallest change first. Before
+  designing, ask whether what already exists meets the request: a path
+  or screen, a mechanism or credential, a decision in `plans/`. When the
+  request is a complaint ("why can't I…"), doing it today with no code
+  is a candidate too. Then cut what can wait and what nobody asked for:
+  plan that one, and say what it leaves out.
 - **Work items.** A few, each large: a job's worth of work that one agent
   can finish and that can be checked on its own. Each says what it
   delivers, its kind, where its work goes and what it starts from. Work in
@@ -64,8 +68,12 @@ Below it, the file holds:
   each so someone who has never built software can answer it, unless the
   request shows the person builds software themselves. Every other
   choice is yours, how it is built above all, even when the request
-  raises it: decide it and record it under **Decided**. The default is
-  the simplest option that is safe; say what it leaves for later. Once
+  raises it: decide it and record it under **Decided**. A new table or
+  store, a sync or reconcile job, a new sign-in or signing protocol, or a
+  copy of data another system owns needs a reason: `plan.md` says what
+  the smaller design on what exists would be and why it does not work.
+  Otherwise plan the smaller one. The default is the simplest option
+  that is safe; say what it leaves for later. Once
   ruled they move to **Decided**, with who decided: the person, the
   default, or the plan.
 - **Progress.** For each item, what it did differently from the plan.
