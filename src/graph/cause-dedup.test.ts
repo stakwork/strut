@@ -34,7 +34,7 @@ import {
   evidenceId,
 } from "./claims.js";
 import { seedStrutDomain } from "./schema-seed.js";
-import { CONCEPT_TYPE, ERROR_TYPE } from "./seed-types.js";
+import { CAUSE_TYPE, CONCEPT_TYPE, ERROR_TYPE } from "./seed-types.js";
 import { testBackends } from "./test-util.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -515,6 +515,25 @@ for (const tb of testBackends()) {
       assert.equal(detailRes.found, true);
       assert.equal(detailRes.summary.caused_count, 2);
       assert.equal(detailRes.tree.children.length, 2);
+
+      // Review feedback / proposal approval audit nodes are excluded by default
+      // from knowledge/list-root-causes, while opt-in include_feedback returns them.
+      await b.nodes.write({
+        type: CAUSE_TYPE,
+        data: {
+          identity_key: "feedback-approve-step-test",
+          name: "Review approve on proposal X1",
+          cause_type: "review_approve",
+          root_kind: "tool",
+          mechanism: JSON.stringify({ kind: "cause_feedback", decision: "approve", proposal_id: "X1" }),
+        },
+      });
+      const defaultStepRes = await listRootCausesStep.run({ limit: 20 }, ctx);
+      assert.equal(defaultStepRes.count, 1);
+      assert.equal(defaultStepRes.roots[0].ref_id, listRes.roots[0].ref_id);
+
+      const includeFeedbackRes = await listRootCausesStep.run({ include_feedback: true, limit: 20 }, ctx);
+      assert.equal(includeFeedbackRes.count, 2);
     });
   });
 }

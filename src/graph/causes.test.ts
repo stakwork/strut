@@ -10,6 +10,8 @@ import {
   CauseError,
   ROOT_KINDS,
   diagnosisHow,
+  isReviewFeedbackCause,
+  isReviewFeedbackCauseType,
   linkCauseAbout,
   linkCauseCaused,
   linkCauseSource,
@@ -502,6 +504,83 @@ for (const tb of testBackends()) {
       assert.equal(treeAfterRewrite.children.length, 1);
       assert.equal(treeAfterRewrite.children[0]!.caused.length, 1);
       assert.equal(treeAfterRewrite.children[0]!.sources.length, 1);
+    });
+
+    it("excludes review_* and cause_feedback audit Cause nodes from listRootCauses by default while allowing opt-in", async () => {
+      assert.equal(isReviewFeedbackCauseType("review_approve"), true);
+      assert.equal(isReviewFeedbackCauseType("review_reject"), true);
+      assert.equal(isReviewFeedbackCauseType("review_rollback"), true);
+      assert.equal(isReviewFeedbackCauseType("review_feedback"), true);
+      assert.equal(isReviewFeedbackCauseType("cause_feedback"), true);
+      assert.equal(isReviewFeedbackCauseType("workflow_bug"), false);
+      assert.equal(isReviewFeedbackCause({ mechanism: JSON.stringify({ kind: "cause_feedback", decision: "approve" }) }), true);
+      assert.equal(isReviewFeedbackCause({ cause_type: "workflow_bug", mechanism: "Missing retry" }), false);
+
+      // Seed one real failure Root Cause.
+      const evId = evidenceId("cl-real-failure", "run-real-failure");
+      await seedEvidence({
+        claimId: "cl-real-failure",
+        claimText: "Fetcher respects deadline",
+        evId,
+        supports: false,
+      });
+      const real = await writeCauseChain(b, {
+        diagnosis_run_id: "diag-real-1",
+        root: {
+          name: "Missing timeout guard in fetcher",
+          root_kind: "tool",
+          cause_type: "step_logic_bug",
+          target_ref: "step:fetcher",
+        },
+        symptom: { name: "Fetcher hung past deadline" },
+        caused: [{ evidence_id: evId }],
+      });
+
+      // Seed review feedback / proposal approval audit Cause nodes (including ones
+      // with root_kind set and one matched via mechanism.kind === "cause_feedback").
+      const auditSpecs = [
+        { identity_key: "fb-approve", name: "Review approve on proposal P1", cause_type: "review_approve", root_kind: "workflow" },
+        { identity_key: "fb-reject", name: "Review reject on proposal P2", cause_type: "review_reject", root_kind: "tool" },
+        { identity_key: "fb-rollback", name: "Review rollback on proposal P3", cause_type: "review_rollback", root_kind: "concept" },
+        { identity_key: "fb-feedback", name: "Cause feedback on proposal P4", cause_type: "cause_feedback", root_kind: "prompt" },
+        {
+          identity_key: "fb-mechanism",
+          name: "Audit feedback via mechanism payload",
+          cause_type: "audit_note",
+          root_kind: "workflow",
+          mechanism: JSON.stringify({ kind: "cause_feedback", decision: "approve", proposal_id: "P5" }),
+        },
+      ];
+      for (const spec of auditSpecs) {
+        await b.nodes.write({
+          type: CAUSE_TYPE,
+          data: {
+            identity_key: spec.identity_key,
+            name: spec.name,
+            cause_type: spec.cause_type,
+            root_kind: spec.root_kind,
+            ...(spec.mechanism ? { mechanism: spec.mechanism } : {}),
+          },
+        });
+      }
+
+      // Default listRootCauses returns ONLY the real failure Root Cause.
+      const defaultRoots = await listRootCauses(b);
+      assert.deepEqual(
+        defaultRoots.map((r) => r.ref_id),
+        [real.root.ref_id],
+      );
+
+      // Even when filtering by a review_* cause_type, default excludes feedback nodes.
+      const filteredDefault = await listRootCauses(b, { cause_type: "review_approve" });
+      assert.equal(filteredDefault.length, 0);
+
+      // Explicit include_feedback: true opts in to returning audit feedback nodes too.
+      const withFeedback = await listRootCauses(b, { include_feedback: true });
+      assert.equal(withFeedback.length, 1 + auditSpecs.length);
+      const approveOnly = await listRootCauses(b, { cause_type: "review_approve", include_feedback: true });
+      assert.equal(approveOnly.length, 1);
+      assert.equal(approveOnly[0]!.cause_type, "review_approve");
     });
   });
 }

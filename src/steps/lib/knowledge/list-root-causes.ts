@@ -26,6 +26,7 @@ export default defineStep({
     target_node_ref_id: z.string().min(1).optional().describe("Filter to Root Causes linked via ABOUT to this target node ref_id."),
     cause_type: z.string().min(1).optional().describe("Filter by cause_type."),
     diagnosis_run_id: z.string().min(1).optional().describe("Filter to Root Causes originally created by this diagnosis_run_id."),
+    include_feedback: z.boolean().optional().describe("Include review feedback / proposal approval audit Cause nodes (default false)."),
     min_caused_count: z.number().int().min(0).optional().describe("Only include Root Causes with at least this many dynamic CAUSED provenance edges."),
     limit: z.number().int().min(1).max(500).default(100).describe("Maximum Root Causes to return (default 100)."),
   }),
@@ -46,6 +47,7 @@ export default defineStep({
       ...(cfg.target_node_ref_id ? { target_node_ref_id: cfg.target_node_ref_id } : {}),
       ...(cfg.cause_type ? { cause_type: cfg.cause_type } : {}),
       ...(cfg.diagnosis_run_id ? { diagnosis_run_id: cfg.diagnosis_run_id } : {}),
+      ...(cfg.include_feedback ? { include_feedback: true } : {}),
       ...(cfg.min_caused_count !== undefined ? { min_caused_count: cfg.min_caused_count } : {}),
       limit: cfg.limit,
     });
