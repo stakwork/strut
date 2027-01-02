@@ -1,15 +1,20 @@
 import type { GraphLink } from "./node-graph-filter";
 
+export const DEFAULT_GROUP_LIMIT = 5;
 export const DEFAULT_MAX_NODES = 50;
 export const DEFAULT_MIN_LAYERS = 2;
 export const DEFAULT_MIN_LAYER_BUDGET = 25;
 export const CENTER_WIDTH = 204;
 export const CENTER_HEIGHT = 64;
+export const LANE_WIDTH = 236;
 export const NODE_WIDTH = 212;
 export const NODE_HEIGHT = 50;
 export const HIDDEN_EDGE_ROW_HEIGHT = 24;
-export const NODE_GAP = 10;
-export const GROUP_GAP = 18;
+export const LANE_PAD_X = 12;
+export const LANE_HEADER_HEIGHT = 36;
+export const LANE_PAD_BOTTOM = 10;
+export const NODE_GAP = 8;
+export const LANE_GAP = 16;
 export const COL_GAP = 152;
 export const EDGE_ANCHOR_INSET = 12;
 export const EDGE_ANCHOR_STEP = 22;
@@ -152,11 +157,33 @@ export interface PositionedNode {
   height: number;
 }
 
+export interface PositionedLane {
+  /** React Flow node id for the group container. */
+  id: string;
+  /** Stable key for collapse state. */
+  groupKey: string;
+  col: number;
+  parentId: string;
+  parentIds: string[];
+  edgeType: string;
+  side: "incoming" | "outgoing";
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  totalCount: number;
+  shownCount: number;
+  hiddenCount: number;
+  collapsed: boolean;
+  scrollable: boolean;
+  nodes: PositionedNode[];
+}
+
 export interface TrunkEdge {
   id: string;
-  /** True directed source node ref_id. */
+  /** True directed source React Flow id (node ref_id or group lane id). */
   source: string;
-  /** True directed target node ref_id. */
+  /** True directed target React Flow id (node ref_id or group lane id). */
   target: string;
   /** React Flow handle on source side. */
   sourceHandle: "left" | "right";
@@ -168,10 +195,14 @@ export interface TrunkEdge {
   targetOffsetY: number;
   edgeType: string;
   side: "incoming" | "outgoing";
+  count: number;
 }
 
 export interface NodeGraphLayout {
   center: PositionedNode | null;
+  /** Multi-node group boxes (groups with 2+ nodes). */
+  lanes: PositionedLane[];
+  /** Standalone non-center single-node cards (groups of 1, rendered without a wrapping box). */
   nodes: PositionedNode[];
   nodePositions: Map<string, PositionedNode>;
   primaryEdges: TrunkEdge[];
@@ -187,11 +218,11 @@ export function columnForNeighbor(fromCol: number, direction: "forward" | "rever
   return direction === "reverse" ? fromCol - 1 : fromCol + 1;
 }
 
-/** Left X coordinate of a column's node cards. */
+/** Left X coordinate of a column's group boxes (standalone cards align at `columnX(col) + LANE_PAD_X`). */
 export function columnX(col: number): number {
-  if (col === 0) return (CENTER_WIDTH - NODE_WIDTH) / 2;
-  if (col > 0) return CENTER_WIDTH + COL_GAP + (col - 1) * (NODE_WIDTH + COL_GAP);
-  return -(COL_GAP + NODE_WIDTH) + (col + 1) * (NODE_WIDTH + COL_GAP);
+  if (col === 0) return (CENTER_WIDTH - LANE_WIDTH) / 2;
+  if (col > 0) return CENTER_WIDTH + COL_GAP + (col - 1) * (LANE_WIDTH + COL_GAP);
+  return -(COL_GAP + LANE_WIDTH) + (col + 1) * (LANE_WIDTH + COL_GAP);
 }
 
 function compareEdgeTypes(a: string, b: string, countA: number, countB: number): number {
@@ -254,21 +285,36 @@ function assignTrunkAnchorOffsets(
 /**
  * Compute deterministic left-to-right column positions around `rootId`:
  * incoming/parents to the left (`col < 0`), selected node at centre (`col === 0`),
- * outgoing/children to the right (`col > 0`). Nodes render directly without
- * enclosing swimlane boxes, grouped by parent and edge type within each column
- * so edges stay untangled and labeled directly on the connecting lines.
+ * outgoing/children to the right (`col > 0`).
+ *
+ * Groups of 2+ nodes sharing `(col, side, edgeType)` are wrapped in a sized,
+ * collapsible, scrollable group box (`lanes`); single-node groups render directly
+ * as standalone cards (`nodes`) without a wrapping box.
  */
 export function layoutGraph(opts: {
   rootId: string;
   nodes: Iterable<LayoutNodeInput>;
   links: Iterable<GraphLink>;
+  collapsedGroups?: ReadonlySet<string>;
+  expandedNodes?: ReadonlySet<string>;
+  defaultLimit?: number;
   proposedId?: string;
   nodeExtraHeight?: (node: LayoutNodeInput) => number;
 }): NodeGraphLayout {
-  const { rootId, nodes, links, proposedId, nodeExtraHeight } = opts;
+  const {
+    rootId,
+    nodes,
+    links,
+    collapsedGroups = new Set<string>(),
+    defaultLimit = DEFAULT_GROUP_LIMIT,
+    proposedId,
+    nodeExtraHeight,
+  } = opts;
   const extraHeight = (node: LayoutNodeInput) => (nodeExtraHeight ? nodeExtraHeight(node) : 0);
 
   const nodePositions = new Map<string, PositionedNode>();
+  const nodeToFlowId = new Map<string, string>();
+  const lanes: PositionedLane[] = [];
   const positionedNodes: PositionedNode[] = [];
   const primaryEdges: TrunkEdge[] = [];
 
@@ -293,65 +339,136 @@ export function layoutGraph(opts: {
     return d;
   };
 
-  interface ColumnGroup {
+  const byDepth = new Map<number, LayoutNodeInput[]>();
+  for (const n of nodeById.values()) {
+    if (n.ref_id === rootId) continue;
+    const d = depthOf(n.ref_id);
+    if (!Number.isFinite(d)) continue;
+    let bucket = byDepth.get(d);
+    if (!bucket) byDepth.set(d, (bucket = []));
+    bucket.push(n);
+  }
+
+  interface ColumnSpec {
+    isLane: boolean;
+    groupKey: string;
     col: number;
     parentId: string;
+    parentIds: string[];
     edgeType: string;
     side: "incoming" | "outgoing";
-    items: LayoutNodeInput[];
+    totalCount: number;
+    visibleItems: LayoutNodeInput[];
+    hiddenCount: number;
+    collapsed: boolean;
+    scrollable: boolean;
     height: number;
   }
 
-  const groupsByCol = new Map<number, ColumnGroup[]>();
-  const groupMap = new Map<string, { col: number; parentId: string; side: "incoming" | "outgoing"; edgeType: string; items: LayoutNodeInput[] }>();
+  // Phase 1: resolve visibility (collapse / scrolling) in from-tree depth order
+  // so collapsing a multi-node group also hides any descendants expanded from its nodes.
+  const visibleNodeIds = new Set<string>(rootInput ? [rootId] : []);
+  const specsByCol = new Map<number, ColumnSpec[]>();
+  const usedGroupKeys = new Set<string>();
+  const sortedDepths = [...byDepth.keys()].sort((a, b) => a - b);
 
-  for (const n of nodeById.values()) {
-    if (n.ref_id === rootId) continue;
-    if (!Number.isFinite(depthOf(n.ref_id))) continue;
-    const parentId = n.from ?? rootId;
-    const parentCol = parentId === rootId ? 0 : (nodeById.get(parentId)?.col ?? 0);
-    const side: "incoming" | "outgoing" = n.col < parentCol ? "incoming" : "outgoing";
-    const edgeType = n.edgeType ?? "RELATED";
-    const key = `${n.col}:${parentId}:${side}:${edgeType}`;
-    let g = groupMap.get(key);
-    if (!g) groupMap.set(key, (g = { col: n.col, parentId, side, edgeType, items: [] }));
-    g.items.push(n);
-  }
+  for (const d of sortedDepths) {
+    const depthNodes = byDepth.get(d)!.filter((n) => visibleNodeIds.has(n.from ?? rootId));
+    if (!depthNodes.length) continue;
 
-  for (const g of groupMap.values()) {
-    const items = [...g.items].sort((a, b) => {
-      if (proposedId) {
-        const aProp = a.ref_id === proposedId ? 1 : 0;
-        const bProp = b.ref_id === proposedId ? 1 : 0;
-        if (aProp !== bProp) return bProp - aProp;
+    // Group by (col, side, edgeType) so 2+ items of the same edge type in a column
+    // share one scrollable group box instead of stacking separate boxes per parent.
+    const groups = new Map<
+      string,
+      { col: number; side: "incoming" | "outgoing"; parentIds: Set<string>; edgeType: string; items: LayoutNodeInput[] }
+    >();
+    for (const n of depthNodes) {
+      const parentId = n.from ?? rootId;
+      const parentCol = parentId === rootId ? 0 : (nodeById.get(parentId)?.col ?? 0);
+      const side: "incoming" | "outgoing" = n.col < parentCol ? "incoming" : "outgoing";
+      const edgeType = n.edgeType ?? "RELATED";
+      const key = `${n.col}:${side}:${edgeType}`;
+      let g = groups.get(key);
+      if (!g) groups.set(key, (g = { col: n.col, side, parentIds: new Set(), edgeType, items: [] }));
+      g.parentIds.add(parentId);
+      g.items.push(n);
+    }
+
+    for (const [baseKey, g] of groups) {
+      const sortedItems = [...g.items].sort((a, b) => {
+        if (proposedId) {
+          const aProp = a.ref_id === proposedId ? 1 : 0;
+          const bProp = b.ref_id === proposedId ? 1 : 0;
+          if (aProp !== bProp) return bProp - aProp;
+        }
+        return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+      });
+      const parentIds = [...g.parentIds];
+      const isLane = sortedItems.length > 1;
+      let groupKey = baseKey;
+      if (isLane) {
+        if (usedGroupKeys.has(groupKey)) groupKey = `${baseKey}:d${d}`;
+        usedGroupKeys.add(groupKey);
       }
-      return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
-    });
-    const height =
-      items.reduce((sum, item) => sum + NODE_HEIGHT + extraHeight(item), 0) +
-      Math.max(0, items.length - 1) * NODE_GAP;
-    let colGroups = groupsByCol.get(g.col);
-    if (!colGroups) groupsByCol.set(g.col, (colGroups = []));
-    colGroups.push({
-      col: g.col,
-      parentId: g.parentId,
-      edgeType: g.edgeType,
-      side: g.side,
-      items,
-      height,
-    });
+
+      let collapsed = false;
+      let visibleItems = sortedItems;
+      let hiddenCount = 0;
+      let scrollable = false;
+      let height: number;
+
+      if (isLane) {
+        collapsed = collapsedGroups.has(groupKey);
+        visibleItems = collapsed ? [] : sortedItems;
+        for (const item of visibleItems) visibleNodeIds.add(item.ref_id);
+        hiddenCount = collapsed ? sortedItems.length : 0;
+        scrollable = !collapsed && sortedItems.length > defaultLimit;
+        const visibleRows = Math.min(visibleItems.length, defaultLimit);
+        const visibleRowsHeight = visibleItems
+          .slice(0, visibleRows)
+          .reduce((sum, item) => sum + NODE_HEIGHT + extraHeight(item), 0);
+        height = collapsed
+          ? LANE_HEADER_HEIGHT
+          : LANE_HEADER_HEIGHT +
+            visibleRowsHeight +
+            Math.max(0, visibleRows - 1) * NODE_GAP +
+            LANE_PAD_BOTTOM;
+      } else {
+        const single = sortedItems[0]!;
+        visibleNodeIds.add(single.ref_id);
+        height = NODE_HEIGHT + extraHeight(single);
+      }
+
+      let colSpecs = specsByCol.get(g.col);
+      if (!colSpecs) specsByCol.set(g.col, (colSpecs = []));
+      colSpecs.push({
+        isLane,
+        groupKey,
+        col: g.col,
+        parentId: parentIds[0] ?? rootId,
+        parentIds,
+        edgeType: g.edgeType,
+        side: g.side,
+        totalCount: sortedItems.length,
+        visibleItems,
+        hiddenCount,
+        collapsed,
+        scrollable,
+        height,
+      });
+    }
   }
 
   const primaryEdgeKeys = new Set<string>();
 
-  // Position the centre node and each column's node cards.
+  // Phase 2: position the centre node and each column's group boxes and standalone cards.
   let center: PositionedNode | null = null;
-  const col0Groups = groupsByCol.get(0) ?? [];
+  const col0Specs = specsByCol.get(0) ?? [];
   const centerHeight = rootInput ? CENTER_HEIGHT + extraHeight(rootInput) : CENTER_HEIGHT;
   if (rootInput) {
-    const col0GroupsHeight =
-      col0Groups.reduce((sum, g) => sum + g.height, 0) + Math.max(0, col0Groups.length - 1) * GROUP_GAP;
-    const totalCol0Height = col0Groups.length > 0 ? centerHeight + GROUP_GAP + col0GroupsHeight : centerHeight;
+    const col0SpecsHeight =
+      col0Specs.reduce((sum, s) => sum + s.height, 0) + Math.max(0, col0Specs.length - 1) * LANE_GAP;
+    const totalCol0Height = col0Specs.length > 0 ? centerHeight + LANE_GAP + col0SpecsHeight : centerHeight;
     center = {
       ...rootInput,
       col: 0,
@@ -361,65 +478,150 @@ export function layoutGraph(opts: {
       height: centerHeight,
     };
     nodePositions.set(rootInput.ref_id, center);
+    nodeToFlowId.set(rootInput.ref_id, rootInput.ref_id);
   }
 
-  const negCols = [...groupsByCol.keys()].filter((c) => c < 0).sort((a, b) => b - a);
-  const posCols = [...groupsByCol.keys()].filter((c) => c > 0).sort((a, b) => a - b);
-  const sortedCols = [...negCols, ...posCols, ...(col0Groups.length > 0 ? [0] : [])];
+  const negCols = [...specsByCol.keys()].filter((c) => c < 0).sort((a, b) => b - a);
+  const posCols = [...specsByCol.keys()].filter((c) => c > 0).sort((a, b) => a - b);
+  const sortedCols = [...negCols, ...posCols, ...(col0Specs.length > 0 ? [0] : [])];
 
   for (const col of sortedCols) {
-    const groups = groupsByCol.get(col);
-    if (!groups?.length) continue;
+    const specs = specsByCol.get(col);
+    if (!specs?.length) continue;
 
-    const orderedGroups = [...groups].sort((a, b) => {
+    const orderedSpecs = [...specs].sort((a, b) => {
+      // Order entries by their parent's Y position first when parents are positioned
+      // so edges between adjacent columns do not cross.
       if (a.parentId !== b.parentId) {
         const aParent = nodePositions.get(a.parentId);
         const bParent = nodePositions.get(b.parentId);
         if (aParent && bParent && aParent.y !== bParent.y) return aParent.y - bParent.y;
       }
-      const byEdge = compareEdgeTypes(a.edgeType, b.edgeType, a.items.length, b.items.length);
+      const byEdge = compareEdgeTypes(a.edgeType, b.edgeType, a.totalCount, b.totalCount);
       if (byEdge !== 0) return byEdge;
       return a.parentId.localeCompare(b.parentId);
     });
 
     const totalColHeight =
-      orderedGroups.reduce((sum, g) => sum + g.height, 0) + Math.max(0, orderedGroups.length - 1) * GROUP_GAP;
+      orderedSpecs.reduce((sum, s) => sum + s.height, 0) + Math.max(0, orderedSpecs.length - 1) * LANE_GAP;
     const x = columnX(col);
-    let y = col === 0 && center ? center.y + center.height + GROUP_GAP : -totalColHeight / 2;
+    let y = col === 0 && center ? center.y + center.height + LANE_GAP : -totalColHeight / 2;
 
-    for (const group of orderedGroups) {
-      let itemY = y;
-      for (const item of group.items) {
-        const itemHeight = NODE_HEIGHT + extraHeight(item);
+    for (const spec of orderedSpecs) {
+      if (spec.isLane) {
+        const laneId = `lane:${spec.groupKey}`;
+        const placedInLane: PositionedNode[] = [];
+        let itemY = y + LANE_HEADER_HEIGHT;
+
+        for (const item of spec.visibleItems) {
+          const itemHeight = NODE_HEIGHT + extraHeight(item);
+          const pos: PositionedNode = {
+            ...item,
+            x: x + LANE_PAD_X,
+            y: itemY,
+            width: NODE_WIDTH,
+            height: itemHeight,
+          };
+          itemY += itemHeight + NODE_GAP;
+          placedInLane.push(pos);
+          nodePositions.set(item.ref_id, pos);
+          nodeToFlowId.set(item.ref_id, laneId);
+          const itemParent = item.from ?? rootId;
+          primaryEdgeKeys.add(`${itemParent}|${spec.edgeType}|${item.ref_id}`);
+          primaryEdgeKeys.add(`${item.ref_id}|${spec.edgeType}|${itemParent}`);
+        }
+
+        lanes.push({
+          id: laneId,
+          groupKey: spec.groupKey,
+          col,
+          parentId: spec.parentId,
+          parentIds: spec.parentIds,
+          edgeType: spec.edgeType,
+          side: spec.side,
+          x,
+          y,
+          width: LANE_WIDTH,
+          height: spec.height,
+          totalCount: spec.totalCount,
+          shownCount: placedInLane.length,
+          hiddenCount: spec.hiddenCount,
+          collapsed: spec.collapsed,
+          scrollable: spec.scrollable,
+          nodes: placedInLane,
+        });
+      } else {
+        const item = spec.visibleItems[0]!;
         const pos: PositionedNode = {
           ...item,
-          x,
-          y: itemY,
+          x: x + LANE_PAD_X,
+          y,
           width: NODE_WIDTH,
-          height: itemHeight,
+          height: spec.height,
         };
-        itemY += itemHeight + NODE_GAP;
         positionedNodes.push(pos);
         nodePositions.set(item.ref_id, pos);
+        nodeToFlowId.set(item.ref_id, item.ref_id);
+        const itemParent = item.from ?? rootId;
+        primaryEdgeKeys.add(`${itemParent}|${spec.edgeType}|${item.ref_id}`);
+        primaryEdgeKeys.add(`${item.ref_id}|${spec.edgeType}|${itemParent}`);
       }
-      y += group.height + GROUP_GAP;
+
+      y += spec.height + LANE_GAP;
     }
   }
 
-  // Primary edges connect each node directly to its parent node.
+  // Phase 3: primary edges connect each group box or standalone node to its parent anchor(s).
+  for (const lane of lanes) {
+    const anchors = new Set<string>();
+    for (const pid of lane.parentIds) {
+      const anchor = nodeToFlowId.get(pid);
+      if (anchor) anchors.add(anchor);
+    }
+    for (const anchor of anchors) {
+      if (anchor === lane.id) continue;
+      const edgeId = anchors.size === 1 ? `trunk:${lane.id}` : `trunk:${lane.id}:${anchor}`;
+      if (lane.side === "incoming") {
+        primaryEdges.push({
+          id: edgeId,
+          source: lane.id,
+          target: anchor,
+          sourceHandle: "right",
+          targetHandle: "left",
+          sourceOffsetY: 0,
+          targetOffsetY: 0,
+          edgeType: lane.edgeType,
+          side: lane.side,
+          count: lane.totalCount,
+        });
+      } else {
+        primaryEdges.push({
+          id: edgeId,
+          source: anchor,
+          target: lane.id,
+          sourceHandle: "right",
+          targetHandle: "left",
+          sourceOffsetY: 0,
+          targetOffsetY: 0,
+          edgeType: lane.edgeType,
+          side: lane.side,
+          count: lane.totalCount,
+        });
+      }
+    }
+  }
+
   for (const n of positionedNodes) {
     const parentId = n.from ?? rootId;
     const parent = nodePositions.get(parentId);
-    if (!parent || parentId === n.ref_id) continue;
+    const anchor = nodeToFlowId.get(parentId);
+    if (!parent || !anchor || anchor === n.ref_id) continue;
     const edgeType = n.edgeType ?? "RELATED";
     const side: "incoming" | "outgoing" = n.col < parent.col ? "incoming" : "outgoing";
-    const source = side === "incoming" ? n.ref_id : parentId;
-    const target = side === "incoming" ? parentId : n.ref_id;
-    const edgeKey = `${source}|${edgeType}|${target}`;
-    primaryEdgeKeys.add(edgeKey);
-    primaryEdgeKeys.add(`${target}|${edgeType}|${source}`);
+    const source = side === "incoming" ? n.ref_id : anchor;
+    const target = side === "incoming" ? anchor : n.ref_id;
     primaryEdges.push({
-      id: `trunk:${edgeKey}`,
+      id: `trunk:${source}|${edgeType}|${target}`,
       source,
       target,
       sourceHandle: "right",
@@ -428,13 +630,16 @@ export function layoutGraph(opts: {
       targetOffsetY: 0,
       edgeType,
       side,
+      count: 1,
     });
   }
 
-  // Spread vertical anchor offsets wherever multiple primary edges share a node handle
+  // Spread vertical anchor offsets wherever multiple primary edges share a handle
   // so curves do not cross and each edge's arrowhead stays clearly visible.
   const flowBounds = new Map<string, { y: number; height: number }>();
-  for (const [id, pos] of nodePositions) flowBounds.set(id, { y: pos.y, height: pos.height });
+  if (center) flowBounds.set(center.ref_id, { y: center.y, height: center.height });
+  for (const lane of lanes) flowBounds.set(lane.id, { y: lane.y, height: lane.height });
+  for (const n of positionedNodes) flowBounds.set(n.ref_id, { y: n.y, height: n.height });
   assignTrunkAnchorOffsets(primaryEdges, flowBounds);
 
   // Secondary/cross edges between two currently visible nodes that aren't already drawn by a primary edge.
@@ -446,7 +651,7 @@ export function layoutGraph(opts: {
     crossEdges.push(link);
   }
 
-  return { center, nodes: positionedNodes, nodePositions, primaryEdges, crossEdges };
+  return { center, lanes, nodes: positionedNodes, nodePositions, primaryEdges, crossEdges };
 }
 
 export interface NeighborRecord {
@@ -789,10 +994,10 @@ export function mergeNeighborExpansion(opts: {
 
 /**
  * Overlay temporary hover-preview nodes and links onto an existing committed
- * `NodeGraphLayout` without moving, resizing, or mutating any committed node
- * or edge. New preview nodes are placed below existing nodes in occupied
- * columns (or vertically centred near the hovered node in empty columns),
- * preventing any layout shift or hover oscillation under the cursor.
+ * `NodeGraphLayout` without moving, resizing, or mutating any committed node,
+ * group box, or primary edge. Multi-node preview groups (2+ nodes) become
+ * dedicated preview group boxes with the same sizing and scrolling behavior;
+ * single-node preview groups render directly as standalone preview cards.
  */
 export function layoutHoverPreview(
   base: NodeGraphLayout,
@@ -801,10 +1006,18 @@ export function layoutHoverPreview(
     previewNodes: Iterable<LayoutNodeInput>;
     previewLinks: Iterable<GraphLink>;
     manualPositions?: ReadonlyMap<string, { x: number; y: number }>;
+    defaultLimit?: number;
     nodeExtraHeight?: (node: LayoutNodeInput) => number;
   },
 ): NodeGraphLayout {
-  const { focusNodeId, previewNodes, previewLinks, manualPositions, nodeExtraHeight } = opts;
+  const {
+    focusNodeId,
+    previewNodes,
+    previewLinks,
+    manualPositions,
+    defaultLimit = DEFAULT_GROUP_LIMIT,
+    nodeExtraHeight,
+  } = opts;
   const extraHeight = (node: LayoutNodeInput) => (nodeExtraHeight ? nodeExtraHeight(node) : 0);
   const focusPos = base.nodePositions.get(focusNodeId);
   if (!focusPos) return base;
@@ -814,6 +1027,7 @@ export function layoutHoverPreview(
     if (!base.nodePositions.has(n.ref_id)) addedNodes.push(n);
   }
 
+  const baseNodeToFlowId = new Map<string, string>();
   const colBottomY = new Map<number, number>();
   const recordColBottom = (col: number, bottom: number) => {
     const cur = colBottomY.get(col);
@@ -821,19 +1035,41 @@ export function layoutHoverPreview(
   };
   const committedRects: Array<{ x: number; y: number; width: number; height: number }> = [];
   const baseFlowBounds = new Map<string, { y: number; height: number }>();
-  for (const pos of base.nodePositions.values()) {
-    const manual = manualPositions?.get(pos.ref_id);
-    const nx = manual ? manual.x : pos.x;
-    const ny = manual ? manual.y : pos.y;
-    recordColBottom(pos.col, ny + pos.height);
-    committedRects.push({ x: nx, y: ny, width: pos.width, height: pos.height });
-    baseFlowBounds.set(pos.ref_id, { y: ny, height: pos.height });
+
+  if (base.center) {
+    const pos = manualPositions?.get(base.center.ref_id);
+    const cx = pos ? pos.x : base.center.x;
+    const cy = pos ? pos.y : base.center.y;
+    recordColBottom(0, cy + base.center.height);
+    committedRects.push({ x: cx, y: cy, width: base.center.width, height: base.center.height });
+    baseFlowBounds.set(base.center.ref_id, { y: cy, height: base.center.height });
+    baseNodeToFlowId.set(base.center.ref_id, base.center.ref_id);
+  }
+  for (const lane of base.lanes) {
+    const pos = manualPositions?.get(lane.id);
+    const lx = pos ? pos.x : lane.x;
+    const ly = pos ? pos.y : lane.y;
+    baseFlowBounds.set(lane.id, { y: ly, height: lane.height });
+    recordColBottom(lane.col, ly + lane.height);
+    committedRects.push({ x: lx, y: ly, width: lane.width, height: lane.height });
+    for (const n of lane.nodes) baseNodeToFlowId.set(n.ref_id, lane.id);
+  }
+  for (const n of base.nodes) {
+    const pos = manualPositions?.get(n.ref_id);
+    const nx = pos ? pos.x : n.x;
+    const ny = pos ? pos.y : n.y;
+    baseFlowBounds.set(n.ref_id, { y: ny, height: n.height });
+    recordColBottom(n.col, ny + n.height);
+    committedRects.push({ x: nx, y: ny, width: n.width, height: n.height });
+    baseNodeToFlowId.set(n.ref_id, n.ref_id);
   }
 
-  const focusBounds = baseFlowBounds.get(focusNodeId);
+  const focusAnchor = baseNodeToFlowId.get(focusNodeId) ?? focusNodeId;
+  const focusBounds = baseFlowBounds.get(focusAnchor);
   const focusCenterY = focusBounds ? focusBounds.y + focusBounds.height / 2 : focusPos.y + focusPos.height / 2;
 
   const nodePositions = new Map(base.nodePositions);
+  const previewLanes: PositionedLane[] = [];
   const previewNodesOut: PositionedNode[] = [];
   const previewPrimaryEdges: TrunkEdge[] = [];
   const primaryPreviewKeys = new Set<string>();
@@ -845,81 +1081,170 @@ export function layoutHoverPreview(
   for (const n of addedNodes) {
     const side: "incoming" | "outgoing" = n.col < focusPos.col ? "incoming" : "outgoing";
     const edgeType = n.edgeType ?? "RELATED";
-    const key = `${n.col}:${side}:${edgeType}`;
-    let g = groups.get(key);
-    if (!g) groups.set(key, (g = { col: n.col, side, edgeType, items: [] }));
+    const groupKey = `preview:${n.col}:${side}:${edgeType}`;
+    let g = groups.get(groupKey);
+    if (!g) groups.set(groupKey, (g = { col: n.col, side, edgeType, items: [] }));
     g.items.push(n);
   }
 
-  const groupsByCol = new Map<
+  const specsByCol = new Map<
     number,
     Array<{
+      isLane: boolean;
+      groupKey: string;
       col: number;
       side: "incoming" | "outgoing";
       edgeType: string;
       items: LayoutNodeInput[];
+      scrollable: boolean;
       height: number;
     }>
   >();
-  for (const g of groups.values()) {
+  for (const [groupKey, g] of groups) {
     const items = [...g.items].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
-    const height =
-      items.reduce((sum, item) => sum + NODE_HEIGHT + extraHeight(item), 0) +
-      Math.max(0, items.length - 1) * NODE_GAP;
-    let list = groupsByCol.get(g.col);
-    if (!list) groupsByCol.set(g.col, (list = []));
-    list.push({ col: g.col, side: g.side, edgeType: g.edgeType, items, height });
+    const isLane = items.length > 1;
+    let scrollable = false;
+    let height: number;
+    if (isLane) {
+      scrollable = items.length > defaultLimit;
+      const visibleRows = Math.min(items.length, defaultLimit);
+      const visibleRowsHeight = items
+        .slice(0, visibleRows)
+        .reduce((sum, item) => sum + NODE_HEIGHT + extraHeight(item), 0);
+      height =
+        LANE_HEADER_HEIGHT +
+        visibleRowsHeight +
+        Math.max(0, visibleRows - 1) * NODE_GAP +
+        LANE_PAD_BOTTOM;
+    } else {
+      height = NODE_HEIGHT + extraHeight(items[0]!);
+    }
+    let list = specsByCol.get(g.col);
+    if (!list) specsByCol.set(g.col, (list = []));
+    list.push({ isLane, groupKey, col: g.col, side: g.side, edgeType: g.edgeType, items, scrollable, height });
   }
 
   const flowBounds = new Map(baseFlowBounds);
-  for (const [col, specs] of groupsByCol) {
+  for (const [col, specs] of specsByCol) {
     specs.sort((a, b) => compareEdgeTypes(a.edgeType, b.edgeType, a.items.length, b.items.length));
     const totalHeight =
-      specs.reduce((sum, s) => sum + s.height, 0) + Math.max(0, specs.length - 1) * GROUP_GAP;
+      specs.reduce((sum, s) => sum + s.height, 0) + Math.max(0, specs.length - 1) * LANE_GAP;
     const x = columnX(col);
     let existingBottom = colBottomY.get(col);
     for (const r of committedRects) {
-      if (r.x < x + NODE_WIDTH && r.x + r.width > x) {
+      if (r.x < x + LANE_WIDTH && r.x + r.width > x) {
         const bottom = r.y + r.height;
         if (existingBottom === undefined || bottom > existingBottom) existingBottom = bottom;
       }
     }
-    let y = existingBottom !== undefined ? existingBottom + GROUP_GAP : focusCenterY - totalHeight / 2;
+    let y = existingBottom !== undefined ? existingBottom + LANE_GAP : focusCenterY - totalHeight / 2;
 
     for (const spec of specs) {
-      let itemY = y;
-      for (const item of spec.items) {
-        const itemHeight = NODE_HEIGHT + extraHeight(item);
+      if (spec.isLane) {
+        const laneId = `lane:${spec.groupKey}`;
+        const placedInLane: PositionedNode[] = [];
+        let itemY = y + LANE_HEADER_HEIGHT;
+        for (const item of spec.items) {
+          const itemHeight = NODE_HEIGHT + extraHeight(item);
+          const pos: PositionedNode = {
+            ...item,
+            x: x + LANE_PAD_X,
+            y: itemY,
+            width: NODE_WIDTH,
+            height: itemHeight,
+          };
+          itemY += itemHeight + NODE_GAP;
+          placedInLane.push(pos);
+          nodePositions.set(item.ref_id, pos);
+          primaryPreviewKeys.add(`${focusNodeId}|${spec.edgeType}|${item.ref_id}`);
+          primaryPreviewKeys.add(`${item.ref_id}|${spec.edgeType}|${focusNodeId}`);
+        }
+
+        const lane: PositionedLane = {
+          id: laneId,
+          groupKey: spec.groupKey,
+          col,
+          parentId: focusNodeId,
+          parentIds: [focusNodeId],
+          edgeType: spec.edgeType,
+          side: spec.side,
+          x,
+          y,
+          width: LANE_WIDTH,
+          height: spec.height,
+          totalCount: spec.items.length,
+          shownCount: placedInLane.length,
+          hiddenCount: 0,
+          collapsed: false,
+          scrollable: spec.scrollable,
+          nodes: placedInLane,
+        };
+        previewLanes.push(lane);
+        flowBounds.set(laneId, { y: lane.y, height: lane.height });
+
+        if (focusAnchor !== laneId) {
+          if (spec.side === "incoming") {
+            previewPrimaryEdges.push({
+              id: `trunk:${laneId}`,
+              source: laneId,
+              target: focusAnchor,
+              sourceHandle: "right",
+              targetHandle: "left",
+              sourceOffsetY: 0,
+              targetOffsetY: 0,
+              edgeType: spec.edgeType,
+              side: spec.side,
+              count: spec.items.length,
+            });
+          } else {
+            previewPrimaryEdges.push({
+              id: `trunk:${laneId}`,
+              source: focusAnchor,
+              target: laneId,
+              sourceHandle: "right",
+              targetHandle: "left",
+              sourceOffsetY: 0,
+              targetOffsetY: 0,
+              edgeType: spec.edgeType,
+              side: spec.side,
+              count: spec.items.length,
+            });
+          }
+        }
+      } else {
+        const item = spec.items[0]!;
         const pos: PositionedNode = {
           ...item,
-          x,
-          y: itemY,
+          x: x + LANE_PAD_X,
+          y,
           width: NODE_WIDTH,
-          height: itemHeight,
+          height: spec.height,
         };
-        itemY += itemHeight + NODE_GAP;
         previewNodesOut.push(pos);
         nodePositions.set(item.ref_id, pos);
         flowBounds.set(item.ref_id, { y: pos.y, height: pos.height });
+        primaryPreviewKeys.add(`${focusNodeId}|${spec.edgeType}|${item.ref_id}`);
+        primaryPreviewKeys.add(`${item.ref_id}|${spec.edgeType}|${focusNodeId}`);
 
-        const source = spec.side === "incoming" ? item.ref_id : focusNodeId;
-        const target = spec.side === "incoming" ? focusNodeId : item.ref_id;
-        const edgeKey = `${source}|${spec.edgeType}|${target}`;
-        primaryPreviewKeys.add(edgeKey);
-        primaryPreviewKeys.add(`${target}|${spec.edgeType}|${source}`);
-        previewPrimaryEdges.push({
-          id: `trunk:${edgeKey}`,
-          source,
-          target,
-          sourceHandle: "right",
-          targetHandle: "left",
-          sourceOffsetY: 0,
-          targetOffsetY: 0,
-          edgeType: spec.edgeType,
-          side: spec.side,
-        });
+        if (focusAnchor !== item.ref_id) {
+          const source = spec.side === "incoming" ? item.ref_id : focusAnchor;
+          const target = spec.side === "incoming" ? focusAnchor : item.ref_id;
+          previewPrimaryEdges.push({
+            id: `trunk:${source}|${spec.edgeType}|${target}`,
+            source,
+            target,
+            sourceHandle: "right",
+            targetHandle: "left",
+            sourceOffsetY: 0,
+            targetOffsetY: 0,
+            edgeType: spec.edgeType,
+            side: spec.side,
+            count: 1,
+          });
+        }
       }
-      y += spec.height + GROUP_GAP;
+
+      y += spec.height + LANE_GAP;
     }
   }
 
@@ -937,10 +1262,11 @@ export function layoutHoverPreview(
     extraCrossEdges.push(link);
   }
 
-  if (previewNodesOut.length === 0 && extraCrossEdges.length === 0) return base;
+  if (previewLanes.length === 0 && previewNodesOut.length === 0 && extraCrossEdges.length === 0) return base;
 
   return {
     center: base.center,
+    lanes: [...base.lanes, ...previewLanes],
     nodes: [...base.nodes, ...previewNodesOut],
     nodePositions,
     primaryEdges: [...base.primaryEdges, ...previewPrimaryEdges],
@@ -951,13 +1277,14 @@ export function layoutHoverPreview(
 export interface FocusHighlight {
   focusId: string;
   linkedNodeIds: Set<string>;
+  linkedLaneIds: Set<string>;
   linkedEdgeIds: Set<string>;
 }
 
 /**
- * Compute the nodes and edges directly linked to `focusId` in the current
- * layout so hover previews and pinned selections clearly emphasize a node's
- * connected neighbourhood.
+ * Compute the nodes, group boxes, primary edges, and cross edges directly linked
+ * to `focusId` in the current layout so hover previews and pinned selections
+ * clearly emphasize a node's connected neighbourhood.
  */
 export function computeFocusHighlight(
   focusId: string,
@@ -965,32 +1292,51 @@ export function computeFocusHighlight(
   links: Iterable<GraphLink>,
 ): FocusHighlight {
   const linkedNodeIds = new Set<string>([focusId]);
-  const incidentPairs = new Set<string>();
+  const incidentLinks: GraphLink[] = [];
   for (const link of links) {
     if (link.source === focusId) {
       linkedNodeIds.add(link.target);
-      incidentPairs.add(`${link.source}|${link.type}|${link.target}`);
+      incidentLinks.push(link);
     } else if (link.target === focusId) {
       linkedNodeIds.add(link.source);
-      incidentPairs.add(`${link.source}|${link.type}|${link.target}`);
+      incidentLinks.push(link);
     }
+  }
+
+  const nodeToFlowId = new Map<string, string>();
+  if (layout.center) nodeToFlowId.set(layout.center.ref_id, layout.center.ref_id);
+  for (const n of layout.nodes) nodeToFlowId.set(n.ref_id, n.ref_id);
+  const linkedLaneIds = new Set<string>();
+  for (const lane of layout.lanes) {
+    let hasLinked = false;
+    for (const n of lane.nodes) {
+      nodeToFlowId.set(n.ref_id, lane.id);
+      if (linkedNodeIds.has(n.ref_id)) hasLinked = true;
+    }
+    if (hasLinked) linkedLaneIds.add(lane.id);
+  }
+
+  const incidentFlowPairs = new Set<string>();
+  for (const link of incidentLinks) {
+    const s = nodeToFlowId.get(link.source);
+    const t = nodeToFlowId.get(link.target);
+    if (s && t) incidentFlowPairs.add(`${s}|${link.type}|${t}`);
   }
 
   const linkedEdgeIds = new Set<string>();
   for (const edge of layout.primaryEdges) {
-    if (
-      (edge.source === focusId || edge.target === focusId) &&
-      incidentPairs.has(`${edge.source}|${edge.edgeType}|${edge.target}`)
-    ) {
+    if (incidentFlowPairs.has(`${edge.source}|${edge.edgeType}|${edge.target}`)) {
       linkedEdgeIds.add(edge.id);
     }
   }
   for (const e of layout.crossEdges) {
     if (e.source !== focusId && e.target !== focusId) continue;
-    if (e.source !== e.target) linkedEdgeIds.add(`cross:${e.source}|${e.type}|${e.target}`);
+    const s = nodeToFlowId.get(e.source);
+    const t = nodeToFlowId.get(e.target);
+    if (s && t && s !== t) linkedEdgeIds.add(`cross:${s}|${e.type}|${t}`);
   }
 
-  return { focusId, linkedNodeIds, linkedEdgeIds };
+  return { focusId, linkedNodeIds, linkedLaneIds, linkedEdgeIds };
 }
 
 /**

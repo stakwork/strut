@@ -18,6 +18,7 @@ import {
   computeFocusHighlight,
   countCommittedDrawnEdges,
   createHoverController,
+  DEFAULT_GROUP_LIMIT,
   DEFAULT_MAX_NODES,
   DEFAULT_MIN_LAYERS,
   edgeArrowBadgeOnCubicBezier,
@@ -25,11 +26,14 @@ import {
   edgeGroupsFromCounts,
   expandNeighborhood,
   fetchAllEdgeTypeNeighbors,
-  GROUP_GAP,
   HIDDEN_EDGE_ROW_HEIGHT,
+  LANE_GAP,
+  LANE_HEADER_HEIGHT,
+  LANE_PAD_BOTTOM,
   layoutGraph,
   layoutHoverPreview,
   mergeNeighborExpansion,
+  NODE_GAP,
   NODE_HEIGHT,
   type LayoutNodeInput,
   type NeighborRecord,
@@ -150,7 +154,7 @@ describe("NodeGraph left-to-right column layout", () => {
     assert.equal(columnForNeighbor(1, "reverse"), 0);
   });
 
-  it("places incoming nodes left of centre and outgoing nodes right of centre with direct labeled edges", () => {
+  it("wraps 2+ node groups in group boxes while rendering single nodes directly without a box", () => {
     const nodes: LayoutNodeInput[] = [
       { ref_id: "job", node_type: "Concept", name: "Job", degree: 5, col: 0 },
       { ref_id: "call1", node_type: "Run", name: "Run A", degree: 1, from: "job", col: -1, edgeType: "ACCESSED" },
@@ -171,29 +175,40 @@ describe("NodeGraph left-to-right column layout", () => {
     assert.ok(layout.center);
     assert.equal(layout.center.x, 0);
 
-    const incoming = layout.nodes.filter((n) => n.col === -1);
-    const outgoing = layout.nodes.filter((n) => n.col === 1);
-    assert.equal(incoming.length, 3);
-    assert.equal(outgoing.length, 2);
+    // 2+ item groups become group boxes (ACCESSED on left, PARENT_OF on right).
+    const incomingLanes = layout.lanes.filter((l) => l.side === "incoming");
+    const outgoingLanes = layout.lanes.filter((l) => l.side === "outgoing");
+    assert.equal(incomingLanes.length, 1);
+    assert.equal(incomingLanes[0]!.edgeType, "ACCESSED");
+    assert.equal(incomingLanes[0]!.totalCount, 2);
+    assert.equal(outgoingLanes.length, 1);
+    assert.equal(outgoingLanes[0]!.edgeType, "PARENT_OF");
+    assert.equal(outgoingLanes[0]!.totalCount, 2);
 
-    for (const node of incoming) assert.ok(node.x + node.width < layout.center.x);
-    for (const node of outgoing) assert.ok(node.x > layout.center.x + layout.center.width);
+    // Single-node group (DERIVED_FROM: note1) renders directly as a standalone card without a box.
+    assert.equal(layout.nodes.length, 1);
+    assert.equal(layout.nodes[0]!.ref_id, "note1");
 
-    // ACCESSED group (2 items) orders above DERIVED_FROM (1 item)
-    assert.ok(layout.nodePositions.get("call1")!.y < layout.nodePositions.get("note1")!.y);
-    assert.ok(layout.nodePositions.get("call2")!.y < layout.nodePositions.get("note1")!.y);
+    for (const lane of incomingLanes) assert.ok(lane.x + lane.width < layout.center.x);
+    for (const lane of outgoingLanes) assert.ok(lane.x > layout.center.x + layout.center.width);
+    assert.ok(layout.nodes[0]!.x + layout.nodes[0]!.width < layout.center.x);
 
-    // Direct node-to-node primary edges carry edge types without enclosing swimlane boxes
-    assert.equal(layout.primaryEdges.length, 5);
-    assert.ok(layout.primaryEdges.some((e) => e.source === "call1" && e.target === "job" && e.edgeType === "ACCESSED"));
-    assert.ok(layout.primaryEdges.some((e) => e.source === "call2" && e.target === "job" && e.edgeType === "ACCESSED"));
+    // ACCESSED group (2 items) orders above DERIVED_FROM standalone node (1 item) with LANE_GAP separation.
+    assert.equal(layout.nodes[0]!.y, incomingLanes[0]!.y + incomingLanes[0]!.height + LANE_GAP);
+
+    // Primary edges: 1 trunk for ACCESSED lane, 1 direct edge for note1, 1 trunk for PARENT_OF lane.
+    assert.equal(layout.primaryEdges.length, 3);
+    assert.ok(
+      layout.primaryEdges.some((e) => e.source === incomingLanes[0]!.id && e.target === "job" && e.edgeType === "ACCESSED"),
+    );
     assert.ok(layout.primaryEdges.some((e) => e.source === "note1" && e.target === "job" && e.edgeType === "DERIVED_FROM"));
-    assert.ok(layout.primaryEdges.some((e) => e.source === "job" && e.target === "pod" && e.edgeType === "PARENT_OF"));
-    assert.ok(layout.primaryEdges.some((e) => e.source === "job" && e.target === "plan" && e.edgeType === "PARENT_OF"));
+    assert.ok(
+      layout.primaryEdges.some((e) => e.source === "job" && e.target === outgoingLanes[0]!.id && e.edgeType === "PARENT_OF"),
+    );
     assert.equal(layout.crossEdges.length, 0);
   });
 
-  it("places all sibling nodes and second-hop children directly while preserving cross edges", () => {
+  it("sizes dense group boxes to defaultLimit with immediate scrolling and supports collapsing", () => {
     const nodes: LayoutNodeInput[] = [
       { ref_id: "job", node_type: "Concept", name: "Job", degree: 10, col: 0 },
       ...Array.from({ length: 10 }, (_, i) => ({
@@ -213,16 +228,47 @@ describe("NodeGraph left-to-right column layout", () => {
       { source: "child-0", target: "child-1", type: "DERIVED_FROM" },
     ];
 
-    const layout = layoutGraph({ rootId: "job", nodes, links });
-    assert.equal(layout.nodes.filter((n) => n.col === 1).length, 10);
-    assert.ok(layout.nodePositions.has("child-9"));
-    assert.ok(layout.nodePositions.has("grandchild"));
-    assert.equal(layout.nodePositions.get("grandchild")!.col, 2);
+    const layout = layoutGraph({
+      rootId: "job",
+      nodes,
+      links,
+      expandedNodes: new Set(["child-9"]),
+      defaultLimit: 4,
+    });
+
+    const col1Lane = layout.lanes.find((l) => l.col === 1)!;
+    assert.equal(col1Lane.totalCount, 10);
+    assert.equal(col1Lane.shownCount, 10);
+    assert.equal(col1Lane.hiddenCount, 0);
+    assert.equal(col1Lane.scrollable, true);
+    assert.equal(
+      col1Lane.height,
+      LANE_HEADER_HEIGHT + 4 * NODE_HEIGHT + 3 * NODE_GAP + LANE_PAD_BOTTOM,
+    );
+    assert.ok(layout.nodePositions.has("child-9"), "expanded node stays present in scrollable group box");
+    assert.ok(layout.nodePositions.has("grandchild"), "2nd-hop single child is placed directly in col +2");
+    assert.equal(layout.nodes.length, 1);
+    assert.equal(layout.nodes[0]!.ref_id, "grandchild");
     assert.ok(
-      layout.primaryEdges.some((e) => e.source === "child-9" && e.target === "grandchild" && e.edgeType === "PARENT_OF"),
+      layout.primaryEdges.some((e) => e.source === col1Lane.id && e.target === "grandchild" && e.edgeType === "PARENT_OF"),
+      "single child of a grouped parent connects from the parent's group box",
     );
     assert.equal(layout.crossEdges.length, 1);
     assert.equal(layout.crossEdges[0]!.type, "DERIVED_FROM");
+
+    const collapsed = layoutGraph({
+      rootId: "job",
+      nodes,
+      links,
+      collapsedGroups: new Set([col1Lane.groupKey]),
+      expandedNodes: new Set(["child-9"]),
+      defaultLimit: 4,
+    });
+    assert.equal(collapsed.lanes.length, 1);
+    assert.equal(collapsed.lanes[0]!.collapsed, true);
+    assert.equal(collapsed.lanes[0]!.scrollable, false);
+    assert.equal(collapsed.lanes[0]!.height, LANE_HEADER_HEIGHT);
+    assert.ok(!collapsed.nodePositions.has("grandchild"));
   });
 
   it("assigns semantic and deterministic colours for edge types", () => {
@@ -249,6 +295,68 @@ describe("NodeGraph left-to-right column layout", () => {
     const a1 = layout.nodePositions.get("a1")!;
     const z1 = layout.nodePositions.get("z1")!;
     assert.ok(a1.y < z1.y);
+    // Single outer-column nodes render directly without group boxes.
+    assert.deepEqual(
+      layout.nodes.map((n) => n.ref_id),
+      ["a1", "z1"],
+    );
+  });
+
+  it("makes >5-item groups immediately scrollable at 5-item height and merges same-edge outer-column items", () => {
+    assert.equal(DEFAULT_GROUP_LIMIT, 5);
+    const nodes: LayoutNodeInput[] = [
+      { ref_id: "root", node_type: "Concept", name: "Root", degree: 12, col: 0 },
+      ...Array.from({ length: 12 }, (_, i) => ({
+        ref_id: `run-${i}`,
+        node_type: "StrutRun",
+        name: `Run ${String(i).padStart(2, "0")}`,
+        degree: 2,
+        from: "root",
+        col: -1,
+        edgeType: "ACCESSED",
+      })),
+      ...Array.from({ length: 12 }, (_, i) => ({
+        ref_id: `sess-${i}`,
+        node_type: "StrutAgentSession",
+        name: `Session ${String(i).padStart(2, "0")}`,
+        degree: 1,
+        from: `run-${i}`,
+        col: -2,
+        edgeType: "IN_SESSION",
+      })),
+    ];
+    const links: GraphLink[] = [
+      ...Array.from({ length: 12 }, (_, i) => ({ source: `run-${i}`, target: "root", type: "ACCESSED" })),
+      ...Array.from({ length: 12 }, (_, i) => ({ source: `sess-${i}`, target: `run-${i}`, type: "IN_SESSION" })),
+    ];
+
+    const layout = layoutGraph({ rootId: "root", nodes, links });
+    const col1 = layout.lanes.filter((l) => l.col === -1);
+    const col2 = layout.lanes.filter((l) => l.col === -2);
+    assert.equal(col1.length, 1);
+    assert.equal(col1[0]!.totalCount, 12);
+    assert.equal(col1[0]!.shownCount, 12);
+    assert.equal(col1[0]!.hiddenCount, 0);
+    assert.equal(col1[0]!.scrollable, true);
+
+    // Sized to 5 items (same height as a 5-item non-scrollable group box).
+    const fiveOnly = layoutGraph({
+      rootId: "root",
+      nodes: nodes.slice(0, 6),
+      links: links.slice(0, 5),
+    });
+    const fiveLane = fiveOnly.lanes.find((l) => l.col === -1)!;
+    assert.equal(fiveLane.scrollable, false);
+    assert.equal(col1[0]!.height, fiveLane.height);
+
+    // Outer column items sharing IN_SESSION merge into one scrollable group box (not 12 separate boxes).
+    assert.equal(col2.length, 1);
+    assert.equal(col2[0]!.edgeType, "IN_SESSION");
+    assert.equal(col2[0]!.totalCount, 12);
+    assert.equal(col2[0]!.shownCount, 12);
+    assert.equal(col2[0]!.scrollable, true);
+    assert.equal(col2[0]!.height, fiveLane.height);
+    assert.equal(layout.nodes.length, 0);
   });
 });
 
@@ -303,10 +411,17 @@ describe("NodeGraph multi-layer BFS expansion", () => {
     const trialPos = layout.nodePositions.get("trial")!;
     const cardPos = layout.nodePositions.get("cardiology")!;
     const arrPos = layout.nodePositions.get("arrhythmia")!;
-    assert.ok(trialPos.y >= cardPos.y + cardPos.height, "col 0 node stacks below centre card without overlapping");
+    assert.ok(trialPos.y >= cardPos.y + cardPos.height, "col 0 group box stacks below centre card without overlapping");
     assert.ok(trialPos.x < arrPos.x, "incoming ABOUT documents sit left of arrhythmia");
-    const aboutEdge = layout.primaryEdges.find((e) => e.source === "trial" && e.edgeType === "ABOUT")!;
-    assert.equal(aboutEdge.target, "arrhythmia");
+    // Single incoming parent (medicine) renders directly without a group box; 2-node groups (col 1 PARENT_OF, col 0 ABOUT) use group boxes.
+    assert.deepEqual(
+      layout.nodes.map((n) => n.ref_id),
+      ["medicine"],
+    );
+    const arrLane = layout.lanes.find((l) => l.col === 1)!;
+    const aboutLane = layout.lanes.find((l) => l.col === 0 && l.edgeType === "ABOUT")!;
+    const aboutEdge = layout.primaryEdges.find((e) => e.source === aboutLane.id && e.edgeType === "ABOUT")!;
+    assert.equal(aboutEdge.target, arrLane.id);
     assert.equal(aboutEdge.side, "incoming");
   });
 
@@ -585,20 +700,32 @@ describe("NodeGraph multi-layer BFS expansion", () => {
       rootId: "packages",
       nodes: res.placed.values(),
       links: res.links.values(),
+      expandedNodes: res.expanded,
     });
-    const colNeg1 = layout.nodes.filter((n) => n.col === -1);
-    const colPos1 = layout.nodes.filter((n) => n.col === 1);
-    const seenLeftTypes: string[] = [];
-    for (const n of colNeg1) {
-      if (n.edgeType && !seenLeftTypes.includes(n.edgeType)) seenLeftTypes.push(n.edgeType);
-    }
-    const seenRightTypes: string[] = [];
-    for (const n of colPos1) {
-      if (n.edgeType && !seenRightTypes.includes(n.edgeType)) seenRightTypes.push(n.edgeType);
-    }
-    assert.deepEqual(seenLeftTypes, ["PARENT_OF", "ACCESSED", "DERIVED_FROM"]);
-    assert.deepEqual(seenRightTypes, ["PARENT_OF"]);
-    assert.equal(colNeg1.filter((n) => n.edgeType === "ACCESSED").length, 50);
+    // Single-node groups render directly (job, derived-1, orchestrator, grandchild-1);
+    // multi-node groups render in group boxes (ACCESSED 50 scrollable, PARENT_OF 2 non-scrollable).
+    assert.deepEqual(
+      layout.nodes.map((n) => n.ref_id).sort(),
+      ["derived-1", "grandchild-1", "job", "orchestrator"],
+    );
+    const colNeg1Items: Array<{ y: number; edgeType: string }> = [
+      ...layout.nodes.filter((n) => n.col === -1).map((n) => ({ y: n.y, edgeType: n.edgeType ?? "" })),
+      ...layout.lanes.filter((l) => l.col === -1).map((l) => ({ y: l.y, edgeType: l.edgeType })),
+    ].sort((a, b) => a.y - b.y);
+    assert.deepEqual(
+      colNeg1Items.map((i) => i.edgeType),
+      ["PARENT_OF", "ACCESSED", "DERIVED_FROM"],
+    );
+
+    const accessedLane = layout.lanes.find((l) => l.edgeType === "ACCESSED")!;
+    assert.equal(accessedLane.totalCount, 50);
+    assert.equal(accessedLane.shownCount, 50);
+    assert.equal(accessedLane.hiddenCount, 0);
+    assert.equal(accessedLane.scrollable, true);
+
+    const childrenLane = layout.lanes.find((l) => l.col === 1 && l.edgeType === "PARENT_OF")!;
+    assert.equal(childrenLane.totalCount, 2);
+    assert.equal(childrenLane.scrollable, false);
   });
 });
 
@@ -688,22 +815,20 @@ describe("NodeGraph trunk edge anchor offsets", () => {
     ];
 
     const layout = layoutGraph({ rootId: "ws", nodes, links });
-    const incoming = layout.primaryEdges.filter((e) => e.target === "ws");
-    assert.equal(incoming.length, 4);
+    const parentEdge = layout.primaryEdges.find((e) => e.edgeType === "PARENT_OF")!;
+    const accessedEdge = layout.primaryEdges.find((e) => e.edgeType === "ACCESSED")!;
 
-    const bySourceY = [...incoming].sort(
-      (a, b) => layout.nodePositions.get(a.source)!.y - layout.nodePositions.get(b.source)!.y,
+    assert.equal(layout.lanes.length, 2);
+    assert.equal(parentEdge.target, "ws");
+    assert.equal(accessedEdge.target, "ws");
+    assert.equal(parentEdge.sourceOffsetY, 0, "single outgoing edge from PARENT_OF group box stays centred");
+    assert.equal(accessedEdge.sourceOffsetY, 0, "single outgoing edge from ACCESSED group box stays centred");
+    assert.ok(parentEdge.targetOffsetY < 0, "upper PARENT_OF group box anchors above centre on target");
+    assert.ok(accessedEdge.targetOffsetY > 0, "lower ACCESSED group box anchors below centre on target");
+    assert.ok(
+      accessedEdge.targetOffsetY - parentEdge.targetOffsetY >= 16,
+      "incoming arrowheads have distinct vertical separation",
     );
-    for (let i = 0; i < bySourceY.length; i++) {
-      const edge = bySourceY[i]!;
-      assert.equal(edge.sourceOffsetY, 0, "single outgoing edge from each incoming node stays centred");
-      if (i > 0) {
-        assert.ok(
-          edge.targetOffsetY > bySourceY[i - 1]!.targetOffsetY,
-          "targetOffsetY strictly increases top-to-bottom so arrowheads stay distinct",
-        );
-      }
-    }
   });
 
   it("separates sourceOffsetY for multiple outgoing edges and keeps offsets within node bounds", () => {
@@ -789,19 +914,26 @@ describe("NodeGraph hover preview and focus highlighting", () => {
     assert.ok(preview.links.has("run-1|ACCESSED|browser"));
     assert.ok(preview.links.has("browser|RELATED_TO|plan"));
 
-    // Layout places previewed nodes directly in their columns with primary edges.
+    // Layout places 2+ node groups in group boxes and 1-node groups directly as standalone cards.
     const layout = layoutGraph({
       rootId: "job",
       nodes: preview.placed.values(),
       links: preview.links.values(),
     });
+    const col1Lane = layout.lanes.find((l) => l.col === 1 && l.edgeType === "PARENT_OF")!;
+    assert.ok(col1Lane);
+    assert.equal(col1Lane.totalCount, 2);
     assert.equal(layout.nodePositions.get("captcha")?.col, 2);
     assert.equal(layout.nodePositions.get("run-1")?.col, 0);
-    assert.ok(layout.primaryEdges.some((e) => e.source === "browser" && e.target === "captcha" && e.edgeType === "PARENT_OF"));
-    assert.ok(layout.primaryEdges.some((e) => e.source === "run-1" && e.target === "browser" && e.edgeType === "ACCESSED"));
+    assert.deepEqual(
+      layout.nodes.map((n) => n.ref_id).sort(),
+      ["captcha", "run-1"],
+    );
+    assert.ok(layout.primaryEdges.some((e) => e.source === col1Lane.id && e.target === "captcha" && e.edgeType === "PARENT_OF"));
+    assert.ok(layout.primaryEdges.some((e) => e.source === "run-1" && e.target === col1Lane.id && e.edgeType === "ACCESSED"));
   });
 
-  it("highlights only nodes, primary edges, and cross edges directly linked to the focused node", () => {
+  it("highlights only nodes, group boxes, primary edges, and cross edges directly linked to the focused node", () => {
     const nodes: LayoutNodeInput[] = [
       { ref_id: "job", node_type: "Concept", name: "Job", degree: 2, col: 0 },
       { ref_id: "browser", node_type: "Concept", name: "Browser", degree: 3, from: "job", col: 1, edgeType: "PARENT_OF" },
@@ -821,21 +953,23 @@ describe("NodeGraph hover preview and focus highlighting", () => {
 
     assert.equal(hl.focusId, "browser");
     assert.deepEqual([...hl.linkedNodeIds].sort(), ["browser", "claim1", "job"]);
-    assert.ok(!hl.linkedNodeIds.has("builder"), "sibling in same column is not linked");
+    assert.ok(!hl.linkedNodeIds.has("builder"), "sibling in same group box is not linked");
     assert.ok(!hl.linkedNodeIds.has("app"), "unrelated layer-2 node is not linked");
 
-    const jobToBrowser = layout.primaryEdges.find((e) => e.source === "job" && e.target === "browser")!;
-    const jobToBuilder = layout.primaryEdges.find((e) => e.source === "job" && e.target === "builder")!;
-    const claimToBrowser = layout.primaryEdges.find((e) => e.source === "claim1" && e.target === "browser")!;
-    const builderToApp = layout.primaryEdges.find((e) => e.source === "builder" && e.target === "app")!;
+    const col1Lane = layout.lanes.find((l) => l.col === 1)!;
+    assert.equal(layout.lanes.length, 1, "only the 2-node col 1 group is wrapped in a box");
+    assert.ok(hl.linkedLaneIds.has(col1Lane.id));
 
-    assert.ok(hl.linkedEdgeIds.has(jobToBrowser.id));
-    assert.ok(hl.linkedEdgeIds.has(claimToBrowser.id));
-    assert.ok(!hl.linkedEdgeIds.has(jobToBuilder.id), "sibling edge is not highlighted");
-    assert.ok(!hl.linkedEdgeIds.has(builderToApp.id), "edge belonging only to Workflow Builder is not highlighted");
+    const jobToCol1 = layout.primaryEdges.find((e) => e.source === "job" && e.target === col1Lane.id)!;
+    const claimToCol1 = layout.primaryEdges.find((e) => e.source === "claim1" && e.target === col1Lane.id)!;
+    const col1ToApp = layout.primaryEdges.find((e) => e.source === col1Lane.id && e.target === "app")!;
+
+    assert.ok(hl.linkedEdgeIds.has(jobToCol1.id));
+    assert.ok(hl.linkedEdgeIds.has(claimToCol1.id));
+    assert.ok(!hl.linkedEdgeIds.has(col1ToApp.id), "edge belonging only to Workflow Builder is not highlighted");
   });
 
-  it("overlays hover preview nodes without shifting any committed node or primary edge", () => {
+  it("overlays hover preview nodes and multi-node preview boxes without shifting any committed item", () => {
     const basePlaced = new Map<string, LayoutNodeInput>([
       ["naming", { ref_id: "naming", node_type: "Concept", name: "Naming Concepts", degree: 4, col: 0 }],
       ["job", { ref_id: "job", node_type: "Concept", name: "Job", degree: 3, from: "naming", col: -1, edgeType: "PARENT_OF" }],
@@ -856,10 +990,12 @@ describe("NodeGraph hover preview and focus highlighting", () => {
       links: baseLinks.values(),
     });
 
-    // Hovering "arch" (col 0) previews incoming nodes in occupied col -1 and outgoing nodes in empty col 1,
-    // plus a cross-link to already-placed "call-1".
+    // Hovering "arch" (col 0, inside col-0 PARENT_OF group box) previews 2 incoming ACCESSED nodes
+    // (forming a preview group box in occupied col -1), 1 incoming ABOUT node (standalone card in col -1),
+    // 1 outgoing PARENT_OF node (standalone card in empty col 1), plus a cross-link to already-placed "call-1".
     const around: NeighborRecord[] = [
       { ref_id: "call-2", node_type: "StrutToolCall", name: "Call 2", edge_type: "ACCESSED", direction: "reverse", edges: { ACCESSED: 1 } },
+      { ref_id: "call-3", node_type: "StrutToolCall", name: "Call 3", edge_type: "ACCESSED", direction: "reverse", edges: { ACCESSED: 1 } },
       { ref_id: "claim-1", node_type: "Claim", name: "Claim 1", edge_type: "ABOUT", direction: "reverse", edges: { ABOUT: 1 } },
       { ref_id: "child-1", node_type: "Concept", name: "Sub Principle", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 1 } },
       { ref_id: "call-1", node_type: "StrutToolCall", name: "Call 1", edge_type: "ACCESSED", direction: "reverse", edges: { ACCESSED: 2 } },
@@ -881,8 +1017,12 @@ describe("NodeGraph hover preview and focus highlighting", () => {
       previewLinks,
     });
 
-    // Center card, every committed node position, and every committed primary edge stay identical.
+    // Center card, every committed lane, every committed node position, and every committed primary edge stay identical.
     assert.deepEqual(overlay.center, baseLayout.center);
+    for (const lane of baseLayout.lanes) {
+      const same = overlay.lanes.find((l) => l.id === lane.id);
+      assert.deepEqual(same, lane, `committed group box ${lane.id} must not move or resize during hover preview`);
+    }
     for (const [id, pos] of baseLayout.nodePositions) {
       assert.deepEqual(overlay.nodePositions.get(id), pos, `committed node ${id} must not move during hover preview`);
     }
@@ -891,23 +1031,29 @@ describe("NodeGraph hover preview and focus highlighting", () => {
       assert.deepEqual(same, edge, `committed primary edge ${edge.id} must not change during hover preview`);
     }
 
-    // Preview nodes in occupied col -1 sit below the bottom-most committed node in col -1 with no overlap.
+    // Preview items in occupied col -1 sit below the bottom-most committed item in col -1 with no overlap.
     const committedColNeg1Bottom = Math.max(
       ...baseLayout.nodes.filter((n) => n.col === -1).map((n) => n.y + n.height),
     );
-    const previewColNeg1 = overlay.nodes.filter((n) => !baseLayout.nodePositions.has(n.ref_id) && n.col === -1);
-    assert.equal(previewColNeg1.length, 2);
-    assert.equal(previewColNeg1[0]!.y, committedColNeg1Bottom + GROUP_GAP);
+    const previewAccessedLane = overlay.lanes.find((l) => l.id.includes("preview:") && l.edgeType === "ACCESSED");
+    assert.ok(previewAccessedLane, "2+ preview items of the same edge type render in a preview group box");
+    assert.equal(previewAccessedLane.totalCount, 2);
+    assert.equal(previewAccessedLane.y, committedColNeg1Bottom + LANE_GAP);
 
-    // Preview node in empty col 1 is created and highlighted along with the revealed cross-link.
-    const previewCol1 = overlay.nodePositions.get("child-1");
-    assert.ok(previewCol1);
+    // Single-node preview groups (claim-1 in col -1, child-1 in col 1) render directly without preview boxes.
+    const previewClaim = overlay.nodes.find((n) => n.ref_id === "claim-1");
+    const previewChild = overlay.nodes.find((n) => n.ref_id === "child-1");
+    assert.ok(previewClaim);
+    assert.ok(previewChild);
+    assert.equal(previewClaim.y, previewAccessedLane.y + previewAccessedLane.height + LANE_GAP);
     assert.ok(overlay.crossEdges.some((e) => e.source === "call-1" && e.target === "arch" && e.type === "ACCESSED"));
 
+    const col0Lane = baseLayout.lanes.find((l) => l.col === 0)!;
     const hl = computeFocusHighlight("arch", overlay, merged.links.values());
     assert.ok(hl.linkedNodeIds.has("call-2"));
     assert.ok(hl.linkedNodeIds.has("child-1"));
-    assert.ok(hl.linkedEdgeIds.has("trunk:arch|PARENT_OF|child-1"));
+    assert.ok(hl.linkedLaneIds.has(previewAccessedLane.id));
+    assert.ok(hl.linkedEdgeIds.has(`trunk:${col0Lane.id}|PARENT_OF|child-1`));
   });
 
   it("keeps card toggle counts strictly committed-only during hover preview", () => {
@@ -1027,11 +1173,11 @@ describe("NodeGraph hover preview and focus highlighting", () => {
     const previewCol2 = overlay.nodePositions.get("out-1")!;
 
     assert.ok(
-      previewCol0.y >= 500 + baseLayout.center!.height + GROUP_GAP,
+      previewCol0.y >= 500 + baseLayout.center!.height + LANE_GAP,
       `col 0 preview node (y=${previewCol0.y}) must sit below dragged root (bottom=${500 + baseLayout.center!.height})`,
     );
     assert.ok(
-      previewCol2.y >= 400 + parentPos.height + GROUP_GAP,
+      previewCol2.y >= 400 + parentPos.height + LANE_GAP,
       `col 2 preview node (y=${previewCol2.y}) must sit below node dragged into col 2 (bottom=${400 + parentPos.height})`,
     );
   });
