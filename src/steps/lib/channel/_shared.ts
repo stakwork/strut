@@ -2,9 +2,9 @@
  *  an APP's, so by default they run with `ctx.app` set — in a step the app's
  *  page called, or a workflow the app launched — and they stamp what they send
  *  with the code that sent it, never a name the caller picks. A step or
- *  workflow belonging to a package may also name `app` on `channel/send` and
- *  `channel/derive` to reach another app in the same package (`<pkg>/*`) or a
- *  worker app declaring `worker: <pkg>`. */
+ *  workflow belonging to a package may also name `app` on `channel/send`,
+ *  `channel/derive` and `channel/device-token` to reach another app in the
+ *  same package (`<pkg>/*`) or a worker app declaring `worker: <pkg>`. */
 import { workflowOf, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import type { ChannelApp, Channels } from "../../../channels.js";
