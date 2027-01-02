@@ -176,14 +176,16 @@ curl -s https://$PKARR_RELAY_HOST/<z32 key>          # a Pkarr record through th
 docker run --rm -d -p 3300:3000 -e BROWSER_WS_PATH=devpath ghcr.io/stakwork/strut-browser:1.64.1
 BROWSER_WS_URL=ws://127.0.0.1:3300 BROWSER_WS_PATH=devpath npm run test:browser
 
-# Through OUR LLM gateway (stakgraph-gateway: Bifrost + the governance plugin,
-# built from ${STAKGRAPH_DIR:-../stakgraph}/gateway) with the Mothership on.
+# Through OUR LLM gateway (stakwork/mothership: Bifrost + the governance plugin,
+# built from ${MOTHERSHIP_DIR:-../mothership}) with the Mothership on.
 # strut gets NO provider keys (only the gateway reads ./.env) and its own
 # workspace volume, so anything that works went through the gateway.
 docker compose -f docker-compose.yml -f docker-compose.gateway.yml up --build
 STRUT_TEST_GATEWAY=1 npm run test:gateway   # scripts/gateway-smoke.ts: VK + minted
   # delegation, then an anthropic chat with web_fetch, an agent+llm run, an xai
-  # chat, and the calls in the gateway log under their session dims
+  # chat, a Tinker agent whose thinking goes back out (with TINKER_API_KEY:
+  # judged by the prompt's size, not the model's answer), and the calls in the
+  # gateway log under their session dims
 # The gateway mangles Anthropic's SERVER-EXECUTED tools (Bifrost re-renders
 # both directions): v2.2.2 and upstream latest drop `server_tool_use.input`
 # from a web_search already in the history, so the model's next request is a
@@ -195,8 +197,9 @@ STRUT_TEST_GATEWAY=1 npm run test:gateway   # scripts/gateway-smoke.ts: VK + min
 # native handling directly, with strut's tools but no strut server (a few
 # times: a search the model routes through code execution keeps its query):
 VK=… npx tsx scripts/gateway-stream.mts http://localhost:8181 sonnet websearch-tool
-# Swap in another gateway build without rebuilding it:
-GATEWAY_IMAGE=stakgraph-gateway:v1.6.2 docker compose -f docker-compose.yml \
+# Swap in another gateway build without rebuilding it (this one is what boxes
+# run; an older local build is a negative control):
+GATEWAY_IMAGE=ghcr.io/stakwork/mothership:stable docker compose -f docker-compose.yml \
   -f docker-compose.gateway.yml up -d --no-deps --no-build gateway
 
 # Debugging the gateway path:
