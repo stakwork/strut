@@ -611,6 +611,8 @@ export interface ListDeduplicatedRootCausesOptions {
   target_node_ref_id?: string;
   cause_type?: string;
   diagnosis_run_id?: string;
+  /** Include review feedback / proposal approval audit Cause nodes (default false). */
+  include_feedback?: boolean;
   /** Only return Root Causes with at least this many dynamic `CAUSED` edges. */
   min_caused_count?: number;
   limit?: number;
@@ -631,6 +633,7 @@ export async function listDeduplicatedRootCauses(
     ...(opts.root_kind ? { root_kind: opts.root_kind } : {}),
     ...(opts.cause_type ? { cause_type: opts.cause_type } : {}),
     ...(opts.diagnosis_run_id ? { diagnosis_run_id: opts.diagnosis_run_id } : {}),
+    ...(opts.include_feedback ? { include_feedback: true } : {}),
     limit: 500,
   });
 

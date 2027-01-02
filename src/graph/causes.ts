@@ -1046,13 +1046,55 @@ export async function readCauseChain(
 }
 
 /**
+ * Returns true when a `cause_type` identifies a human review feedback / proposal
+ * approval audit node (`review_*` or `cause_feedback`), which is stored as a
+ * `Cause` node for audit history and learning signals rather than a failure Root Cause.
+ */
+export function isReviewFeedbackCauseType(causeType: unknown): boolean {
+  if (typeof causeType !== "string") return false;
+  const normalized = causeType.trim().toLowerCase();
+  return normalized.startsWith("review_") || normalized === "cause_feedback";
+}
+
+/**
+ * Returns true when a `Cause` node is a review feedback / proposal approval
+ * audit record — matched by `cause_type` (`review_*` or `cause_feedback`) or
+ * by the structured `{"kind":"cause_feedback"}` payload written by `cause/record-feedback`.
+ */
+export function isReviewFeedbackCause(cause: {
+  cause_type?: string | null;
+  mechanism?: string | null;
+}): boolean {
+  if (isReviewFeedbackCauseType(cause.cause_type)) return true;
+  if (typeof cause.mechanism === "string" && cause.mechanism.includes('"cause_feedback"')) {
+    try {
+      const parsed = JSON.parse(cause.mechanism) as Record<string, unknown> | null;
+      if (parsed && typeof parsed === "object" && parsed["kind"] === "cause_feedback") {
+        return true;
+      }
+    } catch {
+      // Ignore non-JSON mechanism strings.
+    }
+  }
+  return false;
+}
+
+/**
  * Lists live Root Causes (`root_kind IS NOT NULL`) in the active non-sealed
- * namespace, with dynamically computed `caused_count` across each root's
- * `PARENT_OF* -> CAUSED` subgraph, sorted by `caused_count` descending.
+ * namespace, excluding review feedback / proposal approval audit nodes by
+ * default (`include_feedback` opts in), with dynamically computed `caused_count`
+ * across each root's `PARENT_OF* -> CAUSED` subgraph, sorted by `caused_count`
+ * descending.
  */
 export async function listRootCauses(
   b: Pick<CauseBackend, "query" | "namespace" | "dialect">,
-  opts: { root_kind?: RootKind; cause_type?: string; diagnosis_run_id?: string; limit?: number } = {},
+  opts: {
+    root_kind?: RootKind;
+    cause_type?: string;
+    diagnosis_run_id?: string;
+    include_feedback?: boolean;
+    limit?: number;
+  } = {},
 ): Promise<RootCauseSummary[]> {
   if (isSealedNamespace(b.namespace)) return [];
   const d = b.dialect;
@@ -1087,6 +1129,7 @@ export async function listRootCauses(
   const summaries: RootCauseSummary[] = [];
   for (const row of rows) {
     const base = compact<CauseNodeRow>(row["c"] as Record<string, unknown>);
+    if (!opts.include_feedback && isReviewFeedbackCause(base)) continue;
     const tree = await readCauseChain(b, base.ref_id);
     if (!tree) continue;
     // Count distinct non-sealed CAUSED targets across the entire subtree.
