@@ -187,6 +187,9 @@ trial is kept as one record: how each sample ended, each arm's verdicts,
 time and cost, and each arm against the first. A sample lost to what it
 runs on (a provider that did not answer, a sandbox that went away) is left
 out, never judged as a failure. A restart runs again what it cut short.
+The job that started it ends its turn, and gets one new turn with the
+result when the trial ends. A person, or that job, can stop a trial: it
+ends with the verdicts it has.
 
 **A compare** is a test today (`knowledge/test`): main against a branch
 made for the change (`test-<id>`). The claims' cases run `n` times on

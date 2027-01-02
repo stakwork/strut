@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
-import { isAdminPage, requireAdminOrBudget, requireTrials } from "./_shared.js";
+import { LIMIT_MAX_MINUTES } from "../../../follow-ups.js";
+import { isAdminPage, requireAdminOrBudget, requireTrials, tellJob } from "./_shared.js";
 
 /**
  * RUN a check (plans/claim-trials.md §3), or a task set: each case, `n`
@@ -11,14 +12,18 @@ import { isAdminPage, requireAdminOrBudget, requireTrials } from "./_shared.js";
  * another strut are held), and the check judges every sample whatever its
  * policy. Returns at once; the trial is kept (its id is the batch's), and
  * knowledge/trials reads it: each arm's verdicts, time and cost, against
- * the first.
+ * the first. In a job's turn strut follows it up (`tellJob`): the job gets
+ * one turn when it ends, with knowledge/trials' `brief`.
+ *
+ * `stop` ends one instead: an admin's page any, a job only what it started.
  */
 export default defineStep({
   type: "knowledge/trial",
   effect: "write",
   description:
     "Run a check (claim) or a task set (package) `n` times per case on each arm (`branches`: branch names or \"main\"), judged by every check its cases test. Trial runs start nothing outside themselves. " +
-    "Returns at once with { batch: { id, total } }; knowledge/trials { trial: id } reads each arm against the first. Admin page, or a job with a budget.",
+    "Returns at once with { batch: { id, total } }; knowledge/trials { trial: id } reads each arm against the first. In a job, strut sends the result as a new turn (`followUp: true`): end your turn instead of waiting. " +
+    "`stop` ends one this job started, keeping its verdicts so far. Admin page, or a job with a budget.",
   input: z.object({
     claim: z.string().optional().describe("The check, by its claim id."),
     package: z.string().optional().describe("A task set instead (knowledge/trials lists them)."),
@@ -28,10 +33,17 @@ export default defineStep({
     branches: z.array(z.string()).optional().describe('The arms, each a branch or "main"; each is compared with the first.'),
     budgetUsd: z.number().positive().optional().describe("Admin page only: its own budget, in dollars."),
     record: z.boolean().optional().describe("Keep every model call of its samples, for knowledge/dataset."),
+    stop: z.string().optional().describe("Alone: a batch id (this step's, or knowledge/test's) to stop."),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext) {
     await requireAdminOrBudget(ctx, "knowledge/trial");
+    if (cfg.stop) {
+      const by = isAdminPage(ctx) ? { why: "a person stopped it" } : { job: ctx.budgetJob ?? "", why: "the job stopped it" };
+      const r = await requireTrials(ctx, "knowledge/trial").stop({ id: cfg.stop, ...by });
+      if (!("ok" in r)) throw new Error(r.error);
+      return r;
+    }
     // A budget of its own is a person's yes to the spending, typed on strut's own page.
     if (cfg.budgetUsd !== undefined && !isAdminPage(ctx)) throw new Error("knowledge/trial: a budget of its own is set on strut's own page by an admin; a job's trial spends the job's budget");
     const r = await requireTrials(ctx, "knowledge/trial").trial({
@@ -48,6 +60,7 @@ export default defineStep({
       ...(ctx.budgetJob ? { budgetJob: ctx.budgetJob } : {}),
     });
     if (!("ok" in r)) throw new Error(r.error);
-    return r;
+    const told = await tellJob(ctx, { id: `knowledge-trial-${r.batch.id}`, look: { type: "knowledge/trials", input: { trial: r.batch.id, brief: true } }, limitMinutes: LIMIT_MAX_MINUTES });
+    return { ...r, ...told };
   },
 });

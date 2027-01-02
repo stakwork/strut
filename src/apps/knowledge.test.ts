@@ -66,6 +66,7 @@ import {
 } from "./knowledge/src/lib/attributes.js";
 import { isHttpUrl, isRichAttribute, looksLikeMarkdown, parseJsonValue, uniformTableColumns } from "./knowledge/src/lib/content.js";
 import { momentOf } from "./knowledge/src/lib/moments.js";
+import { leftRows, type TrialView } from "./knowledge/src/lib/experiments.js";
 import {
   byStatus, changesByConcept, claimsUnavailable, conceptOfChange, evidenceLine, waitingAcross, waitingWords, DREAM, type PageClaim, type PendingChange,
 } from "./knowledge/src/lib/learning.js";
@@ -1195,6 +1196,18 @@ describe("strut/knowledge: admin Cypher query console helpers", () => {
   });
 });
 
+describe("knowledge/lib/experiments — a trial's samples with no verdict", () => {
+  it("of a stopped one, lists those its runs lost, not the ones the stop left unrun", () => {
+    const left = [
+      { arm: "main", case: "c1", state: "lost" as const, workflow: "w", run: "r1", why: "the run was cancelled" },
+      { arm: "main", case: "c1", state: "unrun" as const, why: "a person stopped it" },
+      { arm: "main", case: "c2", state: "unrun" as const, why: "its case is no longer kept" },
+    ];
+    const view = { stopped: "a person stopped it", failed: [], left } as unknown as TrialView;
+    assert.deepEqual(leftRows(view).map((r) => [r.case, r.words, r.sample?.run]), [["c1", "the run was cancelled", "r1"], ["c2", "its case is no longer kept", undefined]]);
+  });
+});
+
 describe("strut/knowledge — seeded at boot beside strut/views", () => {
   let kit: KitLocation;
   const dirs: string[] = [];
@@ -1624,6 +1637,7 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
       ["knowledge/add-check", { concept: "Apps", text: "x" }],
       ["knowledge/cases", { claim: "c1", cases: [] }],
       ["knowledge/trial", { claim: "c1", n: 1 }],
+      ["knowledge/trial", { stop: "t1" }],
       ["knowledge/test", { concept: "Apps", docs: "x", n: 1 }],
       ["knowledge/use", { test: "t1" }],
       ["knowledge/sample", { workflow: "orchestrator", run: "1" }],

@@ -1721,6 +1721,191 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.match(after.problem ?? "", /job_budget_spent: job "experiment"/);
     assert.equal(of(after, added.id).samples.length, 2, "nothing more was judged");
   });
+
+  /** A claim on the workflow `slow`, whose runs wait in `trialtest/wait` until `letGo`, and a job's
+   *  workflow, whose turn starts a trial of it when told to. A minute is not waited for: a strut
+   *  booted again looks at once (src/follow-ups.ts). */
+  const tuning = async () => {
+    const waiting: Array<() => void> = [];
+    const wait = defineStep({ type: "trialtest/wait", input: z.object({}), output: z.any(), run: () => new Promise((go) => waiting.push(() => go({}))) });
+    const spend = defineStep({
+      type: "trialtest/spend",
+      input: z.object({}),
+      output: z.any(),
+      run: async () => withUsage({}, { modelCalls: 1, usage: { ...emptyUsage(), inputTokens: 1, outputTokens: 1 }, cost: 2 }),
+    });
+    const good = defineStep({ type: "trialtest/good", input: z.object({}), output: z.any(), run: async () => ({ supports: true, content: "it went" }) });
+    const go = defineStep({
+      type: "trialtest/go",
+      input: z.object({ prompt: z.string() }),
+      output: z.any(),
+      async run({ prompt }, ctx: StepContext) {
+        const input = prompt.startsWith("{") ? JSON.parse(prompt) : null;
+        return input ? ctx.registry![input.concept ? "knowledge/test" : "knowledge/trial"]!.run(input, ctx as never) : {};
+      },
+    });
+    const steps = [wait, spend, good, go] as AnyStepDef[];
+    const strut = await boot(steps);
+    await strut.workspace.publishWorkflowByContent("slow", ["name: slow", "steps:", "  - id: wait", "    type: trialtest/wait", "  - id: spend", "    type: trialtest/spend", ""].join("\n"));
+    await strut.workspace.publishWorkflowByContent(
+      "job",
+      ["name: job", "input:", "  prompt: { type: string }", "steps:", "  - id: go", "    type: trialtest/go", '    config: { prompt: "{{ input.prompt }}" }', "  - id: result", "    type: pack", '    config: { text: "{{ input.prompt }}", started: "{{ go }}" }', ""].join("\n"),
+    );
+    const { buildClaimsAuthoring } = await import("../claims-authoring.js");
+    const claims = buildClaimsAuthoring({ graph: backend, workspace: strut.workspace, getRegistry: async () => strut.getRegistry() });
+    const claim = ok(await claims.addClaim({ subjects: [{ kind: "workflow", name: "slow" }], text: "It goes", checks: [{ type: "trialtest/good", config: {}, policy: "manual" }] }, { publisher: "ada", scoped: false })).id;
+    ok(await trialsOf(strut).setCases({ claim, cases: [{ workflow: "slow", input: {} }] }));
+    const until = async <T>(read: () => Promise<T | undefined> | T | undefined, what: string): Promise<T> => {
+      // A fresh strut's start is in some of these waits.
+      for (const end = Date.now() + 60_000; Date.now() < end; ) {
+        const v = await read();
+        if (v !== undefined) return v;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error(`${what} never happened`);
+    };
+    const record = async (job: string) => (await readJobRecord(jobRoot(dir, job)))!;
+    /** The job's turn, run as its person would start it: what its first step was answered. */
+    const start = async (job: string, n: number, what: object = { claim }) => {
+      await (strut.services as unknown as { jobs: JobsCapability }).jobs.setBudget!(job, 40);
+      const { runId } = await strut.run("job", { prompt: JSON.stringify({ ...what, n }) }, { job, actor: "bob" });
+      const { started } = (await store.getRunSummary("job", runId))!.output as { started: { batch: { id: string }; followUp: boolean } };
+      assert.equal(started.followUp, true, JSON.stringify(started));
+      return started.batch.id;
+    };
+    const held = (n: number) => until(() => (waiting.length >= n ? true : undefined), `${n} runs under way`);
+    const letGo = () => waiting.splice(0).forEach((f) => f());
+    const ended = (on: Strut, id: string) => until(async () => ((v) => (v && v.status !== "running" ? v : undefined))(await trialsOf(on).record(id)), "the trial's end");
+    return { strut, steps, claim, until, record, start, held, letGo, waiting, ended };
+  };
+
+  it("a job whose trial spends its budget out still gets its turn, once, with what it showed", async () => {
+    const { strut, steps, until, record, start, letGo, waiting, ended } = await tuning();
+    const id = await start("tuner", 40);
+    const pump = setInterval(letGo, 10);
+    const v = await ended(strut, id).finally(() => clearInterval(pump));
+    assert.equal(waiting.length, 0);
+    const { done, judged, unrun } = v.arms[0]!;
+    assert.ok(done > 4 && done < 20 && judged === done && unrun === 40 - done, JSON.stringify(v.arms[0]));
+    await strut.close();
+    struts.splice(struts.indexOf(strut), 1);
+    const { jobs } = (await boot(steps)).services as unknown as { jobs: JobsCapability };
+    const after = await until(async () => ((r) => (r.runs?.length === 2 && !r.followUps ? r : undefined))(await record("tuner")), "the job's turn");
+    const turn = after.runs![1]!.runId;
+    const said = await until(async () => (await store.getRunSummary("job", turn))?.output as { text: string } | undefined, "the turn's end");
+    assert.match(said.text, /^knowledge\/trials .* settled\. Its answer:/);
+    assert.ok(said.text.includes(`"passed":${done},"judged":${done}`), said.text);
+    assert.match(said.text, /job_budget_kept: job \\"tuner\\" has \$[\d.]+ of its \$40 budget left/);
+    const left = (await jobs.budget!("tuner"))!;
+    assert.ok(left.leftUsd > 0, `it still has something to report with: ${JSON.stringify(left)}`);
+  });
+
+  it("a person stops a trial at its door: the run under way is cancelled as any run is; a page's test stops by its batch", async () => {
+    const { strut, claim, held, letGo, ended } = await tuning();
+    const post = (path: string, body: unknown = {}) => strut.app.request(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const { trial } = (await (await post("/trials", { claim, n: 2 })).json()) as { trial: { id: string } };
+    await held(2);
+    const res = await post(`/trials/${trial.id}/stop`);
+    assert.deepEqual([res.status, await res.json()], [202, { ok: true }]);
+    letGo();
+    const v = await ended(strut, trial.id);
+    assert.deepEqual([v.status, v.stopped, v.arms[0]!.lost, v.arms[0]!.judged], ["stopped", "a person stopped it", 2, 0]);
+    const statuses = async () => Promise.all((await store.listRuns("slow")).map(async (r) => (await store.getRunSummary("slow", r))?.status));
+    assert.deepEqual(await statuses(), ["cancelled", "cancelled"]);
+    assert.equal((await post(`/trials/${trial.id}/stop`)).status, 409, "it has ended");
+    assert.equal((await post("/trials/tnope/stop")).status, 404);
+
+    // A page's test: the same stop, and its page says why it has no verdicts.
+    await backend.nodes.writeMany([{ type: "Concept", data: { name: "Tone", description: "how replies sound", docs: "Be polite." } }]);
+    const rule = ok(await trialsOf(strut).addCheck({ concept: "Tone", text: POLITE }, asAdmin("ada")));
+    ok(await trialsOf(strut).setCases({ claim: rule.id, cases: [{ workflow: "slow", input: {} }] }));
+    const test = ok(await trialsOf(strut).test({ concept: "Tone", docs: "Be curt.", n: 1 }));
+    await held(2);
+    assert.equal((await post(`/trials/${test.batch.id}/stop`)).status, 202);
+    letGo();
+    assert.match((await settled(strut, "Tone")).problem ?? "", /2 of 2 samples have no verdict: a person stopped it/);
+    assert.deepEqual(await statuses(), Array(4).fill("cancelled"));
+  });
+
+  it("a fresh case stopped: its run is cancelled in the strut it runs in, and kept here as lost", async () => {
+    const { strut, claim, held, letGo, ended } = await tuning();
+    ok(await trialsOf(strut).setCases({ claim, cases: [{ workflow: "slow", input: {}, start: { packages: [] } }] }));
+    const { batch } = ok(await trialsOf(strut).trial({ claim, n: 1, by: "ada" }));
+    await held(1);
+    ok(await trialsOf(strut).stop({ id: batch.id, why: "a person stopped it" }));
+    letGo();
+    const v = await ended(strut, batch.id);
+    assert.deepEqual([v.status, v.arms[0]!.lost, v.arms[0]!.judged, v.left[0]!.why], ["stopped", 1, 0, "the run was cancelled"]);
+    const [run] = await store.listRuns("slow");
+    assert.equal((await store.getRunSummary("slow", run!))?.status, "cancelled");
+  });
+
+  it("a job cancelled stops the trial it started, though no run of the job is in flight: its person's call, and nobody else's", async () => {
+    const { strut, record, start, held, letGo, ended } = await tuning();
+    const id = await start("tuner", 6);
+    await held(4);
+    const cancel = (actor: string, job = "tuner") => strut.run(flow("stop", { input: z.any(), steps: [step("s", "job/cancel", { job })] }), {}, { actor });
+    assert.match((await cancel("eve")).error?.message ?? "", /started by someone else/);
+    assert.equal((await trialsOf(strut).record(id))!.status, "running");
+    const r = await cancel("bob");
+    assert.equal(r.status, "success", r.error?.message);
+    assert.equal((r.output as { state: string }).state, "cancelled");
+    letGo();
+    const v = await ended(strut, id);
+    assert.deepEqual([v.status, v.stopped, v.arms[0]!.lost, v.arms[0]!.unrun], ["stopped", "its job was cancelled", 4, 2]);
+    assert.match((await cancel("bob")).error?.message ?? "", /./, "nothing is left to stop");
+    // One whose trial just ended, and which is still to be told: the turn is what is left to stop.
+    const early = await start("early", 1);
+    await held(1);
+    letGo();
+    assert.equal((await ended(strut, early)).status, "done");
+    assert.equal((await record("early")).followUps?.length, 1);
+    assert.equal((await cancel("bob", "early")).status, "success");
+    assert.equal((await record("early")).followUps, undefined);
+  });
+
+  it("a job cancelled gets no turn when what it started stops, a trial or a page's test, after a restart too; what another step follows up stays", async () => {
+    const { strut, steps, until, record, start, held, letGo, ended } = await tuning();
+    await backend.nodes.writeMany([{ type: "Concept", data: { name: "Tone", description: "how replies sound", docs: "Be polite." } }]);
+    const rule = ok(await trialsOf(strut).addCheck({ concept: "Tone", text: POLITE }, asAdmin("ada")));
+    ok(await trialsOf(strut).setCases({ claim: rule.id, cases: [{ workflow: "slow", input: {} }] }));
+    const id = await start("tuner", 2);
+    await start("tuner", 1, { concept: "Tone", docs: "Be curt." });
+    await held(4);
+    const before = (await record("tuner")).runs!;
+    // Another step's: a build that is not done yet.
+    let looks = 0;
+    const bake = defineStep({ type: "trialtest/bake", input: z.object({}), output: z.any(), run: async () => ({ settled: false, looks: ++looks }) }) as AnyStepDef;
+    await (strut.services as unknown as { jobs: JobsCapability }).jobs.followUp!({ job: "tuner", runId: before[0]!.runId, id: "bake", look: { type: "trialtest/bake", input: {} } });
+    assert.equal((await record("tuner")).followUps!.length, 3);
+
+    const r = await strut.run(flow("stop", { input: z.any(), steps: [step("s", "job/cancel", { job: "tuner" })] }), {}, { actor: "bob" });
+    assert.equal(r.status, "success", r.error?.message);
+    letGo();
+    assert.equal((await ended(strut, id)).status, "stopped");
+    await settled(strut, "Tone");
+    await strut.close();
+    struts.splice(struts.indexOf(strut), 1);
+    // A strut started again looks at once at all that is pending.
+    await boot([...steps, bake]);
+    await until(() => looks || undefined, "the look at the build");
+    await new Promise((r) => setTimeout(r, 500));
+    const after = await record("tuner");
+    assert.deepEqual([after.runs!.map((x) => x.runId), after.followUps?.map((f) => f.id)], [before.map((x) => x.runId), ["bake"]]);
+  });
+
+  it("a job deleted while its trial runs: the trial stops, and what it had under way does not bring the job back", async () => {
+    const { strut, start, held, letGo, waiting, ended } = await tuning();
+    const id = await start("tuner", 12);
+    await held(4);
+    const res = await strut.app.request("/jobs/tuner", { method: "DELETE" });
+    assert.equal(res.status, 200, await res.clone().text());
+    const pump = setInterval(letGo, 10);
+    const v = await ended(strut, id).finally(() => clearInterval(pump));
+    assert.equal(waiting.length, 0);
+    assert.deepEqual([v.status, v.stopped, v.arms[0]!.lost, v.arms[0]!.unrun], ["stopped", "its job was deleted", 4, 8], JSON.stringify(v.arms[0]));
+    assert.equal(await readJobRecord(jobRoot(dir, "tuner")), null);
+  });
 });
 
 describe("what a batch left with no verdict, in a line", () => {

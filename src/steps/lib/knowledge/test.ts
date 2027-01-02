@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
-import type { JobsCapability } from "../../../jobs.js";
-import { requireAdminOrBudget, requireTrials, sealedCaller } from "./_shared.js";
+import { requireAdminOrBudget, requireTrials, sealedCaller, tellJob } from "./_shared.js";
 
 const conceptChangeSchema = z.object({
   concept: z.string().min(1).describe("The Concept's exact name."),
@@ -67,21 +66,11 @@ export default defineStep({
       ...(sealedCaller(ctx) ? {} : { openOnly: true }),
     });
     if (!("ok" in r)) throw new Error(r.error);
-    const followUp = (ctx.services as { jobs?: JobsCapability } | undefined)?.jobs?.followUp;
-    if (!ctx.job || !followUp) return r;
-    // The test runs either way: a follow-up strut refuses is said, not thrown.
-    try {
-      await followUp({
-        job: ctx.job,
-        runId: ctx.runId,
-        id: `knowledge-test-${r.test}`,
-        look: { type: "knowledge/test-result", input: { concept: r.batch.concept, test: r.test } },
-        everySeconds: 60,
-        limitMinutes: FOLLOW_MINUTES,
-      });
-      return { ...r, followUp: true };
-    } catch (err) {
-      return { ...r, followUp: false, note: `strut will not send this job the result (${err instanceof Error ? err.message : String(err)}): read it with knowledge/test-result` };
-    }
+    const told = await tellJob(ctx, {
+      id: `knowledge-test-${r.test}`,
+      look: { type: "knowledge/test-result", input: { concept: r.batch.concept, test: r.test } },
+      limitMinutes: FOLLOW_MINUTES,
+    });
+    return { ...r, ...told };
   },
 });

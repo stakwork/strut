@@ -124,6 +124,24 @@ export async function requireKeeper(ctx: StepContext | undefined, step: string, 
   throw new Error(`${step} is the job's own person's, on strut's own page, or an admin's`);
 }
 
+/**
+ * In a job's turn, ask strut to FOLLOW UP what a step just started
+ * (src/follow-ups.ts): strut reads `look` until it says `settled`, then sends
+ * the job one turn with that answer, so its agent ends its turn instead of
+ * waiting. What the step adds to its own answer: nothing where there is no
+ * job. A refusal is said, not thrown: what was started runs either way.
+ */
+export async function tellJob(ctx: StepContext, ask: { id: string; look: { type: string; input: unknown }; limitMinutes: number }): Promise<{ followUp?: boolean; note?: string }> {
+  const followUp = (ctx.services as { jobs?: JobsCapability } | undefined)?.jobs?.followUp;
+  if (!ctx.job || !followUp) return {};
+  try {
+    await followUp({ job: ctx.job, runId: ctx.runId, everySeconds: 60, ...ask });
+    return { followUp: true };
+  } catch (err) {
+    return { followUp: false, note: `strut will not send this job the result (${err instanceof Error ? err.message : String(err)}): read it with ${ask.look.type}` };
+  }
+}
+
 /** The server's data folder, as a step reads it. */
 function dataDirOf(ctx: StepContext | undefined): string {
   const dir = (ctx?.services as { dataDir?: string } | undefined)?.dataDir;

@@ -25,7 +25,9 @@ export interface TrialArm {
 export interface TrialView {
   id: string;
   at: string;
-  status: "running" | "done";
+  status: "running" | "done" | "stopped";
+  /** Who stopped it: set from the stop on, before its last runs have ended. */
+  stopped?: string;
   package?: string;
   claim?: string;
   n: number;
@@ -42,7 +44,7 @@ export interface TrialView {
 export interface TrialSummary {
   id: string;
   at: string;
-  status: "running" | "done";
+  status: "running" | "done" | "stopped";
   package?: string;
   claim?: string;
   arms: string[];
@@ -82,7 +84,8 @@ const rowOf = (x: { arm: string; case: string; workflow?: string; run?: string }
 
 export const failedRows = (v: TrialView): SampleRow[] => v.failed.map((f, i) => rowOf(f, i, [...(f.error ? [f.error] : []), ...f.said.map((s) => s.content)]));
 
-export const leftRows = (v: TrialView): SampleRow[] => v.left.map((l, i) => rowOf(l, i, l.why ? [l.why] : []));
+/** The samples with no verdict, but for those a stop left unrun: the trial says it was stopped. */
+export const leftRows = (v: TrialView): SampleRow[] => v.left.filter((l) => !(l.state === "unrun" && l.why === v.stopped)).map((l, i) => rowOf(l, i, l.why ? [l.why] : []));
 
 /** Dollars, to the cent below $10 and whole above. */
 export const money = (usd: number): string => (usd >= 10 ? `$${Math.round(usd)}` : `$${usd.toFixed(2)}`);
