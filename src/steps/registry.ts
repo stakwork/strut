@@ -310,7 +310,7 @@ async function warnPastServices(filePath: string, name: string): Promise<void> {
  */
 async function loadStepFile(filePath: string): Promise<AnyStepDef | null> {
   try {
-    const mod = await import(await hashedUrl(pathToFileURL(filePath)));
+    const mod = await import(hashedUrl(pathToFileURL(filePath)));
     const def = mod.default ?? mod;
     if (def && typeof def === "object" && "type" in def && "run" in def) {
       return def as AnyStepDef;
@@ -324,7 +324,7 @@ async function loadStepFile(filePath: string): Promise<AnyStepDef | null> {
 
 /** One file's stand-in in container mode, or its import error thrown. */
 async function sandboxedStep(sandboxed: SandboxedSteps, filePath: string): Promise<AnyStepDef> {
-  const url = await hashedUrl(pathToFileURL(filePath));
+  const url = hashedUrl(pathToFileURL(filePath));
   const got = (await sandboxed.define([url])).get(url)!;
   if ("error" in got) throw new Error(got.error);
   return sandboxed.standIn(got, url);
@@ -334,7 +334,7 @@ async function sandboxedStep(sandboxed: SandboxedSteps, filePath: string): Promi
  *  load error is the step's error (the discovery loader above stays quiet:
  *  a broken active step simply doesn't exist). */
 export async function importStepDef(filePath: string): Promise<AnyStepDef> {
-  const mod = await import(await hashedUrl(pathToFileURL(filePath)));
+  const mod = await import(hashedUrl(pathToFileURL(filePath)));
   const def = mod.default ?? mod;
   if (def && typeof def === "object" && "type" in def && "run" in def) return def as AnyStepDef;
   throw new Error(`${filePath}: no valid default export — expected \`export default defineStep({ type, input, output, run })\``);
@@ -349,7 +349,7 @@ export async function importStepDef(filePath: string): Promise<AnyStepDef> {
  */
 export async function stepLoadError(filePath: string): Promise<string | null> {
   try {
-    const mod = await import(`${await hashedUrl(pathToFileURL(filePath))}&strict`);
+    const mod = await import(`${hashedUrl(pathToFileURL(filePath))}&strict`);
     const def = mod.default ?? mod;
     if (def && typeof def === "object" && "type" in def && "run" in def) {
       return null;
@@ -365,7 +365,7 @@ export async function stepLoadError(filePath: string): Promise<string | null> {
  *  is written (plans/marketplace.md §12 step 6). */
 export async function stepFileType(filePath: string): Promise<{ type: string } | { error: string }> {
   try {
-    const mod = await import(`${await hashedUrl(pathToFileURL(filePath))}&strict`);
+    const mod = await import(`${hashedUrl(pathToFileURL(filePath))}&strict`);
     const def = mod.default ?? mod;
     if (def && typeof def === "object" && "type" in def && "run" in def) return { type: String(def.type) };
     return { error: "no valid default export — expected `export default defineStep({ type, input, output, run })`" };
@@ -498,7 +498,7 @@ async function loadSandboxed(
       }
       continue;
     }
-    found.push({ name, file, url: await hashedUrl(pathToFileURL(file)) });
+    found.push({ name, file, url: hashedUrl(pathToFileURL(file)) });
   }
   const defs = found.length ? await sandboxed.define(found.map((f) => f.url)) : new Map();
   for (const { name, file, url } of found) {

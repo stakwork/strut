@@ -3103,17 +3103,18 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       };
       for (const page of pages) {
         try {
-          const have = await claimsOn(page.name);
+          // The claims alone: their verdicts are many reads each, and nothing here asks for them.
+          const have = await reader.claimsFor({ kind: "concept", name: page.name });
           // Seeds match git: the seeder's own claim on a sentence its file no longer carries is retired.
           const texts = new Set(page.claims.map((c) => c.text));
           for (const old of have) {
-            if (old.speaker !== speaker || texts.has(old.text.trim())) continue;
+            if (old.speaker_name !== speaker || texts.has(old.claim_text.trim())) continue;
             const gone = await claims.retireClaim(old.id, { publisher: speaker, scoped: false, concepts: true });
             if (!("ok" in gone)) said(`${page.name}: a claim its file no longer carries was not retired: ${gone.error}`);
           }
           for (const c of page.claims) {
             if (!c.text || c.text.includes("{{")) continue;
-            let id = have.find((x) => x.text.trim() === c.text)?.id;
+            let id = have.find((x) => x.claim_text.trim() === c.text)?.id;
             if (!id) {
               // The checks the file names (a workflow's claims block takes the same), else a model reading the work.
               const checks = c.checks?.length ? c.checks : [conceptCheckSpec(c.text)];

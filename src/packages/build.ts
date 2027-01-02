@@ -66,7 +66,7 @@ import { findConcept, NOT_ATTRIBUTES, renderConceptPage, STRUT_CONCEPTS } from "
 import type { Flow, Step, StepRegistry } from "../core.js";
 import { hasTemplates } from "../expr.js";
 import type { GraphBackend } from "../graph/backend.js";
-import type { CheckRow } from "../graph/claims.js";
+import { mapLimit, type CheckRow } from "../graph/claims.js";
 import { composeNodeKey } from "../graph/node-writer.js";
 import { isBranchNamespace } from "../graph/search.js";
 import type { NodeSchema } from "../graph/schema-resolver.js";
@@ -1015,6 +1015,9 @@ export interface WholeMemo {
 
 export const newWholeMemo = (): WholeMemo => ({ workflows: new Map(), steps: new Map(), apps: new Map() });
 
+/** Items of one kind a snapshot reads at once. */
+const READS_AT_ONCE = 8;
+
 /** The manifest of a snapshot: no package is published under it. */
 export const WORKSPACE_PACKAGE = { package: "strut/workspace", version: "snapshot" } as const;
 
@@ -1087,31 +1090,30 @@ async function wholeFiles(deps: WholeDeps): Promise<PackageFiles> {
   if (deps.claims) {
     const always: InsideCheck = async () => ({ outside: null, steps: [] });
     const claimWarnings = new Set<string>();
-    for (const type of await deps.claims.reader.claimedSubjects("step")) {
-      if (!(type in hashes) || isHelperName(type)) continue;
-      const kept = await stepClaims(deps.claims, type, always, claimWarnings);
-      if (kept.claims.length) files.set(`steps/${type}.claims.yaml`, dumpYaml(kept.claims));
-    }
+    const claimed = (await deps.claims.reader.claimedSubjects("step")).filter((type) => type in hashes && !isHelperName(type));
+    const kept = await mapLimit(claimed, READS_AT_ONCE, (type) => stepClaims(deps.claims!, type, always, claimWarnings));
+    claimed.forEach((type, i) => {
+      if (kept[i]!.claims.length) files.set(`steps/${type}.claims.yaml`, dumpYaml(kept[i]!.claims));
+    });
     warnings.push(...claimWarnings);
   }
 
   const appKeys = new Set<string>();
-  for (const a of await deps.workspace.listApps()) {
+  const apps = await deps.workspace.listApps();
+  const appReads = await mapLimit(apps, READS_AT_ONCE, async (a) => {
+    const known = memo.apps.get(`${a.name}@${a.activeVersion}`);
+    if (known) return { files: known };
+    const rec = await deps.workspace.getApp(a.name);
+    return rec ? appSources(deps, a.name, rec.version, rec.hash) : { problem: `the app ${a.name} could not be read` };
+  });
+  apps.forEach((a, i) => {
+    const read = appReads[i]!;
+    if ("problem" in read) return void warnings.push(read.problem);
     const key = `${a.name}@${a.activeVersion}`;
-    let sources = memo.apps.get(key);
-    if (!sources) {
-      const rec = await deps.workspace.getApp(a.name);
-      const read = rec ? await appSources(deps, a.name, rec.version, rec.hash) : { problem: `the app ${a.name} could not be read` };
-      if ("problem" in read) {
-        warnings.push(read.problem);
-        continue;
-      }
-      sources = read.files;
-      memo.apps.set(key, sources);
-    }
+    memo.apps.set(key, read.files);
     appKeys.add(key);
-    for (const [file, bytes] of sources) files.set(`apps/${a.name}/${file}`, bytes);
-  }
+    for (const [file, bytes] of read.files) files.set(`apps/${a.name}/${file}`, bytes);
+  });
   keep(memo.apps, appKeys);
 
   if (deps.graph) {
