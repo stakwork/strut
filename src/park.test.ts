@@ -467,6 +467,31 @@ describe("parked runs", () => {
     assert.deepEqual(parking, [], "not kept as a waiting run");
   });
 
+  it("a cancel while the run is being written down as waiting: accepted, so it is cancelled where it waits", async () => {
+    const src = testSource();
+    const { strut, workspace, dir } = await makeServer({ steps: { "wait-for": waitStep(src.answers, []) }, register: src.source });
+    try {
+      await workspace.publishWorkflow("mid-park", "v1", { steps: [{ id: "ask", type: "wait-for", config: { key: "k11" } }] });
+      // The runner has looked at its controller for the last time by now.
+      const finalize = strut.store.finalize.bind(strut.store);
+      let status = 0;
+      strut.store.finalize = async (wf, runId, summary) => {
+        if (summary.status === "waiting" && !status) status = (await strut.app.request(`/workflows/mid-park/runs/${runId}/cancel`, { method: "POST" })).status;
+        return finalize(wf, runId, summary);
+      };
+      const runId = await launch(strut, "mid-park");
+      const s = await ended(strut, "mid-park", runId);
+      assert.equal(status, 202);
+      assert.equal(s.status, "cancelled");
+      assert.equal((await events(strut, "mid-park", runId)).at(-1)?.type, "run.cancelled");
+      assert.deepEqual(src.cancelled, ["ans:k11"]);
+      assert.deepEqual(await readdir(join(dir, "parking")), []);
+    } finally {
+      await strut.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("the same run with no cancel still ends waiting", async () => {
     const { s, log, src, parking } = await parkedBesideGate(false);
     assert.equal(s.status, "waiting");

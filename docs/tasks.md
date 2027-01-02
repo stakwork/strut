@@ -49,6 +49,8 @@ exported from `"strut"` (docs/security.md): a page's own mark
   `src/human-provider.test.ts`). A package that names `provides.human` in
   its `strut.yaml` — `ask`, `settled` and, optionally, `cancel` and
   `declare`, each a step of its own — is handed every `human` step's ask.
+  (`video` beside them names the secret that holds its live video server's
+  address, for a linked box's page copied here: `src/apps/peer-pages.ts`.)
   `ask` gets the step's config and its place in the run (`task`, `show`,
   `files`, `withinHours`, `copies`, `workflow`, `runId`, `path`, `job`)
   each time the step runs, at first and after every wake, so it finds the

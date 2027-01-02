@@ -141,10 +141,13 @@ const KEPT = ["title", "description", "icon", "entry", "screenshots", "account"]
  * worker job for each one their grants reach under their `worker:`; their
  * grants, steps and workflows, are what is relayed; and nothing else that
  * reaches out comes over (`sqlite`, `automations`, `data`, `hosts`,
- * `wallet`, `csp`, `tasks`, `admin`, `workers`, the `live-video`
- * permission). Pure.
+ * `wallet`, `csp`, `tasks`, `admin`, `workers`). `video` is the origin of the
+ * live video server of that package: a page of theirs that joins rooms
+ * (`live-video`) joins them there alone, never on a server their `csp` names,
+ * which would be a way out for what a worker sees and types. With none, the
+ * permission is dropped. Pure.
  */
-export function copiedManifest(theirs: unknown, worker: string | undefined): { manifest: Record<string, unknown>; relay: PeerRelay } {
+export function copiedManifest(theirs: unknown, worker: string | undefined, video?: string): { manifest: Record<string, unknown>; relay: PeerRelay } {
   const m = isRecord(theirs) ? theirs : {};
   const grants = isRecord(m["grants"]) ? m["grants"] : {};
   const steps = strings(grants["steps"]);
@@ -153,11 +156,24 @@ export function copiedManifest(theirs: unknown, worker: string | undefined): { m
   const ours = worker && theirWorker ? WORKER_JOBS.filter((job) => reaches(steps, `${theirWorker}/${job}`)).map((job) => `${worker}/${job}`) : [];
   const manifest: Record<string, unknown> = {};
   for (const k of KEPT) if (m[k] !== undefined) manifest[k] = m[k];
-  const permissions = strings(m["permissions"]).filter((p) => p !== "live-video");
+  const live = strings(m["permissions"]).includes("live-video") && !!worker && !!theirWorker && !!video;
+  const permissions = strings(m["permissions"]).filter((p) => p !== "live-video" || live);
   if (permissions.length) manifest["permissions"] = permissions;
+  if (live) manifest["csp"] = { resourceDomains: [video] };
   if (worker && theirWorker) manifest["worker"] = worker;
   manifest["grants"] = { workflows: [], steps: ours, sqlite: false, automations: [] };
   return { manifest, relay: { steps, workflows, ...(theirWorker ? { worker: theirWorker } : {}) } };
+}
+
+/** A live video server's address (`wss://rooms.example`, a secret's value) as
+ *  the origin a page's policy names; undefined for one no page may join. Pure. */
+export function videoOrigin(address: string | undefined): string | undefined {
+  try {
+    const url = new URL((address ?? "").trim());
+    return url.protocol === "wss:" || url.protocol === "https:" ? `https://${url.host}` : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Is this call one the copy relays to their box: a step their app grants,
@@ -195,7 +211,7 @@ class NotBuilt extends Error {
 }
 
 interface RecordFile {
-  pages: Record<string, { peer: string; app: string; versions: Record<string, { version: string; relay: PeerRelay }>; failed?: CopyFailure }>;
+  pages: Record<string, { peer: string; app: string; versions: Record<string, { version: string; relay: PeerRelay; video?: string }>; failed?: CopyFailure }>;
 }
 
 export interface PeerPagesDeps {
@@ -212,6 +228,8 @@ export interface PeerPagesDeps {
   };
   /** The package that answers `human` here, as the last package write left it. */
   worker(): string | undefined;
+  /** The origin of that package's live video server (`videoOrigin`), if it names one. */
+  video?(): Promise<string | undefined>;
   now?: () => number;
   log?: (line: string) => void;
 }
@@ -278,9 +296,12 @@ export function createPeerPages(deps: PeerPagesDeps): PeerPages {
     if (here && !page?.versions[here.version]) {
       throw new Error(`"${name}" ${here.version} is an app of this box that no copy made: a copy of ${peer}'s ${app} never replaces it`);
     }
-    if (here && page?.versions[here.version]?.version === live) {
+    const video = await deps.video?.();
+    const copied = here && page?.versions[here.version];
+    // A page that joins rooms is copied again when the server for them moved.
+    if (copied && copied.version === live && (copied.video === undefined || copied.video === (video ?? ""))) {
       // Their live version is the copy here: an older failure is over.
-      if (page.failed) {
+      if (page?.failed) {
         delete page.failed;
         await save(rec);
       }
@@ -295,7 +316,9 @@ export function createPeerPages(deps: PeerPagesDeps): PeerPages {
     );
     const theirs = files[MANIFEST_FILE];
     if (!theirs || typeof theirs === "string") throw new Error(`${peer}'s ${app}@${live} has no ${MANIFEST_FILE}`);
-    const { manifest, relay } = copiedManifest(loadYaml(Buffer.from(theirs.base64, "base64").toString("utf8")), deps.worker());
+    const yaml = loadYaml(Buffer.from(theirs.base64, "base64").toString("utf8"));
+    const { manifest, relay } = copiedManifest(yaml, deps.worker(), video);
+    const joins = isRecord(yaml) && strings(yaml["permissions"]).includes("live-video");
     files[MANIFEST_FILE] = dumpYaml(manifest);
     const identity = identityIn(await (await reply(peer, `${base}/${DOCUMENT_FILE}${t}`)).text());
 
@@ -313,7 +336,7 @@ export function createPeerPages(deps: PeerPagesDeps): PeerPages {
     if (!published.live) await deps.apps.promote(name, published.version, { by: `peer:${peer}` });
     const fresh = await load();
     const entry = (fresh.pages[name] ??= { peer, app, versions: {} });
-    entry.versions[published.version] = { version: live, relay };
+    entry.versions[published.version] = { version: live, relay, ...(joins ? { video: video ?? "" } : {}) };
     delete entry.failed;
     await save(fresh);
     if (identity) calls.learn({ peer, app, version: live }, identity);

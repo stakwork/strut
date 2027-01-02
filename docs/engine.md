@@ -856,7 +856,10 @@ edited and run again in real sandboxes, as uid 1000).
   a branch is still running beside one that parked (a `human` step beside
   a watch loop, an iteration of a `foreach` after one that parked): the
   cancel wins and carries their targets (`cancelWithParked`), so no task
-  is left open for a worker to pick. A park lets go of the run's
+  is left open for a worker to pick. And a cancel that comes while the run
+  is being written down as waiting, past the runner's last look at its
+  controller, is done as it leaves memory (`trackRun`'s untrack, as a cancel
+  of a waiting run). A park lets go of the run's
   job; on any durable resume `job/dir`'s replay takes it again
   (`StepDef.onReplay`, above). A park fails the step (`park_refused:`) where nothing
   could wake the run: no source for the prefix, a single-step run, a

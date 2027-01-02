@@ -169,7 +169,7 @@ import type { KitLocation } from "./apps/kit.js";
 import { appsRoot, isPreviewLabel, listAppFiles, readAppFile, reservedAppName, validateAppName, writeAppFiles } from "./apps/files.js";
 import { oneLine, unowned } from "./apps/page-sql.js";
 import { createSharedData, databasesBeside, sharedDataMode } from "./apps/shared-data.js";
-import { createPeerPages, type PeerPagesDoor } from "./apps/peer-pages.js";
+import { createPeerPages, videoOrigin, type PeerPagesDoor } from "./apps/peer-pages.js";
 import { DOCUMENT_FILE, readBuildInfo, withFileLinks, withPublicIdentity, withToken, withoutTokenMeta } from "./apps/build.js";
 import { MAX_UNPACKED_BYTES, packArchive, packTar, packZip, readCapped, unpackZip } from "./packages/archive.js";
 import { packageTorrent } from "./packages/torrent.js";
@@ -1649,9 +1649,17 @@ export async function createStrut<TServices = unknown>(
     controllers.set(key, controller);
     controllersByRunId.set(runId, controller);
     const untrack = () => {
+      const cancelling = controller.state === "cancelling";
       controllers.delete(key);
       if (controllersByRunId.get(runId) === controller) controllersByRunId.delete(runId);
       controller.detach();
+      // A cancel that came while the run was being written down as waiting,
+      // after the runner's last look (runner.ts): cancelled where it waits.
+      // Before a held wake, which takes the same lock. Any other run that was
+      // cancelling has ended, and nothing is done.
+      if (cancelling) {
+        void cancelWaitingRun(workflow, runId).catch((err) => console.error(`[parking] cancelling ${key} as it parked failed:`, err));
+      }
       // A wake held while the run was live goes now (src/park.ts).
       parking.released(workflow, runId);
     };
@@ -2892,6 +2900,11 @@ export async function createStrut<TServices = unknown>(
     fetch: (peer, path, init) => peersCap.fetch(peer, path, init),
     apps,
     worker: () => humanProvider?.package,
+    async video() {
+      const at = humanProvider;
+      if (!at?.video) return undefined;
+      return videoOrigin((await packageSecrets.get(at.package, at.video).catch(() => undefined)) ?? (await secretStore.get(at.video).catch(() => undefined)) ?? bootEnv()[at.video]);
+    },
   });
   // What the package that answers `human` reads of one peer's pages here
   // (each one's last failed copy, so the customer whose page it is is told),
