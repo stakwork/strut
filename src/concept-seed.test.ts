@@ -191,7 +191,7 @@ describe("concept files (pure)", () => {
     assert.equal(artifactStyle.description, "Use anytime an artifact is created for human consumption; default to the most user-friendly visual version (styled HTML unless plain text or Markdown is requested).");
     assert.ok(artifactStyle.docs!.includes("--accent: #0071e3;") && artifactStyle.docs!.includes("Example: a slide deck"));
     assert.doesNotMatch(artifactStyle.docs!, /hive|@<slug>|\bpod\b|pull request/i, "Artifact Design Style names nothing one deployment has");
-    // Product Development ships as a root Concept with User Story Mappings under it.
+    // Product Development ships as a root Concept with its general product-building Concepts under it.
     const prodDev = await read("Product Development.md");
     assert.deepEqual(prodDev.parents, []);
     assert.equal(prodDev.description, "How the organization builds products.");
@@ -201,6 +201,19 @@ describe("concept files (pure)", () => {
     assert.equal(storyMap.description, "Open when framing a product or feature idea, mapping user journeys, slicing outcome-focused releases, or testing risky product assumptions using User Story Mapping methodology.Use this content to help guide or answer questions when User Story, User Journeys come up in feature or product discussions");
     assert.ok(storyMap.docs!.includes("# User Story Mappings") && storyMap.docs!.includes("mrjeffpatton/Story-Mapping-Plugin-Resources"));
     assert.doesNotMatch(storyMap.docs!, /hive|@<slug>|\bpod\b|pull request/i, "User Story Mappings names nothing one deployment has");
+    for (const [file, must] of [
+      ["Feature & Workflow Design Sequence.md", ["User Stories First", "Distill & Review Requirements", "Architecture Review"]],
+      ["Include Date and Time in Logs.md", ["ISO 8601 UTC", "date and time"]],
+      ["Naming and Labels.md", ["Avoid ambiguous terms", "plain language"]],
+      ["No Programming Timelines or Complexity Bias.md", ["Never provide timelines", "complexity"]],
+      ["Reserve Red for Uncaught Exceptions.md", ["uncaught exception", "yellow (amber)"]],
+    ] as const) {
+      const page = await read(file);
+      assert.deepEqual(page.parents, ["Product Development"], file);
+      assert.ok(page.description, `${file} has description`);
+      for (const phrase of must) assert.ok(page.docs!.includes(phrase), `${file} includes ${phrase}`);
+      assert.doesNotMatch(page.docs!, /hive|@<slug>|\bpod\b|pull request|\bpeel\b/i, `${file} names nothing one deployment has`);
+    }
     // The App page (plans/apps.md §8): the builder's prompt for an app, one
     // of the kinds under Workflow Builder — the layout, the kit's hooks,
     // the grants, routines, the four shapes.
@@ -1175,7 +1188,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
     await make({ concepts: false });
     assert.deepEqual(await names(), []);
     const strut = await make();
-    assert.deepEqual(await names(), ["App", "App Grants", "App Use", "Artifact Design Style", "Asking About Needs", "Assistant Conversations", "Browser", "Dream", "Errors", "Finished Work", "Game", "Installing Packages", "Job", "Journey Tests", "Orchestrator", "Packages", "Peers and Lookups", "Plan", "Problems Found", "Product Development", "Public View", "Recent Apps", "Recent Jobs", "Recent Packages", "Recent Work", "Recent Workflows", "Requirements First", "Secrets", "Testing a Page Change", "User Story Mappings", "Work for People", "Workflow Builder", "Workflow Language"]);
+    assert.deepEqual(await names(), ["App", "App Grants", "App Use", "Artifact Design Style", "Asking About Needs", "Assistant Conversations", "Browser", "Dream", "Errors", "Feature & Workflow Design Sequence", "Finished Work", "Game", "Include Date and Time in Logs", "Installing Packages", "Job", "Journey Tests", "Naming and Labels", "No Programming Timelines or Complexity Bias", "Orchestrator", "Packages", "Peers and Lookups", "Plan", "Problems Found", "Product Development", "Public View", "Recent Apps", "Recent Jobs", "Recent Packages", "Recent Work", "Recent Workflows", "Requirements First", "Reserve Red for Uncaught Exceptions", "Secrets", "Testing a Page Change", "User Story Mappings", "Work for People", "Workflow Builder", "Workflow Language"]);
     // Each Recent Work page keeps the read step it names (`Concept.step`),
     // and context/recent renders the pages under the root from the graph.
     for (const [page, step] of [["Recent Apps", "app/recent"], ["Recent Jobs", "job/recent"], ["Recent Packages", "package/recent"], ["Recent Workflows", "meta/recent-workflows"]] as const) {
@@ -1190,7 +1203,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
   it("concepts: { personal: true } seeds Personal; an agent walks it with context/concept and graph_get, and the run records both reads", async () => {
     const store = new MemoryRunStore();
     const strut = await make({ concepts: { personal: true }, store });
-    assert.deepEqual(await names(), ["App", "App Grants", "App Use", "Artifact Design Style", "Asking About Needs", "Assistant Conversations", "Browser", "Dream", "Errors", "Finished Work", "Game", "Goals", "Installing Packages", "Job", "Journey Tests", "Orchestrator", "Packages", "Peers and Lookups", "Personal", "Plan", "Problems Found", "Product Development", "Public View", "Recent Apps", "Recent Events", "Recent Jobs", "Recent Packages", "Recent Work", "Recent Workflows", "Requirements First", "Secrets", "Testing a Page Change", "User Story Mappings", "Work for People", "Workflow Builder", "Workflow Language"]);
+    assert.deepEqual(await names(), ["App", "App Grants", "App Use", "Artifact Design Style", "Asking About Needs", "Assistant Conversations", "Browser", "Dream", "Errors", "Feature & Workflow Design Sequence", "Finished Work", "Game", "Goals", "Include Date and Time in Logs", "Installing Packages", "Job", "Journey Tests", "Naming and Labels", "No Programming Timelines or Complexity Bias", "Orchestrator", "Packages", "Peers and Lookups", "Personal", "Plan", "Problems Found", "Product Development", "Public View", "Recent Apps", "Recent Events", "Recent Jobs", "Recent Packages", "Recent Work", "Recent Workflows", "Requirements First", "Reserve Red for Uncaught Exceptions", "Secrets", "Testing a Page Change", "User Story Mappings", "Work for People", "Workflow Builder", "Workflow Language"]);
     const root = (await b.reader.namesLike("Concept", "Personal", 1))[0]!.ref_id;
     // A page the person taught, under the root.
     const cooking = (await b.nodes.write({ type: "Concept", data: { name: "Cooking", description: "How meals are planned", docs: "Plan on Sundays." } })).ref_id;
